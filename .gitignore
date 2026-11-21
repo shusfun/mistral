@@ -1,11 +1,16 @@
+/.tmp/
 /dist/
 /upstream/
 /runtime-dist/
 /web/node_modules/
+/extension/node_modules/
+/extension/dist/
+/internal/app/extdist/*
+!/internal/app/extdist/.keep
 *.log
 *.part
 *.pfx
 *.p12
 *.key
 .DS_Store
-cmd/mistral-gui/rsrc_windows_*.syso
+cmd/mistral/rsrc_windows_*.syso

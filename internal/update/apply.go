@@ -138,7 +138,7 @@ func Apply(r ApplyRequest) error {
 			}
 			e = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h)
 			resp.Body.Close()
-			if resp.StatusCode == 200 && e == nil && h.OK && h.Service == "mistral-gui" && h.Version == r.Version && h.Instance != "" && h.Instance != r.PreviousInstance {
+			if resp.StatusCode == 200 && e == nil && h.OK && h.Service == "mistral" && h.Version == r.Version && h.Instance != "" && h.Instance != r.PreviousInstance {
 				pruneTargetArtifacts(r.Target)
 				result("complete", nil)
 				return nil
@@ -159,11 +159,11 @@ func validateRequest(r ApplyRequest) error {
 		return errors.New("invalid_health_url")
 	}
 	base := filepath.Base(r.Target)
-	if !filepath.IsAbs(r.Target) || r.Staged != r.Target+".next" || (base != "mistral-gui.exe" && base != "mistral-gui.app") {
+	if !filepath.IsAbs(r.Target) || r.Staged != r.Target+".next" || (base != "mistral.exe" && base != "mistral.app") {
 		return errors.New("invalid_update_target")
 	}
 	exe, err := filepath.Rel(r.Target, r.Executable)
-	if base == "mistral-gui.exe" && r.Executable != r.Target || base == "mistral-gui.app" && (err != nil || strings.HasPrefix(exe, "..") || exe != "Contents"+string(filepath.Separator)+"MacOS"+string(filepath.Separator)+"mistral-gui") {
+	if base == "mistral.exe" && r.Executable != r.Target || base == "mistral.app" && (err != nil || strings.HasPrefix(exe, "..") || exe != "Contents"+string(filepath.Separator)+"MacOS"+string(filepath.Separator)+"mistral") {
 		return errors.New("invalid_update_executable")
 	}
 	for _, path := range []string{r.Target, r.Staged} {
@@ -205,7 +205,7 @@ func RecoverInterruptedTarget(target string) error {
 func pruneTargetArtifacts(target string) {
 	dir := filepath.Dir(target)
 	base := filepath.Base(target)
-	_ = os.RemoveAll(filepath.Join(dir, ".mistral-gui-unpack"))
+	_ = os.RemoveAll(filepath.Join(dir, ".mistral-unpack"))
 	_ = os.RemoveAll(target + ".next")
 	entries, err := os.ReadDir(dir)
 	if err != nil {

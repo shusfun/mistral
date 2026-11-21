@@ -20,7 +20,7 @@ func TestApplyHealthAndRollback(t *testing.T) {
 	}
 	buildDir := t.TempDir()
 	binary := filepath.Join(buildDir, "manager.exe")
-	c := exec.Command("go", "build", "-ldflags", "-X github.com/shusfun/mistral-gui/internal/app.Version=v9.0.0", "-o", binary, "../../cmd/mistral-gui")
+	c := exec.Command("go", "build", "-ldflags", "-X github.com/shusfun/mistral/internal/app.Version=v9.0.0", "-o", binary, "../../cmd/mistral")
 	if b, e := c.CombinedOutput(); e != nil {
 		t.Fatalf("%s %v", b, e)
 	}
@@ -31,11 +31,11 @@ func TestApplyHealthAndRollback(t *testing.T) {
 	for _, success := range []bool{true, false} {
 		t.Run(map[bool]string{true: "healthy", false: "corrupt_new_executable"}[success], func(t *testing.T) {
 			dir := t.TempDir()
-			target := filepath.Join(dir, "mistral-gui.exe")
+			target := filepath.Join(dir, "mistral.exe")
 			executable := target
 			if runtime.GOOS == "darwin" {
-				target = filepath.Join(dir, "mistral-gui.app")
-				executable = filepath.Join(target, "Contents", "MacOS", "mistral-gui")
+				target = filepath.Join(dir, "mistral.app")
+				executable = filepath.Join(target, "Contents", "MacOS", "mistral")
 				if err := os.MkdirAll(filepath.Dir(executable), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -49,7 +49,7 @@ func TestApplyHealthAndRollback(t *testing.T) {
 			}
 			staged := target + ".next"
 			if runtime.GOOS == "darwin" {
-				staged = filepath.Join(staged, "Contents", "MacOS", "mistral-gui")
+				staged = filepath.Join(staged, "Contents", "MacOS", "mistral")
 				if err := os.MkdirAll(filepath.Dir(staged), 0700); err != nil {
 					t.Fatal(err)
 				}

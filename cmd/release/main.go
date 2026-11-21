@@ -12,7 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/klauspost/compress/zstd"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,13 +50,13 @@ func pack(dir, goos, arch string) error {
 		return fmt.Errorf("unsupported arch")
 	}
 	if goos == "windows" && arch == "amd64" {
-		f, e := os.Create(filepath.Join(dir, "mistral-gui-windows-x64.update.zip"))
+		f, e := os.Create(filepath.Join(dir, "mistral-windows-x64.update.zip"))
 		if e != nil {
 			return e
 		}
 		defer f.Close()
 		w := zip.NewWriter(f)
-		for _, name := range []string{"mistral-gui.exe", "mistral-gui-updater.exe"} {
+		for _, name := range []string{"mistral.exe", "mistral-updater.exe"} {
 			b, e := os.ReadFile(filepath.Join(dir, name))
 			if e != nil {
 				return e
@@ -74,7 +74,7 @@ func pack(dir, goos, arch string) error {
 	if goos != "darwin" {
 		return fmt.Errorf("unsupported platform")
 	}
-	f, e := os.Create(filepath.Join(dir, "mistral-gui-macos-"+label+".update.tar.zst"))
+	f, e := os.Create(filepath.Join(dir, "mistral-macos-"+label+".update.tar.zst"))
 	if e != nil {
 		return e
 	}
@@ -85,7 +85,7 @@ func pack(dir, goos, arch string) error {
 	}
 	defer z.Close()
 	w := tar.NewWriter(z)
-	for _, name := range []string{"mistral-gui.app", "mistral-gui-updater"} {
+	for _, name := range []string{"mistral.app", "mistral-updater"} {
 		e = filepath.Walk(filepath.Join(dir, name), func(path string, info os.FileInfo, e error) error {
 			if e != nil {
 				return e
@@ -140,9 +140,9 @@ func manifest(dir, version, repo string) error {
 	}
 	var sums []string
 	targets := []struct{ os, arch, install, asset string }{
-		{"windows", "amd64", "mistral-gui-windows-x64-setup.exe", "mistral-gui-windows-x64.update.zip"},
-		{"darwin", "amd64", "mistral-gui-macos-x64.dmg", "mistral-gui-macos-x64.update.tar.zst"},
-		{"darwin", "arm64", "mistral-gui-macos-arm64.dmg", "mistral-gui-macos-arm64.update.tar.zst"},
+		{"windows", "amd64", "mistral-windows-x64-setup.exe", "mistral-windows-x64.update.zip"},
+		{"darwin", "amd64", "mistral-macos-x64.dmg", "mistral-macos-x64.update.tar.zst"},
+		{"darwin", "arm64", "mistral-macos-arm64.dmg", "mistral-macos-arm64.update.tar.zst"},
 	}
 	for _, t := range targets {
 		for _, name := range []string{t.install, t.asset} {
@@ -163,7 +163,7 @@ func manifest(dir, version, repo string) error {
 			}
 		}
 	}
-	for i, name := range []string{"mistral-gui-windows-x64.wails.update.zip", "mistral-gui-macos-x64.update.tar.gz", "mistral-gui-macos-arm64.update.tar.gz"} {
+	for i, name := range []string{"mistral-windows-x64.wails.update.zip", "mistral-macos-x64.update.tar.gz", "mistral-macos-arm64.update.tar.gz"} {
 		f, e := os.Open(filepath.Join(dir, name))
 		if e != nil {
 			return e
@@ -201,17 +201,17 @@ func manifest(dir, version, repo string) error {
 
 func packWails(dir, goos, arch string) error {
 	if goos == "windows" && arch == "amd64" {
-		f, e := os.Create(filepath.Join(dir, "mistral-gui-windows-x64.wails.update.zip"))
+		f, e := os.Create(filepath.Join(dir, "mistral-windows-x64.wails.update.zip"))
 		if e != nil {
 			return e
 		}
 		defer f.Close()
 		w := zip.NewWriter(f)
-		out, e := w.Create("mistral-gui.exe")
+		out, e := w.Create("mistral.exe")
 		if e != nil {
 			return e
 		}
-		in, e := os.Open(filepath.Join(dir, "mistral-gui.exe"))
+		in, e := os.Open(filepath.Join(dir, "mistral.exe"))
 		if e != nil {
 			return e
 		}
@@ -228,14 +228,14 @@ func packWails(dir, goos, arch string) error {
 	if arch == "arm64" {
 		label = "arm64"
 	}
-	f, e := os.Create(filepath.Join(dir, "mistral-gui-macos-"+label+".update.tar.gz"))
+	f, e := os.Create(filepath.Join(dir, "mistral-macos-"+label+".update.tar.gz"))
 	if e != nil {
 		return e
 	}
 	defer f.Close()
 	z := gzip.NewWriter(f)
 	w := tar.NewWriter(z)
-	root := filepath.Join(dir, "mistral-gui.app")
+	root := filepath.Join(dir, "mistral.app")
 	e = filepath.Walk(root, func(p string, info os.FileInfo, e error) error {
 		if e != nil {
 			return e

@@ -51,7 +51,7 @@ func (c Client) get(ctx context.Context, raw string, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "mistral-gui")
+	req.Header.Set("User-Agent", "mistral")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	client := c.HTTP
 	if client == nil {

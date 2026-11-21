@@ -37,7 +37,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			if e != nil {
 				t.Fatal(e)
 			}
-			target := filepath.Join(dir, "mistral-gui")
+			target := filepath.Join(dir, "mistral")
 			if runtime.GOOS == "windows" {
 				target += ".exe"
 			}
@@ -67,7 +67,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 					w.WriteHeader(503)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": cmd.Process.Pid, "service": "mistral-gui", "instance": "new-instance", "version": "0.2.0", "update_transaction": "fixture"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": cmd.Process.Pid, "service": "mistral", "instance": "new-instance", "version": "0.2.0", "update_transaction": "fixture"})
 			})}
 			go srv.Serve(listener)
 			defer srv.Close()

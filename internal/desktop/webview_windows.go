@@ -51,7 +51,7 @@ func EnsureWebView(language string) error {
 	if language != "en-US" {
 		message = "需要 Microsoft Edge WebView2 Runtime。现在从微软下载并安装吗？"
 	}
-	title, _ := syscall.UTF16PtrFromString("mistral-gui")
+	title, _ := syscall.UTF16PtrFromString("mistral")
 	body, _ := syscall.UTF16PtrFromString(message)
 	button, _, _ := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x00000004|0x00000020|0x00000100)
 	if button != 6 {

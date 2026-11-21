@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shusfun/mistral-gui/internal/app"
-	"github.com/shusfun/mistral-gui/internal/branding"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/branding"
+	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -137,7 +137,7 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 	case "task-notification":
 		return s.notifyTask(value)
 	case "export":
-		path, e := s.host.Dialog.SaveFile().SetFilename("mistral-gui-diagnostics.json").AddFilter("JSON", "*.json").AttachToWindow(s.window).PromptForSingleSelection()
+		path, e := s.host.Dialog.SaveFile().SetFilename("mistral-diagnostics.json").AddFilter("JSON", "*.json").AttachToWindow(s.window).PromptForSingleSelection()
 		if e != nil || path == "" {
 			return nil, e
 		}
@@ -168,6 +168,15 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 			return nil, e
 		}
 		return s.manager.ImportModel(path, trace)
+	case "import-pack":
+		dialog := s.host.Dialog.OpenFile().AttachToWindow(s.window).CanChooseFiles(true).AddFilter("Qingyi Pack", "*.jsonl;*.gz")
+		path, e := dialog.PromptForSingleSelection()
+		if e != nil || path == "" {
+			return nil, e
+		}
+		return s.manager.ImportPackFile(path, trace)
+	case "open-extension-dir":
+		return nil, app.OpenFolderInFileManager(s.manager.ExtensionDirectory())
 	case "update":
 		return s.manager.DesktopUpdate(trace), nil
 	case "capture-screen":

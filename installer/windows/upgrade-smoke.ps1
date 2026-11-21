@@ -7,9 +7,9 @@ $installRoot = Join-Path $root 'app'
 $dataRoot = Join-Path $root 'data'
 $oldAssets = Join-Path $root 'old'
 New-Item -ItemType Directory -Path $oldAssets -Force | Out-Null
-gh release download $PreviousVersion --repo $env:GITHUB_REPOSITORY --pattern mistral-gui-windows-x64-setup.exe --dir $oldAssets
+gh release download $PreviousVersion --repo $env:GITHUB_REPOSITORY --pattern mistral-windows-x64-setup.exe --dir $oldAssets
 if ($LASTEXITCODE) { throw 'Could not obtain previous installer' }
-$binary = Join-Path $installRoot 'mistral-gui.exe'
+$binary = Join-Path $installRoot 'mistral.exe'
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start(); $address = '127.0.0.1:' + $listener.LocalEndpoint.Port; $listener.Stop()
 function Install-Package([string]$path) {
@@ -42,7 +42,7 @@ function Read-Token {
   }
   return $token
 }
-Install-Package (Join-Path $oldAssets 'mistral-gui-windows-x64-setup.exe')
+Install-Package (Join-Path $oldAssets 'mistral-windows-x64-setup.exe')
 $old = Start-Manager
 try {
   $oldHealth = Invoke-RestMethod "http://$address/healthz"
@@ -53,7 +53,7 @@ try {
   New-Item -ItemType Directory -Path (Join-Path $dataRoot 'models') -Force | Out-Null
   [IO.File]::WriteAllText((Join-Path $dataRoot 'models/retained.fixture'), 'retained model data')
 } finally { Stop-Manager $old }
-Install-Package (Resolve-Path 'dist/mistral-gui-windows-x64-setup.exe').Path
+Install-Package (Resolve-Path 'dist/mistral-windows-x64-setup.exe').Path
 $next = Start-Manager
 try {
   $health = Invoke-RestMethod "http://$address/healthz"
@@ -64,12 +64,12 @@ try {
   if ([IO.File]::ReadAllText((Join-Path $dataRoot 'models/retained.fixture')) -ne 'retained model data') { throw 'Model data lost' }
   $info = (Get-Item $binary).VersionInfo
   if ($info.ProductName -ne 'mistral' -or $info.FileDescription -ne 'mistral') { throw 'Brand resource missing' }
-  $reg = Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/mistral-gui'
+  $reg = Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/mistral'
   if ($reg.DisplayName -ne 'mistral' -or !$reg.DisplayIcon) { throw 'System app branding missing' }
   $expectedVersion = $env:VERSION.TrimStart('v')
   if ($info.ProductVersion -ne $expectedVersion -or $reg.DisplayVersion -ne $expectedVersion) { throw 'Installed version metadata mismatch' }
   $desktop = [Environment]::GetFolderPath('Desktop')
-  if (!(Test-Path (Join-Path $desktop 'mistral.lnk')) -or (Test-Path (Join-Path $desktop 'mistral-gui.lnk'))) { throw 'Shortcut migration failed' }
+  if (!(Test-Path (Join-Path $desktop 'mistral.lnk')) -or (Test-Path (Join-Path $desktop 'mistral.lnk'))) { throw 'Shortcut migration failed' }
 } finally { Stop-Manager $next }
 $report = @{runId=$runId; from=$oldHealth.version; to=$health.version; result='passed'; checks=@('cover-install','credentials','settings','model-data','shortcut-migration','version-resource')}
 $report | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $root 'result.json')

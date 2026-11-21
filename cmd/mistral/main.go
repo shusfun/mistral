@@ -8,10 +8,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/shusfun/mistral-gui/internal/app"
-	"github.com/shusfun/mistral-gui/internal/branding"
-	"github.com/shusfun/mistral-gui/internal/desktop"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/branding"
+	"github.com/shusfun/mistral/internal/desktop"
+	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -65,12 +65,13 @@ func main() {
 
 	a, err := app.New(*addr, *dataDir)
 	if err != nil {
-		slog.Error("初始化 mistral-gui 失败", "error", err)
+		slog.Error("初始化 mistral 失败", "error", err)
 		os.Exit(1)
 	}
 	a.AttachLock(dataLock)
 	logFile := a.EnableLogging()
 	defer logFile.Close()
+	a.SyncBundledExtension("")
 	if err := branding.Migrate(app.Version); err != nil {
 		slog.Warn("branding.migration", "error", err)
 	}
@@ -100,7 +101,7 @@ func main() {
 		return
 	}
 	if err := a.ServeListener(listener); err != nil {
-		slog.Error("mistral-gui 已退出", "error", err)
+		slog.Error("mistral 已退出", "error", err)
 		os.Exit(1)
 	}
 }

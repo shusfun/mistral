@@ -21,13 +21,13 @@ func Migrate(version string) error {
 	if err != nil {
 		return err
 	}
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\mistral-gui`, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\mistral`, registry.QUERY_VALUE)
 	if err != nil {
 		return nil
 	}
 	defer k.Close()
 	installed, _, err := k.GetStringValue("InstallDir")
-	if err != nil || !samePath(exe, filepath.Join(installed, "mistral-gui.exe")) {
+	if err != nil || !samePath(exe, filepath.Join(installed, "mistral.exe")) {
 		return nil
 	}
 	runtime.LockOSThread()
@@ -67,7 +67,7 @@ func Migrate(version string) error {
 		}
 	}
 	_ = os.Remove(filepath.Join(programs, "mistral-gui")) // Only remove an empty legacy folder.
-	uninstall, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\mistral-gui`, registry.SET_VALUE)
+	uninstall, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\mistral`, registry.SET_VALUE)
 	if err == nil {
 		defer uninstall.Close()
 		for name, value := range map[string]string{"DisplayName": "mistral", "DisplayIcon": exe + ",0", "DisplayVersion": strings.TrimPrefix(version, "v")} {

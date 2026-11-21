@@ -39,13 +39,23 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            extension/package-lock.json
       - name: Build bundled interface
         shell: bash
         working-directory: web
         run: |
           npm ci
           npm run check
+          npm run build
+      - name: Build bundled browser extension
+        shell: bash
+        working-directory: extension
+        run: |
+          npm ci
+          npm run check
+          npm test
           npm run build
       - uses: actions/setup-go@v5
         with:
@@ -56,6 +66,7 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$VERSION" = "v$(node -p "require('./web/package.json').version")"
+          test "$VERSION" = "v$(node -p "require('./extension/package.json').version")"
           test -n "$UPDATE_PUBLIC_KEY"
       - name: Test and vet
         shell: bash
@@ -65,7 +76,7 @@ jobs:
       - name: Embed Windows application icon and version
         if: matrix.goos == 'windows'
         shell: bash
-        run: go run github.com/tc-hib/go-winres@v0.3.3 make --in installer/windows/winres.json --out cmd/mistral-gui/rsrc --arch amd64 --file-version "${VERSION#v}" --product-version "${VERSION#v}"
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --in installer/windows/winres.json --out cmd/mistral/rsrc --arch amd64 --file-version "${VERSION#v}" --product-version "${VERSION#v}"
       - name: Build manager and updater
         shell: bash
         env:
@@ -76,9 +87,9 @@ jobs:
           mkdir -p dist
           ext=; gui=
           if [ "$GOOS" = windows ]; then ext=.exe; gui="-H windowsgui"; fi
-          flags="-s -w $gui -X github.com/shusfun/mistral-gui/internal/app.Version=$VERSION -X github.com/shusfun/mistral-gui/internal/app.UpdateRepository=$GITHUB_REPOSITORY -X github.com/shusfun/mistral-gui/internal/app.SupplementRepository=$SUPPLEMENT_REPOSITORY -X github.com/shusfun/mistral-gui/internal/app.UpdatePublicKey=$UPDATE_PUBLIC_KEY"
-          go build -tags production -trimpath -ldflags="$flags" -o "dist/mistral-gui$ext" ./cmd/mistral-gui
-          go build -trimpath -ldflags="-s -w $gui" -o "dist/mistral-gui-updater$ext" ./cmd/updater
+          flags="-s -w $gui -X github.com/shusfun/mistral/internal/app.Version=$VERSION -X github.com/shusfun/mistral/internal/app.UpdateRepository=$GITHUB_REPOSITORY -X github.com/shusfun/mistral/internal/app.SupplementRepository=$SUPPLEMENT_REPOSITORY -X github.com/shusfun/mistral/internal/app.UpdatePublicKey=$UPDATE_PUBLIC_KEY"
+          go build -tags production -trimpath -ldflags="$flags" -o "dist/mistral$ext" ./cmd/mistral
+          go build -trimpath -ldflags="-s -w $gui" -o "dist/mistral-updater$ext" ./cmd/updater
       - name: Install Windows packaging tools
         if: matrix.goos == 'windows'
         shell: pwsh
@@ -125,10 +136,10 @@ jobs:
         shell: bash
         run: |
           label=x64; if [ '${{ matrix.goarch }}' = arm64 ]; then label=arm64; fi
-          hdiutil verify "dist/mistral-gui-macos-$label.dmg"
-          codesign --verify --deep --strict dist/mistral-gui.app
-          plutil -lint dist/mistral-gui.app/Contents/Info.plist
-          sh installer/macos/smoke.sh "dist/mistral-gui-macos-$label.dmg"
+          hdiutil verify "dist/mistral-macos-$label.dmg"
+          codesign --verify --deep --strict dist/mistral.app
+          plutil -lint dist/mistral.app/Contents/Info.plist
+          sh installer/macos/smoke.sh "dist/mistral-macos-$label.dmg"
       - name: Create update archive
         shell: bash
         run: go run ./cmd/release -os ${{ matrix.goos }} -arch ${{ matrix.goarch }}

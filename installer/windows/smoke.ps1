@@ -1,12 +1,12 @@
 $ErrorActionPreference = 'Stop'
 if (!$env:RUNNER_TEMP -or !$env:GITHUB_ACTIONS) { throw 'Run this installer smoke check on a disposable Actions runner' }
-$smokeRoot = Join-Path $env:RUNNER_TEMP 'mistral-gui-installer-smoke'
+$smokeRoot = Join-Path $env:RUNNER_TEMP 'mistral-installer-smoke'
 $installRoot = Join-Path $smokeRoot 'app'
 $dataRoot = Join-Path $smokeRoot 'data'
-$installer = (Resolve-Path 'dist/mistral-gui-windows-x64-setup.exe').Path
+$installer = (Resolve-Path 'dist/mistral-windows-x64-setup.exe').Path
 $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installRoot") -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode) { throw "Installer failed: $($process.ExitCode)" }
-$binary = Join-Path $installRoot 'mistral-gui.exe'
+$binary = Join-Path $installRoot 'mistral.exe'
 if (!(Test-Path -LiteralPath $binary)) { throw 'Installed executable missing' }
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start()
@@ -18,7 +18,7 @@ try {
   for ($attempt = 0; $attempt -lt 50; $attempt++) {
     try {
       $health = Invoke-RestMethod "http://$address/healthz" -TimeoutSec 1
-      if ($health.ok -and $health.service -eq 'mistral-gui') { $healthy = $true; break }
+      if ($health.ok -and $health.service -eq 'mistral') { $healthy = $true; break }
     } catch {}
     Start-Sleep -Milliseconds 200
   }

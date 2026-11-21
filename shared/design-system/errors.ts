@@ -95,14 +95,37 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     field: "localUrl",
   },
   LOCAL_AUTH_FAILED: {
-    zh: "本地管理器拒绝了访问 Token，请从 mistral-gui 复制最新 Token 并保存。",
-    en: "Local manager rejected the access token. Copy the current token from mistral-gui and save.",
+    zh: "本地管理器拒绝了访问 Token，请从 mistral 复制最新 Token 并保存。",
+    en: "Local manager rejected the access token. Copy the current token from mistral and save.",
     auth: true,
     field: "localToken",
   },
   LOCAL_MANAGER_OFFLINE: {
-    zh: "无法连接本地模型管理器 mistral-gui，请确认管理器已启动且地址正确。",
-    en: "Cannot reach local mistral-gui manager. Confirm it is running and the URL is valid.",
+    zh: "无法连接本地管理器 mistral，请确认管理器已启动。",
+    en: "Cannot reach local mistral manager. Confirm it is running.",
+  },
+  MANAGER_OFFLINE: {
+    zh: "本地管理器 mistral 未运行，请先打开管理器。",
+    en: "Local mistral manager is not running. Launch mistral first.",
+  },
+  MANAGER_UPDATING: {
+    zh: "本地管理器正在安装更新并重启，请稍候数秒后再试。",
+    en: "Local manager is installing an update and restarting. Please wait a few seconds.",
+  },
+  MANAGER_UNPAIRED: {
+    zh: "轻译扩展尚未与本地管理器配对，请发起配对并在管理器窗口中确认。",
+    en: "Qingyi extension is not paired with mistral yet. Request pairing and approve it in the manager window.",
+    auth: true,
+  },
+  PAIRING_PENDING: {
+    zh: "已在管理器中发起配对请求，请切到 mistral 桌面窗口点击“允许连接”。",
+    en: "Pairing request sent. Open the mistral window and click 'Allow Connection'.",
+    auth: true,
+  },
+  PAIRING_REJECTED: {
+    zh: "配对请求已被拒绝或已过期，请重新发起配对。",
+    en: "Pairing request was declined or expired. Please request pairing again.",
+    auth: true,
   },
   invalid_exchange_code: {
     zh: "一次性登录授权码已过期或已使用，请从管理器重新打开管理页或手动输入 Token。",
@@ -483,8 +506,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Daily cloud usage limit reached; cloud requests are paused (local models continue normally).",
   },
   LOCAL_TOKEN_REQUIRED: {
-    zh: "请先填写本地管理器 mistral-gui 的访问 Token。",
-    en: "Enter the local mistral-gui access token in settings first.",
+    zh: "请先填写本地管理器 mistral 的访问 Token。",
+    en: "Enter the local mistral access token in settings first.",
     auth: true,
     field: "localToken",
   },
@@ -495,7 +518,7 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   },
   LOCAL_MODEL_MISMATCH: {
     zh: "管理器中未找到所填的本地模型或部署 ID，请点击“刷新本地部署列表”重新选择。",
-    en: "Configured deployment/model ID was not found in mistral-gui. Refresh the deployment list.",
+    en: "Configured deployment/model ID was not found in mistral. Refresh the deployment list.",
     field: "localModel",
   },
   LOCAL_BACKEND_MISMATCH: {
@@ -504,28 +527,28 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     field: "localBackend",
   },
   LOCAL_MODEL_NOT_INSTALLED: {
-    zh: "本地管理器尚未下载该模型权重，请先在 mistral-gui 中安装模型。",
-    en: "Model weights are not installed in mistral-gui yet.",
+    zh: "本地管理器尚未下载该模型权重，请先在 mistral 中安装模型。",
+    en: "Model weights are not installed in mistral yet.",
   },
   LOCAL_INVALID_CATALOG: {
-    zh: "本地管理器返回的部署列表格式异常，请确认 mistral-gui 版本。",
+    zh: "本地管理器返回的部署列表格式异常，请确认 mistral 版本。",
     en: "Local manager returned an unexpected deployment list format.",
   },
   LOCAL_RUNTIME_STOPPED: {
-    zh: "本地模型当前未启动，且已关闭“按需启动”。请在 mistral-gui 中启动部署或开启按需启动。",
-    en: "Local model is stopped and auto-start is disabled. Start it in mistral-gui or enable auto-start.",
+    zh: "本地模型当前未启动，且已关闭“按需启动”。请在 mistral 中启动部署或开启按需启动。",
+    en: "Local model is stopped and auto-start is disabled. Start it in mistral or enable auto-start.",
   },
   LOCAL_STARTUP_TIMEOUT: {
     zh: "等待本地模型冷启动超过设定时限。",
     en: "Timed out waiting for the local model to finish loading.",
   },
   LOCAL_RUNTIME_COOLDOWN: {
-    zh: "本地模型连续启动失败，当前处于冷却保护期；请前往 mistral-gui 查看原因或改用 CPU。",
-    en: "Local model entered crash cooldown after repeated failures. Check mistral-gui or switch to CPU.",
+    zh: "本地模型连续启动失败，当前处于冷却保护期；请前往 mistral 查看原因或改用 CPU。",
+    en: "Local model entered crash cooldown after repeated failures. Check mistral or switch to CPU.",
   },
   LOCAL_UNAVAILABLE: {
-    zh: "无法连接本地模型管理器 mistral-gui，请确认管理器已启动且地址正确。",
-    en: "Cannot reach local mistral-gui manager. Confirm it is running.",
+    zh: "无法连接本地模型管理器 mistral，请确认管理器已启动且地址正确。",
+    en: "Cannot reach local mistral manager. Confirm it is running.",
   },
   LOCAL_TRANSLATION_FAILED: {
     zh: "本地模型推理未成功。",
@@ -666,14 +689,14 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Dictionary and revision sync is currently disabled.",
   },
   SYNC_FAILED: {
-    zh: "同步到本地管理器未完成，请确认 mistral-gui 正在运行且 Token 有效。",
-    en: "Failed to sync with mistral-gui. Confirm the manager is running and token is valid.",
+    zh: "同步到本地管理器未完成，请确认 mistral 正在运行且 Token 有效。",
+    en: "Failed to sync with mistral. Confirm the manager is running and token is valid.",
   },
 
-  // --- mistral-gui Backend & Frontend Codes ---
+  // --- mistral Backend & Frontend Codes ---
   networkError: {
     zh: "无法连接本地管理器，可能已退出或端口未响应。",
-    en: "Cannot reach mistral-gui manager. It may have exited or stopped listening.",
+    en: "Cannot reach mistral manager. It may have exited or stopped listening.",
   },
   invalid_response: {
     zh: "管理器返回了无法解析的响应格式。",
@@ -690,7 +713,7 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   },
   loopback_required: {
     zh: "出于安全限制，管理器仅允许绑定本机回环地址（127.0.0.1 或 ::1）。",
-    en: "For security, mistral-gui only binds to loopback addresses (127.0.0.1 or ::1).",
+    en: "For security, mistral only binds to loopback addresses (127.0.0.1 or ::1).",
   },
   host_rejected: {
     zh: "请求 Host 头非本机回环地址，已被拒绝。",
@@ -830,8 +853,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Inference requests are currently in flight. Wait for them to finish or stop deployments before updating.",
   },
   data_dir_locked: {
-    zh: "该数据目录正被另一个 mistral-gui 实例占用，不能同时启动两个使用同一目录的管理器。",
-    en: "The data directory is locked by another running mistral-gui instance.",
+    zh: "该数据目录正被另一个 mistral 实例占用，不能同时启动两个使用同一目录的管理器。",
+    en: "The data directory is locked by another running mistral instance.",
   },
   operation_failed: {
     zh: "操作执行失败，可展开查看详细技术原因。",
@@ -1063,7 +1086,7 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   },
   manager_connection_failed: {
     zh: "无法与本机运行中的管理器实例通信。",
-    en: "Failed to communicate with the running mistral-gui instance.",
+    en: "Failed to communicate with the running mistral instance.",
   },
   desktop_action_required: {
     zh: "此操作需要在桌面窗口内完成。",
@@ -1087,7 +1110,7 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   },
   macos_app_required: {
     zh: "macOS 自更新要求先将应用拖入可写的 Applications 目录运行。",
-    en: "Move mistral-gui.app to a writable Applications folder before self-updating on macOS.",
+    en: "Move mistral.app to a writable Applications folder before self-updating on macOS.",
   },
   invalid_confirmation: {
     zh: "确认状态无效，请重新操作。",
@@ -1310,8 +1333,8 @@ function matchDynamicHttpCode(
           ? en
             ? "Local manager rejected the token (HTTP " +
               status +
-              "). Copy the current token from mistral-gui and retry."
-            : `本地管理器拒绝了此 Token（HTTP ${status}）。请从 mistral-gui 复制当前 Token 后重试。`
+              "). Copy the current token from mistral and retry."
+            : `本地管理器拒绝了此 Token（HTTP ${status}）。请从 mistral 复制当前 Token 后重试。`
           : en
             ? `${targetEn} rejected authentication or access (HTTP ${status}). Verify your API key and permissions.`
             : `${targetZh}拒绝了鉴权或访问（HTTP ${status}），请检查 Key 或访问权限。`,

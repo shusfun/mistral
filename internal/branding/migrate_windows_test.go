@@ -34,7 +34,7 @@ func TestShortcutMigrationPreservesTargetsAndRejectsConflicts(t *testing.T) {
 			dir := t.TempDir()
 			old := filepath.Join(dir, "old.lnk")
 			next := filepath.Join(dir, "new.lnk")
-			exe := filepath.Join(dir, "mistral-gui.exe")
+			exe := filepath.Join(dir, "mistral.exe")
 			target := exe
 			if mode == "foreign" {
 				target = filepath.Join(dir, "other.exe")

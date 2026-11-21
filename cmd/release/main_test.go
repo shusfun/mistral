@@ -7,8 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	archiveutil "github.com/shusfun/mistral-gui/internal/archive"
-	"github.com/shusfun/mistral-gui/internal/update"
+	archiveutil "github.com/shusfun/mistral/internal/archive"
+	"github.com/shusfun/mistral/internal/update"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,12 +18,12 @@ import (
 
 func TestGeneratedReleaseIsAcceptedByUpdater(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"mistral-gui-windows-x64-setup.exe", "mistral-gui-macos-x64.dmg", "mistral-gui-macos-arm64.dmg", "mistral-gui-windows-x64.update.zip", "mistral-gui-macos-x64.update.tar.zst", "mistral-gui-macos-arm64.update.tar.zst"} {
+	for _, name := range []string{"mistral-windows-x64-setup.exe", "mistral-macos-x64.dmg", "mistral-macos-arm64.dmg", "mistral-windows-x64.update.zip", "mistral-macos-x64.update.tar.zst", "mistral-macos-arm64.update.tar.zst"} {
 		if e := os.WriteFile(filepath.Join(dir, name), []byte("fixture "+name), 0600); e != nil {
 			t.Fatal(e)
 		}
 	}
-	for _, name := range []string{"mistral-gui-windows-x64.wails.update.zip", "mistral-gui-macos-x64.update.tar.gz", "mistral-gui-macos-arm64.update.tar.gz"} {
+	for _, name := range []string{"mistral-windows-x64.wails.update.zip", "mistral-macos-x64.update.tar.gz", "mistral-macos-arm64.update.tar.gz"} {
 		if e := os.WriteFile(filepath.Join(dir, name), []byte("fixture "+name), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -48,7 +48,7 @@ func TestGeneratedReleaseIsAcceptedByUpdater(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	for _, name := range []string{"mistral-gui-windows-x64.wails.update.zip", "mistral-gui-macos-x64.update.tar.gz", "mistral-gui-macos-arm64.update.tar.gz"} {
+	for _, name := range []string{"mistral-windows-x64.wails.update.zip", "mistral-macos-x64.update.tar.gz", "mistral-macos-arm64.update.tar.gz"} {
 		data, _ := os.ReadFile(filepath.Join(dir, name))
 		sum := sha256.Sum256(data)
 		encoded, e := os.ReadFile(filepath.Join(dir, name+".sig"))
@@ -67,25 +67,25 @@ func TestGeneratedReleaseIsAcceptedByUpdater(t *testing.T) {
 }
 func TestWindowsUpdateArchiveLayout(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"mistral-gui.exe", "mistral-gui-updater.exe"} {
+	for _, name := range []string{"mistral.exe", "mistral-updater.exe"} {
 		_ = os.WriteFile(filepath.Join(dir, name), []byte(name), 0700)
 	}
 	if e := pack(dir, "windows", "amd64"); e != nil {
 		t.Fatal(e)
 	}
 	dest := t.TempDir()
-	if e := archiveutil.Extract(filepath.Join(dir, "mistral-gui-windows-x64.update.zip"), dest, 1000); e != nil {
+	if e := archiveutil.Extract(filepath.Join(dir, "mistral-windows-x64.update.zip"), dest, 1000); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := os.Stat(filepath.Join(dest, "mistral-gui-updater.exe")); e != nil {
+	if _, e := os.Stat(filepath.Join(dest, "mistral-updater.exe")); e != nil {
 		t.Fatal(e)
 	}
-	z, e := zip.OpenReader(filepath.Join(dir, "mistral-gui-windows-x64.wails.update.zip"))
+	z, e := zip.OpenReader(filepath.Join(dir, "mistral-windows-x64.wails.update.zip"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer z.Close()
-	if len(z.File) != 1 || z.File[0].Name != "mistral-gui.exe" {
+	if len(z.File) != 1 || z.File[0].Name != "mistral.exe" {
 		t.Fatal("Wails archive must contain exactly the manager executable")
 	}
 }

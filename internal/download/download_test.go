@@ -12,7 +12,7 @@ import (
 )
 
 func TestFileResumesAndVerifies(t *testing.T) {
-	body := []byte("mistral-gui asset")
+	body := []byte("mistral test data")
 	sum := sha256.Sum256(body)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") != "bytes=5-" {

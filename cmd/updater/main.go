@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/update"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +23,7 @@ func main() {
 		os.Exit(1)
 	}
 	// Fixed sibling paths prevent a tampered request from selecting unrelated trees.
-	if !filepath.IsAbs(r.Target) || r.Staged != r.Target+".next" || (!strings.HasSuffix(r.Target, "mistral-gui.exe") && !strings.HasSuffix(r.Target, "mistral-gui.app")) {
+	if !filepath.IsAbs(r.Target) || r.Staged != r.Target+".next" || (!strings.HasSuffix(r.Target, "mistral.exe") && !strings.HasSuffix(r.Target, "mistral.app")) {
 		os.Exit(1)
 	}
 	_ = update.RecoverInterruptedTarget(r.Target)

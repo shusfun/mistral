@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shusfun/mistral-gui/internal/app"
-	"github.com/shusfun/mistral-gui/internal/download"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -35,9 +35,9 @@ func updateName(platform, arch string) string {
 		label = "arm64"
 	}
 	if platform == "windows" {
-		return "mistral-gui-windows-" + label + ".wails.update.zip"
+		return "mistral-windows-" + label + ".wails.update.zip"
 	}
-	return "mistral-gui-macos-" + label + ".update.tar.gz"
+	return "mistral-macos-" + label + ".update.tar.gz"
 }
 func newProvider(a *app.App) (*provider, error) {
 	return &provider{manager: a, fetchManifest: a.UpdateManifest, repository: app.UpdateRepository, publicKey: app.UpdatePublicKey}, nil

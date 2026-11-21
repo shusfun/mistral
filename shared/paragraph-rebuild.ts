@@ -1,4 +1,4 @@
-import rules from "../shared/translation-rules.json";
+import rules from "./translation-rules.json";
 
 export interface RebuiltParagraph {
   merged: string;

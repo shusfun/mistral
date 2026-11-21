@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 0008-合并后统一版本号与发布基线
 date: 2026-11-19
 supersedes: 0003-release-versioning
 ---

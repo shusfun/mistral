@@ -20,8 +20,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shusfun/mistral-gui/internal/app"
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -54,7 +54,7 @@ func TestResumableProviderWithWailsSignatureVerification(t *testing.T) {
 	name := updateName(runtime.GOOS, runtime.GOARCH)
 	if runtime.GOOS == "windows" {
 		writer := zip.NewWriter(&archive)
-		entry, err := writer.Create("mistral-gui.exe")
+		entry, err := writer.Create("mistral.exe")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +67,7 @@ func TestResumableProviderWithWailsSignatureVerification(t *testing.T) {
 	} else {
 		compressed := gzip.NewWriter(&archive)
 		writer := tar.NewWriter(compressed)
-		if err := writer.WriteHeader(&tar.Header{Name: "mistral-gui.app/Contents/MacOS/mistral-gui", Size: int64(len(payload)), Mode: 0755}); err != nil {
+		if err := writer.WriteHeader(&tar.Header{Name: "mistral.app/Contents/MacOS/mistral", Size: int64(len(payload)), Mode: 0755}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := writer.Write(payload); err != nil {

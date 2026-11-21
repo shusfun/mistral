@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/app"
+	"github.com/shusfun/mistral/internal/app"
 	"io"
 	"io/fs"
 	"net/http"
@@ -27,7 +27,7 @@ func launchPointer() string {
 	if e != nil {
 		return ""
 	}
-	return filepath.Join(dir, "mistral-gui", "update-launch.json")
+	return filepath.Join(dir, "mistral", "update-launch.json")
 }
 
 type transaction struct {
@@ -149,7 +149,7 @@ func prepareGuard(a *app.App, version, trace string, hidden bool) (string, error
 	}
 	helper := backup
 	if runtime.GOOS == "darwin" {
-		helper = filepath.Join(backup, "Contents", "MacOS", "mistral-gui")
+		helper = filepath.Join(backup, "Contents", "MacOS", "mistral")
 	}
 	cmd := exec.Command(helper, "--update-guard", path)
 	detach(cmd)
@@ -250,7 +250,7 @@ func RunGuard(path string) error {
 				}
 				e = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h)
 				resp.Body.Close()
-				if e == nil && resp.StatusCode == 200 && h.OK && h.PID == t.PID && h.Instance != "" && h.Transaction == t.ID && h.Service == "mistral-gui" && strings.TrimPrefix(h.Version, "v") == strings.TrimPrefix(t.Version, "v") {
+				if e == nil && resp.StatusCode == 200 && h.OK && h.PID == t.PID && h.Instance != "" && h.Transaction == t.ID && h.Service == "mistral" && strings.TrimPrefix(h.Version, "v") == strings.TrimPrefix(t.Version, "v") {
 					t.State = "complete"
 					_ = writeTransaction(path, t)
 					return guardResult(t, "complete", nil)
