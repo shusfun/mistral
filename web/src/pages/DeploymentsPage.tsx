@@ -30,7 +30,7 @@ import {
   runTracked,
   toast,
   useFeedbackStore,
-} from "../shared/design-system";
+} from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand, traceUiSave } from "../api";
 import {
   formatBackend,

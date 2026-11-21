@@ -1,4 +1,4 @@
-import type { UiLang } from "./shared/design-system";
+import type { UiLang } from "@shared/design-system";
 
 export type ManagerLocale = "zh-CN" | "en-US";
 

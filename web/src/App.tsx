@@ -17,7 +17,7 @@ import {
   applyTheme,
   resolveError,
   toast,
-} from "./shared/design-system";
+} from "@shared/design-system";
 import {
   ApiError,
   api,
@@ -213,6 +213,8 @@ export function App() {
           status: StatusResponse["status"];
           operations: OperationItem[];
           deployments: StatusResponse["deployments"];
+          extension_version?: string;
+          extension?: StatusResponse["extension"];
         };
         setData((prev) => {
           if (!prev) return prev;
@@ -225,6 +227,10 @@ export function App() {
             status: payload.status,
             operations: payload.operations || [],
             deployments: payload.deployments || prev.deployments,
+            ...(payload.extension ? { extension: payload.extension } : {}),
+            ...(payload.extension_version
+              ? { extension_version: payload.extension_version }
+              : {}),
           };
         });
       } catch {

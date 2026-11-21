@@ -63,6 +63,12 @@ export interface ManagerSettings {
   max_running_deployments?: number;
   cloud_api_url?: string;
   cloud_model?: string;
+  cloud_service_type?: "chat" | "deepl";
+  deepl_url?: string;
+  daily_request_limit?: number;
+  daily_token_limit?: number;
+  default_target_lang?: string;
+  cache_budget_bytes?: number;
   translate_routing?: "local-first" | "local-only" | "cloud-only";
   screenshot_hotkey?: string;
   launch_at_login?: boolean;
@@ -138,11 +144,78 @@ export interface TempStorageReport {
   bytes: number;
 }
 
-export interface DictionarySyncStatus {
+export interface PackSummary {
+  id: string;
+  active: number;
+  previous?: number;
+  root: number;
+  staging?: number;
+  source_lang: string;
+  target_lang: string;
+  domain: string;
+  enabled: boolean;
+  priority: number;
+  entries: number;
+  raw_bytes: number;
+  source_url?: string;
+}
+
+export interface UsageSummaryView {
+  today_cloud_requests: number;
+  today_cloud_tokens: number;
+  total_cloud_requests: number;
+  total_cloud_retries: number;
+  total_local_requests: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  estimated_count: number;
+}
+
+export interface TranslationStoreStatus {
   revisions: number;
-  pack_entries: number;
   packs: number;
-  synced_at?: string;
+  pack_entries: number;
+  model_entries: number;
+  local_cache_entries: number;
+  cloud_cache_entries: number;
+  model_cache_bytes: number;
+  total_block_bytes: number;
+  pending_entries: number;
+  pending_bytes: number;
+  budget_bytes: number;
+  write_error?: string;
+  lookups: number;
+  hits: number;
+  pack_list?: PackSummary[];
+  usage: UsageSummaryView;
+}
+
+export interface ExtensionPairingTicket {
+  request_id: string;
+  code: string;
+  extension_id: string;
+  version?: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ExtensionGrantItem {
+  id: string;
+  extension_id: string;
+  label?: string;
+  created_at: string;
+}
+
+export interface ExtensionStatus {
+  directory: string;
+  bundle_version: string;
+  paired: boolean;
+  connected_recent: boolean;
+  last_seen_at?: string;
+  reported_version?: string;
+  grants: ExtensionGrantItem[];
+  pending_pairings: ExtensionPairingTicket[];
 }
 
 export interface OCRStatus {
@@ -160,10 +233,13 @@ export interface StatusResponse {
   status: RuntimeState;
   settings: ManagerSettings;
   has_cloud_key: boolean;
+  has_deepl_key?: boolean;
   recovered_from_backup: boolean;
   evicted_deployments?: string[];
   temp_storage: TempStorageReport;
-  dictionary_sync: DictionarySyncStatus;
+  translation_store?: TranslationStoreStatus;
+  extension?: ExtensionStatus;
+  extension_version?: string;
   ocr: OCRStatus;
   operations: OperationItem[];
   platform: string;

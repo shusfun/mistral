@@ -11,7 +11,7 @@ import {
   IconMinus,
   IconPlus,
   SegmentedControl,
-} from "../shared/design-system";
+} from "@shared/design-system";
 
 interface PreviewSnapshot {
   src: string;

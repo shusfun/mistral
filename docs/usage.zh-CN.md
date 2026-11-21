@@ -1,50 +1,33 @@
-# 使用 mistral-gui
+# 使用 mistral 与轻译
 
-从 [最新管理器 Release](https://github.com/shusfun/mistral-gui/releases/latest) 下载与你的系统对应的一个安装包：
+从 [最新 Release](https://github.com/shusfun/mistral/releases/latest) 下载对应系统的安装包：
 
-| 系统 | 文件 |
+| 系统 | 安装包 |
 | --- | --- |
-| Windows x64 | `mistral-gui-windows-x64-setup.exe` |
-| Intel Mac | `mistral-gui-macos-x64.dmg` |
-| Apple Silicon Mac | `mistral-gui-macos-arm64.dmg` |
+| Windows x64 | `mistral-windows-x64-setup.exe` |
+| Intel Mac | `mistral-macos-x64.dmg` |
+| Apple Silicon Mac | `mistral-macos-arm64.dmg` |
 
-Windows 安装向导先选择中文或 English。Mac 将 `.app` 拖到 Applications 后打开，首次运行选择语言。控制台也可随时切换语言。暂不支持 Linux。
+Windows 安装向导可选择中文或 English；macOS 将 `mistral.app` 拖入 Applications 后启动。关闭窗口缩到系统托盘，点击「彻底退出」才停止全部推理引擎与后台服务。
 
-没有 Authenticode / Apple Developer 证书的发行包可能被系统提示未识别开发者；Ed25519 更新签名不替代操作系统代码签名。请核对仓库来源和 Release 中的 SHA-256。
+## 1. 准备本地模型或云端服务
 
-## 第一次使用
+1. 打开 `mistral` 桌面窗口（本机浏览器管理入口为 `http://127.0.0.1:19820/manage`）。
+2. **本地模型**：在「模型与运行时」或「部署实例」选择推荐的 `HY-MT1.5-1.8B-Q4_K_M.gguf`（约 1.1 GiB）并点击「部署并启动」，管理器会自动匹配 CUDA 12.x、Metal 或 CPU 引擎并按显存裕量推荐并发序列数（`Sequences`）。
+3. **云端服务（可选）**：在「更新与设置」填写 OpenAI 兼容接口或 DeepL API Key（系统加密存储），设置路由策略（`本地优先` / `仅本地` / `仅云端`）与每日请求或 Token 上限。
 
-1. 启动应用打开桌面窗口；浏览器管理入口仍为 `http://127.0.0.1:19820/manage`。
-2. 在“部署”选择已下载的模型，或从模型目录选择模型后点击“部署并启动”。需要新模型时先在“模型”下载，也可填写自定义仓库或导入本地文件。目录覆盖 HY-MT、Qwen3、SmolLM3 的兼容 GGUF／safetensors 版本。
-3. 管理器自动准备模型和匹配的推理引擎、保存部署并检查 API。卡片显示当前阶段；失败可重试，准备过程可取消。已安装资源会校验并复用，GPU 启动失败时可明确选择改用 CPU 重试。
-4. 部署运行后复制 OpenAI Base URL、Model ID 和 Token。Base URL 默认是 `http://127.0.0.1:19820/v1`，也可在 API 页测试连接。
+## 2. 加载并配对内置轻译浏览器扩展
 
-Windows CPU 不需要显卡；CUDA 12.x 补充资产面向 NVIDIA Ampere / SM80 或更新架构，需要兼容驱动。Intel Mac 使用 CPU，Apple Silicon 使用 Metal。Auto 在 Windows/Intel Mac 选择 CPU，在 Apple Silicon 选择 Metal。
+`mistral` 启动时会自动将内置轻译扩展解压同步到固定用户目录（Windows 为 `%LOCALAPPDATA%\mistral\extension`，macOS 为 `~/Library/Application Support/mistral/extension`）：
 
-引擎、权重和管理器分别下载。取消或断网保留 `.part`，重试尝试续传，完成后校验 SHA-256。后台任务和失败原因在刷新页面后保留。启动 GPU 失败可明确选择“改用 CPU 恢复”。
+1. 在管理器「概览」或「接口与词库」点击**打开扩展目录**（或复制目录路径）。
+2. 打开 Chrome、Edge 或 ego 的 `chrome://extensions`，开启右上角**开发者模式**，点击**加载已解压的扩展程序**，选中该 `extension` 目录（只需操作一次）。
+3. 在轻译设置页点击**与管理器配对**，在自动唤起的 `mistral` 桌面窗口核对 6 位配对码并点击**允许连接**，即完成免复制 Token 配对。
+4. 后续 `mistral` 通过自更新或安装包升级时，会自动更新该目录下的扩展文件并通知浏览器扩展调用 `reload()` 完成升级。
 
-## 配合 Qingyi
+## 3. 网页翻译、词库与缓存
 
-安装 [Qingyi](https://github.com/shusfun/Qingyi)，在管理器的“API 与诊断”复制配置，再在插件设置中填入：
-
-- 本地地址：`http://127.0.0.1:19820`
-- Token：从控制台复制；这是私密凭证，不要放入截图、仓库或共享配置。
-- 模型 ID：使用部署 ID，插件设置页支持刷新和选择部署，也可手动填写；旧默认模型文件名继续兼容。
-- 后端：与管理器选择一致，或选择 Auto。
-- 路由：本地优先、仅本地、仅云端。
-
-词库和用户修订优先命中，不启动模型。本地缓存按模型修订隔离，默认 256 MiB。仅本地不会把网页内容回退到云端；本地优先会对失败段落使用你配置的云端服务。
-
-第三方客户端可使用 `http://127.0.0.1:19820/v1` 和 `Authorization: Bearer TOKEN`。`/ui` 是 mistral.rs 官方聊天界面，`/manage` 仅负责运行时与模型管理。
-
-## 启停、更新和数据
-
-默认允许 API 请求按需启动模型，并在空闲 10 分钟后停止。停止模型释放引擎进程，保留权重。退出管理器同时停止其引擎。进行中的请求不会被空闲停止打断。
-
-关闭窗口只缩到托盘，明确退出才停止全部进程。再次打开应用唤起现有窗口。“部署”页可搜索和筛选实例，逐个启动、停止、测试 API 或查看连接信息。每个部署独立运行；创建新部署不会修改其他部署配置或停止其他实例。高级参数按需展开；停止后可编辑或删除配置，删除配置不会删除权重。
-
-“更新与设置”使用 Wails Updater，应用内对话框确认下载和重启；Wails 校验、解包及替换，独立健康守护在新实例未就绪时回滚。`runtime-*` 独立下载，机器更新包均非首次安装包。同版本旧包需下载安装包覆盖一次，之后使用 Wails 更新通道，数据和模型保留。
-
-数据位置：Windows `%APPDATA%\mistral-gui`；macOS `~/Library/Application Support/mistral-gui`。卸载保留数据。使用 `--data-dir` 可创建独立实例；只在退出应用并备份后手动清理数据目录。
-
-启动失败时查看任务中的真实错误和脱敏日志；常见原因包括下载未完成、VC++ 运行库缺失、显卡架构或驱动不兼容、显存不足，以及 Hugging Face 网络访问失败。
+- **右键与快捷键**：网页右键（或 `Alt+Q`）可开启译文/双语对照、切换原文、框选区域翻译、划词翻译（`Alt+Shift+S`）、修正单段译文及用内置阅读器打开 PDF。
+- **冷启动零干等**：整页先批量查询 SQLite（用户修订 → 启用词库 → 跨网站模型缓存），命中项立即回填；未命中项异步唤醒本地模型，`本地优先` 下冷启动期间视口内段落先走云端即时返回，其余段落待本地就绪后流式回填。后台标签页自动降为低优先级继续翻译，不中断排队。
+- **词库包与修订**：在管理器「接口与词库」导入 `qingyi-pack-v1` 格式 `.jsonl` / `.jsonl.gz` 词库包（支持增量包与上一快照一键回滚），管理最近 20 版人工修订历史。
+- **数据位置与旧缓存清理**：所有持久数据位于 Windows `%APPDATA%\mistral` 或 macOS `~/Library/Application Support/mistral`。默认空闲 **30 分钟**自动停止本地模型释放显存。若从旧版升级，可在扩展设置页「诊断与清理」一键清除旧浏览器 OPFS 缓存，在管理器「更新与设置」清理旧 `mistral-gui` 目录。

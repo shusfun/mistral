@@ -23,9 +23,9 @@ import {
   resolveError,
   runTracked,
   useFeedbackStore,
-} from "../shared/design-system";
-import { rebuildParagraphs } from "../shared/paragraph-rebuild";
-import sharedRules from "../shared/translation-rules.json";
+} from "@shared/design-system";
+import { rebuildParagraphs } from "@shared/paragraph-rebuild";
+import sharedRules from "@shared/translation-rules.json";
 import {
   ApiError,
   api,
@@ -1073,8 +1073,8 @@ export function TranslatePage({
                     ? `${previewParagraphCount} paragraph(s) · ${sourceText.length} chars`
                     : `将按 ${previewParagraphCount} 段处理 · ${sourceText.length} 字符`
                   : en
-                    ? `Synced ${data.dictionary_sync.pack_entries} dict · ${data.dictionary_sync.revisions} rev`
-                    : `已共享词库 ${data.dictionary_sync.pack_entries} 条 · 修订 ${data.dictionary_sync.revisions} 条`}
+                    ? `Store: ${data.translation_store?.pack_entries ?? 0} dict · ${data.translation_store?.revisions ?? 0} rev · ${data.translation_store?.model_entries ?? 0} cache`
+                    : `词库 ${data.translation_store?.pack_entries ?? 0} 条 · 修订 ${data.translation_store?.revisions ?? 0} 条 · 缓存 ${data.translation_store?.model_entries ?? 0} 条`}
               </span>
               <div class="actions" style={{ margin: 0 }}>
                 {sourceText ? (

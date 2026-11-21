@@ -1,38 +1,30 @@
-# Using mistral-gui
+# Using mistral & Qingyi
 
-Download one installer from the [latest manager release](https://github.com/shusfun/mistral-gui/releases/latest):
+Download the installer for your platform from the [latest release](https://github.com/shusfun/mistral/releases/latest):
 
 | System | Installer |
 | --- | --- |
-| Windows x64 | `mistral-gui-windows-x64-setup.exe` |
-| Intel Mac | `mistral-gui-macos-x64.dmg` |
-| Apple Silicon Mac | `mistral-gui-macos-arm64.dmg` |
+| Windows x64 | `mistral-windows-x64-setup.exe` |
+| Intel Mac | `mistral-macos-x64.dmg` |
+| Apple Silicon Mac | `mistral-macos-arm64.dmg` |
 
-Choose Chinese or English in the Windows wizard, or on first launch on macOS. Copy the Mac app into Applications before opening it. Language can also be changed in the console. Linux distributions are not provided.
+Closing the window hides `mistral` to the system tray; choosing **Quit** stops all running engines and exits the manager.
 
-OS code signing and Ed25519 update signing are different. Builds without Authenticode or Apple Developer certificates can trigger an unknown-developer warning. Check the repository origin and the published SHA-256 sums.
+## 1. Configure Local Model or Cloud Service
 
-## First launch
+1. Launch `mistral` (browser console also available at `http://127.0.0.1:19820/manage`).
+2. **Local inference**: In **Models** or **Deployments**, select `HY-MT1.5-1.8B-Q4_K_M.gguf` and click **Deploy and start**. `mistral` downloads the matching CUDA 12.x, Metal, or CPU runtime and recommends `Sequences` concurrency based on VRAM headroom.
+3. **Cloud fallback (optional)**: In **Settings**, configure an OpenAI-compatible Chat endpoint or DeepL API key (encrypted via OS DPAPI / Keychain), choose **Local First**, **Local Only**, or **Cloud Only**, and set optional daily request/token caps.
 
-1. Open the Wails desktop application. Browser management remains available at `http://127.0.0.1:19820/manage`.
-2. In Deployments, select a downloaded model or choose one from the model catalog, then click **Deploy and start**. Download a model first when needed; local model files and custom repositories are also supported.
-3. The manager prepares and verifies the model and matching inference engine, saves the deployment, starts it and checks API availability. The deployment card shows progress and offers cancel or retry. Installed resources are reused; a GPU startup failure offers an explicit CPU retry.
-4. When it is running, copy the OpenAI Base URL, Model ID and token, or test the API from the card. The default Base URL is `http://127.0.0.1:19820/v1`.
+## 2. Load & Pair the Bundled Qingyi Extension
 
-Windows supports CPU and supplemental CUDA 12.x builds for NVIDIA Ampere / SM80 and newer architectures with a compatible driver. Intel Macs use CPU; Apple Silicon uses Metal. Auto selects CPU on Windows/Intel Macs and Metal on Apple Silicon. No Rust, Node.js or Python installation is required for users. Official Windows runtimes may require the Microsoft VC++ runtime; device detection provides its official download link if missing.
+On startup, `mistral` writes the bundled Qingyi extension into a stable user folder (`%LOCALAPPDATA%\mistral\extension` on Windows, `~/Library/Application Support/mistral/extension` on macOS):
 
-The manager, runtime and model weights remain separate. Interrupted downloads retain partial files for resume and verify SHA-256 before installation. Tasks and errors survive a page refresh. GPU failures offer an explicit CPU recovery action.
+1. Click **Open Extension Folder** in `mistral` Overview or Connection page.
+2. Enable **Developer mode** on `chrome://extensions` (Chrome, Edge, or ego) and click **Load unpacked** once on that folder.
+3. Open Qingyi Settings, click **Pair with mistral**, and click **Allow Connection** in the `mistral` window. Future `mistral` updates automatically refresh the unpacked folder and trigger `chrome.runtime.reload()`.
 
-## Qingyi and API clients
+## 3. Translation Pipeline, Packs & Data
 
-Install [Qingyi](https://github.com/shusfun/Qingyi). Copy the address, token and model ID from the manager's API page into extension settings. Use local-first, local-only or cloud-only routing. Dictionary and correction hits do not start the model. Local model results use a separate 256 MiB cache, partitioned by model revision. Local-only never falls back to a cloud translation service.
-
-Other clients use `http://127.0.0.1:19820/v1` and `Authorization: Bearer TOKEN`. Keep the token private. `/ui` provides upstream chat; `/manage` controls installation, runtime and updates.
-
-Models start on demand and stop after ten idle minutes by default. In-flight requests prevent idle shutdown. Stopping retains downloaded weights; quitting stops both the manager and its engine.
-
-Closing hides to the tray; explicit Quit stops all instances. Opening the app again focuses its existing window. Deployments can be started, stopped and tested independently; preparing one does not change or stop another. Advanced controls are optional. Qingyi can refresh the deployment list; use the copied deployment ID as the OpenAI model value.
-
-Manager updates use Wails Updater with resumable downloads, pinned Ed25519 verification and native confirmations. A separate recovery copy protects against a newly launched app failing its health check. Same-version overwritten releases require one manual installer replacement; subsequent updates use Wails. Runtime and model assets remain separate.
-
-Data lives in `%APPDATA%\mistral-gui` on Windows or `~/Library/Application Support/mistral-gui` on macOS. Uninstallation preserves data. `--data-dir` selects an isolated data directory. Inspect task errors and redacted logs for missing runtime libraries, incompatible drivers, insufficient memory or network failures.
+- **Batch lookup + streaming**: Pages run a single batch lookup against SQLite (User Revisions → Dictionary Packs → Cross-Site Model Cache). Misses wake the local model immediately; in **Local First**, viewport paragraphs use cloud during cold start while remaining paragraphs stream from the local model once ready. Background tabs continue at lower priority without cancelling.
+- **Idle unload & storage**: Models stop after **30 idle minutes** by default, returning all GPU memory. Persistent data lives in `%APPDATA%\mistral` or `~/Library/Application Support/mistral`. Legacy browser OPFS caches and old `mistral-gui` folders can be cleaned in one click from Settings.

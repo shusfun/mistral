@@ -1,4 +1,4 @@
-import { confirmAction } from "./shared/design-system";
+import { confirmAction } from "@shared/design-system";
 
 export class ApiError extends Error {
   status: number;
@@ -246,7 +246,7 @@ export async function nativeCommand<T = any>(
   recordUiTrace(span, "native.start", "started");
   try {
     const res = await rt.Call.ByName(
-      "github.com/shusfun/mistral-gui/internal/desktop.Service.Command",
+      "github.com/shusfun/mistral/internal/desktop.Service.Command",
       kind,
       value,
       span,

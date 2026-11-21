@@ -19,7 +19,7 @@ import {
   runTracked,
   toast,
   useFeedbackStore,
-} from "../shared/design-system";
+} from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
 import {
   formatBackend,
@@ -378,49 +378,127 @@ export function OverviewPage({
         </SettingGroup>
       ) : null}
 
-      {/* M-VD: One-click Qingyi Extension Connection Card */}
+      {/* Pending Extension Pairing Approval Banner */}
+      {(data.extension?.pending_pairings?.length || 0) > 0 ? (
+        <SettingGroup
+          title={
+            en
+              ? "Qingyi Browser Extension Pairing Request"
+              : "轻译浏览器扩展请求配对"
+          }
+          padded
+        >
+          {data.extension!.pending_pairings.map((p) => (
+            <SettingRow
+              key={p.request_id}
+              title={
+                en
+                  ? `Verification Code: ${p.code}`
+                  : `配对核对码：${p.code}`
+              }
+              description={`Extension ID: ${p.extension_id}${p.version ? ` · v${p.version}` : ""}`}
+            >
+              <div class="actions" style={{ margin: 0 }}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={store.isBusy(`pair:approve:${p.request_id}`)}
+                  onClick={() =>
+                    void runTracked(
+                      {
+                        key: `pair:approve:${p.request_id}`,
+                        scope: "overview",
+                        lang: uiLang,
+                      },
+                      async () => {
+                        await api("/api/v1/extension/pair/approve", {
+                          request_id: p.request_id,
+                        });
+                        await onRefresh();
+                        toast(
+                          en
+                            ? "Paired with Qingyi extension."
+                            : "已批准轻译浏览器扩展连接。",
+                          "success",
+                        );
+                      },
+                    )
+                  }
+                >
+                  {en ? "Allow Connection" : "允许连接"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    void api("/api/v1/extension/pair/reject", {
+                      request_id: p.request_id,
+                    }).then(() => onRefresh())
+                  }
+                >
+                  {en ? "Decline" : "拒绝"}
+                </Button>
+              </div>
+            </SettingRow>
+          ))}
+        </SettingGroup>
+      ) : null}
+
       <SettingGroup
         title={
-          en ? "Qingyi Browser Extension" : "连接「轻译 Qingyi」浏览器扩展"
+          en ? "Qingyi Browser Extension" : "内置「轻译 Qingyi」浏览器扩展"
         }
         padded
         actions={
-          <>
+          <div class="actions" style={{ margin: 0 }}>
             <Button
-              variant="primary"
               size="sm"
-              icon={<IconCopy size={13} />}
-              busy={store.isBusy("overview:copy-qy")}
-              onClick={handleCopyQingyiJson}
+              variant={data.extension?.paired ? "secondary" : "primary"}
+              onClick={() =>
+                void runTracked(
+                  { key: "overview:open-ext-dir", scope: "overview", lang: uiLang },
+                  async () => {
+                    if (isDesktopMode) {
+                      await nativeCommand("open-extension-dir");
+                    } else {
+                      await api("/api/v1/extension/open-dir", {});
+                    }
+                  },
+                )
+              }
             >
-              {en ? "Copy Connection JSON" : "一键复制连接配置（含 Token）"}
+              {en ? "Open Extension Folder" : "打开扩展目录"}
             </Button>
             <Button size="sm" onClick={() => onNavigate("connection")}>
-              {en ? "Token & API" : "管理凭证与示例"}
+              {en ? "Dictionaries & Pairing" : "词库与配对管理"}
             </Button>
-          </>
+          </div>
         }
       >
         <div class="grid-2">
           <CopyField
-            label={en ? "Local Manager URL" : "本地管理器地址"}
-            value={data.endpoint}
+            label={
+              en
+                ? "Unpacked Extension Directory (load once in browser)"
+                : "浏览器加载目录（开启开发者模式加载一次即可，后续随管理器自动更新）"
+            }
+            value={data.extension?.directory || ""}
             lang={uiLang}
           />
           <CopyField
-            label={en ? "Default Model ID" : "当前默认模型"}
-            value={data.settings.model}
+            label={en ? "Extension & Cache Summary" : "配对与缓存概况"}
+            value={
+              data.extension?.paired
+                ? en
+                  ? `Paired · ${data.translation_store?.model_entries ?? 0} cached · ${data.translation_store?.pack_entries ?? 0} dict`
+                  : `已配对 · 缓存 ${data.translation_store?.model_entries ?? 0} 条 · 词库 ${data.translation_store?.pack_entries ?? 0} 条`
+                : en
+                  ? "Unpaired — load directory in Chrome/Edge/ego, then click Pair in Qingyi Settings"
+                  : "待配对：在 Chrome / Edge / ego 扩展页「加载已解压的扩展程序」选中左侧目录后点配对"
+            }
             lang={uiLang}
           />
         </div>
-        {data.dictionary_sync.revisions > 0 ||
-        data.dictionary_sync.pack_entries > 0 ? (
-          <p class="hint" style={{ marginTop: "10px", marginBottom: 0 }}>
-            {en
-              ? `Synced from Qingyi: ${data.dictionary_sync.revisions} revision(s), ${data.dictionary_sync.pack_entries} dictionary entry(ies).`
-              : `已同步轻译词库：人工修订 ${data.dictionary_sync.revisions} 条 · 词库词条 ${data.dictionary_sync.pack_entries} 条。`}
-          </p>
-        ) : null}
         {data.temp_storage.bytes > 0 ? (
           <p class="hint" style={{ marginTop: "6px", marginBottom: 0 }}>
             {en

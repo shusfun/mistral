@@ -7,7 +7,7 @@ import {
   feedbackStore,
   runTracked,
   useFeedbackStore,
-} from "../shared/design-system";
+} from "@shared/design-system";
 import { api } from "../api";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 

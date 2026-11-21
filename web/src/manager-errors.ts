@@ -1,10 +1,5 @@
-import { ERROR_DICTIONARY } from "./shared/design-system/errors";
+import { ERROR_DICTIONARY } from "@shared/design-system/errors";
 
-// App-specific presentation belongs here; the shared dictionary remains synchronized.
-for (const entry of Object.values(ERROR_DICTIONARY)) {
-  entry.zh = entry.zh.replaceAll("mistral-gui", "mistral");
-  entry.en = entry.en.replaceAll("mistral-gui", "mistral");
-}
 Object.assign(ERROR_DICTIONARY, {
   update_sources_failed: {
     zh: "所有更新来源均未通过连接或校验。请检查网络及已配置的镜像，然后重试；也可下载完整安装包保留数据升级。",
