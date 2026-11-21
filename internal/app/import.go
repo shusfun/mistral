@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 	"io"
 	"io/fs"
 	"os"

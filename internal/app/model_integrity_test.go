@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 	"os"
 	"path/filepath"
 	"testing"

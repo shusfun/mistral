@@ -1,14 +1,13 @@
 package app
 
 import (
-	_ "embed"
 	"encoding/json"
+	"github.com/shusfun/mistral/shared"
 	"reflect"
 	"testing"
 )
 
-//go:embed rules/paragraph-fixtures.json
-var embeddedParagraphFixtures []byte
+var embeddedParagraphFixtures = shared.ParagraphFixturesJSON
 
 type paragraphFixture struct {
 	ID                 string             `json:"id"`

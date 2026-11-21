@@ -48,7 +48,7 @@ func setLaunchAtLogin(enabled bool) error {
 	}
 	defer procRegCloseKey.Call(hKey)
 
-	valName, _ := syscall.UTF16PtrFromString("mistral-gui")
+	valName, _ := syscall.UTF16PtrFromString("mistral")
 	if !enabled {
 		dRet, _, _ := procRegDeleteValue.Call(hKey, uintptr(unsafe.Pointer(valName)))
 		if dRet != 0 && dRet != errorFileNotFnd {

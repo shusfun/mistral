@@ -7,7 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/store"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 	"time"
 )
 
-var Version = "0.1.1-dev"
+var Version = "0.2.0"
 var UpdateRepository = ""
 var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"
@@ -58,13 +59,21 @@ type Config struct {
 	MaxRunningDeployments int          `json:"max_running_deployments,omitempty"`
 	HighestSeenVersion    string       `json:"highest_seen_version,omitempty"`
 	UpdateReleaseEpoch    int          `json:"update_release_epoch,omitempty"`
-	CloudAPIURL           string       `json:"cloud_api_url,omitempty"`
-	CloudAPIKey           string       `json:"cloud_api_key,omitempty"`
-	CloudModel            string       `json:"cloud_model,omitempty"`
-	TranslateRouting      string       `json:"translate_routing,omitempty"`
-	ScreenshotHotkey      string       `json:"screenshot_hotkey,omitempty"`
-	LaunchAtLogin         bool         `json:"launch_at_login,omitempty"`
-	CloudImageConfirmed   bool         `json:"cloud_image_confirmed,omitempty"`
+	CloudAPIURL           string           `json:"cloud_api_url,omitempty"`
+	CloudAPIKey           string           `json:"cloud_api_key,omitempty"`
+	CloudModel            string           `json:"cloud_model,omitempty"`
+	CloudServiceType      string           `json:"cloud_service_type,omitempty"`
+	DeepLURL              string           `json:"deepl_url,omitempty"`
+	DeepLKey              string           `json:"deepl_key,omitempty"`
+	DailyRequestLimit     int64            `json:"daily_request_limit,omitempty"`
+	DailyTokenLimit       int64            `json:"daily_token_limit,omitempty"`
+	DefaultTargetLang     string           `json:"default_target_lang,omitempty"`
+	CacheBudgetBytes      int64            `json:"cache_budget_bytes,omitempty"`
+	ExtensionTokens       []ExtensionGrant `json:"extension_tokens,omitempty"`
+	TranslateRouting      string           `json:"translate_routing,omitempty"`
+	ScreenshotHotkey      string           `json:"screenshot_hotkey,omitempty"`
+	LaunchAtLogin         bool             `json:"launch_at_login,omitempty"`
+	CloudImageConfirmed   bool             `json:"cloud_image_confirmed,omitempty"`
 }
 
 type State struct {
@@ -147,8 +156,18 @@ type App struct {
 	recoveredFromBackup      bool
 	updating                 bool
 	evictedDeployments       []string
-	dictionary               *DictionaryStore
+	store                    *store.Store
 	ocr                      *OCRSupervisor
+	warmupPending            bool
+	localSem                 *prioritySemaphore
+	tabMu                    sync.Mutex
+	tabSessions              map[int]*tabSessionEntry
+	pairingMu                sync.Mutex
+	pendingPairings          map[string]*PairingTicket
+	lastExtensionSeen        time.Time
+	lastExtensionVersion     string
+	extensionBundleVer       string
+	extensionInstallDir      string
 }
 
 func randomToken() string {
@@ -179,8 +198,20 @@ func loadPersistedFile(path string) (persistedState, error) {
 	if err != nil {
 		return out, err
 	}
+	deeplKey, err := unprotectSecret(out.Config.DeepLKey)
+	if err != nil {
+		return out, err
+	}
+	for i := range out.Config.ExtensionTokens {
+		et, err := unprotectSecret(out.Config.ExtensionTokens[i].Token)
+		if err != nil {
+			return out, err
+		}
+		out.Config.ExtensionTokens[i].Token = et
+	}
 	out.Config.Token = tok
 	out.Config.CloudAPIKey = cloudKey
+	out.Config.DeepLKey = deeplKey
 	return out, nil
 }
 
@@ -211,7 +242,7 @@ func New(addr, dir string) (*App, error) {
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
 	a.resourceQueue = make(chan struct{}, 1)
-	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: 10, TranslateRouting: "local-first"}
+	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: 30, TranslateRouting: "local-first"}
 
 	d, err := loadPersistedFile(a.statePath)
 	if err == nil {
@@ -239,6 +270,15 @@ func New(addr, dir string) (*App, error) {
 	}
 	if a.config.TranslateRouting == "" {
 		a.config.TranslateRouting = "local-first"
+	}
+	if a.config.CloudServiceType == "" {
+		a.config.CloudServiceType = "chat"
+	}
+	if a.config.DefaultTargetLang == "" {
+		a.config.DefaultTargetLang = "zh-CN"
+	}
+	if a.config.CacheBudgetBytes <= 0 {
+		a.config.CacheBudgetBytes = store.DefaultModelBudgetBytes
 	}
 	// Populate empty legacy ModelVersion when a single installed revision matches (M-VA).
 	if a.config.ModelVersion == "" {
@@ -284,6 +324,7 @@ func (a *App) save() error {
 	defer a.persist.Unlock()
 	a.mu.Lock()
 	cfgCopy := a.config
+	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), a.config.ExtensionTokens...)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
 	a.mu.Unlock()
@@ -296,8 +337,20 @@ func (a *App) save() error {
 	if err != nil {
 		return err
 	}
+	protDeepL, err := protectSecret(cfgCopy.DeepLKey)
+	if err != nil {
+		return err
+	}
+	for i := range cfgCopy.ExtensionTokens {
+		pt, err := protectSecret(cfgCopy.ExtensionTokens[i].Token)
+		if err != nil {
+			return err
+		}
+		cfgCopy.ExtensionTokens[i].Token = pt
+	}
 	cfgCopy.Token = protTok
 	cfgCopy.CloudAPIKey = protCloud
+	cfgCopy.DeepLKey = protDeepL
 
 	b, err := json.MarshalIndent(persistedState{
 		Config:     cfgCopy,
@@ -360,10 +413,11 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		status = 503
 	}
 	resp := map[string]any{
-		"ok":       ready,
-		"service":  "mistral-gui",
-		"version":  Version,
-		"instance": a.instance(),
+		"ok":                ready,
+		"service":           "mistral",
+		"version":           Version,
+		"extension_version": a.ExtensionBundleVersion(),
+		"instance":          a.instance(),
 	}
 	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
 	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {
@@ -412,7 +466,7 @@ func (a *App) ServeListener(l net.Listener) error {
 		_ = srv.Shutdown(ctx)
 	}()
 	go a.idleLoop()
-	slog.Info("mistral-gui listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
+	slog.Info("mistral listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
 	err := srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -431,12 +485,17 @@ func (a *App) Close() {
 			a.ocr.Stop()
 		}
 		a.mu.Lock()
+		st := a.store
+		a.store = nil
 		for _, c := range a.cancels {
 			c()
 		}
 		lock := a.dataLock
 		a.dataLock = nil
 		a.mu.Unlock()
+		if st != nil {
+			_ = st.Close()
+		}
 		_ = a.save()
 		if lock != nil {
 			lock.Release()
@@ -532,7 +591,7 @@ func (a *App) operationTrace(id string) string {
 	return ""
 }
 
-func (a *App) String() string { return fmt.Sprintf("mistral-gui %s", Version) }
+func (a *App) String() string { return fmt.Sprintf("mistral %s", Version) }
 
 func (a *App) activeRequestCount() int {
 	a.mu.Lock()

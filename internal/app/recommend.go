@@ -3,7 +3,8 @@ package app
 import (
 	"context"
 	"encoding/csv"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
+	"math"
 	"net/http"
 	"os/exec"
 	"runtime"
@@ -151,6 +152,23 @@ func recommendModel(device Device, model Installed) Recommendation {
 	} else if required > budget {
 		tuning.Context = 2048
 		warnings = append(warnings, "memory_budget_exceeded")
+	} else if backend == "cuda" || backend == "metal" {
+		headroom := budget - required
+		if headroom >= 3<<30 {
+			tuning.Sequences = 4
+		} else if headroom >= 1<<30 {
+			tuning.Sequences = 2
+		}
+		if backend == "cuda" && budget > 0 {
+			wantBytes := required + uint64(tuning.Sequences)*(192<<20)
+			util := math.Ceil(float64(wantBytes)/float64(budget)*100) / 100
+			if util < 0.35 {
+				util = 0.35
+			}
+			if util < 0.75 {
+				tuning.GPUUtil = util
+			}
+		}
 	}
 	return Recommendation{device, backend, tuning, required, peak, warnings, true}
 }

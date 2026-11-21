@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/store"
 )
 
 type TranslateSegmentResult struct {
@@ -239,7 +241,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	imageInput := strings.TrimSpace(req.ImageBase64) != ""
 	imageDerived := imageInput || req.OCRDerived
-	cloudConfigured := strings.TrimSpace(cfg.CloudAPIURL) != "" && strings.TrimSpace(cfg.CloudModel) != "" && strings.TrimSpace(cfg.CloudAPIKey) != ""
+	cloudConfigured := isCloudConfigured(cfg)
 	canSendCloud := func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
@@ -264,7 +266,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				logStage("ocr.privacy_confirmation", "accepted", -1)
 			}
 		}
-		return root.translateCloudSegment(r.Context(), cfg.CloudAPIURL, cfg.CloudAPIKey, cfg.CloudModel, source, targetLang, trace)
+		return root.translateViaCloud(r.Context(), cfg, source, targetLang, trace)
 	}
 
 	srcLang := NormalizeRuleLang(req.SourceLang)
@@ -457,7 +459,13 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dict := root.ensureDictionaryStore()
+	st := root.ensureTranslationStore()
+	prefScope, fallScope, localSc, cloudSc, _ := root.resolveScopes(routing, req.Model)
+	lookupOpts := store.LookupOptions{
+		PreferredScope: prefScope,
+		FallbackScope:  fallScope,
+		DictionaryOnly: req.ReadyOnly,
+	}
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
 	var fallbackReason string
 	var modelUsed string
@@ -473,28 +481,44 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		logStage("dictionary.lookup", "started", i)
-		if tr, ch, ok := dict.Lookup(seg, srcLang, tgtLang); ok {
-			logStage("dictionary.lookup", ch, i)
-			results[i] = TranslateSegmentResult{
-				Source:      seg,
-				RawSource:   rawSrc,
-				Box:         item.Box,
-				Translation: tr,
-				Channel:     ch,
+		if st != nil {
+			if lk, lkErr := st.LookupBatch(r.Context(), []store.LookupItem{{
+				Source:     seg,
+				SourceLang: srcLang,
+				TargetLang: tgtLang,
+				Domain:     "*",
+			}}, lookupOpts); lkErr == nil && lk.Hits > 0 && lk.Translations[0] != nil {
+				ch := "cache"
+				switch {
+				case lk.Sources[0] == "user":
+					ch = "revision"
+				case strings.HasPrefix(lk.Sources[0], "pack:"):
+					ch = "dictionary"
+				}
+				logStage("dictionary.lookup", ch, i)
+				results[i] = TranslateSegmentResult{
+					Source:      seg,
+					RawSource:   rawSrc,
+					Box:         item.Box,
+					Translation: *lk.Translations[0],
+					Channel:     ch,
+				}
+				continue
 			}
-			continue
 		}
 		logStage("model.request", routing, i)
 
 		switch routing {
 		case "local-only":
-			// Strict local-only guarantee: NEVER touches CloudAPIURL under any condition.
 			tr, mUsed, err := translateLocal(seg, i)
 			if err != nil {
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
 			} else {
 				modelUsed = mUsed
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
+				if st != nil && localSc != "" {
+					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
+				}
 			}
 		case "cloud-only":
 			if cloudConfigured && !canSendCloud() {
@@ -506,14 +530,20 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
 			} else {
-				modelUsed = cfg.CloudModel
+				modelUsed = cloudModelLabel(cfg)
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "cloud"}
+				if st != nil && cloudSc != "" {
+					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
+				}
 			}
 		default: // local-first
 			tr, mUsed, localErr := translateLocal(seg, i)
 			if localErr == nil {
 				modelUsed = mUsed
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
+				if st != nil && localSc != "" {
+					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
+				}
 				break
 			}
 			logStage("model.local_failed", localErr.Error(), i)
@@ -529,8 +559,11 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				if fallbackReason == "" {
 					fallbackReason = localErr.Error()
 				}
-				modelUsed = cfg.CloudModel
+				modelUsed = cloudModelLabel(cfg)
 				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: cTr, Channel: "cloud"}
+				if st != nil && cloudSc != "" {
+					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: cTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
+				}
 			}
 		}
 		outcome := results[i].Channel

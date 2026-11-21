@@ -35,7 +35,7 @@ func resolveDataDir(dir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(base, "mistral-gui")
+		dir = filepath.Join(base, "mistral")
 	}
 	return filepath.Abs(dir)
 }

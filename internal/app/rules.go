@@ -1,18 +1,17 @@
 package app
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/shusfun/mistral/shared"
 	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
 
-//go:embed rules/translation-rules.json
-var embeddedTranslationRules []byte
+var embeddedTranslationRules = shared.TranslationRulesJSON
 
 type PolicySpec struct {
 	ID              string `json:"id"`

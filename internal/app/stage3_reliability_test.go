@@ -12,23 +12,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 )
 
 func TestRuntimeAsyncLoadingCooldownLogsAndFailureSeparation(t *testing.T) {
 	a := fixtureApp(t)
 
-	// 1. M-R1 & M-R6: slow-load engine returns 503 runtime_loading on X-Mistral-Async-Ready: 1, then becomes ready
+	// 1. Race-free async warmup on lookup miss: slow-load engine immediately reports loading (never stopped), then becomes running
 	if err := os.WriteFile(a.installed[1].Path, []byte("slow-load"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/v1/chat/completions", strings.NewReader(`{"model":"fixture.gguf","messages":[]}`))
+	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/lookup", strings.NewReader(`{"items":[{"source":"Warmup trigger.","source_lang":"en","target_lang":"zh-CN","domain":"https://example.com"}]}`))
 	req.Header.Set("Authorization", "Bearer "+a.token())
-	req.Header.Set("X-Mistral-Async-Ready", "1")
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	a.Handler().ServeHTTP(w, req)
-	if w.Code != 503 || !strings.Contains(w.Body.String(), `"runtime_loading"`) {
-		t.Fatalf("expected 503 runtime_loading, got %d %s", w.Code, w.Body.String())
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"runtime_state":"loading"`) {
+		t.Fatalf("expected 200 with runtime_state loading, got %d %s", w.Code, w.Body.String())
+	}
+	if stNow := a.stateSnapshot().State; stNow == "stopped" {
+		t.Fatalf("race detected: status reported stopped right after lookup warmup trigger: %+v", a.stateSnapshot())
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -228,7 +231,7 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 	exReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/session/exchange", strings.NewReader(`{"code":"`+code+`"}`))
 	exW := httptest.NewRecorder()
 	a.Handler().ServeHTTP(exW, exReq)
-	if exW.Code != 200 || !strings.Contains(exW.Header().Get("Set-Cookie"), "mistral_gui_session=") {
+	if exW.Code != 200 || !strings.Contains(exW.Header().Get("Set-Cookie"), "mistral_session=") {
 		t.Fatalf("exchange failed: %d %s", exW.Code, exW.Body.String())
 	}
 	replayW := httptest.NewRecorder()
@@ -239,14 +242,14 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 
 	// M-S13: Cookie-authenticated POST without Origin / Sec-Fetch-Site / X-Mistral-UI is rejected
 	csrfReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
-	csrfReq.AddCookie(&http.Cookie{Name: "mistral_gui_session", Value: a.token()})
+	csrfReq.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
 	csrfW := httptest.NewRecorder()
 	a.Handler().ServeHTTP(csrfW, csrfReq)
 	if csrfW.Code != 401 {
 		t.Fatalf("expected 401 on cross-site cookie POST, got %d", csrfW.Code)
 	}
 	csrfReq2 := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
-	csrfReq2.AddCookie(&http.Cookie{Name: "mistral_gui_session", Value: a.token()})
+	csrfReq2.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
 	csrfReq2.Header.Set("X-Mistral-UI", "1")
 	csrfW2 := httptest.NewRecorder()
 	a.Handler().ServeHTTP(csrfW2, csrfReq2)

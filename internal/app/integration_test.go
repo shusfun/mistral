@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -209,6 +209,13 @@ func TestConcurrentOnDemandStreamingAndIdle(t *testing.T) {
 	}
 	a.mu.Lock()
 	a.lastUse = time.Now().Add(-11 * time.Minute)
+	a.mu.Unlock()
+	a.stop(true)
+	if a.stateSnapshot().State != "running" {
+		t.Fatal("stopped before 30-minute default idle window")
+	}
+	a.mu.Lock()
+	a.lastUse = time.Now().Add(-31 * time.Minute)
 	a.state.Active = 1
 	a.mu.Unlock()
 	a.stop(true)

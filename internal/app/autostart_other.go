@@ -22,7 +22,7 @@ func setLaunchAtLogin(enabled bool) error {
 		return errors.New("autostart_failed")
 	}
 	dir := filepath.Join(home, "Library", "LaunchAgents")
-	plistPath := filepath.Join(dir, "com.shusfun.mistral-gui.plist")
+	plistPath := filepath.Join(dir, "com.shusfun.mistral.plist")
 	if !enabled {
 		if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
 			return errors.New("autostart_failed")
@@ -41,7 +41,7 @@ func setLaunchAtLogin(enabled bool) error {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.shusfun.mistral-gui</string>
+  <string>com.shusfun.mistral</string>
   <key>ProgramArguments</key>
   <array>
     <string>%s</string>

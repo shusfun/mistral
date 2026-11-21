@@ -302,6 +302,7 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 	}
 
 	a.mu.Lock()
+	a.warmupPending = false
 	if a.engine == nil && a.state.CooldownUntil != nil {
 		if time.Now().UTC().Before(*a.state.CooldownUntil) {
 			a.state.State = "cooldown"
@@ -463,6 +464,7 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 		}
 		now := time.Now().UTC()
 		a.mu.Lock()
+		a.warmupPending = false
 		a.engine = p
 		a.state.State = "loading"
 		a.state.Stage = "starting_process"
@@ -738,6 +740,104 @@ func isProcessReady(p *engineProcess) bool {
 	}
 }
 
+func (a *App) isEngineReady() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return isProcessReady(a.engine) && a.state.State == "running"
+}
+
+// triggerAsyncWarmup atomically transitions stopped state to loading before launching background startup,
+// eliminating any race window where /api/v1/status still reports stopped after warmup was triggered.
+func (a *App) triggerAsyncWarmup(trace string) string {
+	if a.parent != nil {
+		installed := a.parent.installedSnapshot()
+		a.mu.Lock()
+		a.installed = installed
+		a.mu.Unlock()
+	}
+	if a.root().isUpdating() {
+		return "manager_updating"
+	}
+	a.mu.Lock()
+	if isProcessReady(a.engine) && a.state.State == "running" {
+		a.mu.Unlock()
+		return "running"
+	}
+	if a.engine != nil || a.warmupPending {
+		a.mu.Unlock()
+		return "loading"
+	}
+	if a.state.CooldownUntil != nil {
+		if time.Now().UTC().Before(*a.state.CooldownUntil) {
+			a.state.State = "cooldown"
+			a.mu.Unlock()
+			return "cooldown"
+		}
+		a.state.CooldownUntil = nil
+	}
+	backend := a.config.Backend
+	if backend == "auto" {
+		backend = "cpu"
+		if a.config.Engine != "" {
+			for _, in := range a.installed {
+				if in.Path == a.config.Engine {
+					backend = in.Backend
+				}
+			}
+		}
+	}
+	enginePath := a.config.Engine
+	matched := false
+	for _, in := range a.installed {
+		if in.Kind == "engine" && in.Path == enginePath && in.Backend == backend {
+			matched = true
+		}
+	}
+	if !matched {
+		enginePath = ""
+		for _, in := range a.installed {
+			if in.Kind == "engine" && in.Backend == backend {
+				enginePath = in.Path
+			}
+		}
+	}
+	in, modelOK := a.modelLocked(a.config.Model, a.config.ModelVersion)
+	if enginePath == "" || !modelOK || in.Path == "" {
+		a.mu.Unlock()
+		return "install_engine_and_model_first"
+	}
+	now := time.Now().UTC()
+	a.warmupPending = true
+	a.state.State = "loading"
+	a.state.Stage = "starting_process"
+	a.state.StartedAt = &now
+	a.state.EstimatedMs = estimatedLoadMs(in.Size, backend)
+	a.state.Backend = backend
+	a.state.Model = a.config.Model
+	a.state.Revision = in.Version + ":" + in.SHA256
+	a.state.Error = ""
+	a.state.Detail = ""
+	a.state.UpdatedAt = now
+	a.mu.Unlock()
+
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		err := a.ensureEngine(bgCtx, trace)
+		if err != nil {
+			a.mu.Lock()
+			a.warmupPending = false
+			if a.engine == nil && a.state.State == "loading" {
+				a.state.State = "failed"
+				a.state.Error = err.Error()
+				a.state.UpdatedAt = time.Now().UTC()
+			}
+			a.mu.Unlock()
+		}
+	}()
+	return "loading"
+}
+
 func (a *App) writeCooldownError(w http.ResponseWriter) bool {
 	a.mu.Lock()
 	until := a.state.CooldownUntil
@@ -774,10 +874,9 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	auto := a.config.AutoStart && r.Header.Get("X-Mistral-Auto-Start") != "0"
+	auto := a.config.AutoStart
 	p := a.engine
 	running := p != nil
-	ready := isProcessReady(p)
 	if !running && !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/ui" && !strings.HasPrefix(r.URL.Path, "/ui/") {
 		a.mu.Unlock()
 		fail(w, 404, "endpoint_unknown")
@@ -797,49 +896,6 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 	if !running && !auto {
 		fail(w, 503, "runtime_stopped")
 		return
-	}
-
-	// Async cold-start readiness handshake for Qingyi (M-R1, M-R6):
-	// return 503 runtime_loading with stage and timing so the client polls without burning request timeout.
-	if r.Header.Get("X-Mistral-Async-Ready") == "1" && !ready {
-		trace := r.Header.Get("traceparent")
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			_ = a.ensureEngine(bgCtx, trace)
-		}()
-		// Brief yield so ensureEngine sets initial stage or surfaces immediate config/cooldown errors.
-		time.Sleep(40 * time.Millisecond)
-		if a.writeCooldownError(w) {
-			return
-		}
-		a.mu.Lock()
-		st := a.state
-		curReady := isProcessReady(a.engine)
-		a.mu.Unlock()
-		if !curReady {
-			if st.State == "failed" && st.Error != "" {
-				fail(w, 503, st.Error)
-				return
-			}
-			stage := st.Stage
-			if stage == "" {
-				stage = "starting_process"
-			}
-			var elapsedMs int64
-			if st.StartedAt != nil {
-				elapsedMs = time.Since(*st.StartedAt).Milliseconds()
-			}
-			writeJSON(w, 503, map[string]any{
-				"error": map[string]any{
-					"code":         "runtime_loading",
-					"stage":        stage,
-					"elapsed_ms":   elapsedMs,
-					"estimated_ms": st.EstimatedMs,
-				},
-			})
-			return
-		}
 	}
 
 	a.mu.Lock()

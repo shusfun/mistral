@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shusfun/mistral-gui/internal/update"
+	"github.com/shusfun/mistral/internal/update"
 )
 
 func TestUpdateReleaseEpochPreservesReplayProtection(t *testing.T) {

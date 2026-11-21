@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"github.com/shusfun/mistral/shared"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +21,6 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 		t.Fatalf("unexpected SplitLimit: %d", rules.SplitLimit)
 	}
 
-	// Verify exact prompt parity with Qingyi for HY-MT and general models.
 	hyPrompt, err := BuildTranslationPrompt("HY-MT1.5-1.8B-Q4_K_M.gguf", []string{"Hello world."}, "zh-CN")
 	if err != nil {
 		t.Fatalf("BuildTranslationPrompt HY-MT failed: %v", err)
@@ -45,7 +45,6 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 		t.Fatalf("unexpected default policy ID: %q", got)
 	}
 
-	// Verify URL trailing punctuation is stripped from placeholders (Q-T07).
 	if !ValidTranslatedSegment("Visit https://example.com/docs.", "请访问 https://example.com/docs。") {
 		t.Fatalf("expected URL followed by Chinese period to pass placeholder validation")
 	}
@@ -53,37 +52,12 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 		t.Fatalf("expected reversed placeholder order to fail validation")
 	}
 
-	// When checked out inside the unified workspace alongside ../source, enforce byte-for-byte parity.
-	sourceRoot := filepath.Join("..", "..", "..", "source")
-	if info, statErr := os.Stat(sourceRoot); statErr == nil && info.IsDir() {
-		pairs := [][2]string{
-			{
-				filepath.Join(sourceRoot, "shared", "translation-rules.json"),
-				filepath.Join("rules", "translation-rules.json"),
-			},
-			{
-				filepath.Join(sourceRoot, "shared", "translation-rules.json"),
-				filepath.Join("..", "..", "web", "src", "shared", "translation-rules.json"),
-			},
-		}
-		for _, file := range []string{"tokens.css", "components.css", "errors.ts", "feedback.ts", "components.tsx", "index.ts"} {
-			pairs = append(pairs, [2]string{
-				filepath.Join(sourceRoot, "design-system", file),
-				filepath.Join("..", "..", "web", "src", "shared", "design-system", file),
-			})
-		}
-		for _, pair := range pairs {
-			srcBytes, err := os.ReadFile(pair[0])
-			if err != nil {
-				t.Fatalf("read source file %s: %v", pair[0], err)
-			}
-			dstBytes, err := os.ReadFile(pair[1])
-			if err != nil {
-				t.Fatalf("missing synced file %s (run npm --prefix source run sync): %v", pair[1], err)
-			}
-			if !bytes.Equal(normalizeLF(srcBytes), normalizeLF(dstBytes)) {
-				t.Fatalf("shared file out of sync: %s != %s", pair[0], pair[1])
-			}
-		}
+	sharedRulesPath := filepath.Join("..", "..", "shared", "translation-rules.json")
+	diskBytes, err := os.ReadFile(sharedRulesPath)
+	if err != nil {
+		t.Fatalf("read shared rules %s: %v", sharedRulesPath, err)
+	}
+	if !bytes.Equal(normalizeLF(diskBytes), normalizeLF(shared.TranslationRulesJSON)) {
+		t.Fatalf("embedded translation-rules.json does not match shared/translation-rules.json")
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 	"io"
 	"net/http"
 	"regexp"
@@ -389,7 +389,7 @@ func (a *App) routeProxy(w http.ResponseWriter, r *http.Request) {
 		r.ContentLength = int64(len(b))
 	}
 	if id == "" {
-		if c, e := r.Cookie("mistral_gui_instance"); e == nil {
+		if c, e := r.Cookie("mistral_instance"); e == nil {
 			id = c.Value
 		}
 	}
@@ -399,7 +399,7 @@ func (a *App) routeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Has("instance") {
-		http.SetCookie(w, &http.Cookie{Name: "mistral_gui_instance", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: "mistral_instance", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	}
 	canonical := id
 	if child == a {

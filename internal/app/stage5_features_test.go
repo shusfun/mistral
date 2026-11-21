@@ -2,7 +2,10 @@ package app
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +15,8 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+
+	"github.com/shusfun/mistral/internal/store"
 )
 
 func TestDictionarySyncPriorityAndDesktopTranslateRouting(t *testing.T) {
@@ -52,36 +57,57 @@ func TestDictionarySyncPriorityAndDesktopTranslateRouting(t *testing.T) {
 		return rec
 	}
 
-	// 1. Sync user revisions & dictionary packs
-	syncResp := doAuth("POST", "/api/v1/dictionary/sync", map[string]any{
-		"revisions": []map[string]any{
-			{
-				"source":      "Hello world",
-				"translation": "人工修订问候",
-				"sourceLang":  "en",
-				"targetLang":  "zh-CN",
-				"domain":      "*",
-				"revision":    2,
-				"time":        100,
-			},
-		},
-		"packs": []map[string]any{
-			{
-				"id":         "glossary-core",
-				"version":    1,
-				"priority":   10,
-				"sourceLang": "auto",
-				"targetLang": "zh-CN",
-				"domain":     "*",
-				"entries": []map[string]string{
-					{"source": "Hello world", "translation": "词库问候"},
-					{"source": "Zero-copy buffer", "translation": "零拷贝缓冲区"},
-				},
-			},
+	// 1. Save user revision & import qingyi-pack-v1 dictionary pack into SQLite store
+	revResp := doAuth("POST", "/api/v1/revisions", map[string]any{
+		"source":      "Hello world",
+		"translation": "人工修订问候",
+		"source_lang": "en",
+		"target_lang": "zh-CN",
+		"domain":      "*",
+	})
+	if revResp.Code != 200 {
+		t.Fatalf("revision save failed: %d %s", revResp.Code, revResp.Body.String())
+	}
+
+	rawPackLines := []byte("{\"source\":\"Hello world\",\"translation\":\"词库问候\"}\n{\"source\":\"Zero-copy buffer\",\"translation\":\"零拷贝缓冲区\"}")
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write(rawPackLines)
+	_ = gw.Close()
+	sum := sha256.Sum256(gzBuf.Bytes())
+	manifestLine, _ := json.Marshal(map[string]any{
+		"manifest": map[string]any{
+			"format":            "qingyi-pack-v1",
+			"id":                "glossary-core",
+			"version":           1,
+			"baseVersion":       nil,
+			"kind":              "full",
+			"sourceLang":        "auto",
+			"targetLang":        "zh-CN",
+			"domain":            "*",
+			"entries":           2,
+			"uncompressedBytes": len(rawPackLines),
+			"blocks": []map[string]any{{
+				"file":              "block-0.jsonl.gz",
+				"sha256":            hex.EncodeToString(sum[:]),
+				"bytes":             gzBuf.Len(),
+				"uncompressedBytes": len(rawPackLines),
+				"entries":           2,
+			}},
 		},
 	})
-	if syncResp.Code != 200 {
-		t.Fatalf("dictionary sync failed: %d %s", syncResp.Code, syncResp.Body.String())
+	blockLine, _ := json.Marshal(map[string]string{
+		"file": "block-0.jsonl.gz",
+		"data": base64.StdEncoding.EncodeToString(gzBuf.Bytes()),
+	})
+	packPayload := append(append(manifestLine, '\n'), append(blockLine, '\n')...)
+	packReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/packs/import", bytes.NewReader(packPayload))
+	packReq.Host = "127.0.0.1:19820"
+	packReq.Header.Set("Authorization", "Bearer "+a.token())
+	packRec := httptest.NewRecorder()
+	h.ServeHTTP(packRec, packReq)
+	if packRec.Code != 200 {
+		t.Fatalf("pack import failed: %d %s", packRec.Code, packRec.Body.String())
 	}
 
 	// 2. Verify revision beats dictionary, and local-only NEVER calls CloudAPIURL when local runtime is stopped!
@@ -130,14 +156,16 @@ func TestDictionarySyncPriorityAndDesktopTranslateRouting(t *testing.T) {
 		t.Fatalf("unexpected local-first response: %+v", trOut)
 	}
 
-	// 4. Clear synced dictionary
-	clearResp := doAuth("POST", "/api/v1/dictionary/clear", map[string]any{})
-	if clearResp.Code != 200 {
-		t.Fatalf("dictionary clear failed: %d", clearResp.Code)
+	// 4. Clear revisions and delete pack
+	if r := doAuth("POST", "/api/v1/revisions/delete", map[string]any{"clear": true}); r.Code != 200 {
+		t.Fatalf("revisions clear failed: %d", r.Code)
 	}
-	st := a.ensureDictionaryStore().Status()
-	if st["revisions"].(int) != 0 || st["pack_entries"].(int) != 0 {
-		t.Fatalf("expected empty dictionary after clear, got %+v", st)
+	if r := doAuth("POST", "/api/v1/packs/delete", map[string]any{"id": "glossary-core"}); r.Code != 200 {
+		t.Fatalf("pack delete failed: %d", r.Code)
+	}
+	st := a.ensureTranslationStore().Status()
+	if st.Revisions != 0 || st.PackEntries != 0 {
+		t.Fatalf("expected empty store after clear, got %+v", st)
 	}
 }
 
@@ -194,16 +222,16 @@ func main() {
 	}
 	sup.customExecPath = workerBin
 
-	// Sync a dictionary entry for "Mock OCR Line" so translation completes locally
-	_ = a.ensureDictionaryStore()
-	a.dictionary.mu.Lock()
-	a.dictionary.data.Revisions[dictRevKey("Mock OCR Line", "auto", "zh-CN")] = SyncedRevision{
+	// Save a revision entry for "Mock OCR Line" so translation completes locally
+	if _, _, err := a.ensureTranslationStore().SaveRevision(store.RevisionEntry{
 		Source:      "Mock OCR Line",
 		Translation: "模拟图片识别译文",
 		SourceLang:  "auto",
 		TargetLang:  "zh-CN",
+		Domain:      "*",
+	}); err != nil {
+		t.Fatal(err)
 	}
-	a.dictionary.mu.Unlock()
 
 	h := a.Handler()
 	samplePNG := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nmock"))
@@ -253,9 +281,7 @@ func main() {
 	a.mu.Lock()
 	a.config.AutoStart = false
 	a.mu.Unlock()
-	a.dictionary.mu.Lock()
-	delete(a.dictionary.data.Revisions, dictRevKey("Mock OCR Line", "auto", "zh-CN"))
-	a.dictionary.mu.Unlock()
+	_ = a.ensureTranslationStore().ClearRevisions()
 	ocrOnly := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate", bytes.NewReader(req2))
 	ocrOnly.Header.Set("Authorization", "Bearer "+a.token())
 	ocrOnlyResult := httptest.NewRecorder()
@@ -307,6 +333,7 @@ func main() {
 	if ready.Code != 200 || !bytes.Contains(ready.Body.Bytes(), []byte("本地翻译结果")) || cloudHits.Load() != 0 || active != 0 {
 		t.Fatalf("ready-only OCR should use the local model and release its reservation: %d %s, active: %d", ready.Code, ready.Body.String(), active)
 	}
+	_ = a.ensureTranslationStore().ClearModelCache()
 	withheld := request(t, a, "POST", "/api/v1/translate", `{"image_base64":"`+samplePNG+`","routing":"local-first"}`, true)
 	var pending TranslateResponse
 	if err := json.Unmarshal(withheld.Body.Bytes(), &pending); err != nil {
@@ -315,9 +342,7 @@ func main() {
 	if withheld.Code != 200 || !pending.CloudConfirmationRequired || pending.OCRText != "Mock OCR Line" || cloudHits.Load() != 0 {
 		t.Fatalf("cloud consent must follow OCR without sending text, got %d %+v, cloud hits: %d", withheld.Code, pending, cloudHits.Load())
 	}
-	a.dictionary.mu.Lock()
-	a.dictionary.data.Revisions[dictRevKey("Known paragraph.", "auto", "zh-CN")] = SyncedRevision{Source: "Known paragraph.", Translation: "词库译文", SourceLang: "auto", TargetLang: "zh-CN"}
-	a.dictionary.mu.Unlock()
+	_, _, _ = a.ensureTranslationStore().SaveRevision(store.RevisionEntry{Source: "Known paragraph.", Translation: "词库译文", SourceLang: "auto", TargetLang: "zh-CN", Domain: "*"})
 	edited := request(t, a, "POST", "/api/v1/translate", `{"text":"Known paragraph.\n\nNew paragraph.","ocr_derived":true,"routing":"local-first"}`, true)
 	var editedPending TranslateResponse
 	if err := json.Unmarshal(edited.Body.Bytes(), &editedPending); err != nil {

@@ -28,7 +28,7 @@ func TestReleaseTranslationLimitsAndSyncSnapshot(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	for _, path := range []string{"/api/v1/translate", "/api/v1/dictionary/sync"} {
+	for _, path := range []string{"/api/v1/translate", "/api/v1/translate/lookup", "/api/v1/translate/stream", "/api/v1/revisions"} {
 		if w := call(path, map[string]any{}, false); w.Code != 401 {
 			t.Fatalf("unauthorized %s: %d", path, w.Code)
 		}
@@ -45,23 +45,22 @@ func TestReleaseTranslationLimitsAndSyncSnapshot(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "translation_input_limit") {
 		t.Fatalf("silently accepted oversized merged paragraph: %d %s", w.Code, w.Body.String())
 	}
-	rev := SyncedRevision{Source: "release smoke", Translation: "发布冒烟", SourceLang: "auto", TargetLang: "zh-CN", Time: 1}
-	w = call("/api/v1/dictionary/sync", map[string]any{"revisions": []SyncedRevision{rev}, "revisionsSnapshot": true}, true)
+	w = call("/api/v1/revisions", map[string]any{"source": "release smoke", "translation": "发布冒烟", "source_lang": "auto", "target_lang": "zh-CN", "domain": "*"}, true)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	w = call("/api/v1/translate", map[string]any{"text": rev.Source, "routing": "local-only"}, true)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), rev.Translation) {
-		t.Fatalf("dictionary translate: %d %s", w.Code, w.Body.String())
+	w = call("/api/v1/translate", map[string]any{"text": "release smoke", "routing": "local-only"}, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "发布冒烟") {
+		t.Fatalf("revision translate: %d %s", w.Code, w.Body.String())
 	}
 	if w.Header().Get("traceparent") != "00-11111111111111111111111111111111-2222222222222222-01" {
 		t.Fatal("trace not propagated")
 	}
-	w = call("/api/v1/dictionary/sync", map[string]any{"revisions": []SyncedRevision{}, "revisionsSnapshot": true}, true)
+	w = call("/api/v1/revisions/delete", map[string]any{"clear": true}, true)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	if _, _, ok := a.ensureDictionaryStore().Lookup(rev.Source, "auto", "zh-CN"); ok {
-		t.Fatal("deleted correction survived snapshot")
+	if a.ensureTranslationStore().Status().Revisions != 0 {
+		t.Fatal("deleted correction survived clear")
 	}
 }

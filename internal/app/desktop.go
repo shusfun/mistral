@@ -54,7 +54,7 @@ func verifyAndNotifyInstance(client *http.Client, candidateAddr, expectedInstanc
 	decodeErr := json.NewDecoder(io.LimitReader(hResp.Body, 4096)).Decode(&health)
 	_ = hResp.Body.Close()
 	// Verify instance identity BEFORE sending the Bearer token (M-S12).
-	if decodeErr != nil || health.Service != "mistral-gui" || health.Instance == "" {
+	if decodeErr != nil || health.Service != "mistral" || health.Instance == "" {
 		return errors.New("manager_identity_mismatch")
 	}
 	if expectedInstance != "" && health.Instance != expectedInstance {

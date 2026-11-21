@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shusfun/mistral-gui/internal/catalog"
-	"github.com/shusfun/mistral-gui/internal/download"
+	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/download"
 )
 
 // PrepareRequest is persisted with the task so retries use the same model revision.

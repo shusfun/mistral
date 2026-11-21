@@ -5,7 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"github.com/shusfun/mistral-gui/internal/catalog"
+	"github.com/shusfun/mistral/internal/catalog"
 	"log/slog"
 	"net"
 	"net/http"
@@ -56,13 +56,42 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/deployments/logs", a.auth(a.deploymentLogs))
 	mux.HandleFunc("GET /api/v1/storage/temp", a.auth(a.storageTemp))
 	mux.HandleFunc("POST /api/v1/storage/cleanup", a.auth(a.storageCleanup))
-	mux.HandleFunc("POST /api/v1/dictionary/sync", a.auth(a.dictionarySync))
-	mux.HandleFunc("POST /api/v1/dictionary/clear", a.auth(a.dictionaryClear))
-	mux.HandleFunc("GET /api/v1/dictionary/status", a.auth(a.dictionaryStatus))
+	mux.HandleFunc("GET /api/v1/storage/legacy", a.auth(a.legacyStorageStatusHandler))
+	mux.HandleFunc("POST /api/v1/storage/legacy/cleanup", a.auth(a.legacyStorageCleanupHandler))
+	mux.HandleFunc("GET /api/v1/store/status", a.auth(a.storeStatusHandler))
+	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
+	mux.HandleFunc("POST /api/v1/cache/clear", a.auth(a.cacheClearHandler))
+	mux.HandleFunc("POST /api/v1/usage/clear", a.auth(a.usageClearHandler))
+	mux.HandleFunc("GET /api/v1/packs", a.auth(a.packsListHandler))
+	mux.HandleFunc("POST /api/v1/packs/import", a.auth(a.packsImportHandler))
+	mux.HandleFunc("POST /api/v1/packs/configure", a.auth(a.packsConfigureHandler))
+	mux.HandleFunc("POST /api/v1/packs/rollback", a.auth(a.packsActionHandler("rollback")))
+	mux.HandleFunc("POST /api/v1/packs/abort", a.auth(a.packsActionHandler("abort")))
+	mux.HandleFunc("POST /api/v1/packs/delete", a.auth(a.packsActionHandler("delete")))
+	mux.HandleFunc("GET /api/v1/revisions", a.auth(a.revisionsHandler))
+	mux.HandleFunc("POST /api/v1/revisions", a.auth(a.revisionsHandler))
+	mux.HandleFunc("GET /api/v1/revisions/history", a.auth(a.revisionsHistoryHandler))
+	mux.HandleFunc("POST /api/v1/revisions/delete", a.auth(a.revisionsDeleteHandler))
+	mux.HandleFunc("POST /api/v1/cloud/test", a.auth(a.cloudTestHandler))
+	mux.HandleFunc("POST /api/v1/extension/pair/request", a.extensionPairRequest)
+	mux.HandleFunc("GET /api/v1/extension/pair/poll", a.extensionPairPoll)
+	mux.HandleFunc("POST /api/v1/extension/pair/approve", a.auth(a.extensionPairApprove))
+	mux.HandleFunc("POST /api/v1/extension/pair/reject", a.auth(a.extensionPairReject))
+	mux.HandleFunc("POST /api/v1/extension/pair/revoke", a.auth(a.extensionPairRevoke))
+	mux.HandleFunc("POST /api/v1/extension/heartbeat", a.auth(a.extensionHeartbeat))
+	mux.HandleFunc("POST /api/v1/extension/open-dir", a.auth(func(w http.ResponseWriter, _ *http.Request) {
+		if err := OpenFolderInFileManager(a.ExtensionDirectory()); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("GET /api/v1/ocr/status", a.auth(a.ocrStatus))
 	mux.HandleFunc("POST /api/v1/ocr/install", a.auth(a.ocrInstall))
 	mux.HandleFunc("POST /api/v1/ocr/delete", a.auth(a.ocrDelete))
 	mux.HandleFunc("POST /api/v1/translate", a.auth(a.translateDesktop))
+	mux.HandleFunc("POST /api/v1/translate/lookup", a.auth(a.translateLookup))
+	mux.HandleFunc("POST /api/v1/translate/stream", a.auth(a.translateStream))
 	mux.HandleFunc("GET /api/v1/logs", a.auth(a.managerLogs))
 	mux.HandleFunc("GET /api/v1/assets", a.auth(a.assetList))
 	mux.HandleFunc("GET /api/v1/catalog", a.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +218,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/token", a.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"token": a.token()}) }))
 	mux.HandleFunc("GET /api/v1/devices", a.auth(a.devices))
 	mux.HandleFunc("GET /api/v1/diagnostics", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Disposition", `attachment; filename="mistral-gui-diagnostics.json"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="mistral-diagnostics.json"`)
 		writeJSON(w, 200, a.exportDiagnostics())
 	}))
 	mux.HandleFunc("GET /api/v1/events", a.auth(a.events))
@@ -247,7 +276,7 @@ func (a *App) Handler() http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-Auto-Start, X-Mistral-Async-Ready, X-Mistral-UI")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
 		}
@@ -302,7 +331,7 @@ func (a *App) authorized(r *http.Request) bool {
 		token = strings.TrimPrefix(value, "Bearer ")
 	}
 	if token == "" {
-		if c, e := r.Cookie("mistral_gui_session"); e == nil && c.Value != "" {
+		if c, e := r.Cookie("mistral_session"); e == nil && c.Value != "" {
 			token = c.Value
 			usedCookie = true
 		}
@@ -311,6 +340,9 @@ func (a *App) authorized(r *http.Request) bool {
 		return false
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+		if !usedCookie && a.authorizedExtensionToken(r, token) {
+			return true
+		}
 		return false
 	}
 	// Protect Cookie-authenticated state-changing requests against cross-port localhost CSRF (M-S13).
@@ -337,7 +369,7 @@ func (a *App) auth(f http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func (a *App) setCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "mistral_gui_session", Value: a.token(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "mistral_session", Value: a.token(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 func (a *App) session(w http.ResponseWriter, r *http.Request) {
 	if !a.authorized(r) {
@@ -368,8 +400,11 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	c := a.config
 	hasCloudKey := c.CloudAPIKey != ""
+	hasDeepLKey := c.DeepLKey != ""
 	c.Token = ""
 	c.CloudAPIKey = ""
+	c.DeepLKey = ""
+	c.ExtensionTokens = nil
 	s := a.state
 	recovered := a.recoveredFromBackup
 	evicted := append([]string(nil), a.evictedDeployments...)
@@ -404,14 +439,21 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	var storeStat any
+	if st := a.root().ensureTranslationStore(); st != nil {
+		storeStat = st.Status()
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":                s,
 		"settings":              c,
 		"has_cloud_key":         hasCloudKey,
+		"has_deepl_key":         hasDeepLKey,
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
 		"temp_storage":          scanTempStorage(a.dataDir),
-		"dictionary_sync":       a.root().ensureDictionaryStore().Status(),
+		"translation_store":     storeStat,
+		"extension":             a.root().extensionStatusSnapshot(),
+		"extension_version":     a.root().ExtensionBundleVersion(),
 		"ocr":                   a.root().ensureOCRSupervisor().Status(),
 		"operations":            ops,
 		"platform":              runtime.GOOS + "/" + runtime.GOARCH,
@@ -440,6 +482,14 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		CloudAPIKey           *string   `json:"cloud_api_key"`
 		ClearCloudKey         *bool     `json:"clear_cloud_key"`
 		CloudModel            *string   `json:"cloud_model"`
+		CloudServiceType      *string   `json:"cloud_service_type"`
+		DeepLURL              *string   `json:"deepl_url"`
+		DeepLKey              *string   `json:"deepl_key"`
+		ClearDeepLKey         *bool     `json:"clear_deepl_key"`
+		DailyRequestLimit     *int64    `json:"daily_request_limit"`
+		DailyTokenLimit       *int64    `json:"daily_token_limit"`
+		DefaultTargetLang     *string   `json:"default_target_lang"`
+		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
 		TranslateRouting      *string   `json:"translate_routing"`
 		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
@@ -479,6 +529,28 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_endpoint")
 			return
 		}
+	}
+	if v.CloudServiceType != nil && *v.CloudServiceType != "chat" && *v.CloudServiceType != "deepl" {
+		fail(w, 400, "invalid_service_type")
+		return
+	}
+	if v.DeepLURL != nil && strings.TrimSpace(*v.DeepLURL) != "" {
+		if _, e := ResolveDeepLEndpoint(*v.DeepLURL, ""); e != nil {
+			fail(w, 400, "invalid_endpoint")
+			return
+		}
+	}
+	if v.DailyRequestLimit != nil && (*v.DailyRequestLimit < 0 || *v.DailyRequestLimit > 100_000_000) {
+		fail(w, 400, "invalid_quota_limit")
+		return
+	}
+	if v.DailyTokenLimit != nil && (*v.DailyTokenLimit < 0 || *v.DailyTokenLimit > 100_000_000_000) {
+		fail(w, 400, "invalid_quota_limit")
+		return
+	}
+	if v.CacheBudgetBytes != nil && (*v.CacheBudgetBytes < 32<<20 || *v.CacheBudgetBytes > 16<<30) {
+		fail(w, 400, "invalid_cache_budget")
+		return
 	}
 	if v.Mirrors != nil {
 		for _, m := range *v.Mirrors {
@@ -549,6 +621,31 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.CloudModel != nil {
 		a.config.CloudModel = strings.TrimSpace(*v.CloudModel)
 	}
+	if v.CloudServiceType != nil {
+		a.config.CloudServiceType = *v.CloudServiceType
+	}
+	if v.DeepLURL != nil {
+		a.config.DeepLURL = strings.TrimSpace(*v.DeepLURL)
+	}
+	if v.ClearDeepLKey != nil && *v.ClearDeepLKey {
+		a.config.DeepLKey = ""
+	} else if v.DeepLKey != nil && strings.TrimSpace(*v.DeepLKey) != "" {
+		a.config.DeepLKey = strings.TrimSpace(*v.DeepLKey)
+	}
+	if v.DailyRequestLimit != nil {
+		a.config.DailyRequestLimit = *v.DailyRequestLimit
+	}
+	if v.DailyTokenLimit != nil {
+		a.config.DailyTokenLimit = *v.DailyTokenLimit
+	}
+	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
+		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
+	}
+	var updatedBudget int64
+	if v.CacheBudgetBytes != nil {
+		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
+		updatedBudget = *v.CacheBudgetBytes
+	}
 	if v.TranslateRouting != nil {
 		a.config.TranslateRouting = *v.TranslateRouting
 	}
@@ -569,6 +666,11 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	if resetCD {
 		a.resetCooldown()
+	}
+	if updatedBudget > 0 {
+		if st := a.root().ensureTranslationStore(); st != nil {
+			st.SetBudgetBytes(updatedBudget)
+		}
 	}
 	if err := a.save(); err != nil {
 		fail(w, 500, "settings_write_failed")
@@ -594,7 +696,7 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		b, _ := json.Marshal(map[string]any{"status": a.stateSnapshot(), "operations": a.operationSnapshot(), "deployments": a.deploymentViews()})
+		b, _ := json.Marshal(map[string]any{"status": a.stateSnapshot(), "operations": a.operationSnapshot(), "deployments": a.deploymentViews(), "extension_version": a.root().ExtensionBundleVersion(), "extension": a.root().extensionStatusSnapshot()})
 		if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
 			return
 		}

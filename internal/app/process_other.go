@@ -67,7 +67,7 @@ func memoryInfo() (uint64, uint64) {
 }
 func ownProcess(c *exec.Cmd) (func(), error) {
 	// The pipe closes even after an abrupt manager exit. The OS shell is present on macOS.
-	watch := exec.Command("/bin/sh", "-c", `if ! read -r completed; then kill -TERM -"$1"; fi`, "mistral-gui-watch", strconv.Itoa(c.Process.Pid))
+	watch := exec.Command("/bin/sh", "-c", `if ! read -r completed; then kill -TERM -"$1"; fi`, "mistral-watch", strconv.Itoa(c.Process.Pid))
 	input, e := watch.StdinPipe()
 	if e != nil {
 		return nil, e

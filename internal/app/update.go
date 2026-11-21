@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	archiveutil "github.com/shusfun/mistral-gui/internal/archive"
-	"github.com/shusfun/mistral-gui/internal/download"
-	"github.com/shusfun/mistral-gui/internal/update"
+	archiveutil "github.com/shusfun/mistral/internal/archive"
+	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/update"
 	"net/http"
 	"os"
 	"os/exec"
@@ -109,7 +109,7 @@ func pruneOldUpdatePackages(updatesDir, keepFile string) {
 		if name == keepFile || name == "recovery" || name == "apply.json" {
 			continue
 		}
-		if strings.HasSuffix(name, ".update.zip") || strings.HasSuffix(name, ".update.tar.zst") || strings.Contains(name, "-mistral-gui-updater") {
+		if strings.HasSuffix(name, ".update.zip") || strings.HasSuffix(name, ".update.tar.zst") || strings.Contains(name, "-mistral-updater") {
 			_ = os.RemoveAll(filepath.Join(updatesDir, name))
 		}
 	}
@@ -205,7 +205,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		if e = os.RemoveAll(stage); e != nil {
 			return e
 		}
-		unpack := filepath.Join(filepath.Dir(target), ".mistral-gui-unpack")
+		unpack := filepath.Join(filepath.Dir(target), ".mistral-unpack")
 		if e = os.RemoveAll(unpack); e != nil {
 			return e
 		}
@@ -213,15 +213,15 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			_ = os.RemoveAll(unpack)
 			return e
 		}
-		staged := filepath.Join(unpack, "mistral-gui.exe")
+		staged := filepath.Join(unpack, "mistral.exe")
 		if runtime.GOOS == "darwin" {
-			staged = filepath.Join(unpack, "mistral-gui.app")
+			staged = filepath.Join(unpack, "mistral.app")
 		}
 		if e = os.Rename(staged, stage); e != nil {
 			_ = os.RemoveAll(unpack)
 			return e
 		}
-		helperName := "mistral-gui-updater"
+		helperName := "mistral-updater"
 		if runtime.GOOS == "windows" {
 			helperName += ".exe"
 		}

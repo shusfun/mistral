@@ -8,11 +8,11 @@ package app
 #include <stdlib.h>
 #include <string.h>
 static OSStatus readCredential(const char *account, UInt32 accountLen, UInt32 *len, void **data) {
-    const char *service = "com.shusfun.mistral-gui.credentials";
+    const char *service = "com.shusfun.mistral.credentials";
     return SecKeychainFindGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
 }
 static OSStatus writeCredential(const char *account, UInt32 accountLen, const char *data, UInt32 len) {
-    const char *service = "com.shusfun.mistral-gui.credentials";
+    const char *service = "com.shusfun.mistral.credentials";
     return SecKeychainAddGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
 }
 */

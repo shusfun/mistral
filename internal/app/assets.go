@@ -3,10 +3,10 @@ package app
 import (
 	"context"
 	"errors"
-	archiveutil "github.com/shusfun/mistral-gui/internal/archive"
-	"github.com/shusfun/mistral-gui/internal/catalog"
-	"github.com/shusfun/mistral-gui/internal/download"
-	"github.com/shusfun/mistral-gui/internal/update"
+	archiveutil "github.com/shusfun/mistral/internal/archive"
+	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"io/fs"
 	"net/http"
@@ -217,6 +217,14 @@ func (a *App) exportDiagnostics() any {
 		logs = strings.ReplaceAll(string(b[:n]), a.config.Token, "[redacted]")
 		if a.config.CloudAPIKey != "" {
 			logs = strings.ReplaceAll(logs, a.config.CloudAPIKey, "[redacted]")
+		}
+		if a.config.DeepLKey != "" {
+			logs = strings.ReplaceAll(logs, a.config.DeepLKey, "[redacted]")
+		}
+		for _, g := range a.config.ExtensionTokens {
+			if g.Token != "" {
+				logs = strings.ReplaceAll(logs, g.Token, "[redacted]")
+			}
 		}
 	}
 	return map[string]any{"version": Version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "status": a.state, "operations": a.operations, "logs": logs}
