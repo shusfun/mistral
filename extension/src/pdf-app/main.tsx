@@ -1,8 +1,8 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as pdfjsLib from "pdfjs-dist";
-import "../../design-system/tokens.css";
-import "../../design-system/components.css";
+import "@shared/design-system/tokens.css";
+import "@shared/design-system/components.css";
 import "./pdf.css";
 import {
   Badge,
@@ -22,7 +22,7 @@ import {
   toast,
   useFeedbackStore,
   type UiLang,
-} from "../../design-system";
+} from "@shared/design-system";
 import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";

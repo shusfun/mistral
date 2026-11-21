@@ -111,6 +111,19 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.state-action {
+  display: inline-block;
+  margin-top: var(--space-2);
+  padding: 3px 9px;
+  font: inherit;
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-on-accent, #ffffff);
+  background: var(--color-accent);
+  border: 0;
+  cursor: pointer;
+}
+
 .close {
   font: inherit;
   font-size: var(--font-lg);

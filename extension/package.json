@@ -1,20 +1,16 @@
 {
   "name": "qingyi-extension",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "sync": "node scripts/sync-shared.mjs",
-    "sync:check": "node scripts/sync-shared.mjs --check",
-    "check": "node scripts/sync-shared.mjs --check && tsc --noEmit",
+    "check": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "test": "node --import tsx --test tests/*.test.ts scripts/*.test.mjs",
-    "release": "node scripts/release.mjs",
-    "format": "prettier --write design-system shared src tests scripts static options.html pdf.html vite.config.ts README.md package.json",
-    "format:check": "prettier --check design-system shared src tests scripts static options.html pdf.html vite.config.ts README.md package.json"
+    "format": "prettier --write ../shared src tests scripts static options.html pdf.html vite.config.ts package.json",
+    "format:check": "prettier --check ../shared src tests scripts static options.html pdf.html vite.config.ts package.json"
   },
   "dependencies": {
-    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "pdfjs-dist": "6.5.438",
     "preact": "11.2.0"
   },

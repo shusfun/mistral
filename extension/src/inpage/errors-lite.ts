@@ -6,57 +6,45 @@ export function normalizePageLang(lang?: string | null): PageUiLang {
 
 const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
   CANCELLED: ["操作已取消。", "Operation cancelled."],
+  MANAGER_OFFLINE: [
+    "本地管理器 mistral 未运行。",
+    "Local mistral manager is not running.",
+  ],
+  MANAGER_UPDATING: [
+    "本地管理器正在更新并重启，请稍候数秒后再试。",
+    "Local mistral manager is updating and restarting.",
+  ],
+  MANAGER_UNPAIRED: [
+    "轻译尚未与本地管理器 mistral 配对。",
+    "Qingyi is not paired with local mistral manager yet.",
+  ],
   KEY_REQUIRED: [
-    "请先在设置页填写并保存云端 API Key。",
-    "Save your cloud API key in Settings first.",
+    "尚未配置云端 API Key，请前往 mistral 管理器设置。",
+    "Cloud API key is not configured in mistral manager.",
   ],
   DEEPL_KEY_REQUIRED: [
-    "请先在设置页填写并保存 DeepL API Key。",
-    "Save your DeepL API key in Settings first.",
-  ],
-  API_PERMISSION_REQUIRED: [
-    "尚未授予翻译服务域名权限，请前往设置页点击保存完成授权。",
-    "API host permission required. Open Settings and save to authorize.",
-  ],
-  LOCAL_TOKEN_REQUIRED: [
-    "请先在设置页填写本地管理器 mistral-gui 的 Token。",
-    "Enter your mistral-gui token in Settings first.",
-  ],
-  LOCAL_PERMISSION_REQUIRED: [
-    "尚未授予本地管理器回环地址权限，请在设置页保存完成授权。",
-    "Local manager host permission required. Save in Settings to authorize.",
-  ],
-  LOCAL_MODEL_MISMATCH: [
-    "本地管理器中未找到所选部署或模型，请在设置页刷新本地列表。",
-    "Configured local deployment/model was not found in mistral-gui.",
-  ],
-  LOCAL_BACKEND_MISMATCH: [
-    "本地管理器后端与设置不一致，请在设置页核对后端选项。",
-    "Local manager backend does not match configured backend.",
+    "尚未配置 DeepL API Key，请前往 mistral 管理器设置。",
+    "DeepL API key is not configured in mistral manager.",
   ],
   LOCAL_MODEL_NOT_INSTALLED: [
-    "本地管理器尚未安装该模型权重。",
-    "Selected local model weights are not installed yet.",
+    "本地管理器尚未安装模型或推理引擎，请前往 mistral 下载部署。",
+    "Model or runtime is not installed in mistral yet.",
   ],
   LOCAL_RUNTIME_STOPPED: [
-    "本地模型当前未启动且已关闭按需启动，请在 mistral-gui 中启动。",
-    "Local model is stopped and auto-start is disabled.",
+    "本地模型当前未启动且已关闭按需启动，请在 mistral 中启动。",
+    "Local model is stopped and auto-start is disabled in mistral.",
   ],
   LOCAL_RUNTIME_LOADING: [
-    "本地模型正在加载中，请稍候…",
-    "Local model is loading; please wait…",
+    "本地模型正在加载权重，请稍候…",
+    "Local model is loading weights; please wait…",
   ],
   LOCAL_STARTUP_TIMEOUT: [
     "等待本地模型冷启动超时。",
     "Timed out waiting for local model startup.",
   ],
   LOCAL_RUNTIME_COOLDOWN: [
-    "本地模型连续启动失败处于冷却期，请在 mistral-gui 查看原因或改用 CPU。",
-    "Local model is in crash cooldown. Check mistral-gui or switch to CPU.",
-  ],
-  LOCAL_UNAVAILABLE: [
-    "无法连接本地模型管理器 mistral-gui，请确认已启动。",
-    "Cannot connect to local mistral-gui manager.",
+    "本地模型连续启动失败处于冷却期，请在 mistral 查看原因或改用 CPU。",
+    "Local model is in crash cooldown. Check mistral or switch to CPU.",
   ],
   DAILY_QUOTA_REACHED: [
     "今日云端用量已达上限，云端请求已暂停（本地模型不受影响）。",
@@ -67,17 +55,9 @@ const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
     "网络连接异常或服务未响应。",
     "Network error or no response from translation service.",
   ],
-  ATTEMPTS_EXHAUSTED: [
-    "多次重试后仍未成功，请检查服务状态或配额。",
-    "All retry attempts failed. Check service status or quota.",
-  ],
   INVALID_TRANSLATION: [
     "译文占位符校验未通过，已保留原文。",
     "Translation altered placeholders; original text preserved.",
-  ],
-  TRANSLATION_TRUNCATED: [
-    "模型输出被长度上限截断。",
-    "Model output was truncated.",
   ],
   EMPTY_RESPONSE: ["翻译服务返回空内容。", "Provider returned empty response."],
   INVALID_PROVIDER_RESPONSE: [
@@ -103,10 +83,6 @@ const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
   SITE_PERMISSION_REQUIRED: [
     "未授予此网站自动运行权限。",
     "Site host permission was declined.",
-  ],
-  OPFS_UNSUPPORTED: [
-    "当前浏览器上下文不支持本地 OPFS 存储。",
-    "OPFS storage is unsupported in this browser context.",
   ],
 };
 
@@ -136,18 +112,13 @@ export function resolvePageError(
   }
   const m = /^(LOCAL_HTTP_|HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(code);
   if (m) {
-    const isLocal = m[1] === "LOCAL_HTTP_";
     const status = Number(m[2]);
     if (status === 401 || status === 403) {
       return {
-        code,
-        message: isLocal
-          ? en
-            ? `Local manager rejected Token (HTTP ${status}).`
-            : `本地管理器拒绝了 Token（HTTP ${status}），请在设置页更新。`
-          : en
-            ? `API key rejected (HTTP ${status}).`
-            : `翻译服务拒绝了鉴权（HTTP ${status}），请检查 API Key。`,
+        code: "MANAGER_UNPAIRED",
+        message: en
+          ? "Authentication rejected (HTTP " + status + "). Pair with mistral again."
+          : `鉴权未通过（HTTP ${status}），请重新与 mistral 管理器配对。`,
         isCancelled: false,
       };
     }
@@ -155,24 +126,22 @@ export function resolvePageError(
       return {
         code,
         message: en
-          ? "Rate-limited or quota exceeded (HTTP 429)."
-          : "触发限流或配额限制（HTTP 429），请稍后重试。",
+          ? "Rate limit reached (HTTP 429). Please retry shortly."
+          : "触发请求频率或配额限制（HTTP 429），请稍后重试。",
         isCancelled: false,
       };
     }
     return {
       code,
       message: en
-        ? `Service returned HTTP ${status}.`
-        : `${isLocal ? "本地管理器" : "翻译服务"}返回异常状态（HTTP ${status}）。`,
+        ? `Service error (HTTP ${status}).`
+        : `翻译服务异常（HTTP ${status}）。`,
       isCancelled: false,
     };
   }
   return {
     code,
-    message: en
-      ? "Translation failed; check Settings."
-      : "翻译未完成，可在设置页查看原因。",
+    message: en ? "Translation did not complete." : "翻译未能完成。",
     isCancelled: false,
   };
 }

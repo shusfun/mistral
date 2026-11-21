@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fixtures from "../shared/paragraph-fixtures.json";
-import { rebuildParagraphs } from "../src/paragraph-rebuild";
+import fixtures from "@shared/paragraph-fixtures.json";
+import { rebuildParagraphs } from "@shared/paragraph-rebuild";
 
 test("shared paragraph reconstruction fixtures pass in TypeScript", () => {
   for (const item of fixtures) {

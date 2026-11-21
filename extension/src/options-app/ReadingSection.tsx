@@ -22,8 +22,8 @@ import {
   toast,
   useFeedbackStore,
   type UiLang,
-} from "../../design-system";
-import sharedRules from "../../shared/translation-rules.json";
+} from "@shared/design-system";
+import sharedRules from "@shared/translation-rules.json";
 import type { SiteRule, TranslationStyleConfig } from "../types";
 import {
   applyThemeDom,

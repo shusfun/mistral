@@ -18,7 +18,10 @@ test("long paragraphs split at sentence or word boundaries without losing text o
   assert.equal(splitSegments(emoji).join(""), emoji);
   assert.ok(splitSegments(emoji).every((c) => !/[\uD800-\uDBFF]$/.test(c)));
   const legacy = { ...DEFAULTS } as any;
-  delete legacy.timeoutMs;
-  assert.equal(configFrom({}, legacy).timeoutMs, 60000);
-  assert.throws(() => configFrom({ timeoutMs: 1 }), /INVALID_TIMEOUT/);
+  delete legacy.targetLang;
+  assert.equal(configFrom({}, legacy).targetLang, "zh-CN");
+  assert.throws(
+    () => configFrom({ localUrl: "https://example.com" }),
+    /INVALID_LOCAL_ENDPOINT/,
+  );
 });

@@ -1,0 +1,462 @@
+import { traceparent } from "./trace";
+import { decoder, type Trace } from "./types";
+
+export interface ManagerHealth {
+  reachable: boolean;
+  ok: boolean;
+  version?: string;
+  extensionVersion?: string;
+  instance?: string;
+}
+
+export interface PairingStartResult {
+  requestId: string;
+  code: string;
+  status: string;
+  expiresAt?: string;
+}
+
+export interface PairingPollResult {
+  status: "pending" | "approved" | "rejected" | "expired";
+  code?: string;
+  token?: string;
+  extensionVersion?: string;
+}
+
+export interface ManagerLookupItem {
+  source: string;
+  source_lang: string;
+  target_lang: string;
+  domain: string;
+}
+
+export interface ManagerLookupResponse {
+  translations: (string | null)[];
+  sources: string[];
+  hits: number;
+  runtime_state: string;
+  extension_version?: string;
+}
+
+export interface StreamSegmentInput {
+  index: number;
+  source: string;
+  priority: number;
+}
+
+export type StreamEvent =
+  | {
+      type: "stage";
+      state: string;
+      stage?: string;
+      elapsed_ms?: number;
+      estimated_ms?: number;
+    }
+  | {
+      type: "segment";
+      index: number;
+      translation?: string;
+      channel?: "local" | "cloud" | "cache";
+      error?: string;
+      fallback_reason?: string;
+    }
+  | {
+      type: "done";
+      completed: number;
+      failed: number;
+    };
+
+export interface LegacyCacheStatus {
+  hasOpfsCache: boolean;
+  opfsBytes: number;
+  legacyStorageKeys: string[];
+}
+
+const LEGACY_STORAGE_KEYS = [
+  "settings.v3",
+  "usage.v1",
+  "migration.legacy",
+  "migration.result",
+  "sync.status",
+  "pack.source",
+];
+
+function mapManagerErrorCode(status: number, bodyCode?: string): string {
+  if (status === 401 || status === 403 || bodyCode === "invalid_token") {
+    return "MANAGER_UNPAIRED";
+  }
+  if (bodyCode === "manager_updating") return "MANAGER_UPDATING";
+  if (bodyCode === "DAILY_QUOTA_REACHED") return "DAILY_QUOTA_REACHED";
+  if (bodyCode === "cloud_not_configured" || bodyCode === "cloud_key_required") {
+    return "KEY_REQUIRED";
+  }
+  if (bodyCode === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
+  if (bodyCode === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
+  if (bodyCode === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
+  if (bodyCode === "install_engine_and_model_first" || bodyCode === "model_not_installed") {
+    return "LOCAL_MODEL_NOT_INSTALLED";
+  }
+  if (bodyCode) return bodyCode;
+  return `LOCAL_HTTP_${status}`;
+}
+
+export async function probeManagerHealth(
+  localUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ManagerHealth> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 2500);
+  try {
+    const resp = await fetchImpl(`${localUrl}/healthz`, {
+      method: "GET",
+      cache: "no-store",
+      signal: ac.signal,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (data?.service !== "mistral") {
+      return { reachable: false, ok: false };
+    }
+    return {
+      reachable: true,
+      ok: Boolean(data.ok),
+      version: data.version,
+      extensionVersion: data.extension_version,
+      instance: data.instance,
+    };
+  } catch {
+    return { reachable: false, ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function requestManagerPairing(
+  localUrl: string,
+  extensionId: string,
+  version: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PairingStartResult> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/extension/pair/request`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extension_id: extensionId, version }),
+    });
+  } catch {
+    throw new Error("MANAGER_OFFLINE");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  return {
+    requestId: String(data.request_id || ""),
+    code: String(data.code || ""),
+    status: String(data.status || "pending"),
+    expiresAt: data.expires_at,
+  };
+}
+
+export async function pollManagerPairing(
+  localUrl: string,
+  requestId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PairingPollResult> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl(
+      `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
+      { method: "GET", cache: "no-store" },
+    );
+  } catch {
+    throw new Error("MANAGER_OFFLINE");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  return {
+    status: data.status || "pending",
+    code: data.code,
+    token: data.token,
+    extensionVersion: data.extension_version,
+  };
+}
+
+export async function sendManagerHeartbeat(
+  localUrl: string,
+  token: string,
+  version: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/extension/heartbeat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ version }),
+    });
+  } catch {
+    throw new Error("MANAGER_OFFLINE");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  return data as {
+    ok: boolean;
+    manager_version: string;
+    extension_version: string;
+    routing: string;
+    default_target_lang: string;
+    cloud_configured: boolean;
+  };
+}
+
+export async function lookupManagerBatch(
+  localUrl: string,
+  token: string,
+  params: {
+    items: ManagerLookupItem[];
+    routing?: string;
+    model?: string;
+    warmup?: boolean;
+  },
+  trace: Trace,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ManagerLookupResponse> {
+  if (!token) throw new Error("MANAGER_UNPAIRED");
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        traceparent: traceparent(trace),
+      },
+      body: JSON.stringify(params),
+    });
+  } catch {
+    const health = await probeManagerHealth(localUrl, fetchImpl);
+    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
+    throw new Error("MANAGER_OFFLINE");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  return data as ManagerLookupResponse;
+}
+
+export async function streamManagerTranslate(
+  localUrl: string,
+  token: string,
+  params: {
+    segments: StreamSegmentInput[];
+    source_lang: string;
+    target_lang: string;
+    domain: string;
+    routing?: string;
+    model?: string;
+    tab_id?: number;
+    session_id?: string;
+  },
+  trace: Trace,
+  signal: AbortSignal,
+  onEvent: (ev: StreamEvent) => void,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!token) throw new Error("MANAGER_UNPAIRED");
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        traceparent: traceparent(trace),
+      },
+      body: JSON.stringify(params),
+    });
+  } catch (err) {
+    if (signal.aborted) throw new Error("CANCELLED");
+    const health = await probeManagerHealth(localUrl, fetchImpl);
+    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
+    throw err instanceof Error && err.message.startsWith("MANAGER_")
+      ? err
+      : new Error("MANAGER_OFFLINE");
+  }
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  if (!resp.body) {
+    throw new Error("INVALID_PROVIDER_RESPONSE");
+  }
+
+  const reader = resp.body.getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf("\n");
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) {
+          const parsed = JSON.parse(line) as StreamEvent;
+          onEvent(parsed);
+        }
+        nl = buffer.indexOf("\n");
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail) {
+      onEvent(JSON.parse(tail) as StreamEvent);
+    }
+  } catch (err) {
+    if (signal.aborted) throw new Error("CANCELLED");
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function saveRevisionToManager(
+  localUrl: string,
+  token: string,
+  entry: {
+    source: string;
+    translation: string;
+    source_lang: string;
+    target_lang: string;
+    domain: string;
+  },
+  trace: Trace,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ revision: number; unchanged: boolean }> {
+  if (!token) throw new Error("MANAGER_UNPAIRED");
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/revisions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        traceparent: traceparent(trace),
+      },
+      body: JSON.stringify(entry),
+    });
+  } catch {
+    throw new Error("MANAGER_OFFLINE");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+  }
+  return data;
+}
+
+export async function showManagerDesktopOrWeb(
+  localUrl: string,
+  token: string,
+  hashRoute = "",
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ opened: "desktop" | "tab"; reachable: boolean }> {
+  const health = await probeManagerHealth(localUrl, fetchImpl);
+  if (health.reachable && token && !hashRoute) {
+    try {
+      const r = await fetchImpl(`${localUrl}/api/v1/manager/show`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (r.ok) {
+        return { opened: "desktop", reachable: true };
+      }
+    } catch {
+      // fall through to browser tab
+    }
+  }
+  const target = `${localUrl}/manage${hashRoute ? `#${hashRoute.replace(/^#/, "")}` : ""}`;
+  if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+    await chrome.tabs.create({ url: target, active: true });
+  }
+  return { opened: "tab", reachable: health.reachable };
+}
+
+export async function inspectLegacyBrowserCache(): Promise<LegacyCacheStatus> {
+  let hasOpfsCache = false;
+  let opfsBytes = 0;
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      const cacheDir = await root.getDirectoryHandle(".qingyi-cache-v3");
+      hasOpfsCache = true;
+      for await (const [, handle] of (cacheDir as any).entries()) {
+        if (handle.kind === "file") {
+          const f = await handle.getFile();
+          opfsBytes += f.size || 0;
+        }
+      }
+    }
+  } catch {
+    // directory does not exist or unsupported
+  }
+
+  let legacyStorageKeys: string[] = [];
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const stored = await chrome.storage.local.get(LEGACY_STORAGE_KEYS);
+      legacyStorageKeys = LEGACY_STORAGE_KEYS.filter(
+        (k) => stored[k] !== undefined,
+      );
+    }
+  } catch {
+    // ignore
+  }
+
+  return { hasOpfsCache, opfsBytes, legacyStorageKeys };
+}
+
+export async function clearLegacyBrowserCache(): Promise<{
+  removedOpfs: boolean;
+  removedKeys: number;
+}> {
+  let removedOpfs = false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry(".qingyi-cache-v3", { recursive: true });
+      removedOpfs = true;
+    }
+  } catch {
+    // already absent
+  }
+
+  let removedKeys = 0;
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const stored = await chrome.storage.local.get(LEGACY_STORAGE_KEYS);
+      const present = LEGACY_STORAGE_KEYS.filter(
+        (k) => stored[k] !== undefined,
+      );
+      if (present.length > 0) {
+        await chrome.storage.local.remove(present);
+        removedKeys = present.length;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return { removedOpfs, removedKeys };
+}

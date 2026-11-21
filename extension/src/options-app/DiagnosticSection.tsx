@@ -5,8 +5,10 @@ import {
   DataList,
   Disclosure,
   FeedbackBanner,
+  IconTrash,
   MetricGrid,
   SettingGroup,
+  SettingRow,
   TextInput,
   confirmAction,
   formatBytes,
@@ -15,45 +17,26 @@ import {
   toast,
   useFeedbackStore,
   type UiLang,
-} from "../../design-system";
+} from "@shared/design-system";
 import type { TraceEvent } from "../types";
 import { runTracedUiOp, scopedRpc } from "./rpc";
-import type { TracePage } from "./types";
+import type { LegacyBrowserCacheView, TracePage } from "./types";
 
 const EVENT_LABELS_ZH: Record<string, string> = {
   "operation.start": "操作开始",
   "operation.end": "操作完成",
+  "operation.cancel": "操作取消",
   "ui.start": "界面操作开始",
   "ui.end": "界面操作结束",
-  "ui.cancel": "用户取消操作",
-  "cache.start": "缓存与词库查询开始",
-  "cache.end": "缓存与词库查询完成",
-  "cache.model": "模型缓存查询",
-  "cache.legacy": "旧版缓存查询",
-  "cache.heal": "异常缓存自愈清理",
-  "cache.compress": "缓存块压缩",
-  "cache.persist": "缓存批量写回",
-  "cache.skip": "超限单条跳过",
-  "queue.start": "进入请求调度池",
-  "queue.acquire": "获得并发槽位",
-  "queue.end": "释放并发槽位",
-  "http.attempt.start": "发起服务请求",
-  "http.attempt.end": "收到服务响应",
-  "batch.fallback": "批次自动降级拆分",
-  "provider.fallback": "本地回退至云端",
-  "local.status.start": "查询本地管理器状态",
-  "local.status.end": "本地管理器状态返回",
-  "local.catalog.start": "读取本地部署目录",
-  "local.catalog.end": "本地部署目录返回",
-  "render.end": "网页段落渲染完成",
-  "database.commit": "数据库事务提交",
-  "worker.start": "存储工作线程任务开始",
-  "worker.end": "存储工作线程任务结束",
-  "permission.start": "请求域名访问授权",
-  "permission.end": "域名授权结果",
-  "pack.http.start": "下载远程词库开始",
-  "pack.http.end": "下载远程词库响应",
-  "pack.http.failed": "下载远程词库失败",
+  "cache.start": "批量缓存与词库查询",
+  "cache.end": "批量查询返回",
+  "batch.translate.start": "发起流式翻译",
+  "batch.complete": "流式翻译完成",
+  "scan.start": "网页段落扫描",
+  "scan.end": "网页扫描完成",
+  "render.end": "段落回填完成",
+  "pdf.translate.start": "PDF 段落翻译开始",
+  "pdf.translate.end": "PDF 段落翻译完成",
 };
 
 const OUTCOME_LABELS_ZH: Record<string, string> = {
@@ -95,8 +78,10 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
   const [batchIdFilter, setBatchIdFilter] = useState("");
   const [offset, setOffset] = useState(0);
   const [pageData, setPageData] = useState<TracePage | null>(null);
+  const [legacyCache, setLegacyCache] = useState<LegacyBrowserCacheView | null>(
+    null,
+  );
 
-  // Q-02 & Q-29: Fetch targetOffset FIRST, and only commit setOffset(targetOffset) once TRACE_READ succeeds!
   const loadPage = async (targetOffset: number) => {
     const data = await runTracedUiOp("trace-read", (t) =>
       scopedRpc(t).send<TracePage>("TRACE_READ", {
@@ -111,225 +96,249 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
     return data;
   };
 
-  useEffect(() => {
-    void runTracked({ key: "diag:load", scope: "diagnostic", lang }, () =>
-      loadPage(0),
+  const loadLegacyStatus = async () => {
+    const s = await runTracedUiOp("legacy-cache-status", (t) =>
+      scopedRpc(t).send<LegacyBrowserCacheView>("LEGACY_CACHE_STATUS"),
     );
+    setLegacyCache(s);
+  };
+
+  useEffect(() => {
+    void runTracked({ key: "diag:load", scope: "diagnostic", lang }, async () => {
+      await Promise.all([loadPage(0), loadLegacyStatus()]);
+    });
   }, []);
 
+  const handleClearLegacyCache = async () => {
+    const ok = await confirmAction({
+      title: en ? "Clear Legacy Browser Cache" : "清理旧版浏览器遗留缓存",
+      message: en
+        ? "Remove legacy browser OPFS SQLite files and obsolete v3 local storage keys? Active cache in mistral manager is unaffected."
+        : "确定清理旧版留在浏览器内的 OPFS 数据库文件与废弃存储项吗？mistral 管理器中的现用缓存与词库不受影响。",
+      danger: true,
+      lang,
+    });
+    if (!ok) return;
+    await runTracked(
+      { key: "diag:legacy-clear", scope: "diagnostic", lang },
+      async () => {
+        await runTracedUiOp("legacy-cache-clear", (t) =>
+          scopedRpc(t).send("LEGACY_CACHE_CLEAR"),
+        );
+        await loadLegacyStatus();
+        toast(
+          en ? "Legacy browser cache cleared." : "已清理浏览器内的旧版遗留缓存。",
+          "success",
+        );
+      },
+    );
+  };
+
+  const handleExport = () =>
+    runTracked({ key: "diag:export", scope: "diagnostic", lang }, async () => {
+      const all = await runTracedUiOp("trace-export", (t) =>
+        scopedRpc(t).send<TracePage>("TRACE_READ", {
+          traceId: traceIdFilter.trim(),
+          batchId: batchIdFilter.trim(),
+        }),
+      );
+      const blob = new Blob([JSON.stringify(all, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `qingyi-traces-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast(
+        en ? "Exported redacted trace JSON." : "已导出脱敏诊断记录 JSON。",
+        "success",
+      );
+    });
+
+  const handleClear = async () => {
+    const ok = await confirmAction({
+      message: en
+        ? "Clear all local diagnostic records?"
+        : "确定清空扩展内的诊断记录吗？",
+      danger: true,
+      lang,
+    });
+    if (!ok) return;
+    await runTracked(
+      { key: "diag:clear", scope: "diagnostic", lang },
+      async () => {
+        await runTracedUiOp("trace-clear", (t) =>
+          scopedRpc(t).send("TRACE_CLEAR"),
+        );
+        await loadPage(0);
+        toast(en ? "Diagnostics cleared." : "已清空诊断记录。", "success");
+      },
+    );
+  };
+
   const events: TraceEvent[] = pageData?.events || [];
-  const hasMore = pageData?.hasMore ?? events.length >= PAGE_SIZE;
-  const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
+  const hasLegacy =
+    Boolean(legacyCache?.hasOpfsCache) ||
+    (legacyCache?.legacyStorageKeys?.length || 0) > 0;
 
   return (
     <section class="page panel">
       <FeedbackBanner scope="diagnostic" lang={lang} />
 
-      <MetricGrid
-        items={[
-          {
-            label: en ? "Current Page" : "当前页码 / 条数",
-            value: en
-              ? `Page ${pageNumber} (${events.length})`
-              : `第 ${pageNumber} 页（${events.length} 条）`,
-          },
-          {
-            label: en ? "Buffered in RAM" : "内存待落盘",
-            value:
-              pageData?.stats.pending == null
-                ? "0"
-                : `${pageData.stats.pending}`,
-          },
-          {
-            label: en ? "Flushes / Volume" : "刷写次数 / 体积",
-            value: pageData
-              ? `${pageData.stats.flushes} / ${formatBytes(pageData.stats.diagnosticSubmittedBytes ?? 0, lang)}`
-              : "—",
-          },
-          {
-            label: en ? "Dropped" : "超限丢弃",
-            value: String(pageData?.stats.dropped ?? 0),
-          },
-        ]}
-      />
-
-      <SettingGroup padded title={en ? "Filter & Export" : "筛选与导出"}>
-        <div class="grid">
-          <TextInput
-            label={en ? "Trace ID (W3C 32-hex)" : "追踪编号（Trace ID）"}
-            placeholder="00112233445566778899aabbccddeeff"
-            value={traceIdFilter}
-            onValueInput={(v) => setTraceIdFilter(v)}
-          />
-          <TextInput
-            label={en ? "Batch ID" : "批次编号（Batch ID）"}
-            placeholder={
-              en ? "Optional batch identifier" : "可选填写单次批次标识"
-            }
-            value={batchIdFilter}
-            onValueInput={(v) => setBatchIdFilter(v)}
-          />
-        </div>
-
-        <div class="actions">
-          <Button
-            variant="primary"
-            busy={store.isBusy("diag:search")}
-            onClick={() =>
-              runTracked(
-                { key: "diag:search", scope: "diagnostic", lang },
-                () => loadPage(0),
-              )
-            }
-          >
-            {en ? "Query records" : "查询记录"}
-          </Button>
-          <Button
-            disabled={offset === 0 || store.isBusy("diag:page")}
-            onClick={() =>
-              runTracked({ key: "diag:page", scope: "diagnostic", lang }, () =>
-                loadPage(Math.max(0, offset - PAGE_SIZE)),
-              )
-            }
-          >
-            {en ? "Newer page" : "较新一页"}
-          </Button>
-          <Button
-            disabled={!hasMore || store.isBusy("diag:page")}
-            onClick={() =>
-              runTracked(
-                { key: "diag:page", scope: "diagnostic", lang },
-                async () => {
-                  const res = await loadPage(offset + PAGE_SIZE);
-                  if (!res.hasMore) {
-                    toast(
-                      en
-                        ? "Reached the oldest diagnostic records."
-                        : "已到达最早一页诊断记录。",
-                      "info",
-                    );
-                  }
-                },
-              )
-            }
-          >
-            {en ? "Older page" : "较旧一页"}
-          </Button>
-          <Button
-            busy={store.isBusy("diag:export")}
-            onClick={() =>
-              runTracked(
-                { key: "diag:export", scope: "diagnostic", lang },
-                async () => {
-                  const all = await runTracedUiOp("trace-export", (t) =>
-                    scopedRpc(t).send<TracePage>("TRACE_READ", {
-                      traceId: traceIdFilter.trim(),
-                      batchId: batchIdFilter.trim(),
-                    }),
-                  );
-                  const blob = new Blob(
-                    [
-                      JSON.stringify(
-                        {
-                          format: "qingyi-trace-v1",
-                          exportedAt: new Date().toISOString(),
-                          events: all.events,
-                          stats: all.stats,
-                        },
-                        null,
-                        2,
-                      ),
-                    ],
-                    { type: "application/json" },
-                  );
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `qingyi-diagnostics-${Date.now()}.json`;
-                  a.click();
-                  setTimeout(() => URL.revokeObjectURL(url), 10000);
-                  toast(
-                    en
-                      ? `Exported ${all.events.length} redacted diagnostic record(s).`
-                      : `已导出 ${all.events.length} 条脱敏诊断记录。`,
-                    "success",
-                  );
-                },
-              )
-            }
-          >
-            {en ? "Export JSON" : "导出脱敏 JSON"}
-          </Button>
-          <Button
-            variant="danger"
-            busy={store.isBusy("diag:clear")}
-            onClick={async () => {
-              // Q-24: Confirm before clearing diagnostic logs!
-              const ok = await confirmAction({
-                message: en
-                  ? "Clear all stored diagnostic trace records?"
-                  : "确定清空全部已记录的诊断追踪日志吗？",
-                danger: true,
-                lang,
-              });
-              if (!ok) return;
-              await runTracked(
-                { key: "diag:clear", scope: "diagnostic", lang },
-                async () => {
-                  await runTracedUiOp("trace-clear", (t) =>
-                    scopedRpc(t).send("TRACE_CLEAR"),
-                  );
-                  await loadPage(0);
-                  toast(
-                    en ? "Diagnostics cleared." : "已清空全部诊断记录。",
-                    "success",
-                  );
-                },
-              );
-            }}
-          >
-            {en ? "Clear diagnostics" : "清除诊断"}
-          </Button>
-        </div>
+      <SettingGroup
+        title={en ? "Legacy Browser Cache Cleanup" : "旧版浏览器缓存清理"}
+      >
+        <SettingRow
+          title={
+            hasLegacy
+              ? en
+                ? "Legacy browser cache detected"
+                : "检测到旧版浏览器本地缓存残留"
+              : en
+                ? "No legacy browser cache remaining"
+                : "无旧版浏览器缓存残留"
+          }
+          description={
+            hasLegacy
+              ? en
+                ? `OPFS: ${formatBytes(legacyCache?.opfsBytes || 0)} · Legacy keys: ${legacyCache?.legacyStorageKeys.length || 0}`
+                : `浏览器私有 OPFS 占用 ${formatBytes(legacyCache?.opfsBytes || 0)}，旧配置键 ${legacyCache?.legacyStorageKeys.length || 0} 项`
+              : en
+                ? "Persistent cache and dictionaries now live solely in the mistral manager."
+                : "现用缓存、词库与修订已统一存放在 mistral 管理器数据目录。"
+          }
+        >
+          {hasLegacy ? (
+            <Button
+              size="sm"
+              variant="danger"
+              icon={<IconTrash size={13} />}
+              busy={store.isBusy("diag:legacy-clear")}
+              onClick={() => void handleClearLegacyCache()}
+            >
+              {en ? "Clean Legacy Cache" : "清理旧版缓存"}
+            </Button>
+          ) : (
+            <Badge tone="success">{en ? "Clean" : "已清理"}</Badge>
+          )}
+        </SettingRow>
       </SettingGroup>
 
-      <DataList
-        items={events}
-        getKey={(e, idx) => `${e.time}-${e.spanId || idx}-${idx}`}
-        emptyMessage={
-          en ? "No matching diagnostic records." : "暂无匹配的诊断记录。"
+      <SettingGroup
+        title={en ? "Trace Diagnostics" : "操作链路诊断（不含原文与密钥）"}
+        actions={
+          <div class="actions" style={{ margin: 0 }}>
+            <Button
+              size="sm"
+              busy={store.isBusy("diag:load")}
+              onClick={() =>
+                void runTracked(
+                  { key: "diag:load", scope: "diagnostic", lang },
+                  () => loadPage(0),
+                )
+              }
+            >
+              {en ? "Query" : "查询"}
+            </Button>
+            <Button
+              size="sm"
+              busy={store.isBusy("diag:export")}
+              onClick={handleExport}
+            >
+              {en ? "Export JSON" : "导出 JSON"}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              busy={store.isBusy("diag:clear")}
+              onClick={() => void handleClear()}
+            >
+              {en ? "Clear" : "清空"}
+            </Button>
+          </div>
         }
-        lang={lang}
-        renderItem={(ev) => (
-          <div style={{ width: "100%" }}>
-            <div class="split-head">
-              <div>
-                <strong>{localizeEvent(ev.event, en)}</strong>{" "}
-                <code class="hint">{ev.event}</code>
-              </div>
-              <div class="actions" style={{ margin: 0 }}>
-                {ev.durationMs != null ? (
-                  <span class="hint">
-                    {formatDurationMs(ev.durationMs, lang)}
-                  </span>
-                ) : null}
+      >
+        <div class="grid" style={{ padding: "var(--space-3)" }}>
+          <TextInput
+            label="traceId"
+            value={traceIdFilter}
+            onValueInput={(v) => setTraceIdFilter(v)}
+            placeholder={en ? "Filter by 32-hex traceId" : "按 32 位 traceId 过滤"}
+          />
+          <TextInput
+            label="batchId"
+            value={batchIdFilter}
+            onValueInput={(v) => setBatchIdFilter(v)}
+            placeholder={en ? "Filter by batchId" : "按批次 ID 过滤"}
+          />
+        </div>
+
+        <MetricGrid
+          items={[
+            {
+              label: en ? "Showing" : "当前页记录",
+              value: String(events.length),
+            },
+            {
+              label: en ? "Buffered" : "待写缓冲",
+              value: String(pageData?.stats.pending ?? 0),
+            },
+            {
+              label: en ? "Submitted" : "累计写入",
+              value: formatBytes(
+                pageData?.stats.diagnosticSubmittedBytes ?? 0,
+              ),
+            },
+          ]}
+        />
+
+        <DataList
+          items={events}
+          getKey={(ev, idx) => `${ev.traceId}-${ev.spanId}-${idx}`}
+          emptyMessage={en ? "No trace events recorded." : "暂无诊断记录。"}
+          renderItem={(ev) => (
+            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", width: "100%" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
+                <div>
+                  <strong>{localizeEvent(ev.event, en)}</strong>
+                  <div class="muted" style={{ fontSize: "var(--font-xs)" }}>
+                    {`trace ${ev.traceId.slice(0, 12)}…${ev.durationMs !== undefined ? ` · ${formatDurationMs(ev.durationMs)}` : ""}${ev.items !== undefined ? ` · ${ev.items} items` : ""}${ev.reason ? ` · ${ev.reason}` : ""}`}
+                  </div>
+                </div>
                 <Badge tone={outcomeTone(ev.outcome)}>
                   {localizeOutcome(ev.outcome, en)}
                 </Badge>
               </div>
+              <Disclosure summary={en ? "Details" : "详情"}>
+                <pre style={{ margin: 0, fontSize: "var(--font-xs)", overflowX: "auto" }}>
+                  {JSON.stringify(ev, null, 2)}
+                </pre>
+              </Disclosure>
             </div>
-            <p class="hint" style={{ marginTop: "5px" }}>
-              {new Date(ev.time).toLocaleString()}
-              {ev.traceId ? ` · trace: ${ev.traceId.slice(0, 12)}…` : ""}
-              {(ev as any).reason ? ` · ${(ev as any).reason}` : ""}
-              {(ev as any).status ? ` · HTTP ${(ev as any).status}` : ""}
-            </p>
-            <Disclosure summary={en ? "Event fields" : "查看关联技术字段"}>
-              <pre>{JSON.stringify(ev, null, 2)}</pre>
-            </Disclosure>
+          )}
+        />
+
+        {offset > 0 || pageData?.hasMore ? (
+          <div class="actions" style={{ padding: "var(--space-3)" }}>
+            <Button
+              size="sm"
+              disabled={offset === 0}
+              onClick={() => void loadPage(Math.max(0, offset - PAGE_SIZE))}
+            >
+              {en ? "Newer" : "上一页"}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!pageData?.hasMore}
+              onClick={() => void loadPage(offset + PAGE_SIZE)}
+            >
+              {en ? "Older" : "下一页"}
+            </Button>
           </div>
-        )}
-      />
+        ) : null}
+      </SettingGroup>
     </section>
   );
 }

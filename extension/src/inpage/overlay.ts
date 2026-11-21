@@ -1,4 +1,4 @@
-import themeTokens from "../../design-system/tokens.css";
+import themeTokens from "@shared/design-system/tokens.css";
 import progressStyles from "../ui/progress.css";
 import { normalizePageLang as normalizeUiLang } from "./errors-lite";
 
@@ -19,6 +19,8 @@ export interface OverlayCallbacks {
 export interface ProgressSnapshot {
   statusText: string;
   hintText?: string;
+  actionLabel?: string;
+  onAction?: () => void;
   tone?: "neutral" | "warning" | "error";
   rendered: number;
   discovered: number;
@@ -79,6 +81,7 @@ export function createInPageOverlay(
         <div class="state-wrap">
           <span class="state" role="status"></span>
           <span class="hint-line" hidden></span>
+          <button type="button" class="state-action" hidden></button>
         </div>
         <button type="button" class="close" aria-label="关闭本页进度条">×</button>
       </div>
@@ -96,6 +99,7 @@ export function createInPageOverlay(
   const settingsBtn = shadow.querySelector(".settings") as HTMLButtonElement;
   const stateEl = shadow.querySelector(".state") as HTMLElement;
   const hintEl = shadow.querySelector(".hint-line") as HTMLElement;
+  const actionBtn = shadow.querySelector(".state-action") as HTMLButtonElement;
   const closeBtn = shadow.querySelector(".close") as HTMLButtonElement;
   const countsEl = shadow.querySelector(".counts") as HTMLElement;
   const trackEl = shadow.querySelector(".track") as HTMLElement;
@@ -307,6 +311,15 @@ export function createInPageOverlay(
     } else {
       hintEl.textContent = "";
       hintEl.hidden = true;
+    }
+    if (snap.actionLabel && snap.onAction) {
+      actionBtn.textContent = snap.actionLabel;
+      actionBtn.onclick = snap.onAction;
+      actionBtn.hidden = false;
+    } else {
+      actionBtn.textContent = "";
+      actionBtn.onclick = null;
+      actionBtn.hidden = true;
     }
     box.classList.toggle("error", snap.tone === "error");
     box.classList.toggle("warning", snap.tone === "warning");

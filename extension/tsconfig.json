@@ -11,12 +11,18 @@
     "types": ["chrome", "node"],
     "skipLibCheck": true,
     "noEmit": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": ["../shared/*"],
+      "preact": ["./node_modules/preact"],
+      "preact/*": ["./node_modules/preact/*"]
+    }
   },
   "include": [
-    "design-system/**/*.ts",
-    "design-system/**/*.tsx",
-    "shared/**/*.json",
+    "../shared/**/*.ts",
+    "../shared/**/*.tsx",
+    "../shared/**/*.json",
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/**/*.ts"

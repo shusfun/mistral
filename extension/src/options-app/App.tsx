@@ -1,33 +1,20 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import {
-  Badge,
   ConfirmHost,
   IconActivity,
   IconBookOpen,
-  IconBookmark,
-  IconDatabase,
-  IconRefresh,
-  IconSliders,
+  IconServer,
   StateBlock,
   ToastViewport,
-  feedbackStore,
   normalizeUiLang,
   resolveError,
   type UiLang,
-} from "../../design-system";
-import { MiB } from "../types";
+} from "@shared/design-system";
 import { DiagnosticSection } from "./DiagnosticSection";
-import { PacksSection } from "./PacksSection";
+import { ManagerSection } from "./ManagerSection";
 import { ReadingSection } from "./ReadingSection";
-import {
-  ServiceSection,
-  createServiceDraft,
-  type ServiceDraft,
-} from "./ServiceSection";
-import { StorageSection } from "./StorageSection";
-import { UpdateSection } from "./UpdateSection";
 import { applyThemeDom, runTracedUiOp, scopedRpc } from "./rpc";
-import type { CacheStatus, SectionId, SettingsView } from "./types";
+import type { SectionId, SettingsView } from "./types";
 
 const SECTIONS: {
   id: SectionId;
@@ -37,72 +24,39 @@ const SECTIONS: {
   enSummary: string;
 }[] = [
   {
-    id: "service",
-    zhTitle: "翻译服务",
-    enTitle: "Translation Service",
-    zhSummary: "选择文字的去向，保留阅读的节奏。",
-    enSummary:
-      "Configure local mistral-gui routing, cloud fallback, and rate caps.",
+    id: "manager",
+    zhTitle: "管理器连接",
+    enTitle: "Manager",
+    zhSummary: "配对 mistral 桌面管理器，前往配置翻译服务与词库。",
+    enSummary: "Pair with mistral desktop manager and open service settings.",
   },
   {
     id: "reading",
     zhTitle: "阅读与网站",
-    enTitle: "Reading & Websites",
-    zhSummary: "让翻译按你的阅读习惯出现。",
-    enSummary:
-      "Customize target language, bilingual layout, site rules, and PDF reader.",
-  },
-  {
-    id: "storage",
-    zhTitle: "本地缓存",
-    enTitle: "Local Cache",
-    zhSummary: "查看空间与写回状态，按需维护。",
-    enSummary: "Inspect SQLite / OPFS storage health, budget, and maintenance.",
-  },
-  {
-    id: "packs",
-    zhTitle: "词库与修订",
-    enTitle: "Dictionaries & Revisions",
-    zhSummary: "让可靠的译文在下一次阅读中直接复用。",
-    enSummary:
-      "Manage offline dictionary packs, user revisions, and desktop sync.",
+    enTitle: "Reading & Sites",
+    zhSummary: "定制目标语言、双语排版、站点规则与 PDF 阅读。",
+    enSummary: "Customize target language, bilingual layout, site rules, and PDF reader.",
   },
   {
     id: "diagnostic",
-    zhTitle: "诊断",
+    zhTitle: "诊断与清理",
     enTitle: "Diagnostics",
-    zhSummary: "从一次操作追溯结果，按需展开技术详情。",
-    enSummary:
-      "Inspect redacted W3C trace records and export diagnostic bundles.",
-  },
-  {
-    id: "update",
-    zhTitle: "更新与迁移",
-    enTitle: "Updates & Portability",
-    zhSummary: "检查版本，导出备份或迁入旧版数据。",
-    enSummary:
-      "Check releases, import/export settings JSON, or migrate legacy data.",
+    zhSummary: "查看脱敏链路记录，或清理旧版浏览器残留缓存。",
+    enSummary: "Inspect redacted W3C traces or clean legacy browser cache.",
   },
 ];
 
-function parseHashRoute(): { section: SectionId; notice?: string } {
-  const full = location.hash.replace(/^#/, "");
-  const [rawId, query = ""] = full.split("?", 2);
-  const params = new URLSearchParams(query);
-  const notice = params.get("notice") || undefined;
-  if (rawId === "reading-file-access") {
-    return { section: "reading", notice };
+function parseHashRoute(): SectionId {
+  const rawId = location.hash.replace(/^#/, "").split("?", 2)[0];
+  if (rawId === "reading-file-access") return "reading";
+  if (rawId === "service" || rawId === "packs" || rawId === "storage" || rawId === "update") {
+    return "manager";
   }
-  const matched = SECTIONS.some((s) => s.id === rawId)
-    ? (rawId as SectionId)
-    : "service";
-  return { section: matched, notice };
+  return SECTIONS.some((s) => s.id === rawId) ? (rawId as SectionId) : "manager";
 }
 
 export function App() {
-  const [section, setSection] = useState<SectionId>(
-    () => parseHashRoute().section,
-  );
+  const [section, setSection] = useState<SectionId>(() => parseHashRoute());
   const [config, setConfig] = useState<SettingsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{
@@ -110,36 +64,18 @@ export function App() {
     detail?: string;
   } | null>(null);
 
-  // Controlled drafts across sections so unsaved changes are tracked accurately (Q-33, Q-34)
-  const [serviceDraft, setServiceDraft] = useState<ServiceDraft | null>(null);
-  const [budgetDraftGiB, setBudgetDraftGiB] = useState("4");
-  const [savedPackUrl, setSavedPackUrl] = useState("");
-  const [packUrlDraft, setPackUrlDraft] = useState("");
-  const [releaseRepoDraft, setReleaseRepoDraft] = useState("");
-
-  // Shared SQLite cache status for Storage & Packs sections
-  const [cacheStatus, setCacheStatus] = useState<CacheStatus | null>(null);
-  const [cacheError, setCacheError] = useState<string | null>(null);
-
   const lang: UiLang = normalizeUiLang(config?.["ui.locale"] || "zh-CN");
   const en = lang === "en";
 
   const version =
     typeof chrome !== "undefined" && chrome.runtime?.getManifest
       ? chrome.runtime.getManifest().version
-      : "3.1.1";
+      : "0.2.0";
 
-  const resetDraftsFromConfig = (c: SettingsView, packUrlVal?: string) => {
+  const syncConfig = (c: SettingsView) => {
     setConfig(c);
     applyThemeDom(c["ui.theme"] || "system");
     document.documentElement.lang = c["ui.locale"] === "en" ? "en" : "zh-CN";
-    setServiceDraft(createServiceDraft(c));
-    setBudgetDraftGiB(String(c.budgetBytes / (1024 * MiB)));
-    setReleaseRepoDraft(c.releaseRepo || "");
-    if (packUrlVal !== undefined) {
-      setSavedPackUrl(packUrlVal);
-      setPackUrlDraft(packUrlVal);
-    }
   };
 
   const loadInitial = async () => {
@@ -147,10 +83,8 @@ export function App() {
     setLoadError(null);
     try {
       await runTracedUiOp("settings-load", async (t) => {
-        const rpc = scopedRpc(t);
-        const priv = await rpc.send<SettingsView>("PRIVATE");
-        const stored = await chrome.storage.local.get("pack.source");
-        resetDraftsFromConfig(priv, String(stored["pack.source"] || ""));
+        const priv = await scopedRpc(t).send<SettingsView>("PRIVATE");
+        syncConfig(priv);
       });
     } catch (err) {
       const resolved = resolveError(err, lang);
@@ -160,235 +94,134 @@ export function App() {
     }
   };
 
-  const refreshCacheStatus = async () => {
-    try {
-      const s = await runTracedUiOp("cache-status", (t) =>
-        scopedRpc(t).db<CacheStatus>("status"),
-      );
-      setCacheStatus(s);
-      setCacheError(null);
-    } catch (err) {
-      const resolved = resolveError(err, lang);
-      setCacheError(resolved.raw || resolved.message);
-      throw err;
-    }
-  };
-
   useEffect(() => {
     void loadInitial();
-    const syncFromHash = () => {
-      const parsed = parseHashRoute();
-      setSection(parsed.section);
-      if (parsed.notice) {
-        const resolved = resolveError(parsed.notice, lang);
-        feedbackStore.setBanner(parsed.section, {
-          tone: "warning",
-          message: resolved.message,
-        });
-      }
-    };
-    syncFromHash();
-    window.addEventListener("hashchange", syncFromHash);
-    return () => window.removeEventListener("hashchange", syncFromHash);
+    const onHash = () => setSection(parseHashRoute());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Compute exact dirty section names (Q-33)
-  const dirtySections = useMemo(() => {
-    if (!config || !serviceDraft) return [];
-    const out: string[] = [];
-    const baselineService = createServiceDraft(config);
-    if (JSON.stringify(serviceDraft) !== JSON.stringify(baselineService)) {
-      out.push(en ? "Translation Service" : "翻译服务");
-    }
-    if (budgetDraftGiB !== String(config.budgetBytes / (1024 * MiB))) {
-      out.push(en ? "Local Cache" : "本地缓存");
-    }
-    if (packUrlDraft !== savedPackUrl) {
-      out.push(en ? "Dictionaries & Revisions" : "词库与修订");
-    }
-    if (releaseRepoDraft !== (config.releaseRepo || "")) {
-      out.push(en ? "Updates & Portability" : "更新与迁移");
-    }
-    return out;
-  }, [
-    config,
-    serviceDraft,
-    budgetDraftGiB,
-    packUrlDraft,
-    savedPackUrl,
-    releaseRepoDraft,
-    en,
-  ]);
+  const selectSection = (id: SectionId) => {
+    location.hash = id;
+    setSection(id);
+  };
 
-  useEffect(() => {
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (dirtySections.length > 0) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirtySections.length]);
+  const navIcon = (id: SectionId) => {
+    if (id === "manager") return <IconServer size={15} />;
+    if (id === "reading") return <IconBookOpen size={15} />;
+    return <IconActivity size={15} />;
+  };
+
+  if (loading) {
+    return (
+      <main class="ds-shell" style={{ maxWidth: "961px", margin: "0 auto", padding: "var(--space-5)" }}>
+        <StateBlock
+          kind="loading"
+          message={en ? "Loading Qingyi Settings…" : "正在读取轻译设置…"}
+        />
+      </main>
+    );
+  }
+
+  if (loadError || !config) {
+    return (
+      <main class="ds-shell" style={{ maxWidth: "961px", margin: "0 auto", padding: "var(--space-5)" }}>
+        <StateBlock
+          kind="failed"
+          message={loadError?.message || (en ? "Failed to load settings" : "读取设置失败")}
+          detail={loadError?.detail}
+        />
+      </main>
+    );
+  }
 
   const activeMeta = SECTIONS.find((s) => s.id === section) || SECTIONS[0];
 
-  const sectionIcon = (id: SectionId) => {
-    switch (id) {
-      case "service":
-        return <IconSliders size={16} />;
-      case "reading":
-        return <IconBookOpen size={16} />;
-      case "storage":
-        return <IconDatabase size={16} />;
-      case "packs":
-        return <IconBookmark size={16} />;
-      case "diagnostic":
-        return <IconActivity size={16} />;
-      case "update":
-        return <IconRefresh size={16} />;
-    }
-  };
-
   return (
-    <div class="shell">
-      <aside class="sidebar">
-        <a class="brand" href="#service">
-          <img src="./icons/logo.svg" alt="" />
-          <span>{en ? "Qingyi" : "轻译"}</span>
-        </a>
-        <nav aria-label={en ? "Settings navigation" : "设置导航"}>
-          {SECTIONS.map((item) => (
-            <a
-              key={item.id}
-              href={`#${item.id}`}
-              aria-current={section === item.id ? "page" : undefined}
-            >
-              {sectionIcon(item.id)}
-              <span>{en ? item.enTitle : item.zhTitle}</span>
-            </a>
-          ))}
+    <div class="ds-app-layout" style={{ minHeight: "100vh", display: "grid", gridTemplateColumns: "235px minmax(0, 1fr)" }}>
+      <aside
+        style={{
+          borderInlineEnd: "1px solid var(--color-border)",
+          background: "var(--color-surface)",
+          padding: "var(--space-4)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "var(--space-3)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", padding: "var(--space-1)" }}>
+          <img src="./icons/logo.svg" alt="" width={23} height={23} />
+          <div>
+            <strong style={{ fontSize: "var(--font-md)" }}>
+              {en ? "Qingyi" : "轻译"}
+            </strong>
+            <div style={{ fontSize: "var(--font-xs)", color: "var(--color-muted)" }}>
+              v{version} · mistral
+            </div>
+          </div>
+        </div>
+
+        <nav style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+          {SECTIONS.map((item) => {
+            const active = item.id === section;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectSection(item.id)}
+                aria-current={active ? "page" : undefined}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--space-2)",
+                  padding: "9px 11px",
+                  borderRadius: "var(--radius-sm)",
+                  border: active
+                    ? "1px solid var(--color-border-strong, var(--color-border))"
+                    : "1px solid transparent",
+                  background: active ? "var(--color-raised)" : "transparent",
+                  color: "var(--color-text)",
+                  fontWeight: active ? 600 : 400,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+              >
+                {navIcon(item.id)}
+                <span>{en ? item.enTitle : item.zhTitle}</span>
+              </button>
+            );
+          })}
         </nav>
-        <footer>v{version}</footer>
       </aside>
 
-      <div class="shell-scroll">
-        <main>
-          <header>
-            <h1>{en ? activeMeta.enTitle : activeMeta.zhTitle}</h1>
-            {dirtySections.length > 0 ? (
-              <Badge tone="info">
-                {en
-                  ? `Unsaved (${dirtySections.join(", ")})`
-                  : `未保存：${dirtySections.join("、")}`}
-              </Badge>
-            ) : null}
-          </header>
+      <main style={{ padding: "var(--space-5)", maxWidth: "881px" }}>
+        <header style={{ marginBottom: "var(--space-4)" }}>
+          <h1 style={{ margin: 0, fontSize: "var(--font-xl)" }}>
+            {en ? activeMeta.enTitle : activeMeta.zhTitle}
+          </h1>
+          <div style={{ marginTop: "5px", color: "var(--color-muted)", fontSize: "var(--font-sm)" }}>
+            {en ? activeMeta.enSummary : activeMeta.zhSummary}
+          </div>
+        </header>
 
-          {loading ? (
-            <StateBlock
-              kind="loading"
-              title={en ? "Loading settings…" : "正在读取配置…"}
-              message={
-                en
-                  ? "Connecting to Qingyi background service."
-                  : "正在读取本地配置…"
-              }
-              lang={lang}
-            />
-          ) : loadError || !config || !serviceDraft ? (
-            <StateBlock
-              kind="failed"
-              title={en ? "Failed to load settings" : "配置读取未成功"}
-              message={
-                loadError?.message ||
-                (en
-                  ? "Unable to contact extension background worker."
-                  : "无法连接后台服务，表单已暂时锁定。")
-              }
-              detail={loadError?.detail}
-              onRetry={() => void loadInitial()}
-              lang={lang}
-            />
-          ) : (
-            <div key={section} class="page-enter">
-              {section === "service" ? (
-                <ServiceSection
-                  config={config}
-                  draft={serviceDraft}
-                  setDraft={(updater) =>
-                    setServiceDraft((prev) => (prev ? updater(prev) : prev))
-                  }
-                  dirtySections={dirtySections}
-                  onReloadAll={loadInitial}
-                  onSavedConfig={(next) => {
-                    setConfig(next);
-                    setServiceDraft(createServiceDraft(next));
-                  }}
-                  lang={lang}
-                />
-              ) : section === "reading" ? (
-                <ReadingSection
-                  config={config}
-                  onSavedConfig={(next) => {
-                    setConfig(next);
-                    applyThemeDom(next["ui.theme"] || "system");
-                    document.documentElement.lang =
-                      next["ui.locale"] === "en" ? "en" : "zh-CN";
-                  }}
-                  lang={lang}
-                />
-              ) : section === "storage" ? (
-                <StorageSection
-                  config={config}
-                  budgetDraftGiB={budgetDraftGiB}
-                  setBudgetDraftGiB={setBudgetDraftGiB}
-                  cacheStatus={cacheStatus}
-                  cacheError={cacheError}
-                  onRefreshCache={refreshCacheStatus}
-                  onSavedConfig={(next) => {
-                    setConfig(next);
-                    setBudgetDraftGiB(String(next.budgetBytes / (1024 * MiB)));
-                  }}
-                  lang={lang}
-                />
-              ) : section === "packs" ? (
-                <PacksSection
-                  config={config}
-                  packUrlDraft={packUrlDraft}
-                  setPackUrlDraft={setPackUrlDraft}
-                  onSavedPackUrl={(u) => {
-                    setSavedPackUrl(u);
-                    setPackUrlDraft(u);
-                  }}
-                  cacheStatus={cacheStatus}
-                  onRefreshCache={refreshCacheStatus}
-                  onSavedConfig={(next) => setConfig(next)}
-                  lang={lang}
-                />
-              ) : section === "diagnostic" ? (
-                <DiagnosticSection lang={lang} />
-              ) : (
-                <UpdateSection
-                  config={config}
-                  releaseRepoDraft={releaseRepoDraft}
-                  setReleaseRepoDraft={setReleaseRepoDraft}
-                  dirtySections={dirtySections}
-                  onSavedConfig={(next) => {
-                    setConfig(next);
-                    setReleaseRepoDraft(next.releaseRepo || "");
-                  }}
-                  onResetAllDrafts={(next) => resetDraftsFromConfig(next)}
-                  onRefreshCache={refreshCacheStatus}
-                  lang={lang}
-                />
-              )}
-            </div>
-          )}
-        </main>
-      </div>
+        {section === "manager" ? (
+          <ManagerSection
+            config={config}
+            onSavedConfig={syncConfig}
+            lang={lang}
+          />
+        ) : section === "reading" ? (
+          <ReadingSection
+            config={config}
+            onSavedConfig={syncConfig}
+            lang={lang}
+          />
+        ) : (
+          <DiagnosticSection lang={lang} />
+        )}
+      </main>
 
-      <ConfirmHost lang={lang} />
+      <ConfirmHost />
       <ToastViewport />
     </div>
   );
