@@ -52,6 +52,15 @@ Section "mistral"
   ExecWait '"$INSTDIR\mistral.exe" --data-dir "$APPDATA\mistral" --quit'
   nsExec::ExecToStack 'taskkill /F /IM mistral.exe'
   Sleep 1000
+  ; Replace the program files of a legacy mistral-gui installation; its data directory is kept.
+  ReadRegStr $1 HKCU "Software\mistral-gui" "InstallDir"
+  StrCmp $1 "" legacyDone
+  IfFileExists "$1\uninstall.exe" 0 legacyDone
+  ExecWait '"$1\uninstall.exe" /S _?=$1'
+  Delete "$1\uninstall.exe"
+  Delete "$1\mistral-gui.exe.old.*"
+  RMDir "$1"
+  legacyDone:
   SetOutPath "$INSTDIR"
   File "..\..\dist\mistral.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
