@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   Badge,
   Button,
@@ -92,8 +92,9 @@ export function App() {
 
   const [initialLoading, setInitialLoading] = useState(true);
   const [fatalLoadError, setFatalLoadError] = useState<string | null>(null);
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [authDismissed, setAuthDismissed] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState<"idle" | "open" | "dismissed">(
+    "idle",
+  );
   const [managerStopped, setManagerStopped] = useState(false);
 
   const [trayUpdateCheck, setTrayUpdateCheck] = useState<{
@@ -111,6 +112,20 @@ export function App() {
 
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const loginOpen = authPrompt === "open";
+  const needsAuth = authPrompt !== "idle";
+
+  const requestLogin = () => {
+    sseRef.current?.close();
+    sseRef.current = null;
+    setAuthPrompt((current) => (current === "dismissed" ? current : "open"));
+  };
+  const dismissLogin = useCallback(() => setAuthPrompt("dismissed"), []);
+  const reopenLoginRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (authPrompt === "dismissed") reopenLoginRef.current?.focus();
+  }, [authPrompt]);
 
   const navigateHash = (hash: string) => {
     window.location.hash = hash;
@@ -185,8 +200,6 @@ export function App() {
     });
     setData(st);
     setFatalLoadError(null);
-    setAuthDismissed(false);
-    setLoginOpen(false);
 
     if (st.settings.language) {
       const nextLoc = normalizeManagerLocale(st.settings.language);
@@ -272,7 +285,7 @@ export function App() {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        setLoginOpen(true);
+        requestLogin();
       } else {
         setFatalLoadError(resolveError(err, uiLang).message);
       }
@@ -285,36 +298,37 @@ export function App() {
     if (isDesktopMode) {
       document.documentElement.classList.add("desktop");
     }
-    onAuthRequired(() => {
-      sseRef.current?.close();
-      sseRef.current = null;
-      if (!authDismissed) {
-        setLoginOpen(true);
-      }
-    });
+    const stopListeningForAuth = onAuthRequired(requestLogin);
 
     const onHash = () => setRouteState(parseHashRoute(window.location.hash));
     window.addEventListener("hashchange", onHash);
     void initializeSession();
 
+    return () => {
+      stopListeningForAuth();
+      window.removeEventListener("hashchange", onHash);
+      sseRef.current?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (initialLoading || needsAuth || managerStopped) return;
+
+    let active = true;
     const timer = setInterval(() => {
-      if (document.hidden || loginOpen || authDismissed || managerStopped) {
-        return;
-      }
+      if (document.hidden) return;
       void loadStatus().catch((err) => {
-        if (err instanceof ApiError && err.status === 401) {
-          sseRef.current?.close();
-          setLoginOpen(true);
+        if (active && err instanceof ApiError && err.status === 401) {
+          requestLogin();
         }
       });
     }, 12000);
 
     return () => {
-      window.removeEventListener("hashchange", onHash);
+      active = false;
       clearInterval(timer);
-      sseRef.current?.close();
     };
-  }, [authDismissed, loginOpen, managerStopped]);
+  }, [initialLoading, needsAuth, managerStopped]);
 
   if (managerStopped) {
     return (
@@ -392,14 +406,14 @@ export function App() {
             <Brand />
             <Badge
               tone={
-                data
+                data && !needsAuth
                   ? "success"
                   : initialLoading
                     ? "info"
                     : "warning"
               }
             >
-              {data
+              {data && !needsAuth
                 ? t(locale, "connected")
                 : initialLoading
                   ? t(locale, "connecting")
@@ -449,24 +463,22 @@ export function App() {
                 }
                 lang={uiLang}
               />
-            ) : !data && (loginOpen || authDismissed) ? (
+            ) : needsAuth ? (
               <StateBlock
                 kind="unauthorized"
                 title={
                   en ? "Authentication Required" : "需要验证本机访问 Token"
                 }
                 message={t(locale, "loginHint")}
-                action={
+                action={authPrompt === "dismissed" ? (
                   <Button
                     variant="primary"
-                    onClick={() => {
-                      setAuthDismissed(false);
-                      setLoginOpen(true);
-                    }}
+                    ref={reopenLoginRef}
+                    onClick={() => setAuthPrompt("open")}
                   >
                     {en ? "Enter Access Token" : "输入访问 Token 连接"}
                   </Button>
-                }
+                ) : undefined}
                 lang={uiLang}
               />
             ) : fatalLoadError && !data ? (
@@ -580,7 +592,7 @@ export function App() {
 
       {/* M-43: Language selection modal only shown when settings.language === "" */}
       <LanguageModal
-        open={Boolean(data && !data.settings.language && !loginOpen)}
+        open={Boolean(data && !data.settings.language && !needsAuth)}
         onSelected={async (chosen) => {
           await api("/api/v1/settings", { language: chosen });
           setLocale(chosen);
@@ -593,14 +605,10 @@ export function App() {
         open={loginOpen}
         locale={locale}
         onSuccess={async () => {
-          setLoginOpen(false);
-          setAuthDismissed(false);
+          setAuthPrompt("idle");
           await initializeSession();
         }}
-        onDismiss={() => {
-          setLoginOpen(false);
-          setAuthDismissed(true);
-        }}
+        onDismiss={dismissLogin}
       />
 
       <ConfirmHost lang={uiLang} />

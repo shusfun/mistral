@@ -90,6 +90,9 @@ export async function traceUiSave(action: (trace: string) => Promise<void>) {
 }
 export function onAuthRequired(cb: () => void) {
   onAuthRequiredCallback = cb;
+  return () => {
+    if (onAuthRequiredCallback === cb) onAuthRequiredCallback = null;
+  };
 }
 
 // M-04, M-05, M-07, M-S13: Unified API helper sending X-Mistral-UI: 1, distinguishing 401 from network/5xx

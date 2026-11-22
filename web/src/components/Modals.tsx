@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useCallback, useState } from "preact/hooks";
 import {
   Button,
   Dialog,
@@ -41,7 +41,7 @@ export function LanguageModal({
         <br />
         Choose your preferred interface language.
       </p>
-      <FeedbackBanner scope="lang-modal" lang="zh-CN" />
+      <FeedbackBanner scope="lang-modal" lang="zh-CN" inline />
       <div class="actions">
         <Button
           variant="primary"
@@ -77,6 +77,11 @@ export function LoginModal({
   const [tokenInput, setTokenInput] = useState("");
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const dismiss = useCallback(() => {
+    setTokenInput("");
+    feedbackStore.clearBanner("login-modal");
+    onDismiss();
+  }, [onDismiss]);
 
   const handleSubmit = (e: Event) => {
     e.preventDefault();
@@ -109,11 +114,11 @@ export function LoginModal({
       open={open}
       title={t(locale, "loginTitle")}
       labelledById="login-modal-title"
-      onClose={onDismiss}
+      onClose={dismiss}
     >
       <form onSubmit={handleSubmit}>
         <p class="muted">{t(locale, "loginHint")}</p>
-        <FeedbackBanner scope="login-modal" lang={uiLang} />
+        <FeedbackBanner scope="login-modal" lang={uiLang} inline />
         <TextInput
           type="password"
           label={t(locale, "tokenLabel")}
@@ -130,7 +135,7 @@ export function LoginModal({
           >
             {t(locale, "connectBtn")}
           </Button>
-          <Button type="button" variant="ghost" onClick={onDismiss}>
+          <Button type="button" variant="ghost" onClick={dismiss}>
             {t(locale, "cancelBtn")}
           </Button>
         </div>
