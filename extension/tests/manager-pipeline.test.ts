@@ -7,6 +7,7 @@ import {
   probeManagerHealth,
   requestManagerPairing,
   streamManagerTranslate,
+  updateManagerStreamPriority,
   type StreamEvent,
 } from "../src/manager-client";
 import { newTrace } from "../src/trace";
@@ -218,5 +219,43 @@ test("manager-client handles pairing, batch lookup, NDJSON streaming, and offlin
       newTrace(),
     ),
     /MANAGER_OFFLINE/,
+  );
+});
+
+test("manager-client sends queued segment priority updates for a stream", async () => {
+  const calls: { url: string; auth: string | null; body: unknown }[] = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({
+      url: String(url),
+      auth: new Headers(init?.headers).get("Authorization"),
+      body: JSON.parse(String(init?.body)),
+    });
+    return new Response(JSON.stringify({ updated: 1 }), { status: 200 });
+  }) as typeof fetch;
+  await updateManagerStreamPriority(
+    "http://127.0.0.1:19820",
+    "ext-token",
+    "stream-1",
+    [{ index: 4, priority: 0 }],
+    newTrace(),
+    fetchImpl,
+  );
+  assert.deepEqual(calls, [
+    {
+      url: "http://127.0.0.1:19820/api/v1/translate/priority",
+      auth: "Bearer ext-token",
+      body: { stream_id: "stream-1", updates: [{ index: 4, priority: 0 }] },
+    },
+  ]);
+  await assert.rejects(
+    updateManagerStreamPriority(
+      "http://127.0.0.1:19820",
+      "",
+      "stream-1",
+      [{ index: 4, priority: 0 }],
+      newTrace(),
+      fetchImpl,
+    ),
+    /MANAGER_UNPAIRED/,
   );
 });

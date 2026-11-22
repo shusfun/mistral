@@ -7,9 +7,7 @@ import {
   type Trace,
 } from "./types";
 import { ByteLRU } from "./memory";
-import {
-  resolvePageError as resolveError,
-} from "./inpage/errors-lite";
+import { resolvePageError as resolveError } from "./inpage/errors-lite";
 import {
   buildSkipSelector,
   detectMainArticleRoot,
@@ -135,6 +133,7 @@ async function launch() {
     annotation?: HTMLElement;
     priority: 0 | 1 | 2;
     dispatched: boolean;
+    queued?: { streamId: string; index: number; priority: number };
     failed?: boolean;
     version: number;
     isConnected(): boolean;
@@ -143,6 +142,11 @@ async function launch() {
   let unitsByElement = new WeakMap<Element, Unit[]>();
   const allUnits = new Set<Unit>();
   const pendingUnits = new Set<Unit>();
+  const queuedUnits = new Set<Unit>();
+  const modelQueue = new Map<Unit, number>();
+  const MODEL_WINDOW = 32;
+  const MODEL_REFILL = 16;
+  let runtimeLoading = false;
   const dirtyRoots = new Set<Node>();
   const observedRoots = new Set<Node>();
   const streamHandlers = new Map<string, (ev: StreamEvent) => void>();
@@ -250,7 +254,11 @@ async function launch() {
           trace: t,
         });
         const memKey = `${targetLang}\x00${normalizeSource(source)}`;
-        pageMemory.set(memKey, translation, source.length + translation.length + 64);
+        pageMemory.set(
+          memKey,
+          translation,
+          source.length + translation.length + 64,
+        );
       },
       onAreaSelected: (elements) => {
         void translateSelectedArea(elements);
@@ -306,7 +314,7 @@ async function launch() {
       rendered: renderedCount,
       discovered: discoveredCount,
       hits,
-      queued: pendingUnits.size,
+      queued: pendingUnits.size + modelQueue.size,
       requests,
       failed: failedCount,
       capped: unitLimitReached,
@@ -315,9 +323,13 @@ async function launch() {
   }
 
   function computeViewportPriority(el: Element): 0 | 1 | 2 {
-    const r = el.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0 && el.getClientRects().length === 0) {
-      return 2;
+      // display: contents elements have no box of their own; measure what they render.
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      r = range.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return 2;
     }
     if (r.bottom >= 0 && r.top <= innerHeight) return 0;
     if (r.bottom >= -600 && r.top <= innerHeight + 600) return 1;
@@ -377,7 +389,8 @@ async function launch() {
   }
 
   function enqueueUnit(unit: Unit, forceViewport = false) {
-    if (unit.translation !== undefined || unit.dispatched || unit.failed) return;
+    if (unit.translation !== undefined || unit.dispatched || unit.failed)
+      return;
     unit.priority = forceViewport ? 0 : computeViewportPriority(unit.el);
     pendingUnits.add(unit);
   }
@@ -466,7 +479,12 @@ async function launch() {
     const targetLang = info.targetLang || "zh-CN";
     collectAttributesOnElement(el, skipSelector, targetLang, forceViewport);
 
-    if (el.getClientRects().length === 0) return [];
+    if (
+      el.getClientRects().length === 0 &&
+      getComputedStyle(el).display !== "contents"
+    ) {
+      return [];
+    }
     const { groups, descendInto } = inspectDomElement(
       el,
       skipSelector,
@@ -584,6 +602,47 @@ async function launch() {
       }
     };
     step();
+  }
+
+  function leaveManagerQueue(unit: Unit) {
+    unit.queued = undefined;
+    queuedUnits.delete(unit);
+  }
+
+  let priorityTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Segments already queued in the manager keep the priority they were sent with; tell it when scrolling or tab focus changes that.
+  function refreshQueuedPriorities() {
+    const changes = new Map<string, { index: number; priority: number }[]>();
+    for (const u of queuedUnits) {
+      if (!u.queued || !u.isConnected()) {
+        leaveManagerQueue(u);
+        continue;
+      }
+      const next = pageForeground ? computeViewportPriority(u.el) : 3;
+      if (next === u.queued.priority) continue;
+      u.queued.priority = next;
+      const list = changes.get(u.queued.streamId) || [];
+      list.push({ index: u.queued.index, priority: next });
+      changes.set(u.queued.streamId, list);
+    }
+    for (const [streamId, updates] of changes) {
+      void send("REPRIORITIZE", {
+        streamId,
+        updates,
+        trace: trace ? childTrace(trace) : newTrace(),
+      }).catch(() => {});
+    }
+  }
+
+  function scheduleQueuedPriorityRefresh() {
+    if (priorityTimer || (queuedUnits.size === 0 && modelQueue.size === 0))
+      return;
+    priorityTimer = setTimeout(() => {
+      priorityTimer = undefined;
+      refreshQueuedPriorities();
+      pumpModelQueue();
+    }, 200);
   }
 
   function markUnitFailed(unit: Unit) {
@@ -726,7 +785,15 @@ async function launch() {
   }
 
   function complete() {
-    if (!active || scanning || running || pendingUnits.size > 0) return;
+    if (
+      !active ||
+      scanning ||
+      running ||
+      pendingUnits.size > 0 ||
+      modelQueue.size > 0
+    ) {
+      return;
+    }
     const isEn = overlay.getLang() === "en";
     if (failedCount > 0) {
       updateProgress(
@@ -818,14 +885,13 @@ async function launch() {
         });
         if (token !== generation) return;
 
-        const misses: { unitIdx: number; priority: number }[] = [];
+        const misses: { unitIdx: number }[] = [];
         batch.forEach((u, idx) => {
           const val = cached.translations?.[idx];
           if (val && renderUnit(u, val, versions[idx], batchTrace)) {
             hits++;
           } else {
-            const effPrio = pageForeground ? u.priority : 3;
-            misses.push({ unitIdx: idx, priority: effPrio });
+            misses.push({ unitIdx: idx });
           }
         });
         updateProgress();
@@ -833,75 +899,16 @@ async function launch() {
         if (!misses.length) return;
 
         requests += misses.length;
-        const streamId = crypto.randomUUID();
-        if (cached.runtime_state === "loading") {
-          updateProgress(
-            isEn ? "Waking local model…" : "正在唤醒本地模型…",
-            isEn
-              ? "Viewport segments use cloud fallback if configured"
-              : "视口内段落优先返回，其余段落就绪后逐段回填",
-            "neutral",
-          );
-        } else {
-          updateProgress(isEn ? "Streaming translations…" : "正在流式回填译文…");
+        runtimeLoading = cached.runtime_state === "loading";
+        for (const m of misses) {
+          modelQueue.set(batch[m.unitIdx], versions[m.unitIdx]);
         }
-
-        let fatalError: string | undefined;
-        streamHandlers.set(streamId, (ev: StreamEvent) => {
-          if (token !== generation) return;
-          if (ev.type === "stage") {
-            updateProgress(
-              isEn ? "Loading local model…" : "本地模型加载权重中…",
-              ev.stage === "loading_weights"
-                ? isEn
-                  ? "Reading GGUF / safetensors into device memory"
-                  : "正在载入模型权重至显存/内存"
-                : "",
-              "neutral",
-            );
-            return;
-          }
-          if (ev.type === "segment") {
-            const u = batch[ev.index];
-            if (!u) return;
-            if (ev.translation) {
-              renderUnit(u, ev.translation, versions[ev.index], batchTrace);
-              updateProgress(
-                isEn ? "Translating…" : "正在逐段回填…",
-                "",
-                "neutral",
-              );
-            } else {
-              const code = ev.error || "TRANSLATION_FAILED";
-              if (FATAL_PAGE_ERRORS.has(code)) {
-                fatalError = code;
-              } else {
-                markUnitFailed(u);
-              }
-              updateProgress();
-            }
-          }
-        });
-
-        try {
-          await send("TRANSLATE_STREAM", {
-            streamId,
-            segments: misses.map((m) => ({
-              index: m.unitIdx,
-              source: batch[m.unitIdx].source,
-              priority: m.priority,
-            })),
-            sourceLang: document.documentElement.lang || "auto",
-            trace: batchTrace,
-          });
-          if (fatalError) throw new Error(fatalError);
-        } finally {
-          streamHandlers.delete(streamId);
-        }
+        pumpModelQueue();
       })()
         .catch((err) => {
           if (token !== generation) return;
-          const code = err instanceof Error ? err.message : "TRANSLATION_FAILED";
+          const code =
+            err instanceof Error ? err.message : "TRANSLATION_FAILED";
           if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
             for (const u of batch) {
               if (u.translation === undefined) {
@@ -927,6 +934,144 @@ async function launch() {
           }
         });
     }
+  }
+
+  // Text waiting for the model is sent a window at a time, so what the reader scrolls to never sits behind the whole page.
+  function pumpModelQueue() {
+    if (!active || !trace || modelQueue.size === 0) return;
+    const picked: { u: Unit; p: number }[] = [];
+    const rest: { u: Unit; p: number }[] = [];
+    for (const u of modelQueue.keys()) {
+      if (!u.isConnected()) {
+        modelQueue.delete(u);
+        removeUnitAccounting(u);
+        continue;
+      }
+      const p = pageForeground ? computeViewportPriority(u.el) : 3;
+      if (p === 0 && picked.length < 256) picked.push({ u, p });
+      else rest.push({ u, p });
+    }
+    if (queuedUnits.size + picked.length <= MODEL_REFILL) {
+      rest.sort((a, b) => a.p - b.p);
+      const room = Math.min(
+        MODEL_WINDOW - queuedUnits.size - picked.length,
+        256 - picked.length,
+      );
+      picked.push(...rest.slice(0, Math.max(0, room)));
+    }
+    if (picked.length) streamUnits(picked);
+  }
+
+  function streamUnits(picked: { u: Unit; p: number }[]) {
+    const token = generation;
+    const streamId = crypto.randomUUID();
+    const streamTrace = childTrace(trace!, { batchId: streamId });
+    const versions = picked.map(({ u }) => modelQueue.get(u) ?? u.version);
+    picked.forEach(({ u, p }, index) => {
+      modelQueue.delete(u);
+      u.queued = { streamId, index, priority: p };
+      queuedUnits.add(u);
+    });
+
+    const isEn = overlay.getLang() === "en";
+    if (runtimeLoading) {
+      updateProgress(
+        isEn ? "Waking local model…" : "正在唤醒本地模型…",
+        isEn
+          ? "Viewport segments use cloud fallback if configured"
+          : "视口内段落优先返回，其余段落就绪后逐段回填",
+        "neutral",
+      );
+    } else {
+      updateProgress(isEn ? "Streaming translations…" : "正在流式回填译文…");
+    }
+
+    let fatalError: string | undefined;
+    streamHandlers.set(streamId, (ev: StreamEvent) => {
+      if (token !== generation) return;
+      if (ev.type === "stage") {
+        updateProgress(
+          isEn ? "Loading local model…" : "本地模型加载权重中…",
+          ev.stage === "loading_weights"
+            ? isEn
+              ? "Reading GGUF / safetensors into device memory"
+              : "正在载入模型权重至显存/内存"
+            : "",
+          "neutral",
+        );
+        return;
+      }
+      if (ev.type === "segment") {
+        const u = picked[ev.index]?.u;
+        if (!u) return;
+        runtimeLoading = false;
+        leaveManagerQueue(u);
+        if (ev.translation) {
+          renderUnit(u, ev.translation, versions[ev.index], streamTrace);
+          updateProgress(
+            isEn ? "Translating…" : "正在逐段回填…",
+            "",
+            "neutral",
+          );
+        } else {
+          const code = ev.error || "TRANSLATION_FAILED";
+          if (FATAL_PAGE_ERRORS.has(code)) {
+            fatalError = code;
+          } else {
+            markUnitFailed(u);
+          }
+          updateProgress();
+        }
+        if (queuedUnits.size <= MODEL_REFILL) pumpModelQueue();
+      }
+    });
+
+    running++;
+    void send("TRANSLATE_STREAM", {
+      streamId,
+      segments: picked.map(({ u, p }, index) => ({
+        index,
+        source: u.source,
+        priority: p,
+      })),
+      sourceLang: document.documentElement.lang || "auto",
+      trace: streamTrace,
+    })
+      .then(() => {
+        if (fatalError) throw new Error(fatalError);
+      })
+      .catch((err) => {
+        if (token !== generation) return;
+        const code = err instanceof Error ? err.message : "TRANSLATION_FAILED";
+        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+          for (const { u } of picked) {
+            if (u.translation === undefined) {
+              u.dispatched = false;
+              pendingUnits.add(u);
+            }
+          }
+          setTimeout(() => {
+            if (token === generation && active) kick();
+          }, 350);
+          return;
+        }
+        for (const { u } of picked) {
+          if (u.translation === undefined) u.dispatched = false;
+        }
+        pause("error", code);
+      })
+      .finally(() => {
+        streamHandlers.delete(streamId);
+        for (const { u } of picked) {
+          if (u.queued?.streamId === streamId) leaveManagerQueue(u);
+        }
+        running = Math.max(0, running - 1);
+        if (active && token === generation) {
+          if (pendingUnits.size > 0) kick();
+          pumpModelQueue();
+          complete();
+        }
+      });
   }
 
   let observer: MutationObserver | undefined;
@@ -1022,6 +1167,8 @@ async function launch() {
     active = false;
     generation++;
     pendingUnits.clear();
+    modelQueue.clear();
+    queuedUnits.clear();
     dirtyRoots.clear();
     streamHandlers.clear();
     observer?.disconnect();
@@ -1396,10 +1543,18 @@ async function launch() {
   // Background tab continues translating at lower priority (ADR 0006 — never cancels on visibilitychange!)
   function onForegroundChanged(nowForeground: boolean) {
     pageForeground = nowForeground;
+    refreshQueuedPriorities();
+    pumpModelQueue();
     if (nowForeground && active && pendingUnits.size > 0) {
       kick();
     }
   }
+
+  addEventListener("scroll", scheduleQueuedPriorityRefresh, {
+    capture: true,
+    passive: true,
+  });
+  addEventListener("resize", scheduleQueuedPriorityRefresh, { passive: true });
 
   document.addEventListener("visibilitychange", () => {
     onForegroundChanged(!document.hidden);

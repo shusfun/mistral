@@ -265,6 +265,7 @@ export async function streamManagerTranslate(
     model?: string;
     tab_id?: number;
     session_id?: string;
+    stream_id?: string;
   },
   trace: Trace,
   signal: AbortSignal,
@@ -328,6 +329,30 @@ export async function streamManagerTranslate(
     throw err;
   } finally {
     reader.releaseLock();
+  }
+}
+
+export async function updateManagerStreamPriority(
+  localUrl: string,
+  token: string,
+  streamId: string,
+  updates: { index: number; priority: number }[],
+  trace: Trace,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!token) throw new Error("MANAGER_UNPAIRED");
+  const resp = await fetchImpl(`${localUrl}/api/v1/translate/priority`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+      traceparent: traceparent(trace),
+    },
+    body: JSON.stringify({ stream_id: streamId, updates }),
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
   }
 }
 

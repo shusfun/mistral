@@ -30,6 +30,7 @@ import {
   sendManagerHeartbeat,
   showManagerDesktopOrWeb,
   streamManagerTranslate,
+  updateManagerStreamPriority,
   type StreamSegmentInput,
 } from "./manager-client";
 
@@ -326,6 +327,50 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
   }
 }
 
+// The browser allows six connections to the manager; keep some free for lookups, priority updates and heartbeats.
+const MAX_MANAGER_STREAMS = 4;
+let openManagerStreams = 0;
+const managerStreamWaiters: { foreground: boolean; grant: () => void }[] = [];
+
+function acquireManagerStream(
+  foreground: boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  if (openManagerStreams < MAX_MANAGER_STREAMS) {
+    openManagerStreams++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const i = managerStreamWaiters.indexOf(waiter);
+      if (i >= 0) managerStreamWaiters.splice(i, 1);
+      reject(new Error("CANCELLED"));
+    };
+    const waiter = {
+      foreground,
+      grant: () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    const firstBackground = foreground
+      ? managerStreamWaiters.findIndex((w) => !w.foreground)
+      : -1;
+    if (firstBackground >= 0) {
+      managerStreamWaiters.splice(firstBackground, 0, waiter);
+    } else {
+      managerStreamWaiters.push(waiter);
+    }
+  });
+}
+
+function releaseManagerStream() {
+  const next = managerStreamWaiters.shift();
+  if (next) next.grant();
+  else openManagerStreams--;
+}
+
 async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
   const dom = senderOrigin(s);
   const tabId = s.tab?.id ?? 0;
@@ -379,7 +424,10 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     items: segments.length,
   });
 
+  let streamOpen = false;
   try {
+    await acquireManagerStream(tabForeground, controller.signal);
+    streamOpen = true;
     await streamManagerTranslate(
       c.localUrl,
       token,
@@ -392,6 +440,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
         model: rule?.model,
         tab_id: tabId || undefined,
         session_id: t.sessionId || undefined,
+        stream_id: streamId,
       },
       t,
       controller.signal,
@@ -424,9 +473,43 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     });
     throw err;
   } finally {
+    if (streamOpen) releaseManagerStream();
     activeJobs.delete(jobId);
     onStreamFinished();
   }
+}
+
+async function handleReprioritize(m: any, s: chrome.runtime.MessageSender) {
+  const tabId = s.tab?.id ?? 0;
+  requireValue((senderOrigin(s) && tabId > 0) || own(s), "WEB_PAGE_REQUIRED");
+  requireValue(validTrace(m.trace), "INVALID_TRACE");
+  requireValue(
+    typeof m.streamId === "string" &&
+      /^[A-Za-z0-9-]{1,64}$/.test(m.streamId) &&
+      Array.isArray(m.updates) &&
+      m.updates.length > 0 &&
+      m.updates.length <= 256 &&
+      m.updates.every(
+        (u: any) => Number.isInteger(u?.index) && Number.isInteger(u?.priority),
+      ),
+    "BATCH_LIMIT",
+  );
+  const { config: c } = await effectiveConfigForDomain(
+    await config(),
+    senderOrigin(s) || "https://qingyi.local",
+  );
+  const tabForeground = tabId ? isTabActive(tabId) : true;
+  await updateManagerStreamPriority(
+    c.localUrl,
+    await readManagerToken(),
+    m.streamId,
+    m.updates.map((u: any) => ({
+      index: u.index,
+      priority: tabForeground ? Math.min(3, Math.max(0, u.priority)) : 3,
+    })),
+    m.trace as Trace,
+  );
+  return {};
 }
 
 async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
@@ -560,6 +643,8 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
       return handleLookup(m, s);
     case "TRANSLATE_STREAM":
       return handleTranslateStream(m, s);
+    case "REPRIORITIZE":
+      return handleReprioritize(m, s);
     case "TRANSLATE":
       return handleTranslateBatch(m, s);
     case "SAVE_REVISION": {
