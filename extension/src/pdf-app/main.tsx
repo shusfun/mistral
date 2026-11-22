@@ -26,6 +26,7 @@ import {
 import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";
+import { rebuildPdfParagraphs } from "./paragraphs";
 import type { SettingsView } from "../options-app/types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -45,46 +46,6 @@ interface PdfParagraph {
 interface PdfPageData {
   pageNumber: number;
   paragraphs: PdfParagraph[];
-}
-
-function mergePdfTextItems(items: any[]): string[] {
-  const lines: { y: number; text: string }[] = [];
-  for (const item of items) {
-    if (!item || typeof item.str !== "string") continue;
-    const str = item.str.trim();
-    if (!str) continue;
-    const y = Array.isArray(item.transform)
-      ? Number(item.transform[5]) || 0
-      : 0;
-    const prev = lines[lines.length - 1];
-    if (prev && Math.abs(prev.y - y) < 4) {
-      prev.text += (/[a-zA-Z0-9]$/.test(prev.text) ? " " : "") + str;
-    } else {
-      lines.push({ y, text: str });
-    }
-  }
-  const paragraphs: string[] = [];
-  let current = "";
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].text.trim();
-    if (!line) continue;
-    if (!current) {
-      current = line;
-      continue;
-    }
-    const gap = Math.abs(lines[i - 1].y - lines[i].y);
-    const endsSentence = /[.!?。！？:：]$/.test(current);
-    if (gap > 18 || (endsSentence && current.length > 140)) {
-      paragraphs.push(current);
-      current = line;
-    } else if (current.endsWith("-") && /^[a-z]/.test(line)) {
-      current = current.slice(0, -1) + line;
-    } else {
-      current += (/[a-zA-Z0-9,;]$/.test(current) ? " " : "") + line;
-    }
-  }
-  if (current) paragraphs.push(current);
-  return paragraphs.filter((p) => p.length >= 2);
 }
 
 function PdfCanvasPreview({
@@ -202,7 +163,7 @@ function PdfApp() {
       for (let p = 1; p <= doc.numPages; p++) {
         const page = await doc.getPage(p);
         const content = await page.getTextContent();
-        const merged = mergePdfTextItems(content.items || []).flatMap((text) =>
+        const merged = rebuildPdfParagraphs(content.items).flatMap((text) =>
           splitSegments(text, 3000),
         );
         loadedPages.push({
