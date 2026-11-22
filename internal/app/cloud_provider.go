@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
@@ -183,6 +185,52 @@ func (a *App) callChatEndpointDetailed(ctx context.Context, endpoint, bearer, mo
 }
 
 func (a *App) translateChatWithSplit(ctx context.Context, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
+	out, err := a.translateChatWhole(ctx, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace)
+	if err == nil || err.Error() != "invalid_response" || ctx.Err() != nil {
+		return out, err
+	}
+	if _, e := LoadTranslationRules(); e != nil || placeholderRe == nil {
+		return "", err
+	}
+	locs := placeholderRe.FindAllStringIndex(source, -1)
+	if len(locs) == 0 || len(locs) > 12 {
+		return "", err
+	}
+	// The model lost or reordered placeholders: translate the text between them piece by piece so inline markup keeps its place.
+	var joined strings.Builder
+	piece := func(text string) error {
+		trimmed := strings.TrimSpace(text)
+		if strings.IndexFunc(trimmed, unicode.IsLetter) < 0 {
+			joined.WriteString(text)
+			return nil
+		}
+		start := strings.Index(text, trimmed)
+		translated, e := a.translateChatWhole(ctx, channel, endpoint, bearer, modelID, promptModel, trimmed, targetLang, trace)
+		if e != nil {
+			return e
+		}
+		joined.WriteString(text[:start] + translated + text[start+len(trimmed):])
+		return nil
+	}
+	pos := 0
+	for _, loc := range locs {
+		if e := piece(source[pos:loc[0]]); e != nil {
+			return "", e
+		}
+		joined.WriteString(source[loc[0]:loc[1]])
+		pos = loc[1]
+	}
+	if e := piece(source[pos:]); e != nil {
+		return "", e
+	}
+	if !ValidTranslatedSegment(source, joined.String()) {
+		return "", err
+	}
+	slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.placeholder_fallback", "outcome", "success", "channel", channel, "pieces", len(locs)+1, "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateChatWithSplit")
+	return joined.String(), nil
+}
+
+func (a *App) translateChatWhole(ctx context.Context, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
 	splitLimit := 900
 	if r, err := LoadTranslationRules(); err == nil && r.SplitLimit > 0 {
 		splitLimit = r.SplitLimit

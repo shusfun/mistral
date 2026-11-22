@@ -50,6 +50,7 @@ func main() {
 		time.Sleep(800 * time.Millisecond)
 	}
 	crashOnChat := string(b) == "crash-after-ready"
+	failNextChat := string(b) == "inference-error-once"
 	http.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"engine-model"}]}`) })
 	http.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "upstream UI fixture") })
 	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +64,11 @@ func main() {
 		}
 		if json.NewDecoder(r.Body).Decode(&p) != nil || p.Model != "engine-model" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || !strings.HasPrefix(r.Header.Get("traceparent"), "00-") {
 			http.Error(w, "invalid proxy", 400)
+			return
+		}
+		if failNextChat {
+			failNextChat = false
+			http.Error(w, "engine rebooting", 500)
 			return
 		}
 		w.Header().Set("X-Fixture-Trace", r.Header.Get("traceparent"))

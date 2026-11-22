@@ -92,6 +92,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/translate", a.auth(a.translateDesktop))
 	mux.HandleFunc("POST /api/v1/translate/lookup", a.auth(a.translateLookup))
 	mux.HandleFunc("POST /api/v1/translate/stream", a.auth(a.translateStream))
+	mux.HandleFunc("POST /api/v1/translate/priority", a.auth(a.translatePriority))
 	mux.HandleFunc("GET /api/v1/logs", a.auth(a.managerLogs))
 	mux.HandleFunc("GET /api/v1/assets", a.auth(a.assetList))
 	mux.HandleFunc("GET /api/v1/catalog", a.auth(func(w http.ResponseWriter, r *http.Request) {

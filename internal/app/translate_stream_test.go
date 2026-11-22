@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestStreamTranslateColdStartViewportCloudAndPairing(t *testing.T) {
@@ -176,5 +177,139 @@ func TestDeepLPlaceholderRoundTrip(t *testing.T) {
 	decoded := DecodeDeepLXML(`点击 <x id="0"/> &amp; 访问 <x id="1"></x> 或 <x id="2"/>。`, tokens)
 	if !ValidTranslatedSegment(src, decoded) {
 		t.Fatalf("decoded DeepL output failed placeholder validation: %q", decoded)
+	}
+}
+
+func TestStreamTranslateServesLocalSegmentsByPriorityThenRequestOrder(t *testing.T) {
+	a := fixtureApp(t)
+	a.mu.Lock()
+	a.config.Tuning.Sequences = 1
+	a.mu.Unlock()
+	priorities := []int{2, 2, 0, 2, 1, 0, 2, 1, 2, 0}
+	segments := make([]map[string]any, len(priorities))
+	for i, p := range priorities {
+		segments[i] = map[string]any{"index": i, "source": "Ordered paragraph number " + string(rune('a'+i)) + ".", "priority": p}
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"source_lang": "en-US",
+		"target_lang": "zh-CN",
+		"domain":      "https://order.example",
+		"routing":     "local-only",
+		"segments":    segments,
+	})
+	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/stream", bytes.NewReader(payload))
+	req.Host = "127.0.0.1:19820"
+	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.Handler().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("stream failed: %d %s", w.Code, w.Body.String())
+	}
+	var got []int
+	scanner := bufio.NewScanner(bytes.NewReader(w.Body.Bytes()))
+	for scanner.Scan() {
+		var ev map[string]any
+		if json.Unmarshal(scanner.Bytes(), &ev) == nil && ev["type"] == "segment" {
+			if ev["translation"] == nil {
+				t.Fatalf("segment failed: %+v", ev)
+			}
+			got = append(got, int(ev["index"].(float64)))
+		}
+	}
+	want := []int{2, 5, 9, 4, 7, 0, 1, 3, 6, 8}
+	if len(got) != len(want) {
+		t.Fatalf("want %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("want %v, got %v", want, got)
+		}
+	}
+}
+
+func TestStreamTranslateKeepsPlaceholdersWhenTheModelDropsThem(t *testing.T) {
+	a := fixtureApp(t)
+	payload, _ := json.Marshal(map[string]any{
+		"source_lang": "en-US",
+		"target_lang": "zh-CN",
+		"domain":      "https://links.example",
+		"routing":     "local-only",
+		"segments":    []map[string]any{{"index": 0, "source": "__QY0__Read the __QY1__guide__QY2__ (2024) first.", "priority": 0}},
+	})
+	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/stream", bytes.NewReader(payload))
+	req.Host = "127.0.0.1:19820"
+	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.Handler().ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"translation":"__QY0__你好 __QY1__你好__QY2__ 你好"`) {
+		t.Fatalf("placeholders were not kept in place: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStreamPriorityUpdateMovesQueuedSegmentsAhead(t *testing.T) {
+	sem := newPrioritySemaphore()
+	first := sem.reserve(1, 2)
+	later := []*priorityWaiter{sem.reserve(1, 2), sem.reserve(1, 2), sem.reserve(1, 2)}
+	a := fixtureApp(t)
+	a.streamQueues = map[string]*streamPlaces{"scroll-1": {sem: sem, places: map[int]*priorityWaiter{7: later[2]}}}
+	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/priority", strings.NewReader(`{"stream_id":"scroll-1","updates":[{"index":7,"priority":0},{"index":99,"priority":0}]}`))
+	req.Host = "127.0.0.1:19820"
+	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.Handler().ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"updated":1`) {
+		t.Fatalf("priority update failed: %d %s", w.Code, w.Body.String())
+	}
+	<-first.ready
+	sem.release(1)
+	select {
+	case <-later[2].ready:
+	default:
+		t.Fatal("the segment scrolled into view was not served next")
+	}
+	select {
+	case <-later[0].ready:
+		t.Fatal("an offscreen segment was served out of turn")
+	default:
+	}
+	bad := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/priority", strings.NewReader(`{"stream_id":"bad id!","updates":[{"index":1,"priority":0}]}`))
+	bad.Host = "127.0.0.1:19820"
+	bad.Header.Set("Authorization", "Bearer "+a.token())
+	bad.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	a.Handler().ServeHTTP(w, bad)
+	if w.Code != 400 {
+		t.Fatalf("invalid stream id must be rejected, got %d", w.Code)
+	}
+}
+
+func TestStreamTranslateRetriesOnceAfterAnEngineFault(t *testing.T) {
+	a := fixtureApp(t)
+	if err := os.WriteFile(a.installed[1].Path, []byte("inference-error-once"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.config.Tuning.Sequences = 1
+	a.mu.Unlock()
+	localRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { localRetryDelay = time.Second })
+	payload, _ := json.Marshal(map[string]any{
+		"source_lang": "en-US",
+		"target_lang": "zh-CN",
+		"domain":      "https://retry.example",
+		"routing":     "local-only",
+		"segments":    []map[string]any{{"index": 0, "source": "The engine restarts once.", "priority": 0}},
+	})
+	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/stream", bytes.NewReader(payload))
+	req.Host = "127.0.0.1:19820"
+	req.Header.Set("Authorization", "Bearer "+a.token())
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	a.Handler().ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"completed":1,"failed":0`) {
+		t.Fatalf("segment was not retried: %d %s", w.Code, w.Body.String())
 	}
 }

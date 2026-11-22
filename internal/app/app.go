@@ -161,6 +161,8 @@ type App struct {
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
+	streamMu                 sync.Mutex
+	streamQueues             map[string]*streamPlaces
 	tabMu                    sync.Mutex
 	tabSessions              map[int]*tabSessionEntry
 	pairingMu                sync.Mutex

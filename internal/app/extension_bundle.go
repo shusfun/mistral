@@ -247,6 +247,7 @@ var extensionAllowedRoutes = map[string]bool{
 	"/api/v1/translate":          true,
 	"/api/v1/translate/lookup":   true,
 	"/api/v1/translate/stream":   true,
+	"/api/v1/translate/priority": true,
 	"/api/v1/revisions":          true,
 	"/api/v1/revisions/history":  true,
 	"/api/v1/extension/heartbeat": true,

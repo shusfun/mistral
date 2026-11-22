@@ -7,12 +7,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/shusfun/mistral/internal/store"
 )
+
+var localRetryDelay = time.Second
 
 type priorityWaiter struct {
 	priority int
@@ -61,25 +64,54 @@ func newPrioritySemaphore() *prioritySemaphore {
 	return &prioritySemaphore{}
 }
 
-func (s *prioritySemaphore) acquire(ctx context.Context, limit, priority int) error {
+// reserve takes a place in line immediately, so places reserved in order are served in that order within a priority.
+func (s *prioritySemaphore) reserve(limit, priority int) *priorityWaiter {
 	if limit < 1 {
 		limit = 1
 	}
 	s.mu.Lock()
-	if s.active < limit && len(s.waiters) == 0 {
-		s.active++
-		s.mu.Unlock()
-		return nil
-	}
+	defer s.mu.Unlock()
 	s.seq++
 	w := &priorityWaiter{
 		priority: priority,
 		seq:      s.seq,
 		ready:    make(chan struct{}),
+		index:    -1,
+	}
+	if s.active < limit && len(s.waiters) == 0 {
+		s.active++
+		close(w.ready)
+		return w
 	}
 	heap.Push(&s.waiters, w)
-	s.mu.Unlock()
+	return w
+}
 
+// cancel gives back a reserved place that will not be used.
+func (s *prioritySemaphore) cancel(w *priorityWaiter, limit int) {
+	s.mu.Lock()
+	if w.index >= 0 {
+		heap.Remove(&s.waiters, w.index)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	s.release(limit)
+}
+
+// reprioritize moves a place that is still waiting to a new priority, e.g. after the reader scrolls it into view.
+func (s *prioritySemaphore) reprioritize(w *priorityWaiter, priority int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w.index < 0 || w.priority == priority {
+		return false
+	}
+	w.priority = priority
+	heap.Fix(&s.waiters, w.index)
+	return true
+}
+
+func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter, limit int) error {
 	select {
 	case <-w.ready:
 		return nil
@@ -252,6 +284,69 @@ type StreamTranslateRequest struct {
 	Model      string               `json:"model,omitempty"`
 	TabID      int                  `json:"tab_id,omitempty"`
 	SessionID  string               `json:"session_id,omitempty"`
+	StreamID   string               `json:"stream_id,omitempty"`
+}
+
+type streamPlaces struct {
+	sem    *prioritySemaphore
+	places map[int]*priorityWaiter
+}
+
+type StreamPriorityRequest struct {
+	StreamID string `json:"stream_id"`
+	Updates  []struct {
+		Index    int `json:"index"`
+		Priority int `json:"priority"`
+	} `json:"updates"`
+}
+
+func validStreamID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func clampPriority(p int) int {
+	if p < 0 {
+		return 0
+	}
+	if p > 3 {
+		return 3
+	}
+	return p
+}
+
+// translatePriority lets the extension reorder segments it has already queued when the viewport or tab focus changes.
+func (a *App) translatePriority(w http.ResponseWriter, r *http.Request) {
+	root := a.root()
+	var req StreamPriorityRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		fail(w, 400, "invalid_json")
+		return
+	}
+	if !validStreamID(req.StreamID) || len(req.Updates) == 0 || len(req.Updates) > 256 {
+		fail(w, 400, "translation_input_limit")
+		return
+	}
+	root.streamMu.Lock()
+	entry := root.streamQueues[req.StreamID]
+	root.streamMu.Unlock()
+	updated := 0
+	if entry != nil {
+		for _, u := range req.Updates {
+			if place := entry.places[u.Index]; place != nil && entry.sem.reprioritize(place, clampPriority(u.Priority)) {
+				updated++
+			}
+		}
+	}
+	slog.Info("translation.stage", "traceId", traceRoot(r.Header.Get("traceparent")), "phase", "translate.priority", "outcome", "success", "items", len(req.Updates), "updated", updated, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translatePriority")
+	writeJSON(w, 200, map[string]any{"updated": updated})
 }
 
 type tabSessionEntry struct {
@@ -324,11 +419,11 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "translation_input_limit")
 			return
 		}
-		if req.Segments[i].Priority < 0 {
-			req.Segments[i].Priority = 0
-		} else if req.Segments[i].Priority > 3 {
-			req.Segments[i].Priority = 3
-		}
+		req.Segments[i].Priority = clampPriority(req.Segments[i].Priority)
+	}
+	if req.StreamID != "" && !validStreamID(req.StreamID) {
+		fail(w, 400, "translation_input_limit")
+		return
 	}
 
 	root.mu.Lock()
@@ -552,7 +647,50 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		return root.translateViaCloud(streamCtx, cfg, seg.Source, tgtLang, trace)
 	}
 
-	runLocal := func(seg StreamSegmentInput) (string, error) {
+	// Line up for the local model by priority, then request order, before the workers start racing.
+	// Viewport segments headed to cloud during a cold start line up only if cloud fails.
+	var localSem *prioritySemaphore
+	var localLimit int
+	places := make([]*priorityWaiter, len(pendingSegs))
+	if target != nil && routing != "cloud-only" {
+		localSem = target.ensureLocalSemaphore()
+		localLimit = target.effectiveSequences()
+		order := make([]int, len(pendingSegs))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(x, y int) bool {
+			return pendingSegs[order[x]].Priority < pendingSegs[order[y]].Priority
+		})
+		coldViewportCloud := routing == "local-first" && !isLocalImmediatelyReady && cloudReady
+		for _, i := range order {
+			if coldViewportCloud && pendingSegs[i].Priority == 0 {
+				continue
+			}
+			places[i] = localSem.reserve(localLimit, pendingSegs[i].Priority)
+		}
+		if req.StreamID != "" {
+			byIndex := make(map[int]*priorityWaiter, len(places))
+			for i, place := range places {
+				if place != nil {
+					byIndex[pendingSegs[i].Index] = place
+				}
+			}
+			root.streamMu.Lock()
+			if root.streamQueues == nil {
+				root.streamQueues = map[string]*streamPlaces{}
+			}
+			root.streamQueues[req.StreamID] = &streamPlaces{sem: localSem, places: byIndex}
+			root.streamMu.Unlock()
+			defer func() {
+				root.streamMu.Lock()
+				delete(root.streamQueues, req.StreamID)
+				root.streamMu.Unlock()
+			}()
+		}
+	}
+
+	runLocal := func(seg StreamSegmentInput, place **priorityWaiter) (string, error) {
 		select {
 		case <-localReadyCh:
 		case <-streamCtx.Done():
@@ -561,12 +699,15 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if err := getLocalErr(); err != nil {
 			return "", err
 		}
-		limit := target.effectiveSequences()
-		sem := target.ensureLocalSemaphore()
-		if err := sem.acquire(streamCtx, limit, seg.Priority); err != nil {
+		w := *place
+		*place = nil
+		if w == nil {
+			w = localSem.reserve(localLimit, seg.Priority)
+		}
+		if err := localSem.wait(streamCtx, w, localLimit); err != nil {
 			return "", errors.New("cancelled")
 		}
-		defer sem.release(limit)
+		defer localSem.release(localLimit)
 
 		target.mu.Lock()
 		proc := target.engine
@@ -580,15 +721,32 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if !running {
 			return "", errors.New("engine_exited")
 		}
-		return root.translateChatWithSplit(streamCtx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+		out, err := root.translateChatWithSplit(streamCtx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+		if err != nil && err.Error() == "engine_inference_failed" {
+			// The runtime restarts its engine after an internal fault and fails everything in flight; one retry rides that out.
+			select {
+			case <-time.After(localRetryDelay):
+			case <-streamCtx.Done():
+				return "", errors.New("cancelled")
+			}
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "retry", "index", seg.Index, "channel", "local", "error", "engine_inference_failed", "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+			out, err = root.translateChatWithSplit(streamCtx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+		}
+		return out, err
 	}
 
 	var wg sync.WaitGroup
-	for _, seg := range pendingSegs {
+	for i, seg := range pendingSegs {
 		seg := seg
+		place := places[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if place != nil {
+					localSem.cancel(place, localLimit)
+				}
+			}()
 			if streamCtx.Err() != nil {
 				return
 			}
@@ -602,7 +760,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				tr, err = runCloud(seg)
 			case "local-only":
 				channel = "local"
-				tr, err = runLocal(seg)
+				tr, err = runLocal(seg, &place)
 			default: // local-first
 				localCurrentlyReady := isLocalImmediatelyReady
 				if !localCurrentlyReady {
@@ -622,7 +780,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					}
 					// If cloud quota/error happened during cold start, still let local try once ready!
 				}
-				tr, err = runLocal(seg)
+				tr, err = runLocal(seg, &place)
 				if err == nil {
 					channel = "local"
 					break
@@ -681,6 +839,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				countMu.Lock()
 				failedCount++
 				countMu.Unlock()
+				slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", seg.Index, "channel", channel, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 				_ = sendEvent(map[string]any{
 					"type":  "segment",
 					"index": seg.Index,
