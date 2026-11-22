@@ -34,6 +34,12 @@ type engineProcess struct {
 	runtimeLog *ringLogBuffer
 }
 
+type engineMemoryProfile struct {
+	engine, modelPath, revision, backend string
+}
+
+var errPagedAttentionMemoryUnsupported = errors.New("paged_attention_memory_unsupported")
+
 type startupOutput struct {
 	app     *App
 	process *engineProcess
@@ -279,6 +285,14 @@ func (a *App) coordinateResourcesBeforeStart(ctx context.Context, target *App, b
 }
 
 func (a *App) ensureEngine(ctx context.Context, trace string) error {
+	err := a.waitForEngine(ctx, trace)
+	if errors.Is(err, errPagedAttentionMemoryUnsupported) {
+		return a.waitForEngine(ctx, trace)
+	}
+	return err
+}
+
+func (a *App) waitForEngine(ctx context.Context, trace string) error {
 	if a.parent != nil {
 		installed := a.parent.installedSnapshot()
 		a.mu.Lock()
@@ -366,6 +380,8 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 			return errors.New("model_not_installed")
 		}
 		tuning := a.config.Tuning
+		memoryProfile := engineMemoryProfile{path, modelPath, revision, backend}
+		useMemoryOptions := backend != "cpu" && a.unsupportedEngineMemory != memoryProfile && (tuning.GPUUtil > 0 || tuning.KVCache != "")
 		if a.runtimeLog == nil {
 			a.runtimeLog = newRingLogBuffer(defaultRingLogCapacity)
 		}
@@ -417,10 +433,10 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 		if tuning.GPU > 0 && backend != "cpu" {
 			args = append(args, "--device-layers", "0:"+strconv.Itoa(tuning.GPU))
 		}
-		if tuning.GPUUtil > 0 && backend != "cpu" {
+		if useMemoryOptions && tuning.GPUUtil > 0 {
 			args = append(args, "--gpu-memory-utilization", strconv.FormatFloat(tuning.GPUUtil, 'f', 2, 64))
 		}
-		if tuning.KVCache != "" && backend != "cpu" {
+		if useMemoryOptions && tuning.KVCache != "" {
 			args = append(args, "--kv-cache", tuning.KVCache)
 		}
 		if tuning.BatchTokens > 0 {
@@ -490,9 +506,15 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 			a.mu.Lock()
 			p.err = err
 			unexpected := a.engine == p && a.state.State != "stopping"
+			retryMemory := unexpected && useMemoryOptions &&
+				strings.Contains(p.startupLog, "an explicit memory goal requires supported paged attention")
 			if a.engine == p {
 				a.engine = nil
-				if unexpected {
+				if retryMemory {
+					a.unsupportedEngineMemory = memoryProfile
+					p.err = errPagedAttentionMemoryUnsupported
+					slog.Warn("runtime.memory_options_unsupported", "traceId", traceRoot(trace), "generation", p.generation, "backend", backend, "model", model)
+				} else if unexpected {
 					code := a.state.Error
 					if code == "" {
 						code = "engine_exited"
@@ -526,6 +548,9 @@ func (a *App) ensureEngine(ctx context.Context, trace string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-p.done:
+		if errors.Is(p.err, errPagedAttentionMemoryUnsupported) {
+			return p.err
+		}
 		a.mu.Lock()
 		inCooldown := a.state.State == "cooldown"
 		a.mu.Unlock()

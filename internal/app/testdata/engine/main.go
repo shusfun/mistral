@@ -31,6 +31,10 @@ func main() {
 		_ = f.Close()
 	}
 	b, _ := os.ReadFile(value("-f"))
+	if string(b) == "no-paged-attention" && (value("--gpu-memory-utilization") != "" || value("--kv-cache") != "") {
+		fmt.Fprintln(os.Stderr, "an explicit memory goal requires supported paged attention")
+		os.Exit(1)
+	}
 	if string(b) == "crash" {
 		fmt.Fprintln(os.Stderr, "unsupported GGUF architecture: fixture")
 		os.Exit(3)

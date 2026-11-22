@@ -159,7 +159,10 @@ func recommendModel(device Device, model Installed) Recommendation {
 		} else if headroom >= 1<<30 {
 			tuning.Sequences = 2
 		}
-		if backend == "cuda" && budget > 0 {
+		// HY-MT GGUF currently uses a path that can reject explicit PagedAttention memory goals.
+		hyMTGGUF := strings.HasPrefix(strings.ToLower(model.ID), "hy-mt") &&
+			(model.Format == "gguf" || strings.HasSuffix(strings.ToLower(model.ID), ".gguf"))
+		if backend == "cuda" && budget > 0 && !hyMTGGUF {
 			wantBytes := required + uint64(tuning.Sequences)*(192<<20)
 			util := math.Ceil(float64(wantBytes)/float64(budget)*100) / 100
 			if util < 0.35 {

@@ -144,6 +144,7 @@ type App struct {
 	operations               []Operation
 	cancels                  map[string]context.CancelFunc
 	engine                   *engineProcess
+	unsupportedEngineMemory  engineMemoryProfile
 	runtimeLog               *ringLogBuffer
 	lastUse                  time.Time
 	closed                   chan struct{}

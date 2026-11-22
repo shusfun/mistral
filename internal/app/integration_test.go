@@ -234,6 +234,52 @@ func TestConcurrentOnDemandStreamingAndIdle(t *testing.T) {
 		t.Fatal("disabled auto start")
 	}
 }
+func TestEngineRetriesUnsupportedPagedAttentionMemoryOptions(t *testing.T) {
+	a := fixtureApp(t)
+	a.config.Backend = "cuda"
+	a.config.Tuning = Tuning{Context: 2048, Sequences: 2, GPUUtil: 0.57, KVCache: "256MiB"}
+	a.installed[0].Backend = "cuda"
+	if err := os.WriteFile(a.installed[1].Path, []byte("no-paged-attention"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var callers sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		callers.Go(func() {
+			if err := a.ensureEngine(t.Context(), "fixture-memory-options"); err != nil {
+				t.Errorf("startup failed: %v", err)
+			}
+		})
+	}
+	callers.Wait()
+	if got := a.stateSnapshot(); got.State != "running" || got.FailureCount != 0 {
+		t.Fatalf("unexpected recovered state: %+v", got)
+	}
+	a.stopEngine()
+	if err := a.ensureEngine(t.Context(), "fixture-memory-options-restart"); err != nil {
+		t.Fatal(err)
+	}
+	starts, err := os.ReadFile(filepath.Join(a.dataDir, "hf-cache", "starts"))
+	if err != nil || strings.Count(string(starts), "start\n") != 3 {
+		t.Fatalf("want two initial attempts and one restart, got %q (%v)", starts, err)
+	}
+	if a.config.Tuning.GPUUtil != 0.57 || a.config.Tuning.KVCache != "256MiB" {
+		t.Fatal("fallback changed the saved tuning")
+	}
+}
+
+func TestRecommendDoesNotApplyExplicitPagedAttentionGoalToHYMTGGUF(t *testing.T) {
+	device := Device{CUDA: true, GPUs: []GPU{{Available: 8 << 30}}}
+	model := Installed{Asset: catalog.Asset{ID: catalog.DefaultModel, Format: "gguf", Size: 1 << 30}}
+	rec := recommendModel(device, model)
+	if rec.Backend != "cuda" || rec.Tuning.Sequences <= 1 || rec.Tuning.GPUUtil != 0 {
+		t.Fatalf("unexpected HY-MT recommendation: %+v", rec)
+	}
+	model.ID = "Qwen3.gguf"
+	if rec := recommendModel(device, model); rec.Tuning.GPUUtil <= 0 {
+		t.Fatalf("expected CUDA memory recommendation for Qwen: %+v", rec)
+	}
+}
+
 func TestCrashAndBackendMismatch(t *testing.T) {
 	a := fixtureApp(t)
 	a.config.Backend = "cuda"
