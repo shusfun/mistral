@@ -15,6 +15,8 @@ export interface ChannelModelItem {
   status: ModelTestStatus;
   error?: string;
   tested_at?: string;
+  /** 最近一次测试的延迟；后端没记时为空，界面只显示相对时间。 */
+  latency_ms?: number;
 }
 
 export interface ChannelModels {

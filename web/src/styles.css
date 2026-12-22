@@ -1337,7 +1337,7 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 .rt-row {
   position: relative;
   display: grid;
-  grid-template-columns: 28px 24px minmax(0, 1.5fr) minmax(0, 1.2fr) 88px auto 28px;
+  grid-template-columns: 28px 24px minmax(0, 1.5fr) minmax(0, 1.2fr) 128px auto 28px;
   align-items: center;
   gap: var(--space-3);
   min-height: 60px;
@@ -1474,6 +1474,9 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 
 .rt-latency {
   justify-self: end;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--color-muted);
   font-size: var(--font-xs);
   font-variant-numeric: tabular-nums;
@@ -1483,6 +1486,10 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 .rt-latency strong {
   color: var(--color-text);
   font-weight: var(--weight-medium);
+}
+
+.rt-latency-fail {
+  color: var(--color-danger);
 }
 
 .rt-move {
@@ -2157,7 +2164,7 @@ textarea.mg-image-source-text:focus-visible,
     padding-inline: var(--space-6);
   }
   .rt-row {
-    grid-template-columns: 28px 24px minmax(0, 1.4fr) minmax(0, 1fr) 72px auto 28px;
+    grid-template-columns: 28px 24px minmax(0, 1.4fr) minmax(0, 1fr) 112px auto 28px;
     gap: var(--space-2);
   }
   .cl-row {

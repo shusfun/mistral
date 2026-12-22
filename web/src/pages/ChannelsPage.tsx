@@ -25,6 +25,14 @@ interface RouteRow {
   channel?: ChannelView;
 }
 
+interface LastTest {
+  ok: boolean;
+  /** 毫秒时间戳；后端没记测试时间时为 NaN。 */
+  at: number;
+  latency?: number;
+  error?: string;
+}
+
 function hostOf(url: string) {
   try {
     return new URL(url).host;
@@ -266,6 +274,60 @@ export function ChannelsPage({
   const channelCount = state?.channels.length || 0;
   const localFirst = rows[0]?.id === LOCAL_ROUTE_ID && rows[0]?.inRoute;
 
+  // 右侧「最近测试」：取当前模型最近一次测试。来源有两个，取较新的那个：
+  // 后端 models.items 里该模型的记录（可能没有延迟），以及本次打开页面后跑过的测试。
+  const lastTestOf = (ch: ChannelView, session?: TestOutcome): LastTest | null => {
+    const item = ch.model ? ch.models?.items.find((m) => m.id === ch.model) : undefined;
+    const fromItem: LastTest | null =
+      item && item.status !== "untested"
+        ? {
+            ok: item.status === "ok",
+            at: item.tested_at ? Date.parse(item.tested_at) : NaN,
+            latency: item.latency_ms,
+            error: item.error,
+          }
+        : null;
+    const fromSession: LastTest | null =
+      session && (session.model ?? "") === (ch.model ?? "")
+        ? { ok: session.ok, at: session.at, latency: session.latency_ms, error: session.error }
+        : null;
+    if (!fromItem) return fromSession;
+    if (!fromSession) return fromItem;
+    return !(fromItem.at > fromSession.at) ? fromSession : fromItem;
+  };
+
+  const renderLastTest = (t: LastTest | null) => {
+    if (!t) return <span class="rt-latency">{en ? "Not tested" : "未测试"}</span>;
+    const when = Number.isFinite(t.at) ? relativeTime(new Date(t.at).toISOString(), en) : "";
+    const latency = t.ok && typeof t.latency === "number" && t.latency > 0 ? `${Math.round(t.latency)} ms` : "";
+    const title = [
+      t.ok ? (en ? "Last test passed" : "最近一次测试通过") : en ? "Last test failed" : "最近一次测试失败",
+      Number.isFinite(t.at) ? new Date(t.at).toLocaleString(en ? "en-US" : "zh-CN") : "",
+      !t.ok && t.error ? resolveError(t.error, lang).message : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <span class="rt-latency" title={title}>
+        {t.ok ? (
+          latency ? (
+            <>
+              <strong>{latency}</strong>
+              {when ? ` · ${when}` : ""}
+            </>
+          ) : (
+            when || (en ? "Passed" : "通过")
+          )
+        ) : (
+          <span class="rt-latency-fail">
+            {en ? "Failed" : "失败"}
+            {when ? ` · ${when}` : ""}
+          </span>
+        )}
+      </span>
+    );
+  };
+
   const renderRow = (row: RouteRow, index: number, routeLen: number) => {
     const isLocal = row.id === LOCAL_ROUTE_ID;
     const ch = row.channel;
@@ -364,23 +426,13 @@ export function ChannelsPage({
             {sub}
           </span>
         </div>
-        <span class="rt-latency" title={test ? relativeTime(new Date(test.at).toISOString(), en) : undefined}>
-          {isLocal ? (
-            ""
-          ) : testingId === row.id ? (
-            en ? "Testing…" : "测试中…"
-          ) : test ? (
-            test.ok ? (
-              <>
-                <strong>{test.latency_ms}</strong> ms
-              </>
-            ) : (
-              <span style={{ color: "var(--color-danger)" }}>{en ? "Failed" : "失败"}</span>
-            )
-          ) : (
-            en ? "Not tested" : "未测试"
-          )}
-        </span>
+        {isLocal ? (
+          <span class="rt-latency" />
+        ) : testingId === row.id ? (
+          <span class="rt-latency">{en ? "Testing…" : "测试中…"}</span>
+        ) : (
+          renderLastTest(lastTestOf(ch!, test))
+        )}
         <span class="rt-switch">
           {row.inRoute ? (
             <span class="rt-move">
