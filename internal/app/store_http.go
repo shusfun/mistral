@@ -22,6 +22,7 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	budget := root.config.CacheBudgetBytes
 	dir := root.dataDir
+	pendingMig := root.pendingScopeMigrations
 	root.mu.Unlock()
 
 	st, err := store.Open(filepath.Join(dir, "translation.sqlite3"), ValidTranslatedSegment)
@@ -30,6 +31,9 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	if budget > 0 {
 		st.SetBudgetBytes(budget)
+	}
+	if len(pendingMig) > 0 {
+		_, _ = st.MigrateLegacyScopes(pendingMig)
 	}
 
 	root.mu.Lock()
@@ -40,6 +44,7 @@ func (a *App) ensureTranslationStore() *store.Store {
 		return existing
 	}
 	root.store = st
+	root.pendingScopeMigrations = nil
 	root.mu.Unlock()
 	return st
 }
@@ -79,17 +84,82 @@ func (a *App) cacheFlushHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, st.Status())
 }
 
+func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
+	root := a.root()
+	st := root.ensureTranslationStore()
+	if st == nil {
+		fail(w, 500, "storage_unavailable")
+		return
+	}
+	raw, err := st.CacheStats()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	scopes := make([]map[string]any, 0, len(raw.Scopes))
+	for _, sc := range raw.Scopes {
+		rid, model := store.ParseScopeRouteAndModel(sc.Scope)
+		item := map[string]any{
+			"scope":   sc.Scope,
+			"entries": sc.Entries,
+			"bytes":   sc.Bytes,
+			"hits":    sc.Hits,
+			"misses":  sc.Misses,
+		}
+		if rid != "" {
+			item["route_id"] = rid
+		}
+		if model != "" {
+			item["model"] = model
+		}
+		scopes = append(scopes, item)
+	}
+	writeJSON(w, 200, map[string]any{
+		"budget_bytes": raw.BudgetBytes,
+		"used_bytes":   raw.UsedBytes,
+		"scopes":       scopes,
+		"since":        raw.Since.UTC().Format("2006-01-02T15:04:05Z"),
+	})
+}
+
 func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
 	st := a.root().ensureTranslationStore()
 	if st == nil {
 		fail(w, 500, "storage_unavailable")
 		return
 	}
-	if err := st.ClearModelCache(); err != nil {
+	var body struct {
+		Scope   string `json:"scope"`
+		RouteID string `json:"route_id"`
+		Model   string `json:"model"`
+		All     bool   `json:"all"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &body); err != nil {
+			fail(w, 400, "invalid_json")
+			return
+		}
+	}
+	cleared, vacuumed, err := st.ClearCache(store.ClearCacheOpts{
+		Scope:   body.Scope,
+		RouteID: body.RouteID,
+		Model:   body.Model,
+		All:     body.All,
+	})
+	if err != nil {
+		if err.Error() == "invalid_clear_target" {
+			fail(w, 400, err.Error())
+			return
+		}
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	writeJSON(w, 200, map[string]any{
+		"ok":       true,
+		"cleared":  cleared,
+		"vacuumed": vacuumed,
+		"status":   st.Status(),
+	})
 }
 
 func (a *App) usageClearHandler(w http.ResponseWriter, r *http.Request) {
@@ -273,57 +343,6 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, st.Status())
-}
-
-func (a *App) cloudTestHandler(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	var override struct {
-		CloudServiceType *string `json:"cloud_service_type"`
-		CloudAPIURL      *string `json:"cloud_api_url"`
-		CloudAPIKey      *string `json:"cloud_api_key"`
-		CloudModel       *string `json:"cloud_model"`
-		DeepLURL         *string `json:"deepl_url"`
-		DeepLKey         *string `json:"deepl_key"`
-		TargetLang       *string `json:"target_lang"`
-	}
-	if r.ContentLength > 0 && decode(r, &override) != nil {
-		fail(w, 400, "invalid_json")
-		return
-	}
-	root.mu.Lock()
-	cfg := root.config
-	root.mu.Unlock()
-	if override.CloudServiceType != nil && *override.CloudServiceType != "" {
-		cfg.CloudServiceType = *override.CloudServiceType
-	}
-	if override.CloudAPIURL != nil {
-		cfg.CloudAPIURL = strings.TrimSpace(*override.CloudAPIURL)
-	}
-	if override.CloudAPIKey != nil && strings.TrimSpace(*override.CloudAPIKey) != "" {
-		cfg.CloudAPIKey = strings.TrimSpace(*override.CloudAPIKey)
-	}
-	if override.CloudModel != nil {
-		cfg.CloudModel = strings.TrimSpace(*override.CloudModel)
-	}
-	if override.DeepLURL != nil {
-		cfg.DeepLURL = strings.TrimSpace(*override.DeepLURL)
-	}
-	if override.DeepLKey != nil && strings.TrimSpace(*override.DeepLKey) != "" {
-		cfg.DeepLKey = strings.TrimSpace(*override.DeepLKey)
-	}
-	tgt := cfg.DefaultTargetLang
-	if override.TargetLang != nil && strings.TrimSpace(*override.TargetLang) != "" {
-		tgt = strings.TrimSpace(*override.TargetLang)
-	}
-	if tgt == "" {
-		tgt = "zh-CN"
-	}
-	tr, err := root.translateViaCloud(r.Context(), cfg, "Hello world.", tgt, r.Header.Get("traceparent"))
-	if err != nil {
-		fail(w, 502, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "sample": tr, "provider": cloudModelLabel(cfg)})
 }
 
 func legacyManagerDirPath(currentDataDir string) (string, bool) {

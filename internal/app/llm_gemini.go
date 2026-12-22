@@ -1,0 +1,146 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, trace string, temp float64, maxTokens int, disableThinking bool) (chatUsageResult, error) {
+	send := func(withThinking bool) ([]byte, int, string, error) {
+		genCfg := map[string]any{
+			"temperature":     temp,
+			"maxOutputTokens": maxTokens,
+		}
+		if withThinking {
+			genCfg["thinkingConfig"] = map[string]int{"thinkingBudget": 0}
+		}
+		payload := map[string]any{
+			"contents": []map[string]any{
+				{
+					"parts": []map[string]string{
+						{"text": prompt},
+					},
+				},
+			},
+			"generationConfig": genCfg,
+		}
+		headers := map[string]string{}
+		if apiKey != "" {
+			headers["x-goog-api-key"] = apiKey
+		}
+		if trace != "" {
+			headers["traceparent"] = trace
+		}
+		return doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
+	}
+
+	respBytes, status, retryAfter, err := send(disableThinking)
+	if err != nil {
+		return chatUsageResult{}, err
+	}
+	// If the server rejects thinkingConfig with 400, retry once without it.
+	if status == http.StatusBadRequest && disableThinking {
+		respBytes, status, retryAfter, err = send(false)
+		if err != nil {
+			return chatUsageResult{}, err
+		}
+	}
+	if status != http.StatusOK {
+		return chatUsageResult{}, classifyHTTPFailure(status, retryAfter, respBytes, false)
+	}
+	out, err := extractGeminiWithUsage(respBytes, utf8.RuneCountInString(source))
+	if err != nil {
+		return chatUsageResult{}, err
+	}
+	if !ValidTranslatedSegment(source, out.text) {
+		return chatUsageResult{}, errors.New("invalid_response")
+	}
+	return out, nil
+}
+
+func extractGeminiWithUsage(body []byte, sourceChars int) (chatUsageResult, error) {
+	var parsed struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+		UsageMetadata *struct {
+			PromptTokenCount     int64 `json:"promptTokenCount"`
+			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+		} `json:"usageMetadata"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return chatUsageResult{}, errors.New("invalid_response")
+	}
+	if len(parsed.Candidates) == 0 {
+		return chatUsageResult{}, errors.New("empty_response")
+	}
+	var b strings.Builder
+	for _, p := range parsed.Candidates[0].Content.Parts {
+		if p.Thought {
+			continue
+		}
+		b.WriteString(p.Text)
+	}
+	txt := stripCodeFences(b.String())
+	if txt == "" {
+		return chatUsageResult{}, errors.New("empty_response")
+	}
+	res := chatUsageResult{text: txt}
+	if parsed.UsageMetadata != nil {
+		res.promptTokens = parsed.UsageMetadata.PromptTokenCount
+		res.completionTokens = parsed.UsageMetadata.CandidatesTokenCount
+	}
+	fillEstimatedUsage(&res, sourceChars)
+	return res, nil
+}
+
+func fetchGeminiModels(ctx context.Context, endpoint, apiKey string) ([]ChannelModelItem, error) {
+	headers := map[string]string{}
+	if apiKey != "" {
+		headers["x-goog-api-key"] = apiKey
+	}
+	respBytes, status, retryAfter, err := doJSONRequest(ctx, http.MethodGet, endpoint, headers, nil, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, classifyHTTPFailure(status, retryAfter, respBytes, false)
+	}
+	var parsed struct {
+		Models []struct {
+			Name                       string   `json:"name"`
+			DisplayName                string   `json:"displayName"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil || parsed.Models == nil {
+		return nil, &protocolHTTPError{Code: "invalid_response", StatusCode: status}
+	}
+	items := make([]ChannelModelItem, 0, len(parsed.Models))
+	for _, m := range parsed.Models {
+		if !slices.Contains(m.SupportedGenerationMethods, "generateContent") {
+			continue
+		}
+		id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		if id == "" {
+			continue
+		}
+		label := strings.TrimSpace(m.DisplayName)
+		if label == "" {
+			label = id
+		}
+		items = append(items, ChannelModelItem{ID: id, Label: label, Status: "untested"})
+	}
+	return items, nil
+}

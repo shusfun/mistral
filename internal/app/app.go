@@ -39,42 +39,39 @@ type FailureRecord struct {
 }
 
 type Config struct {
-	Theme                 string       `json:"theme"`
-	Deployments           []Deployment `json:"deployments,omitempty"`
-	Tuning                Tuning       `json:"tuning"`
-	Token                 string       `json:"token"`
-	Language              string       `json:"language"`
-	Backend               string       `json:"backend"`
-	Model                 string       `json:"model"`
-	ModelVersion          string       `json:"model_version,omitempty"`
-	PreviousModel         string       `json:"previous_model"`
-	PreviousModelVersion  string       `json:"previous_model_version,omitempty"`
-	AutoStart             bool         `json:"auto_start"`
-	IdleMinutes           int          `json:"idle_minutes"`
-	Mirrors               []string     `json:"mirrors"`
-	Engine                string       `json:"engine"`
-	PreviousEngine        string       `json:"previous_engine"`
-	EngineVersion         string       `json:"engine_version"`
-	AllowedExtensions     []string     `json:"allowed_extensions,omitempty"`
-	MaxRunningDeployments int          `json:"max_running_deployments,omitempty"`
-	HighestSeenVersion    string       `json:"highest_seen_version,omitempty"`
-	UpdateReleaseEpoch    int          `json:"update_release_epoch,omitempty"`
-	CloudAPIURL           string           `json:"cloud_api_url,omitempty"`
-	CloudAPIKey           string           `json:"cloud_api_key,omitempty"`
-	CloudModel            string           `json:"cloud_model,omitempty"`
-	CloudServiceType      string           `json:"cloud_service_type,omitempty"`
-	DeepLURL              string           `json:"deepl_url,omitempty"`
-	DeepLKey              string           `json:"deepl_key,omitempty"`
-	DailyRequestLimit     int64            `json:"daily_request_limit,omitempty"`
-	DailyTokenLimit       int64            `json:"daily_token_limit,omitempty"`
-	DefaultTargetLang     string           `json:"default_target_lang,omitempty"`
-	ProtectedTerms        []string         `json:"protected_terms,omitempty"`
-	CacheBudgetBytes      int64            `json:"cache_budget_bytes,omitempty"`
-	ExtensionTokens       []ExtensionGrant `json:"extension_tokens,omitempty"`
-	TranslateRouting      string           `json:"translate_routing,omitempty"`
-	ScreenshotHotkey      string           `json:"screenshot_hotkey,omitempty"`
-	LaunchAtLogin         bool             `json:"launch_at_login,omitempty"`
-	CloudImageConfirmed   bool             `json:"cloud_image_confirmed,omitempty"`
+	Theme                 string        `json:"theme"`
+	Deployments           []Deployment  `json:"deployments,omitempty"`
+	Tuning                Tuning        `json:"tuning"`
+	Token                 string        `json:"token"`
+	Language              string        `json:"language"`
+	Backend               string        `json:"backend"`
+	Model                 string        `json:"model"`
+	ModelVersion          string        `json:"model_version,omitempty"`
+	PreviousModel         string        `json:"previous_model"`
+	PreviousModelVersion  string        `json:"previous_model_version,omitempty"`
+	AutoStart             bool          `json:"auto_start"`
+	IdleMinutes           int           `json:"idle_minutes"`
+	Mirrors               []string      `json:"mirrors"`
+	Engine                string        `json:"engine"`
+	PreviousEngine        string        `json:"previous_engine"`
+	EngineVersion         string        `json:"engine_version"`
+	AllowedExtensions     []string      `json:"allowed_extensions,omitempty"`
+	MaxRunningDeployments int           `json:"max_running_deployments,omitempty"`
+	HighestSeenVersion    string        `json:"highest_seen_version,omitempty"`
+	UpdateReleaseEpoch    int           `json:"update_release_epoch,omitempty"`
+	Channels              []Channel     `json:"channels,omitempty"`
+	RouteOrder            []string      `json:"route_order,omitempty"`
+	ColdStartFastlane     bool          `json:"cold_start_fastlane"`
+	CacheFallbackAny      bool          `json:"cache_fallback_any"`
+	DailyRequestLimit     int64         `json:"daily_request_limit,omitempty"`
+	DailyTokenLimit       int64         `json:"daily_token_limit,omitempty"`
+	DefaultTargetLang     string        `json:"default_target_lang,omitempty"`
+	ProtectedTerms        []string      `json:"protected_terms,omitempty"`
+	CacheBudgetBytes      int64         `json:"cache_budget_bytes,omitempty"`
+	ClientTokens          []ClientGrant `json:"client_tokens,omitempty"`
+	ScreenshotHotkey      string        `json:"screenshot_hotkey,omitempty"`
+	LaunchAtLogin         bool          `json:"launch_at_login,omitempty"`
+	CloudImageConfirmed   bool          `json:"cloud_image_confirmed,omitempty"`
 }
 
 type State struct {
@@ -162,14 +159,18 @@ type App struct {
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
+	channelSems              map[string]*prioritySemaphore
+	breakers                 *breakerRegistry
 	streamMu                 sync.Mutex
 	streamQueues             map[string]*streamPlaces
 	tabMu                    sync.Mutex
 	tabSessions              map[int]*tabSessionEntry
 	pairingMu                sync.Mutex
 	pendingPairings          map[string]*PairingTicket
-	lastExtensionSeen        time.Time
-	lastExtensionVersion     string
+	clientPresence           map[string]*clientPresenceEntry
+	pendingScopeMigrations   []store.LegacyScopeMapping
+	eventsMu                 sync.Mutex
+	eventSubs                map[chan struct{}]struct{}
 	extensionBundleVer       string
 	extensionInstallDir      string
 }
@@ -183,40 +184,50 @@ func randomToken() string {
 }
 
 func loadPersistedFile(path string) (persistedState, error) {
+	out, _, _, err := loadPersistedFileWithMigration(path)
+	return out, err
+}
+
+func loadPersistedFileWithMigration(path string) (persistedState, []store.LegacyScopeMapping, bool, error) {
 	var out persistedState
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return out, err
+		return out, nil, false, err
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
-		return out, errors.New("state_file_empty")
+		return out, nil, false, errors.New("state_file_empty")
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
-		return out, err
+		return out, nil, false, err
+	}
+	var rawEnv struct {
+		Config json.RawMessage `json:"config"`
+	}
+	_ = json.Unmarshal(b, &rawEnv)
+	scopeMappings, migrated, err := migratePersistedConfig(rawEnv.Config, &out.Config)
+	if err != nil {
+		return out, nil, false, err
 	}
 	tok, err := unprotectSecret(out.Config.Token)
 	if err != nil {
-		return out, err
+		return out, nil, false, err
 	}
-	cloudKey, err := unprotectSecret(out.Config.CloudAPIKey)
-	if err != nil {
-		return out, err
-	}
-	deeplKey, err := unprotectSecret(out.Config.DeepLKey)
-	if err != nil {
-		return out, err
-	}
-	for i := range out.Config.ExtensionTokens {
-		et, err := unprotectSecret(out.Config.ExtensionTokens[i].Token)
+	for i := range out.Config.Channels {
+		ck, err := unprotectSecret(out.Config.Channels[i].APIKey)
 		if err != nil {
-			return out, err
+			return out, nil, false, err
 		}
-		out.Config.ExtensionTokens[i].Token = et
+		out.Config.Channels[i].APIKey = ck
+	}
+	for i := range out.Config.ClientTokens {
+		et, err := unprotectSecret(out.Config.ClientTokens[i].Token)
+		if err != nil {
+			return out, nil, false, err
+		}
+		out.Config.ClientTokens[i].Token = et
 	}
 	out.Config.Token = tok
-	out.Config.CloudAPIKey = cloudKey
-	out.Config.DeepLKey = deeplKey
-	return out, nil
+	return out, scopeMappings, migrated, nil
 }
 
 func New(addr, dir string) (*App, error) {
@@ -246,16 +257,27 @@ func New(addr, dir string) (*App, error) {
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
 	a.resourceQueue = make(chan struct{}, 1)
-	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: 30, TranslateRouting: "local-first"}
+	a.config = Config{
+		Token:             randomToken(),
+		Backend:           "auto",
+		Model:             catalog.DefaultModel,
+		AutoStart:         true,
+		IdleMinutes:       30,
+		RouteOrder:        []string{"local"},
+		ColdStartFastlane: true,
+		CacheFallbackAny:  true,
+	}
+	a.breakers = newBreakerRegistry()
 
-	d, err := loadPersistedFile(a.statePath)
+	d, scopeMappings, _, err := loadPersistedFileWithMigration(a.statePath)
 	if err == nil {
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
+		a.pendingScopeMigrations = scopeMappings
 	} else if !os.IsNotExist(err) {
 		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
-		bak, bakErr := loadPersistedFile(a.statePath + ".bak")
+		bak, bakScopeMappings, _, bakErr := loadPersistedFileWithMigration(a.statePath + ".bak")
 		if bakErr != nil {
 			return nil, fmt.Errorf("state_corrupt: %w", err)
 		}
@@ -263,6 +285,7 @@ func New(addr, dir string) (*App, error) {
 		a.config = bak.Config
 		a.installed = bak.Installed
 		a.operations = bak.Operations
+		a.pendingScopeMigrations = bakScopeMappings
 		a.recoveredFromBackup = true
 	}
 
@@ -272,11 +295,8 @@ func New(addr, dir string) (*App, error) {
 	if a.config.Theme == "" {
 		a.config.Theme = "system"
 	}
-	if a.config.TranslateRouting == "" {
-		a.config.TranslateRouting = "local-first"
-	}
-	if a.config.CloudServiceType == "" {
-		a.config.CloudServiceType = "chat"
+	if len(a.config.RouteOrder) == 0 && len(a.config.Channels) == 0 {
+		a.config.RouteOrder = []string{"local"}
 	}
 	if a.config.DefaultTargetLang == "" {
 		a.config.DefaultTargetLang = "zh-CN"
@@ -328,7 +348,9 @@ func (a *App) save() error {
 	defer a.persist.Unlock()
 	a.mu.Lock()
 	cfgCopy := a.config
-	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), a.config.ExtensionTokens...)
+	cfgCopy.Channels = cloneChannels(a.config.Channels)
+	cfgCopy.RouteOrder = append([]string(nil), a.config.RouteOrder...)
+	cfgCopy.ClientTokens = append([]ClientGrant(nil), a.config.ClientTokens...)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
 	a.mu.Unlock()
@@ -337,24 +359,21 @@ func (a *App) save() error {
 	if err != nil {
 		return err
 	}
-	protCloud, err := protectSecret(cfgCopy.CloudAPIKey)
-	if err != nil {
-		return err
-	}
-	protDeepL, err := protectSecret(cfgCopy.DeepLKey)
-	if err != nil {
-		return err
-	}
-	for i := range cfgCopy.ExtensionTokens {
-		pt, err := protectSecret(cfgCopy.ExtensionTokens[i].Token)
+	for i := range cfgCopy.Channels {
+		pc, err := protectSecret(cfgCopy.Channels[i].APIKey)
 		if err != nil {
 			return err
 		}
-		cfgCopy.ExtensionTokens[i].Token = pt
+		cfgCopy.Channels[i].APIKey = pc
+	}
+	for i := range cfgCopy.ClientTokens {
+		pt, err := protectSecret(cfgCopy.ClientTokens[i].Token)
+		if err != nil {
+			return err
+		}
+		cfgCopy.ClientTokens[i].Token = pt
 	}
 	cfgCopy.Token = protTok
-	cfgCopy.CloudAPIKey = protCloud
-	cfgCopy.DeepLKey = protDeepL
 
 	b, err := json.MarshalIndent(persistedState{
 		Config:     cfgCopy,
@@ -417,11 +436,13 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		status = 503
 	}
 	resp := map[string]any{
-		"ok":                ready,
-		"service":           "mistral",
-		"version":           Version,
-		"extension_version": a.ExtensionBundleVersion(),
-		"instance":          a.instance(),
+		"ok":                     ready,
+		"service":                "mistral",
+		"version":                Version,
+		"api_version":            clientAPIVersion,
+		"min_client_api_version": minClientAPIVersion,
+		"extension_version":      a.ExtensionBundleVersion(),
+		"instance":               a.instance(),
 	}
 	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
 	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {

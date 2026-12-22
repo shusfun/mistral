@@ -29,9 +29,19 @@ func TestStreamTranslateColdStartViewportCloudAndPairing(t *testing.T) {
 	defer cloudSrv.Close()
 
 	a.mu.Lock()
-	a.config.CloudAPIURL = cloudSrv.URL + "/v1/chat/completions"
-	a.config.CloudAPIKey = "sk-test-secret"
-	a.config.CloudModel = "Qwen/Qwen3-8B"
+	a.config.Channels = []Channel{{
+		ID:       "ch_stream1",
+		Label:    "Stream Cloud",
+		Kind:     "llm",
+		Protocol: "openai_chat",
+		BaseURL:  cloudSrv.URL,
+		APIKey:   "sk-test-secret",
+		Model:    "Qwen/Qwen3-8B",
+		Enabled:  true,
+		Params:   defaultChannelParams(),
+	}}
+	a.config.RouteOrder = []string{"local", "ch_stream1"}
+	a.config.ColdStartFastlane = true
 	a.config.Tuning.Sequences = 2
 	a.mu.Unlock()
 
@@ -253,7 +263,7 @@ func TestStreamPriorityUpdateMovesQueuedSegmentsAhead(t *testing.T) {
 	first := sem.reserve(1, 2)
 	later := []*priorityWaiter{sem.reserve(1, 2), sem.reserve(1, 2), sem.reserve(1, 2)}
 	a := fixtureApp(t)
-	a.streamQueues = map[string]*streamPlaces{"scroll-1": {sem: sem, places: map[int]*priorityWaiter{7: later[2]}}}
+	a.streamQueues = map[string]*streamPlaces{"scroll-1": {places: map[int]*routeWaiter{7: {sem: sem, waiter: later[2]}}}}
 	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/priority", strings.NewReader(`{"stream_id":"scroll-1","updates":[{"index":7,"priority":0},{"index":99,"priority":0}]}`))
 	req.Host = "127.0.0.1:19820"
 	req.Header.Set("Authorization", "Bearer "+a.token())

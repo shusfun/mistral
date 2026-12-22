@@ -215,13 +215,12 @@ func (a *App) exportDiagnostics() any {
 		b := make([]byte, 64<<10)
 		n, _ := f.Read(b)
 		logs = strings.ReplaceAll(string(b[:n]), a.config.Token, "[redacted]")
-		if a.config.CloudAPIKey != "" {
-			logs = strings.ReplaceAll(logs, a.config.CloudAPIKey, "[redacted]")
+		for _, ch := range a.config.Channels {
+			if ch.APIKey != "" {
+				logs = strings.ReplaceAll(logs, ch.APIKey, "[redacted]")
+			}
 		}
-		if a.config.DeepLKey != "" {
-			logs = strings.ReplaceAll(logs, a.config.DeepLKey, "[redacted]")
-		}
-		for _, g := range a.config.ExtensionTokens {
+		for _, g := range a.config.ClientTokens {
 			if g.Token != "" {
 				logs = strings.ReplaceAll(logs, g.Token, "[redacted]")
 			}

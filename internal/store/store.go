@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -29,8 +30,10 @@ type LookupItem struct {
 }
 
 type LookupOptions struct {
+	Scopes         []string
 	PreferredScope string
 	FallbackScope  string
+	FallbackAny    bool
 	DictionaryOnly bool
 }
 
@@ -91,17 +94,23 @@ type Store struct {
 	path      string
 	validator ValidatorFunc
 
-	mu           sync.Mutex
-	budgetBytes  int64
-	pending      map[string]pendingModelItem
-	pendingBytes int64
-	flushTimer   *time.Timer
-	writeError   string
-	closed       bool
-	lookups      int64
-	hits         int64
+	mu            sync.Mutex
+	budgetBytes   int64
+	pending       map[string]pendingModelItem
+	pendingBytes  int64
+	flushTimer    *time.Timer
+	writeError    string
+	closed        bool
+	lookups       int64
+	hits          int64
+	useSeq        int64
+	dirtyUsed     map[string]int64
+	cacheStats    map[string]*scopeCounter
+	statsSince    time.Time
+	flushInterval time.Duration
+	dbWrites      atomic.Int64
 
-	hot     *ByteLRU[string]
+	hot     *ByteLRU[hotCacheEntry]
 	decoded *ByteLRU[*decodedBlock]
 	quota   *QuotaGate
 }
@@ -123,19 +132,26 @@ func Open(dbPath string, validator ValidatorFunc) (*Store, error) {
 	db.SetMaxIdleConns(1)
 
 	s := &Store{
-		db:          db,
-		path:        absPath,
-		validator:   validator,
-		budgetBytes: DefaultModelBudgetBytes,
-		pending:     make(map[string]pendingModelItem),
-		hot:         NewByteLRU[string](8 * MiB),
-		decoded:     NewByteLRU[*decodedBlock](16 * MiB),
-		quota:       &QuotaGate{},
+		db:            db,
+		path:          absPath,
+		validator:     validator,
+		budgetBytes:   DefaultModelBudgetBytes,
+		pending:       make(map[string]pendingModelItem),
+		dirtyUsed:     make(map[string]int64),
+		cacheStats:    make(map[string]*scopeCounter),
+		statsSince:    time.Now().UTC(),
+		flushInterval: 15 * time.Second,
+		hot:           NewByteLRU[hotCacheEntry](8 * MiB),
+		decoded:       NewByteLRU[*decodedBlock](16 * MiB),
+		quota:         &QuotaGate{},
 	}
 	if err := s.runMigrations(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	var maxUseSeq int64
+	_ = db.QueryRow(`SELECT COALESCE(MAX(used_seq), 0) FROM model_blocks`).Scan(&maxUseSeq)
+	s.useSeq = maxUseSeq
 	return s, nil
 }
 
@@ -268,12 +284,21 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 	sources := make([]string, len(items))
 	hits := 0
 
-	scopes := make([]string, 0, 2)
-	if strings.TrimSpace(opts.PreferredScope) != "" {
-		scopes = append(scopes, strings.TrimSpace(opts.PreferredScope))
-	}
-	if strings.TrimSpace(opts.FallbackScope) != "" && opts.FallbackScope != opts.PreferredScope {
-		scopes = append(scopes, strings.TrimSpace(opts.FallbackScope))
+	var scopes []string
+	if len(opts.Scopes) > 0 {
+		for _, sc := range opts.Scopes {
+			if t := strings.TrimSpace(sc); t != "" {
+				scopes = append(scopes, t)
+			}
+		}
+		scopes = dedupStrings(scopes)
+	} else {
+		if strings.TrimSpace(opts.PreferredScope) != "" {
+			scopes = append(scopes, strings.TrimSpace(opts.PreferredScope))
+		}
+		if strings.TrimSpace(opts.FallbackScope) != "" && opts.FallbackScope != opts.PreferredScope {
+			scopes = append(scopes, strings.TrimSpace(opts.FallbackScope))
+		}
 	}
 
 	for idx, item := range items {
@@ -356,21 +381,27 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 			}
 		}
 
-		// 3. Cross-site model cache (preferred scope -> fallback scope)
-		if resolved == "" && !opts.DictionaryOnly && len(scopes) > 0 {
+		// 3. Cross-site model cache (ordered scopes -> optional fallback any)
+		if resolved == "" && !opts.DictionaryOnly && (len(scopes) > 0 || opts.FallbackAny) {
 		modelLoop:
 			for _, sc := range scopes {
+				scopeMatched := false
 				for _, sl := range candidateLangs {
 					baseKey := ModelBaseKey(item.Source, sl, normTgtLang)
 					compoundKey := hex.EncodeToString(baseKey) + "|" + sc
 					if hotVal, ok := s.hot.Get(compoundKey); ok {
-						if s.validator(item.Source, hotVal) {
-							resolved = hotVal
+						if s.validator(item.Source, hotVal.value) {
+							resolved = hotVal.value
 							if strings.HasPrefix(sc, "local:") {
 								resolvedSource = "local-cache"
 							} else {
 								resolvedSource = "cloud-cache"
 							}
+							if hotVal.blockID != "" {
+								s.recordBlockHit(hotVal.blockID)
+							}
+							scopeMatched = true
+							s.recordScopeStat(sc, true)
 							break modelLoop
 						}
 						s.hot.Delete(compoundKey)
@@ -386,7 +417,9 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 						} else {
 							resolvedSource = "cloud-cache"
 						}
-						s.hot.Set(compoundKey, resolved, int64(len(item.Source)+len(resolved))+128)
+						s.hot.Set(compoundKey, hotCacheEntry{value: resolved}, int64(len(item.Source)+len(resolved))+128)
+						scopeMatched = true
+						s.recordScopeStat(sc, true)
 						break modelLoop
 					}
 
@@ -401,8 +434,33 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 							} else {
 								resolvedSource = "cloud-cache"
 							}
-							s.hot.Set(compoundKey, resolved, int64(len(item.Source)+len(resolved))+128)
+							s.recordBlockHit(blockID)
+							s.hot.Set(compoundKey, hotCacheEntry{value: resolved, blockID: blockID}, int64(len(item.Source)+len(resolved))+128)
+							scopeMatched = true
+							s.recordScopeStat(sc, true)
 							break modelLoop
+						}
+					}
+				}
+				if !scopeMatched {
+					s.recordScopeStat(sc, false)
+				}
+			}
+
+			if resolved == "" && opts.FallbackAny {
+			fallbackLoop:
+				for _, sl := range candidateLangs {
+					baseKey := ModelBaseKey(item.Source, sl, normTgtLang)
+					var fbScope, blockID string
+					var slot int
+					err := s.db.QueryRow(`SELECT scope, block_id, slot FROM model_cache WHERE base_k = ? ORDER BY created_at DESC LIMIT 1`, baseKey).Scan(&fbScope, &blockID, &slot)
+					if err == nil {
+						if rec, ok := s.readBlockRecord(blockID, slot); ok && s.validator(item.Source, rec.Translation) {
+							resolved = rec.Translation
+							resolvedSource = "cache_fallback"
+							s.recordBlockHit(blockID)
+							s.recordScopeStat(fbScope, true)
+							break fallbackLoop
 						}
 					}
 				}
@@ -532,15 +590,15 @@ func (s *Store) ListRevisions(limit int) ([]RevisionEntry, error) {
 	}
 	defer rows.Close()
 	type rawRow struct {
-		key        []byte
-		revision   int
-		srcLang    string
-		tgtLang    string
-		domain     string
-		blockID    string
-		slot       int
-		createdAt  int64
-		traceID    string
+		key       []byte
+		revision  int
+		srcLang   string
+		tgtLang   string
+		domain    string
+		blockID   string
+		slot      int
+		createdAt int64
+		traceID   string
 	}
 	var pendingRows []rawRow
 	for rows.Next() {
@@ -700,7 +758,7 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 		compoundKey := hex.EncodeToString(baseKey) + "|" + sc
 		itemBytes := int64(len(src)+len(tr)+len(sc)) + 128
 
-		s.hot.Set(compoundKey, tr, int64(len(src)+len(tr))+128)
+		s.hot.Set(compoundKey, hotCacheEntry{value: tr}, int64(len(src)+len(tr))+128)
 
 		s.mu.Lock()
 		if prev, ok := s.pending[compoundKey]; ok {
@@ -723,10 +781,14 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 			bytes: itemBytes,
 		}
 		s.pendingBytes += itemBytes
+		interval := s.flushInterval
+		if interval <= 0 {
+			interval = 15 * time.Second
+		}
 		if s.pendingBytes >= 4*MiB && s.writeError == "" {
 			needFlush = true
 		} else if s.flushTimer == nil && !s.closed && s.writeError == "" {
-			s.flushTimer = time.AfterFunc(15*time.Second, func() {
+			s.flushTimer = time.AfterFunc(interval, func() {
 				_ = s.Flush()
 			})
 		}
@@ -822,19 +884,36 @@ func (s *Store) Flush() error {
 	_ = s.TrimModelCache(incomingBytes)
 
 	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	dirtySnap := make(map[string]int64, len(s.dirtyUsed))
+	for bid, u := range s.dirtyUsed {
+		dirtySnap[bid] = u
+	}
+	blockSeqs := make([]int64, len(sealed))
+	for i := range sealed {
+		s.useSeq++
+		blockSeqs[i] = s.useSeq
+	}
+	s.mu.Unlock()
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		s.setWriteError("CACHE_COMMIT_FAILED")
 		return err
 	}
-	for _, b := range sealed {
+	for i, b := range sealed {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blocks(id, codec, raw_bytes, data) VALUES(?, ?, ?, ?)`, b.id, b.codec, b.rawBytes, b.data); err != nil {
 			_ = tx.Rollback()
 			s.setWriteError("CACHE_COMMIT_FAILED")
 			return err
 		}
 		estBytes := int64(len(b.data)) + int64(len(b.items))*96
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_blocks(block_id, channel, bytes, created_at) VALUES(?, ?, ?, ?)`, b.id, b.channel, estBytes, now); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_blocks(block_id, channel, bytes, created_at, used_seq) VALUES(?, ?, ?, ?, ?)`, b.id, b.channel, estBytes, now, blockSeqs[i]); err != nil {
+			_ = tx.Rollback()
+			s.setWriteError("CACHE_COMMIT_FAILED")
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE model_blocks SET used_seq = MAX(used_seq, ?) WHERE block_id = ?`, blockSeqs[i], b.id); err != nil {
 			_ = tx.Rollback()
 			s.setWriteError("CACHE_COMMIT_FAILED")
 			return err
@@ -852,10 +931,18 @@ func (s *Store) Flush() error {
 			}
 		}
 	}
+	for bid, u := range dirtySnap {
+		if _, err := tx.Exec(`UPDATE model_blocks SET used_seq = MAX(used_seq, ?) WHERE block_id = ?`, u, bid); err != nil {
+			_ = tx.Rollback()
+			s.setWriteError("CACHE_COMMIT_FAILED")
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		s.setWriteError("CACHE_COMMIT_FAILED")
 		return err
 	}
+	s.dbWrites.Add(1)
 
 	s.mu.Lock()
 	for k, committed := range batch {
@@ -864,11 +951,22 @@ func (s *Store) Flush() error {
 			delete(s.pending, k)
 		}
 	}
+	for bid, flushedSeq := range dirtySnap {
+		if cur, ok := s.dirtyUsed[bid]; ok && cur == flushedSeq {
+			delete(s.dirtyUsed, bid)
+		}
+	}
 	if s.pendingBytes < 0 {
 		s.pendingBytes = 0
 	}
 	s.writeError = ""
 	s.mu.Unlock()
+
+	for _, b := range sealed {
+		for _, it := range b.items {
+			s.hot.Set(it.compound, hotCacheEntry{value: it.item.entry.Translation, blockID: b.id}, int64(len(it.item.entry.Source)+len(it.item.entry.Translation))+128)
+		}
+	}
 
 	return s.TrimModelCache(0)
 }
@@ -882,6 +980,10 @@ func (s *Store) setWriteError(code string) {
 func (s *Store) TrimModelCache(incomingBytes int64) error {
 	s.mu.Lock()
 	budget := s.budgetBytes
+	dirtyCopy := make(map[string]int64, len(s.dirtyUsed))
+	for bid, u := range s.dirtyUsed {
+		dirtyCopy[bid] = u
+	}
 	s.mu.Unlock()
 
 	var used int64
@@ -890,27 +992,43 @@ func (s *Store) TrimModelCache(incomingBytes int64) error {
 		return nil
 	}
 
-	rows, err := s.db.Query(`SELECT block_id, bytes FROM model_blocks ORDER BY seq ASC`)
+	rows, err := s.db.Query(`SELECT block_id, bytes, used_seq FROM model_blocks ORDER BY used_seq ASC, seq ASC`)
 	if err != nil {
 		return err
 	}
-	type victim struct {
+	type candidate struct {
 		blockID string
 		bytes   int64
+		usedSeq int64
+		seqIdx  int
 	}
-	var victims []victim
-	cur := used
+	var all []candidate
 	for rows.Next() {
-		var v victim
-		if rows.Scan(&v.blockID, &v.bytes) == nil {
-			victims = append(victims, v)
-			cur -= v.bytes
-			if cur+incomingBytes <= budget {
-				break
+		var c candidate
+		if rows.Scan(&c.blockID, &c.bytes, &c.usedSeq) == nil {
+			if d, ok := dirtyCopy[c.blockID]; ok && d > c.usedSeq {
+				c.usedSeq = d
 			}
+			c.seqIdx = len(all)
+			all = append(all, c)
 		}
 	}
 	_ = rows.Close()
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].usedSeq != all[j].usedSeq {
+			return all[i].usedSeq < all[j].usedSeq
+		}
+		return all[i].seqIdx < all[j].seqIdx
+	})
+	var victims []candidate
+	cur := used
+	for _, c := range all {
+		victims = append(victims, c)
+		cur -= c.bytes
+		if cur+incomingBytes <= budget {
+			break
+		}
+	}
 	if len(victims) == 0 {
 		return nil
 	}
@@ -933,6 +1051,12 @@ func (s *Store) TrimModelCache(incomingBytes int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.dbWrites.Add(1)
+	s.mu.Lock()
+	for _, v := range victims {
+		delete(s.dirtyUsed, v.blockID)
+	}
+	s.mu.Unlock()
 	s.hot.Clear()
 	return nil
 }
@@ -941,6 +1065,7 @@ func (s *Store) ClearModelCache() error {
 	s.mu.Lock()
 	s.pending = make(map[string]pendingModelItem)
 	s.pendingBytes = 0
+	s.dirtyUsed = make(map[string]int64)
 	s.writeError = ""
 	s.mu.Unlock()
 	s.hot.Clear()
@@ -971,7 +1096,11 @@ func (s *Store) ClearModelCache() error {
 	for _, bid := range blockIDs {
 		deleteUnreferencedBlockTx(tx, s.decoded, bid)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.dbWrites.Add(1)
+	return nil
 }
 
 func deleteUnreferencedBlockTx(tx *sql.Tx, decoded *ByteLRU[*decodedBlock], blockID string) {

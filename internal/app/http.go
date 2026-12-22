@@ -60,6 +60,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/storage/legacy/cleanup", a.auth(a.legacyStorageCleanupHandler))
 	mux.HandleFunc("GET /api/v1/store/status", a.auth(a.storeStatusHandler))
 	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
+	mux.HandleFunc("GET /api/v1/cache/stats", a.auth(a.cacheStatsHandler))
 	mux.HandleFunc("POST /api/v1/cache/clear", a.auth(a.cacheClearHandler))
 	mux.HandleFunc("POST /api/v1/usage/clear", a.auth(a.usageClearHandler))
 	mux.HandleFunc("GET /api/v1/packs", a.auth(a.packsListHandler))
@@ -72,7 +73,12 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/revisions", a.auth(a.revisionsHandler))
 	mux.HandleFunc("GET /api/v1/revisions/history", a.auth(a.revisionsHistoryHandler))
 	mux.HandleFunc("POST /api/v1/revisions/delete", a.auth(a.revisionsDeleteHandler))
-	mux.HandleFunc("POST /api/v1/cloud/test", a.auth(a.cloudTestHandler))
+	mux.HandleFunc("GET /api/v1/channels", a.auth(a.channelsListHandler))
+	mux.HandleFunc("POST /api/v1/channels/save", a.auth(a.channelsSaveHandler))
+	mux.HandleFunc("POST /api/v1/channels/delete", a.auth(a.channelsDeleteHandler))
+	mux.HandleFunc("POST /api/v1/channels/order", a.auth(a.channelsOrderHandler))
+	mux.HandleFunc("POST /api/v1/channels/models", a.auth(a.channelsModelsHandler))
+	mux.HandleFunc("POST /api/v1/channels/test", a.auth(a.channelsTestHandler))
 	mux.HandleFunc("POST /api/v1/extension/pair/request", a.extensionPairRequest)
 	mux.HandleFunc("GET /api/v1/extension/pair/poll", a.extensionPairPoll)
 	mux.HandleFunc("POST /api/v1/extension/pair/approve", a.auth(a.extensionPairApprove))
@@ -400,12 +406,13 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	c := a.config
-	hasCloudKey := c.CloudAPIKey != ""
-	hasDeepLKey := c.DeepLKey != ""
+	channelViews := make([]ChannelView, len(c.Channels))
+	for i, ch := range c.Channels {
+		channelViews[i] = channelToView(ch)
+	}
 	c.Token = ""
-	c.CloudAPIKey = ""
-	c.DeepLKey = ""
-	c.ExtensionTokens = nil
+	c.Channels = nil
+	c.ClientTokens = nil
 	s := a.state
 	recovered := a.recoveredFromBackup
 	evicted := append([]string(nil), a.evictedDeployments...)
@@ -447,8 +454,11 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"status":                s,
 		"settings":              c,
-		"has_cloud_key":         hasCloudKey,
-		"has_deepl_key":         hasDeepLKey,
+		"channels":              channelViews,
+		"route_order":           c.RouteOrder,
+		"cold_start_fastlane":   c.ColdStartFastlane,
+		"cache_fallback_any":    c.CacheFallbackAny,
+		"route_health":          a.root().routeHealthSnapshot(),
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
 		"temp_storage":          scanTempStorage(a.dataDir),
@@ -479,20 +489,13 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		Mirrors               *[]string `json:"mirrors"`
 		AllowedExtensions     *[]string `json:"allowed_extensions"`
 		MaxRunningDeployments *int      `json:"max_running_deployments"`
-		CloudAPIURL           *string   `json:"cloud_api_url"`
-		CloudAPIKey           *string   `json:"cloud_api_key"`
-		ClearCloudKey         *bool     `json:"clear_cloud_key"`
-		CloudModel            *string   `json:"cloud_model"`
-		CloudServiceType      *string   `json:"cloud_service_type"`
-		DeepLURL              *string   `json:"deepl_url"`
-		DeepLKey              *string   `json:"deepl_key"`
-		ClearDeepLKey         *bool     `json:"clear_deepl_key"`
+		ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
+		CacheFallbackAny      *bool     `json:"cache_fallback_any"`
 		DailyRequestLimit     *int64    `json:"daily_request_limit"`
 		DailyTokenLimit       *int64    `json:"daily_token_limit"`
 		DefaultTargetLang     *string   `json:"default_target_lang"`
 		ProtectedTerms        *[]string `json:"protected_terms"`
 		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
-		TranslateRouting      *string   `json:"translate_routing"`
 		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
 		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
@@ -520,27 +523,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.MaxRunningDeployments != nil && (*v.MaxRunningDeployments < 0 || *v.MaxRunningDeployments > 32) {
 		fail(w, 400, "invalid_tuning")
 		return
-	}
-	if v.TranslateRouting != nil && *v.TranslateRouting != "local-first" && *v.TranslateRouting != "local-only" && *v.TranslateRouting != "cloud-only" {
-		fail(w, 400, "invalid_routing")
-		return
-	}
-	if v.CloudAPIURL != nil && strings.TrimSpace(*v.CloudAPIURL) != "" {
-		u, e := url.Parse(strings.TrimSpace(*v.CloudAPIURL))
-		if e != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) || u.Host == "" || u.User != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-	}
-	if v.CloudServiceType != nil && *v.CloudServiceType != "chat" && *v.CloudServiceType != "deepl" {
-		fail(w, 400, "invalid_service_type")
-		return
-	}
-	if v.DeepLURL != nil && strings.TrimSpace(*v.DeepLURL) != "" {
-		if _, e := ResolveDeepLEndpoint(*v.DeepLURL, ""); e != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
 	}
 	if v.DailyRequestLimit != nil && (*v.DailyRequestLimit < 0 || *v.DailyRequestLimit > 100_000_000) {
 		fail(w, 400, "invalid_quota_limit")
@@ -612,27 +594,11 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.MaxRunningDeployments != nil {
 		a.config.MaxRunningDeployments = *v.MaxRunningDeployments
 	}
-	if v.CloudAPIURL != nil {
-		a.config.CloudAPIURL = strings.TrimSpace(*v.CloudAPIURL)
+	if v.ColdStartFastlane != nil {
+		a.config.ColdStartFastlane = *v.ColdStartFastlane
 	}
-	if v.ClearCloudKey != nil && *v.ClearCloudKey {
-		a.config.CloudAPIKey = ""
-	} else if v.CloudAPIKey != nil && strings.TrimSpace(*v.CloudAPIKey) != "" {
-		a.config.CloudAPIKey = strings.TrimSpace(*v.CloudAPIKey)
-	}
-	if v.CloudModel != nil {
-		a.config.CloudModel = strings.TrimSpace(*v.CloudModel)
-	}
-	if v.CloudServiceType != nil {
-		a.config.CloudServiceType = *v.CloudServiceType
-	}
-	if v.DeepLURL != nil {
-		a.config.DeepLURL = strings.TrimSpace(*v.DeepLURL)
-	}
-	if v.ClearDeepLKey != nil && *v.ClearDeepLKey {
-		a.config.DeepLKey = ""
-	} else if v.DeepLKey != nil && strings.TrimSpace(*v.DeepLKey) != "" {
-		a.config.DeepLKey = strings.TrimSpace(*v.DeepLKey)
+	if v.CacheFallbackAny != nil {
+		a.config.CacheFallbackAny = *v.CacheFallbackAny
 	}
 	if v.DailyRequestLimit != nil {
 		a.config.DailyRequestLimit = *v.DailyRequestLimit
@@ -650,9 +616,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.CacheBudgetBytes != nil {
 		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
 		updatedBudget = *v.CacheBudgetBytes
-	}
-	if v.TranslateRouting != nil {
-		a.config.TranslateRouting = *v.TranslateRouting
 	}
 	if v.ScreenshotHotkey != nil {
 		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
@@ -698,10 +661,32 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	sub, unsub := a.subscribeEvents()
+	defer unsub()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		b, _ := json.Marshal(map[string]any{"status": a.stateSnapshot(), "operations": a.operationSnapshot(), "deployments": a.deploymentViews(), "extension_version": a.root().ExtensionBundleVersion(), "extension": a.root().extensionStatusSnapshot()})
+		a.root().mu.Lock()
+		views := make([]ChannelView, len(a.root().config.Channels))
+		for i, ch := range a.root().config.Channels {
+			views[i] = channelToView(ch)
+		}
+		order := append([]string(nil), a.root().config.RouteOrder...)
+		fastlane := a.root().config.ColdStartFastlane
+		fallbackAny := a.root().config.CacheFallbackAny
+		a.root().mu.Unlock()
+		b, _ := json.Marshal(map[string]any{
+			"status":              a.stateSnapshot(),
+			"operations":          a.operationSnapshot(),
+			"deployments":         a.deploymentViews(),
+			"extension_version":   a.root().ExtensionBundleVersion(),
+			"extension":           a.root().extensionStatusSnapshot(),
+			"channels":            views,
+			"route_order":         order,
+			"cold_start_fastlane": fastlane,
+			"cache_fallback_any":  fallbackAny,
+			"route_health":        a.root().routeHealthSnapshot(),
+		})
 		if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
 			return
 		}
@@ -711,6 +696,7 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-a.closed:
 			return
+		case <-sub:
 		case <-tick.C:
 		}
 	}
@@ -809,8 +795,18 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) managerLogs(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	tok := a.config.Token
-	ck := a.config.CloudAPIKey
+	secrets := make([]string, 0, len(a.config.Channels)+len(a.config.ClientTokens)+1)
+	secrets = append(secrets, a.config.Token)
+	for _, ch := range a.config.Channels {
+		if ch.APIKey != "" {
+			secrets = append(secrets, ch.APIKey)
+		}
+	}
+	for _, g := range a.config.ClientTokens {
+		if g.Token != "" {
+			secrets = append(secrets, g.Token)
+		}
+	}
 	a.mu.Unlock()
 	logs := ""
 	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
@@ -822,11 +818,10 @@ func (a *App) managerLogs(w http.ResponseWriter, r *http.Request) {
 		b := make([]byte, 64<<10)
 		n, _ := f.Read(b)
 		logs = string(b[:n])
-		if tok != "" {
-			logs = strings.ReplaceAll(logs, tok, "[redacted]")
-		}
-		if ck != "" {
-			logs = strings.ReplaceAll(logs, ck, "[redacted]")
+		for _, s := range secrets {
+			if s != "" {
+				logs = strings.ReplaceAll(logs, s, "[redacted]")
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]string{"logs": logs})

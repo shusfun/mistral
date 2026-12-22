@@ -221,13 +221,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	root.mu.Unlock()
 
 	routing := strings.TrimSpace(req.Routing)
-	if routing == "" {
-		routing = cfg.TranslateRouting
-	}
-	if routing == "" {
-		routing = "local-first"
-	}
-	if routing != "local-first" && routing != "local-only" && routing != "cloud-only" {
+	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
 		return
 	}
@@ -239,9 +233,16 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		routing = "local-only"
 	}
+	scopes, routes, _ := root.resolveRoutePlan(routing, req.Model)
+	cloudConfigured := false
+	for _, rt := range routes {
+		if rt.kind != "local" {
+			cloudConfigured = true
+			break
+		}
+	}
 	imageInput := strings.TrimSpace(req.ImageBase64) != ""
 	imageDerived := imageInput || req.OCRDerived
-	cloudConfigured := isCloudConfigured(cfg)
 	canSendCloud := func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
@@ -254,8 +255,8 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			_ = root.save()
 		}
 	}()
-	translateCloud := func(source, targetLang string) (string, error) {
-		if imageDerived && cloudConfigured && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
+	translateCloudRoute := func(rt routeEntry, source, targetLang string) (string, error) {
+		if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
 			root.mu.Lock()
 			if !root.config.CloudImageConfirmed {
 				root.config.CloudImageConfirmed = true
@@ -266,7 +267,24 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				logStage("ocr.privacy_confirmation", "accepted", -1)
 			}
 		}
-		return root.translateViaCloud(r.Context(), cfg, source, targetLang, trace)
+		br := root.ensureBreakers()
+		ok, isProbe := br.allow(rt.id)
+		if !ok {
+			return "", errors.New("route_unavailable")
+		}
+		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace, true)
+		if err != nil {
+			if isPermanentRouteError(err) {
+				br.recordPermanent(rt.id, err.Error())
+			} else if isTransientRouteError(err) {
+				br.recordTransient(rt.id, err.Error(), routeErrorRetryAfter(err))
+			} else if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			return "", err
+		}
+		br.recordSuccess(rt.id)
+		return tr, nil
 	}
 
 	srcLang := NormalizeRuleLang(req.SourceLang)
@@ -460,10 +478,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st := root.ensureTranslationStore()
-	prefScope, fallScope, localSc, cloudSc, _ := root.resolveScopes(routing, req.Model)
 	lookupOpts := store.LookupOptions{
-		PreferredScope: prefScope,
-		FallbackScope:  fallScope,
+		Scopes:         scopes,
+		FallbackAny:    cfg.CacheFallbackAny,
 		DictionaryOnly: req.ReadyOnly,
 	}
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
@@ -508,63 +525,66 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		logStage("model.request", routing, i)
 
-		switch routing {
-		case "local-only":
-			tr, mUsed, err := translateLocal(seg, i)
-			if err != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
-			} else {
-				modelUsed = mUsed
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
-				if st != nil && localSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
+		var firstFail string
+		var lastErr error
+		var gotTr, gotCh, gotModel, gotScope string
+		needCloudConfirm := false
+		for rIdx, rt := range routes {
+			if rt.kind == "local" {
+				tr, mUsed, err := translateLocal(seg, i)
+				if err == nil {
+					gotTr = tr
+					gotCh = "local"
+					gotModel = mUsed
+					gotScope = rt.scope
+					break
 				}
+				logStage("model.local_failed", err.Error(), i)
+				if firstFail == "" && rIdx == 0 {
+					firstFail = err.Error()
+				}
+				lastErr = err
+				continue
 			}
-		case "cloud-only":
-			if cloudConfigured && !canSendCloud() {
+			if !canSendCloud() {
+				needCloudConfirm = true
+				if lastErr == nil {
+					lastErr = errors.New("cloud_image_confirmation_required")
+				}
+				continue
+			}
+			cTr, err := translateCloudRoute(rt, seg, tgtLang)
+			if err == nil {
+				gotTr = cTr
+				gotCh = "cloud"
+				gotModel = rt.model
+				gotScope = rt.scope
+				break
+			}
+			if firstFail == "" && rIdx == 0 {
+				firstFail = err.Error()
+			}
+			lastErr = err
+		}
+
+		if gotTr != "" {
+			modelUsed = gotModel
+			if firstFail != "" && fallbackReason == "" {
+				fallbackReason = firstFail
+			}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: gotTr, Channel: gotCh}
+			if st != nil && gotScope != "" {
+				_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: gotTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: gotCh, Scope: gotScope}})
+			}
+		} else {
+			if needCloudConfirm && cloudConfigured {
 				cloudConfirmationRequired = true
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: "cloud_image_confirmation_required"}
-				break
 			}
-			tr, err := translateCloud(seg, tgtLang)
-			if err != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
-			} else {
-				modelUsed = cloudModelLabel(cfg)
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "cloud"}
-				if st != nil && cloudSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
-				}
+			errCode := "no_available_route"
+			if lastErr != nil {
+				errCode = lastErr.Error()
 			}
-		default: // local-first
-			tr, mUsed, localErr := translateLocal(seg, i)
-			if localErr == nil {
-				modelUsed = mUsed
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
-				if st != nil && localSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
-				}
-				break
-			}
-			logStage("model.local_failed", localErr.Error(), i)
-			if !cloudConfigured || !canSendCloud() {
-				cloudConfirmationRequired = cloudConfirmationRequired || cloudConfigured
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: localErr.Error()}
-				break
-			}
-			cTr, cloudErr := translateCloud(seg, tgtLang)
-			if cloudErr != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: cloudErr.Error()}
-			} else {
-				if fallbackReason == "" {
-					fallbackReason = localErr.Error()
-				}
-				modelUsed = cloudModelLabel(cfg)
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: cTr, Channel: "cloud"}
-				if st != nil && cloudSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: cTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
-				}
-			}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: errCode}
 		}
 		outcome := results[i].Channel
 		if results[i].Error != "" {

@@ -202,16 +202,8 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	root.mu.Lock()
 	routing := strings.TrimSpace(req.Routing)
-	if routing == "" {
-		routing = root.config.TranslateRouting
-	}
-	if routing == "" {
-		routing = "local-first"
-	}
-	root.mu.Unlock()
-	if routing != "local-first" && routing != "local-only" && routing != "cloud-only" {
+	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
 		return
 	}
@@ -222,10 +214,13 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefScope, fallScope, _, _, target := root.resolveScopes(routing, req.Model)
+	root.mu.Lock()
+	fallbackAny := root.config.CacheFallbackAny
+	root.mu.Unlock()
+	scopes, _, target := root.resolveRoutePlan(routing, req.Model)
 	res, err := st.LookupBatch(r.Context(), req.Items, store.LookupOptions{
-		PreferredScope: prefScope,
-		FallbackScope:  fallScope,
+		Scopes:         scopes,
+		FallbackAny:    fallbackAny,
 		DictionaryOnly: req.DictionaryOnly,
 	})
 	if err != nil {
@@ -298,9 +293,32 @@ type StreamTranslateRequest struct {
 	StreamID   string               `json:"stream_id,omitempty"`
 }
 
-type streamPlaces struct {
+type routeWaiter struct {
+	mu     sync.Mutex
 	sem    *prioritySemaphore
-	places map[int]*priorityWaiter
+	waiter *priorityWaiter
+}
+
+func (rw *routeWaiter) set(sem *prioritySemaphore, w *priorityWaiter) {
+	rw.mu.Lock()
+	rw.sem = sem
+	rw.waiter = w
+	rw.mu.Unlock()
+}
+
+func (rw *routeWaiter) reprioritize(priority int) bool {
+	rw.mu.Lock()
+	sem := rw.sem
+	w := rw.waiter
+	rw.mu.Unlock()
+	if sem == nil || w == nil {
+		return false
+	}
+	return sem.reprioritize(w, priority)
+}
+
+type streamPlaces struct {
+	places map[int]*routeWaiter
 }
 
 type StreamPriorityRequest struct {
@@ -351,7 +369,7 @@ func (a *App) translatePriority(w http.ResponseWriter, r *http.Request) {
 	updated := 0
 	if entry != nil {
 		for _, u := range req.Updates {
-			if place := entry.places[u.Index]; place != nil && entry.sem.reprioritize(place, clampPriority(u.Priority)) {
+			if place := entry.places[u.Index]; place != nil && place.reprioritize(clampPriority(u.Priority)) {
 				updated++
 			}
 		}
@@ -442,13 +460,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	root.mu.Unlock()
 
 	routing := strings.TrimSpace(req.Routing)
-	if routing == "" {
-		routing = cfg.TranslateRouting
-	}
-	if routing == "" {
-		routing = "local-first"
-	}
-	if routing != "local-first" && routing != "local-only" && routing != "cloud-only" {
+	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
 		return
 	}
@@ -463,8 +475,21 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	prefScope, fallScope, localScope, cloudScope, target := root.resolveScopes(routing, req.Model)
-	cloudReady := isCloudConfigured(cfg)
+	scopes, routes, target := root.resolveRoutePlan(routing, req.Model)
+	hasLocalRoute := false
+	hasCloudRoute := false
+	firstCloudIdx := -1
+	for i, rt := range routes {
+		if rt.kind == "local" {
+			hasLocalRoute = true
+		} else {
+			hasCloudRoute = true
+			if firstCloudIdx < 0 {
+				firstCloudIdx = i
+			}
+		}
+	}
+	localIsFirst := len(routes) > 0 && routes[0].kind == "local"
 	st := root.ensureTranslationStore()
 
 	streamCtx, cleanupStream := root.registerTabStream(r.Context(), req.TabID, strings.TrimSpace(req.SessionID))
@@ -509,8 +534,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if cached, err := st.LookupBatch(streamCtx, lookupItems, store.LookupOptions{
-			PreferredScope: prefScope,
-			FallbackScope:  fallScope,
+			Scopes:      scopes,
+			FallbackAny: cfg.CacheFallbackAny,
 		}); err == nil {
 			for i, seg := range req.Segments {
 				if cached.Translations[i] != nil {
@@ -576,7 +601,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isLocalImmediatelyReady := false
-	if routing != "cloud-only" {
+	if hasLocalRoute {
 		if target == nil {
 			setLocalErr(errors.New("deployment_unknown"))
 			close(localReadyCh)
@@ -618,7 +643,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 							setLocalErr(err)
 						}
 					}()
-					if routing == "local-only" || !cloudReady {
+					if !hasCloudRoute {
 						go func() {
 							ticker := time.NewTicker(time.Second)
 							defer ticker.Stop()
@@ -652,7 +677,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		close(localReadyCh)
 	}
 
-	if target != nil && routing != "cloud-only" {
+	if target != nil && hasLocalRoute {
 		target.mu.Lock()
 		target.state.Active++
 		target.lastUse = time.Now()
@@ -665,23 +690,76 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	cloudSem := make(chan struct{}, 4)
-	runCloud := func(seg StreamSegmentInput) (string, error) {
-		select {
-		case cloudSem <- struct{}{}:
-		case <-streamCtx.Done():
+	br := root.ensureBreakers()
+	runCloudRoute := func(rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, error) {
+		ok, isProbe := br.allow(rt.id)
+		if !ok {
+			return "", errors.New("route_unavailable")
+		}
+		chSem := root.ensureChannelSemaphore(rt.id)
+		w := chSem.reserve(cloudChannelConcurrency, seg.Priority)
+		if rw != nil {
+			rw.set(chSem, w)
+		}
+		if err := chSem.wait(streamCtx, w, cloudChannelConcurrency); err != nil {
+			if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			if rw != nil {
+				rw.set(nil, nil)
+			}
 			return "", errors.New("cancelled")
 		}
-		defer func() { <-cloudSem }()
-		return root.translateViaCloud(streamCtx, cfg, seg.Source, tgtLang, trace)
+		defer func() {
+			if rw != nil {
+				rw.set(nil, nil)
+			}
+			chSem.release(cloudChannelConcurrency)
+		}()
+		tr, _, err := root.translateViaChannel(streamCtx, rt.channel, "", seg.Source, tgtLang, trace, true)
+		if err != nil {
+			if isPermanentRouteError(err) {
+				br.recordPermanent(rt.id, err.Error())
+			} else if isTransientRouteError(err) {
+				br.recordTransient(rt.id, err.Error(), routeErrorRetryAfter(err))
+			} else if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			return "", err
+		}
+		br.recordSuccess(rt.id)
+		return tr, nil
+	}
+
+	// Track active route waiter per segment so /translate/priority works across all routes.
+	routeWaiters := make([]*routeWaiter, len(pendingSegs))
+	for i := range pendingSegs {
+		routeWaiters[i] = &routeWaiter{}
+	}
+	if req.StreamID != "" {
+		byIndex := make(map[int]*routeWaiter, len(pendingSegs))
+		for i, seg := range pendingSegs {
+			byIndex[seg.Index] = routeWaiters[i]
+		}
+		root.streamMu.Lock()
+		if root.streamQueues == nil {
+			root.streamQueues = map[string]*streamPlaces{}
+		}
+		root.streamQueues[req.StreamID] = &streamPlaces{places: byIndex}
+		root.streamMu.Unlock()
+		defer func() {
+			root.streamMu.Lock()
+			delete(root.streamQueues, req.StreamID)
+			root.streamMu.Unlock()
+		}()
 	}
 
 	// Line up for the local model by priority, then request order, before the workers start racing.
-	// Viewport segments headed to cloud during a cold start line up only if cloud fails.
 	var localSem *prioritySemaphore
 	var localLimit int
 	places := make([]*priorityWaiter, len(pendingSegs))
-	if target != nil && routing != "cloud-only" {
+	coldViewportCloud := localIsFirst && cfg.ColdStartFastlane && !isLocalImmediatelyReady && hasCloudRoute
+	if target != nil && hasLocalRoute && localIsFirst {
 		localSem = target.ensureLocalSemaphore()
 		localLimit = target.effectiveSequences()
 		order := make([]int, len(pendingSegs))
@@ -691,35 +769,16 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(order, func(x, y int) bool {
 			return pendingSegs[order[x]].Priority < pendingSegs[order[y]].Priority
 		})
-		coldViewportCloud := routing == "local-first" && !isLocalImmediatelyReady && cloudReady
 		for _, i := range order {
 			if coldViewportCloud && pendingSegs[i].Priority == 0 {
 				continue
 			}
 			places[i] = localSem.reserve(localLimit, pendingSegs[i].Priority)
-		}
-		if req.StreamID != "" {
-			byIndex := make(map[int]*priorityWaiter, len(places))
-			for i, place := range places {
-				if place != nil {
-					byIndex[pendingSegs[i].Index] = place
-				}
-			}
-			root.streamMu.Lock()
-			if root.streamQueues == nil {
-				root.streamQueues = map[string]*streamPlaces{}
-			}
-			root.streamQueues[req.StreamID] = &streamPlaces{sem: localSem, places: byIndex}
-			root.streamMu.Unlock()
-			defer func() {
-				root.streamMu.Lock()
-				delete(root.streamQueues, req.StreamID)
-				root.streamMu.Unlock()
-			}()
+			routeWaiters[i].set(localSem, places[i])
 		}
 	}
 
-	runLocal := func(seg StreamSegmentInput, place **priorityWaiter) (string, error) {
+	runLocal := func(seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter) (string, error) {
 		select {
 		case <-localReadyCh:
 		case <-streamCtx.Done():
@@ -728,15 +787,30 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if err := getLocalErr(); err != nil {
 			return "", err
 		}
+		if localSem == nil {
+			localSem = target.ensureLocalSemaphore()
+			localLimit = target.effectiveSequences()
+		}
 		w := *place
 		*place = nil
 		if w == nil {
 			w = localSem.reserve(localLimit, seg.Priority)
 		}
+		if rw != nil {
+			rw.set(localSem, w)
+		}
 		if err := localSem.wait(streamCtx, w, localLimit); err != nil {
+			if rw != nil {
+				rw.set(nil, nil)
+			}
 			return "", errors.New("cancelled")
 		}
-		defer localSem.release(localLimit)
+		defer func() {
+			if rw != nil {
+				rw.set(nil, nil)
+			}
+			localSem.release(localLimit)
+		}()
 
 		target.mu.Lock()
 		proc := target.engine
@@ -768,11 +842,12 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	for i, seg := range pendingSegs {
 		seg := seg
 		place := places[i]
+		rw := routeWaiters[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() {
-				if place != nil {
+				if place != nil && localSem != nil {
 					localSem.cancel(place, localLimit)
 				}
 			}()
@@ -780,17 +855,12 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			var tr, channel, fallbackReason string
+			var tr, channel, routeID, modelName, scopeUsed, fallbackReason string
 			var err error
+			triedFastlaneIdx := -1
 
-			switch routing {
-			case "cloud-only":
-				channel = "cloud"
-				tr, err = runCloud(seg)
-			case "local-only":
-				channel = "local"
-				tr, err = runLocal(seg, &place)
-			default: // local-first
+			// Cold-start viewport fast path: while local (first route) is loading, viewport segments (priority 0) try next available cloud route first.
+			if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
 				localCurrentlyReady := isLocalImmediatelyReady
 				if !localCurrentlyReady {
 					select {
@@ -799,32 +869,71 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					default:
 					}
 				}
-				// Cold-start viewport fast path (ADR 0006): while local model is loading, viewport segments (priority 0) go to cloud immediately!
-				if !localCurrentlyReady && seg.Priority == 0 && cloudReady {
-					tr, err = runCloud(seg)
-					if err == nil {
-						channel = "cloud"
-						fallbackReason = "cold_start_viewport"
-						break
+				if !localCurrentlyReady {
+					for ci := firstCloudIdx; ci < len(routes); ci++ {
+						rt := routes[ci]
+						if rt.kind == "local" {
+							continue
+						}
+						cTr, cErr := runCloudRoute(rt, seg, rw)
+						if cErr == nil {
+							tr = cTr
+							channel = "cloud"
+							routeID = rt.id
+							modelName = rt.model
+							scopeUsed = rt.scope
+							fallbackReason = "cold_start_viewport"
+							err = nil
+							break
+						}
+						triedFastlaneIdx = ci
+						if cErr.Error() != "route_unavailable" {
+							break
+						}
 					}
-					// If cloud quota/error happened during cold start, still let local try once ready!
 				}
-				tr, err = runLocal(seg, &place)
-				if err == nil {
-					channel = "local"
-					break
-				}
-				localFailCode := err.Error()
-				if cloudReady && streamCtx.Err() == nil {
-					cTr, cErr := runCloud(seg)
+			}
+
+			if tr == "" {
+				err = errors.New("no_available_route")
+				for ri, rt := range routes {
+					if streamCtx.Err() != nil {
+						return
+					}
+					if ri == triedFastlaneIdx {
+						continue
+					}
+					if rt.kind == "local" {
+						lTr, lErr := runLocal(seg, &place, rw)
+						if lErr == nil {
+							tr = lTr
+							channel = "local"
+							routeID = "local"
+							modelName = rt.model
+							scopeUsed = rt.scope
+							err = nil
+							break
+						}
+						if fallbackReason == "" && ri == 0 {
+							fallbackReason = lErr.Error()
+						}
+						err = lErr
+						continue
+					}
+					cTr, cErr := runCloudRoute(rt, seg, rw)
 					if cErr == nil {
 						tr = cTr
 						channel = "cloud"
-						fallbackReason = localFailCode
+						routeID = rt.id
+						modelName = rt.model
+						scopeUsed = rt.scope
 						err = nil
-					} else {
-						err = cErr
+						break
 					}
+					if fallbackReason == "" && ri == 0 {
+						fallbackReason = cErr.Error()
+					}
+					err = cErr
 				}
 			}
 
@@ -833,18 +942,14 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if err == nil && tr != "" {
-				if st != nil {
-					scope := localScope
-					if channel == "cloud" {
-						scope = cloudScope
-					}
+				if st != nil && scopeUsed != "" {
 					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{
 						Source:      seg.Source,
 						Translation: tr,
 						SourceLang:  srcLang,
 						TargetLang:  tgtLang,
 						Channel:     channel,
-						Scope:       scope,
+						Scope:       scopeUsed,
 					}})
 				}
 				countMu.Lock()
@@ -855,6 +960,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					"index":       seg.Index,
 					"translation": tr,
 					"channel":     channel,
+					"route_id":    routeID,
+					"model":       modelName,
 				}
 				if fallbackReason != "" {
 					ev["fallback_reason"] = fallbackReason
@@ -868,7 +975,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				countMu.Lock()
 				failedCount++
 				countMu.Unlock()
-				slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", seg.Index, "channel", channel, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+				slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", seg.Index, "channel", channel, "route_id", routeID, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 				_ = sendEvent(map[string]any{
 					"type":  "segment",
 					"index": seg.Index,

@@ -145,7 +145,7 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 		if ctx.Err() != nil {
 			return "", errors.New("cancelled")
 		}
-		return "", errors.New("cloud_connection_failed")
+		return "", &protocolHTTPError{Code: "cloud_connection_failed", Transient: true}
 	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -153,13 +153,18 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 		return "", errors.New("invalid_response")
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return "", errors.New("deepl_key_required")
+		return "", &protocolHTTPError{Code: "deepl_key_required", StatusCode: resp.StatusCode, Permanent: true}
 	}
 	if resp.StatusCode == 456 || resp.StatusCode == 429 {
-		return "", errors.New("cloud_rate_limited")
+		return "", &protocolHTTPError{
+			Code:       "cloud_rate_limited",
+			StatusCode: resp.StatusCode,
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC()),
+			Transient:  true,
+		}
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("DEEPL_HTTP_%d", resp.StatusCode)
+		return "", classifyHTTPFailure(resp.StatusCode, resp.Header.Get("Retry-After"), respBytes, false)
 	}
 	var parsed struct {
 		Translations []struct {
