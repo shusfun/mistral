@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import * as pdfjsLib from "pdfjs-dist";
 import "@shared/design-system/tokens.css";
 import "@shared/design-system/components.css";
+import "../ui/tokens-ladder.css";
+import "../ui/pages.css";
 import "./pdf.css";
 import {
   Badge,
@@ -27,6 +29,13 @@ import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";
 import { rebuildPdfParagraphs } from "./paragraphs";
+import {
+  describeOrigin,
+  originFromSegment,
+  type TranslationOrigin,
+} from "../inpage/origin";
+import { resolvePageError } from "../inpage/errors-lite";
+import { StatusDot } from "../ui/status";
 import type { SettingsView } from "../options-app/types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -39,7 +48,8 @@ interface PdfParagraph {
   page: number;
   source: string;
   translation?: string;
-  channel?: string;
+  origin?: TranslationOrigin;
+  pending?: boolean;
   error?: string;
 }
 
@@ -79,18 +89,7 @@ function PdfCanvasPreview({
     };
   }, [pdfDoc, pageNumber]);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        width: "100%",
-        height: "auto",
-        borderRadius: "var(--radius-sm)",
-        border: "1px solid var(--color-border)",
-        background: "var(--color-raised)",
-      }}
-    />
-  );
+  return <canvas ref={canvasRef} class="pdf-canvas" />;
 }
 
 function PdfApp() {
@@ -107,7 +106,10 @@ function PdfApp() {
   const [docTitle, setDocTitle] = useState("");
   const [pages, setPages] = useState<PdfPageData[]>([]);
   const [translating, setTranslating] = useState(false);
-  const [progressText, setProgressText] = useState("");
+  const [progress, setProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
 
   const en = lang === "en";
 
@@ -218,8 +220,17 @@ function PdfApp() {
       for (let i = 0; i < subset.length; i += batchSize) {
         if (ac.signal.aborted) break;
         const chunk = subset.slice(i, i + batchSize);
-        setProgressText(
-          en ? `${done}/${subset.length}` : `翻译中 ${done} / ${subset.length}`,
+        setProgress({ done, total: subset.length });
+        const chunkIds = new Set(chunk.map((c) => c.id));
+        setPages((prev) =>
+          prev.map((pg) => ({
+            ...pg,
+            paragraphs: pg.paragraphs.map((para) =>
+              chunkIds.has(para.id)
+                ? { ...para, pending: true, error: undefined }
+                : para,
+            ),
+          })),
         );
         const batchTrace = childTrace(rootTrace, {
           batchId: crypto.randomUUID(),
@@ -227,6 +238,7 @@ function PdfApp() {
         const res = await sendRpc<{
           translations: (string | null)[];
           channels?: string[];
+          routes?: ({ id: string; label?: string; model?: string } | null)[];
           errors?: (string | undefined)[];
         }>(
           "TRANSLATE",
@@ -241,17 +253,23 @@ function PdfApp() {
           { signal: ac.signal, timeoutMs: 90_000 },
         );
 
-        const updates = new Map<
-          string,
-          { translation?: string; channel?: string; error?: string }
-        >();
+        const updates = new Map<string, Partial<PdfParagraph>>();
         chunk.forEach((item, idx) => {
           const tr = res.translations[idx];
           if (!tr) failed++;
+          const route = res.routes?.[idx];
           updates.set(item.id, {
             translation: tr ?? undefined,
-            channel: res.channels?.[idx],
-            error: res.errors?.[idx],
+            pending: false,
+            origin: tr
+              ? originFromSegment({
+                  channel: res.channels?.[idx],
+                  route_id: route?.id,
+                  route_label: route?.label,
+                  model: route?.model,
+                })
+              : undefined,
+            error: tr ? undefined : res.errors?.[idx] || "TRANSLATION_FAILED",
           });
         });
         setPages((prev) =>
@@ -297,7 +315,15 @@ function PdfApp() {
         items: subset.length,
       });
       setTranslating(false);
-      setProgressText("");
+      setProgress(null);
+      setPages((prev) =>
+        prev.map((pg) => ({
+          ...pg,
+          paragraphs: pg.paragraphs.map((para) =>
+            para.pending ? { ...para, pending: false } : para,
+          ),
+        })),
+      );
     }
   };
 
@@ -331,7 +357,13 @@ function PdfApp() {
               </Badge>
             </>
           ) : null}
-          {progressText ? <Badge tone="info">{progressText}</Badge> : null}
+          {progress ? (
+            <StatusDot tone="pending">
+              {en
+                ? `Translating ${progress.done} / ${progress.total}`
+                : `正在翻译 ${progress.done} / ${progress.total}`}
+            </StatusDot>
+          ) : null}
         </div>
 
         <div class="pdf-topbar-right">
@@ -354,7 +386,6 @@ function PdfApp() {
             />
           ) : null}
           <Button
-            variant={pages.length === 0 ? "primary" : "secondary"}
             size="sm"
             icon={<IconUpload size={14} />}
             busy={store.isBusy("pdf:load")}
@@ -402,6 +433,21 @@ function PdfApp() {
             {en ? "Settings" : "设置"}
           </Button>
         </div>
+        {progress ? (
+          <div
+            class="pdf-progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={progress.total}
+            aria-valuenow={progress.done}
+          >
+            <span
+              style={{
+                transform: `scaleX(${progress.total ? progress.done / progress.total : 0})`,
+              }}
+            />
+          </div>
+        ) : null}
       </header>
 
       <main class="pdf-main">
@@ -411,20 +457,19 @@ function PdfApp() {
           <div
             class="pdf-dropzone"
             onClick={() => fileInputRef.current?.click()}
-            style={{ cursor: "pointer" }}
           >
             <span class="pdf-dropzone-icon">
               <IconFileText size={24} />
             </span>
-            <strong style={{ fontSize: "var(--font-lg)" }}>
+            <strong class="pdf-dropzone-title">
               {en
-                ? "Drop a PDF file here, or click to browse"
-                : "拖拽 PDF 文件到此处，或点击选择本地文档"}
+                ? "Drop a PDF here to read it side by side"
+                : "把 PDF 拖到这里，原文译文对照阅读"}
             </strong>
-            <p class="muted" style={{ maxWidth: "460px", margin: 0 }}>
+            <p class="pdf-dropzone-desc">
               {en
                 ? "Extracts selectable text offline via built-in pdf.js and translates side-by-side using your configured local or cloud service."
-                : "基于内置 pdf.js 离线提取文本层进行双语对照阅读；纯本地模式下文档内容完全不离开本机。"}
+                : "文字在本机用 pdf.js 提取，只走本地模型时文档不会离开这台电脑。"}
             </p>
             <Button
               variant="primary"
@@ -439,13 +484,15 @@ function PdfApp() {
           </div>
         ) : (
           pages.map((pg) => (
-            <section key={pg.pageNumber} class="pdf-page-card">
-              <div class="split-head" style={{ marginBottom: "14px" }}>
-                <strong>
+            <section key={pg.pageNumber} class="pdf-page">
+              <div class="pdf-page-head">
+                <span class="pdf-page-no">
                   {en ? `Page ${pg.pageNumber}` : `第 ${pg.pageNumber} 页`}
-                </strong>
+                </span>
+                <span class="pdf-page-rule" aria-hidden="true" />
                 <Button
                   size="sm"
+                  variant="ghost"
                   icon={<IconTranslate size={13} />}
                   disabled={
                     translating ||
@@ -461,8 +508,8 @@ function PdfApp() {
                 </Button>
               </div>
 
-              <div class="pdf-columns">
-                <div>
+              <div class="pdf-columns" data-view={viewMode}>
+                <div class="pdf-figure">
                   {pdfDocRef.current ? (
                     <PdfCanvasPreview
                       pdfDoc={pdfDocRef.current}
@@ -470,42 +517,79 @@ function PdfApp() {
                     />
                   ) : null}
                 </div>
-                <div style={{ display: "grid", gap: "10px" }}>
+                <div class="pdf-text">
                   {pg.paragraphs.length === 0 ? (
-                    <p class="muted">
+                    <p class="pdf-note">
                       {en
-                        ? "No selectable text layer on this page."
-                        : "本页未检测到可提取文本层（扫描图片页可使用 mistral 截图 OCR 翻译）。"}
+                        ? "No selectable text on this page. Scanned pages can be translated with mistral's screenshot OCR."
+                        : "这一页没有可选中的文字，扫描页可以用 mistral 的截图识别翻译。"}
                     </p>
                   ) : (
-                    pg.paragraphs.map((para) => (
-                      <div key={para.id} class="pdf-para-card">
-                        {viewMode !== "chinese" || !para.translation ? (
-                          <p style={{ margin: 0, lineHeight: 1.6 }}>
-                            {para.source}
-                          </p>
-                        ) : null}
-                        {viewMode !== "original" && para.translation ? (
-                          <p
-                            lang={targetLang}
-                            style={{
-                              margin:
-                                viewMode === "bilingual" ? "8px 0 0" : "0",
-                              paddingTop:
-                                viewMode === "bilingual" ? "8px" : "0",
-                              borderTop:
-                                viewMode === "bilingual"
-                                  ? "1px solid var(--color-border)"
-                                  : "none",
-                              color: "var(--color-accent)",
-                              lineHeight: 1.65,
-                            }}
-                          >
-                            {para.translation}
-                          </p>
-                        ) : null}
-                      </div>
-                    ))
+                    pg.paragraphs.map((para) => {
+                      const originText = describeOrigin(para.origin, lang);
+                      const state = para.translation
+                        ? "done"
+                        : para.pending
+                          ? "pending"
+                          : para.error
+                            ? "error"
+                            : "idle";
+                      return (
+                        <div key={para.id} class="pdf-para" data-state={state}>
+                          {viewMode !== "chinese" || !para.translation ? (
+                            <p class="pdf-para-src">{para.source}</p>
+                          ) : null}
+                          {viewMode !== "original" && para.translation ? (
+                            <p class="pdf-para-tr" lang={targetLang}>
+                              {para.translation}
+                            </p>
+                          ) : null}
+                          {viewMode !== "original" && para.pending ? (
+                            <span class="pdf-para-skeleton" aria-hidden="true">
+                              <span />
+                              <span />
+                            </span>
+                          ) : null}
+                          {state === "error" ? (
+                            <div class="pdf-para-error">
+                              <StatusDot tone="error">
+                                {resolvePageError(para.error, lang).message}
+                              </StatusDot>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={translating}
+                                onClick={() =>
+                                  void translateParagraphSubset([para])
+                                }
+                              >
+                                {en ? "Retry" : "重试"}
+                              </Button>
+                            </div>
+                          ) : null}
+                          {para.translation && originText ? (
+                            <div class="pdf-para-meta">
+                              <StatusDot
+                                tone={
+                                  originText.tone === "warning"
+                                    ? "warning"
+                                    : "idle"
+                                }
+                                title={originText.detail}
+                              >
+                                {originText.title}
+                                {originText.detail ? (
+                                  <span class="qy-mono">
+                                    {" "}
+                                    · {originText.detail}
+                                  </span>
+                                ) : null}
+                              </StatusDot>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>

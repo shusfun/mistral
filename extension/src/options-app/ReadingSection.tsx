@@ -33,12 +33,13 @@ import {
 } from "./rpc";
 import type { SettingsView, Theme } from "./types";
 
+// Mirrors the in-page fallbacks in src/inpage/marks.ts (quiet margin-note look).
 const DEFAULT_STYLE: Required<TranslationStyleConfig> = {
   preset: "default",
-  opacity: 0.92,
-  gapPx: 3,
-  strokePx: 3,
-  insetPx: 7,
+  opacity: 0.9,
+  gapPx: 4,
+  strokePx: 2,
+  insetPx: 8,
 };
 
 export function ReadingSection({
@@ -395,7 +396,7 @@ export function ReadingSection({
                 display: "block",
                 opacity: styleCfg.opacity,
                 marginBlockStart: `${styleCfg.gapPx}px`,
-                borderInlineStart: `${styleCfg.strokePx}px solid var(--color-accent)`,
+                borderInlineStart: `${styleCfg.strokePx}px solid color-mix(in srgb, currentColor 28%, transparent)`,
                 paddingInlineStart: `${styleCfg.insetPx}px`,
               }}
             >
@@ -467,7 +468,6 @@ export function ReadingSection({
           <>
             <Button
               size="sm"
-              variant="primary"
               icon={<IconFileText size={14} />}
               onClick={() => {
                 window.open(chrome.runtime.getURL("pdf.html"), "_blank");
