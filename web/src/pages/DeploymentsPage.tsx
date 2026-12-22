@@ -49,6 +49,7 @@ import type {
   RecommendationResponse,
   StatusResponse,
 } from "../types";
+import { PageHeader } from "../ui/primitives";
 
 export function DeploymentsPage({
   data,
@@ -508,28 +509,24 @@ export function DeploymentsPage({
 
     return (
       <section class="panel mg-section">
-        <div class="mg-page-head">
-          <div class="mg-page-title-group">
-            <h1 class="mg-page-title">
-              {isCreateMode
+        <PageHeader
+          title={isCreateMode
                 ? en
                   ? "New Deployment"
                   : "新建部署实例"
                 : editingDep!.id}
-            </h1>
-            {isDefault ? (
+          meta={<>{isDefault ? (
               <Badge tone="neutral">{en ? "Default" : "默认实例"}</Badge>
-            ) : null}
-          </div>
-          <Button
+            ) : null}</>}
+          actions={<><Button
             variant="ghost"
             size="sm"
             icon={<IconArrowLeft size={14} />}
             onClick={() => onNavigateHash("#instances")}
           >
             {en ? "Back to Deployments" : "返回部署列表"}
-          </Button>
-        </div>
+          </Button></>}
+        />
 
         <FeedbackBanner scope="dep-editor" lang={uiLang} />
 
@@ -799,13 +796,10 @@ export function DeploymentsPage({
 
   return (
     <section class="panel mg-section">
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navInstances")}</h1>
-          <Badge tone="neutral">{data.deployments.length}</Badge>
-        </div>
-        <div class="actions" style={{ margin: 0 }}>
-          <Button
+      <PageHeader
+        title={t(locale, "navInstances")}
+        meta={<><Badge tone="neutral">{data.deployments.length}</Badge></>}
+        actions={<><Button
             variant="primary"
             size="sm"
             icon={<IconPlus size={14} />}
@@ -819,9 +813,8 @@ export function DeploymentsPage({
             onClick={() => onNavigateHash("#models")}
           >
             {en ? "Models & Runtime" : "模型库"}
-          </Button>
-        </div>
-      </div>
+          </Button></>}
+      />
 
       <FeedbackBanner scope="deployments" lang={uiLang} />
 

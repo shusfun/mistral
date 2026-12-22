@@ -1,10 +1,8 @@
 import { useState } from "preact/hooks";
 import {
-  Badge,
   Button,
-  CopyField,
   FeedbackBanner,
-  IconCopy,
+  IconChevronRight,
   IconExternalLink,
   IconPlay,
   IconRefresh,
@@ -21,15 +19,11 @@ import {
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
-import {
-  formatBackend,
-  formatRuntimeState,
-  formatStage,
-  t,
-  toUiLang,
-  type ManagerLocale,
-} from "../i18n";
+import { formatBackend, formatRuntimeState, formatStage, t, toUiLang, type ManagerLocale } from "../i18n";
+import { LOCAL_ROUTE_ID } from "../llm-types";
+import { countdown, formatCount, relativeTime } from "../llm-api";
 import type { RouteId, StatusResponse } from "../types";
+import { PageHeader, Section, StatusDot, Tag, type Tone } from "../ui/primitives";
 
 export function OverviewPage({
   data,
@@ -45,247 +39,170 @@ export function OverviewPage({
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
-  const [tokenText, setTokenText] = useState("");
-  const [testSample, setTestSample] = useState<{
-    latencyMs: number;
-    output: string;
-  } | null>(null);
+  const [testSample, setTestSample] = useState<{ latencyMs: number; output: string } | null>(null);
 
   const st = data.status;
   const hasEngine = Boolean(data.settings.engine);
   const hasModel = Boolean(data.model_revision);
+  const ready = hasEngine && hasModel;
   const isRunning = st.state === "running";
   const isTransitioning = st.state === "starting" || st.state === "loading";
   const isCooldown = st.state === "cooldown";
   const isFailed = st.state === "failed";
 
-  const setupStep = !hasEngine
-    ? 1
-    : !hasModel
-      ? 2
-      : !isRunning
-        ? 3
-        : 4;
+  const stateTone: Tone = !ready
+    ? "off"
+    : isRunning
+      ? "ok"
+      : isFailed || isCooldown
+        ? "error"
+        : isTransitioning
+          ? "busy"
+          : "off";
+  const stateText = !ready
+    ? t(locale, "state_uninstalled")
+    : isTransitioning
+      ? formatStage(locale, st.stage) || formatRuntimeState(locale, st.state)
+      : formatRuntimeState(locale, st.state);
 
-  const badgeTone = isRunning
-    ? "success"
-    : isFailed || isCooldown
-      ? "error"
-      : isTransitioning
-        ? "info"
-        : "neutral";
-
-  const handleRuntimeAction = (
-    action: "start" | "stop" | "restart" | "fallback-cpu",
-  ) =>
-    runTracked(
-      { key: `overview:${action}`, scope: "overview", lang: uiLang },
-      async () => {
-        if (action === "fallback-cpu") {
-          await api("/api/v1/runtime/fallback-cpu", {});
-          toast(
-            en ? "Started CPU fallback task." : "已启动 CPU 回退准备任务。",
-            "info",
-          );
-        } else {
-          await api(`/api/v1/runtime/${action}`, {});
-        }
-        await onRefresh();
-      },
-    );
+  const handleRuntimeAction = (action: "start" | "stop" | "restart" | "fallback-cpu") =>
+    runTracked({ key: `overview:${action}`, scope: "overview", lang: uiLang }, async () => {
+      if (action === "fallback-cpu") {
+        await api("/api/v1/runtime/fallback-cpu", {});
+        toast(en ? "Switching to CPU." : "正在切换到 CPU。", "info");
+      } else {
+        await api(`/api/v1/runtime/${action}`, {});
+      }
+      await onRefresh();
+    });
 
   const handleQuickTest = () =>
-    runTracked(
-      { key: "overview:test", scope: "overview", lang: uiLang },
-      async () => {
-        const started = performance.now();
-        const res = await api<{
-          segments: { translation?: string }[];
-        }>("/api/v1/translate", {
-          text: "Local inference keeps your reading fast and private.",
-          routing: "local-only",
-          target_lang: "zh-CN",
-        });
-        const elapsed = Math.round(performance.now() - started);
-        const out = res.segments?.[0]?.translation || "";
-        setTestSample({ latencyMs: elapsed, output: out });
-        feedbackStore.setBanner("overview", {
-          tone: "success",
-          message: en
-            ? `Verified in ${elapsed} ms: "${out}"`
-            : `本地推理校验通过（${elapsed} ms）：「${out}」`,
-        });
-        await onRefresh();
-      },
-    );
+    runTracked({ key: "overview:test", scope: "overview", lang: uiLang }, async () => {
+      const started = performance.now();
+      const res = await api<{ segments: { translation?: string }[] }>("/api/v1/translate", {
+        text: "Local inference keeps your reading fast and private.",
+        routing: "local-only",
+        target_lang: "zh-CN",
+      });
+      const elapsed = Math.round(performance.now() - started);
+      const out = res.segments?.[0]?.translation || "";
+      setTestSample({ latencyMs: elapsed, output: out });
+      feedbackStore.setBanner("overview", {
+        tone: "success",
+        message: en ? `Local model works (${elapsed} ms): "${out}"` : `本地模型可用（${elapsed} ms）：「${out}」`,
+      });
+      await onRefresh();
+    });
 
-  const fetchTokenIfNeeded = async (): Promise<string> => {
-    if (tokenText) return tokenText;
-    const res = await api<{ token: string }>("/api/v1/token");
-    setTokenText(res.token);
-    return res.token;
-  };
+  const activeDeployments = data.deployments.filter((d) => d.status.state === "running").length;
 
-  // M-VD: Copy full Qingyi connection JSON
-  const handleCopyQingyiJson = () =>
-    runTracked(
-      { key: "overview:copy-qy", scope: "overview", lang: uiLang },
-      async () => {
-        const tok = await fetchTokenIfNeeded();
-        const bundle = {
-          localUrl: data.endpoint,
-          localToken: tok,
-          localModel: data.settings.model,
-          localBackend: data.settings.backend || "auto",
-        };
-        await navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
-        toast(
-          en
-            ? "Copied Qingyi connection JSON."
-            : "已复制轻译连接配置 JSON，可在轻译设置页一键粘贴。",
-          "success",
-        );
-      },
-    );
+  // 路由概览：按 route_order 列前几个，状态取 route_health。
+  const channels = data.channels || [];
+  const health = data.route_health || {};
+  const routes = (data.route_order || [LOCAL_ROUTE_ID])
+    .map((id) => {
+      if (id === LOCAL_ROUTE_ID) {
+        return { id, name: en ? "Local model" : "本地模型", model: data.settings.model, tone: stateTone, text: stateText };
+      }
+      const ch = channels.find((c) => c.id === id);
+      if (!ch) return null;
+      const h = health[id];
+      const tone: Tone = !ch.enabled
+        ? "off"
+        : !ch.has_key
+          ? "warn"
+          : h?.state === "cooldown"
+            ? "warn"
+            : h?.state === "failed"
+              ? "error"
+              : "ok";
+      const text = !ch.enabled
+        ? en ? "Disabled" : "已停用"
+        : !ch.has_key
+          ? en ? "No key" : "缺少 Key"
+          : h?.state === "cooldown"
+            ? `${en ? "Cooling down" : "冷却中"} ${countdown(h.until)}`
+            : h?.state === "failed"
+              ? en ? "Failed" : "失败"
+              : en ? "Ready" : "正常";
+      return { id, name: ch.label, model: ch.kind === "deepl" ? "DeepL" : ch.model || "", tone, text };
+    })
+    .filter(Boolean) as { id: string; name: string; model: string; tone: Tone; text: string }[];
 
-  const activeDeployments = data.deployments.filter(
-    (d) => d.status.state === "running",
-  ).length;
+  const grants = data.extension?.grants || [];
+  const online = grants.filter((g) => g.connected_recent);
+  const ts = data.translation_store;
 
   return (
     <section class="panel mg-section">
-      {/* M-S01 & M-R4: Recovery & Eviction alerts */}
       {data.recovered_from_backup ? (
         <div class="feedback-banner" data-tone="warning" role="status">
           {en
-            ? "Primary state.json was restored automatically from state.json.bak."
-            : "检测到主状态文件受损，已自动从安全备份 state.json.bak 恢复。"}
+            ? "Settings were damaged and have been restored from the automatic backup."
+            : "设置文件损坏，已自动从备份恢复。"}
         </div>
       ) : null}
       {data.evicted_deployments && data.evicted_deployments.length > 0 ? (
         <div class="feedback-banner" data-tone="info" role="status">
           {en
-            ? `Idle deployment(s) unloaded automatically to free memory: ${data.evicted_deployments.join(", ")}`
-            : `为保障显存充足，已自动释放空闲实例：${data.evicted_deployments.join("、")}`}
+            ? `Idle deployments were stopped to free memory: ${data.evicted_deployments.join(", ")}`
+            : `为腾出内存，已停止空闲实例：${data.evicted_deployments.join("、")}`}
         </div>
       ) : null}
 
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navOverview")}</h1>
-          <Badge tone={badgeTone}>
-            {!hasEngine || !hasModel
-              ? t(locale, "state_uninstalled")
-              : isTransitioning
-                ? formatStage(locale, st.stage) ||
-                  formatRuntimeState(locale, st.state)
-                : formatRuntimeState(locale, st.state)}
-          </Badge>
-          {st.degraded_cpu ? (
-            <Badge tone="warning">{en ? "CPU Fallback" : "CPU 回退运行"}</Badge>
-          ) : null}
-        </div>
-
-        <div class="actions" style={{ margin: 0 }}>
-          {!hasEngine || !hasModel ? (
-            <Button variant="primary" onClick={() => onNavigate("models")}>
-              {en ? "Download Runtime & Model" : "前往下载运行时与模型"}
+      <PageHeader
+        title={t(locale, "navOverview")}
+        meta={
+          <>
+            <StatusDot tone={stateTone}>{stateText}</StatusDot>
+            {st.degraded_cpu ? <StatusDot tone="warn">{en ? "Running on CPU" : "已回退到 CPU"}</StatusDot> : null}
+          </>
+        }
+        actions={
+          !ready ? (
+            <Button size="sm" variant="primary" onClick={() => onNavigate("models")}>
+              {en ? "Get runtime & model" : "下载运行时和模型"}
             </Button>
           ) : (
             <>
-              {!isRunning && !isTransitioning ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<IconPlay size={13} />}
-                  busy={store.isBusy("overview:start")}
-                  onClick={() => void handleRuntimeAction("start")}
-                >
-                  {isCooldown
-                    ? en
-                      ? "Retry Now"
-                      : "立即重试"
-                    : en
-                      ? "Start"
-                      : "启动模型"}
-                </Button>
-              ) : null}
-              {/* M-14: Allow immediate Stop during starting/loading as well as running */}
-              {isRunning || isTransitioning ? (
-                <Button
-                  variant="danger"
-                  size="sm"
-                  icon={<IconSquare size={13} />}
-                  busy={store.isBusy("overview:stop")}
-                  onClick={() => void handleRuntimeAction("stop")}
-                >
-                  {isTransitioning
-                    ? en
-                      ? "Abort"
-                      : "中止加载"
-                    : en
-                      ? "Stop"
-                      : "停止"}
-                </Button>
-              ) : null}
               {isRunning ? (
                 <Button
                   size="sm"
-                  icon={<IconRefresh size={13} />}
+                  icon={<IconRefresh size={14} />}
                   busy={store.isBusy("overview:restart")}
                   onClick={() => void handleRuntimeAction("restart")}
                 >
                   {en ? "Restart" : "重启"}
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                busy={store.isBusy("overview:test")}
-                disabled={!hasEngine || !hasModel}
-                onClick={handleQuickTest}
-              >
-                {en ? "Quick Test" : "快速自检"}
-              </Button>
-              {(isFailed || isCooldown) && data.selected_backend !== "cpu" ? (
+              {isRunning || isTransitioning ? (
                 <Button
                   size="sm"
-                  busy={store.isBusy("overview:fallback-cpu")}
-                  onClick={() => void handleRuntimeAction("fallback-cpu")}
+                  variant="danger"
+                  icon={<IconSquare size={14} />}
+                  busy={store.isBusy("overview:stop")}
+                  onClick={() => void handleRuntimeAction("stop")}
                 >
-                  {en ? "Use CPU" : "改用 CPU"}
+                  {isTransitioning ? (en ? "Cancel" : "取消启动") : en ? "Stop" : "停止"}
                 </Button>
-              ) : null}
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<IconPlay size={14} />}
+                  busy={store.isBusy("overview:start")}
+                  onClick={() => void handleRuntimeAction("start")}
+                >
+                  {isCooldown ? (en ? "Retry now" : "立即重试") : en ? "Start" : "启动"}
+                </Button>
+              )}
             </>
-          )}
-          <Button
-            size="sm"
-            icon={<IconTranslate size={14} />}
-            onClick={() => onNavigate("translate")}
-          >
-            {en ? "Translator" : "打开翻译"}
-          </Button>
-          {isRunning ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<IconExternalLink size={13} />}
-              onClick={async () => {
-                if (isDesktopMode) {
-                  await nativeCommand("open-ui", "");
-                } else {
-                  window.open("/ui", "_blank", "noopener,noreferrer");
-                }
-              }}
-            >
-              WebUI
-            </Button>
-          ) : null}
-        </div>
-      </div>
+          )
+        }
+      />
 
       <FeedbackBanner scope="overview" lang={uiLang} />
 
-      {/* Surface structured engine failure / crash cooldown reason (M-R2, M-R5) */}
       {st.error ? (
         <div class="feedback-banner" data-tone="error" role="alert">
           <div>
@@ -294,15 +211,29 @@ export function OverviewPage({
               <span>
                 {" "}
                 {en
-                  ? `(Cooldown until ${new Date(st.cooldown_until).toLocaleTimeString()})`
-                  : `（冷却至 ${new Date(st.cooldown_until).toLocaleTimeString()}）`}
+                  ? `Retrying at ${new Date(st.cooldown_until).toLocaleTimeString()}.`
+                  : `将在 ${new Date(st.cooldown_until).toLocaleTimeString()} 自动重试。`}
               </span>
+            ) : null}
+            {(isFailed || isCooldown) && data.selected_backend !== "cpu" ? (
+              <>
+                {" "}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  busy={store.isBusy("overview:fallback-cpu")}
+                  onClick={() => void handleRuntimeAction("fallback-cpu")}
+                >
+                  {en ? "Use CPU instead" : "改用 CPU"}
+                </Button>
+              </>
             ) : null}
           </div>
           {st.detail || st.last_failure?.log_tail ? (
             <details style={{ marginTop: "8px" }}>
               <summary>
-                <span>{en ? "Engine log output" : "展开引擎错误日志"}</span>
+                <span>{en ? "Engine log" : "引擎日志"}</span>
+                <IconChevronRight size={14} class="ds-chevron" />
               </summary>
               <div class="ds-disclosure-body">
                 <pre>{st.last_failure?.log_tail || st.detail}</pre>
@@ -314,198 +245,176 @@ export function OverviewPage({
 
       <MetricGrid
         items={[
+          { label: en ? "Default model" : "默认模型", value: st.model || data.settings.model || t(locale, "unknown") },
+          { label: en ? "Backend" : "加速后端", value: formatBackend(locale, st.backend || data.selected_backend) },
           {
-            label: en ? "Default Model" : "默认模型",
-            value: st.model || data.settings.model || t(locale, "unknown"),
+            label: en ? "Running / requests" : "运行实例 / 累计请求",
+            value: `${activeDeployments}/${data.deployments.length} · ${formatCount(st.requests ?? 0, en)}`,
           },
           {
-            label: en ? "Backend" : "加速后端",
-            value: formatBackend(locale, st.backend || data.selected_backend),
-          },
-          {
-            label: en ? "Deployments / Requests" : "运行实例 / 累计请求",
-            value: `${activeDeployments}/${data.deployments.length} · ${st.requests ?? 0}`,
-          },
-          {
-            label: en ? "Test Latency" : "自检耗时",
-            value: testSample ? `${testSample.latencyMs} ms` : "—",
+            label: en ? "Cached translations" : "缓存译文",
+            value: ts ? `${formatCount(ts.model_entries, en)} · ${formatBytes(ts.model_cache_bytes, uiLang)}` : t(locale, "unknown"),
           },
         ]}
       />
 
-      {setupStep < 4 ? (
-        <SettingGroup title={en ? "Setup Checklist" : "准备步骤"}>
+      {!ready ? (
+        <SettingGroup title={en ? "Get started" : "开始使用"}>
           <SettingRow
-            title={en ? "Inference Runtime (mistral.rs)" : "推理运行时引擎"}
+            title={en ? "1. Inference runtime" : "1. 推理运行时"}
             description={
               hasEngine
-                ? en
-                  ? `Installed (${data.settings.engine_version || "ready"})`
-                  : `已安装（${data.settings.engine_version || "就绪"}）`
+                ? `${en ? "Installed" : "已安装"} · ${data.settings.engine_version || data.settings.engine}`
                 : en
-                  ? "Auto-matches CUDA, Metal, or CPU for your hardware"
-                  : "自动匹配本机 CUDA、Metal 或 CPU 预编译发行包"
+                  ? "Matched to your hardware: CUDA, Metal or CPU."
+                  : "按本机硬件自动选择 CUDA、Metal 或 CPU 版本。"
             }
           >
-            <Badge tone={hasEngine ? "success" : "neutral"}>
-              {hasEngine ? (en ? "Ready" : "已就绪") : en ? "Pending" : "待安装"}
-            </Badge>
+            {hasEngine ? (
+              <StatusDot tone="ok">{en ? "Ready" : "已就绪"}</StatusDot>
+            ) : (
+              <Button size="sm" variant="primary" onClick={() => onNavigate("models")}>
+                {en ? "Install" : "去安装"}
+              </Button>
+            )}
           </SettingRow>
           <SettingRow
-            title={en ? "Translation Model Weights" : "翻译模型权重"}
+            title={en ? "2. Translation model" : "2. 翻译模型"}
             description={
               hasModel
-                ? en
-                  ? `Selected: ${data.settings.model}`
-                  : `当前已选：${data.settings.model}`
+                ? data.settings.model
                 : en
-                  ? "HY-MT1.5-1.8B Q4_K_M (~1.1 GiB) runs smoothly on CPU or GPU"
-                  : "推荐 HY-MT1.5-1.8B Q4_K_M（约 1.1 GiB），无独显也可流畅运行"
+                  ? "HY-MT1.5-1.8B Q4_K_M (about 1.1 GiB) runs well even without a GPU."
+                  : "推荐 HY-MT1.5-1.8B Q4_K_M（约 1.1 GiB），没有独显也能流畅运行。"
             }
           >
             {hasModel ? (
-              <Badge tone="success">{en ? "Ready" : "已就绪"}</Badge>
+              <StatusDot tone="ok">{en ? "Ready" : "已就绪"}</StatusDot>
             ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => onNavigate("models")}
-              >
+              <Button size="sm" variant={hasEngine ? "primary" : "secondary"} onClick={() => onNavigate("models")}>
                 {en ? "Download" : "去下载"}
               </Button>
             )}
           </SettingRow>
         </SettingGroup>
-      ) : null}
-
-      {/* Pending Extension Pairing Approval Banner */}
-      {(data.extension?.pending_pairings?.length || 0) > 0 ? (
-        <SettingGroup
-          title={
-            en
-              ? "Qingyi Browser Extension Pairing Request"
-              : "轻译浏览器扩展请求配对"
-          }
-          padded
-        >
-          {data.extension!.pending_pairings.map((p) => (
-            <SettingRow
-              key={p.request_id}
-              title={
-                en
-                  ? `Verification Code: ${p.code}`
-                  : `配对核对码：${p.code}`
-              }
-              description={`Extension ID: ${p.extension_id}${p.version ? ` · v${p.version}` : ""}`}
-            >
-              <div class="actions" style={{ margin: 0 }}>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  busy={store.isBusy(`pair:approve:${p.request_id}`)}
-                  onClick={() =>
-                    void runTracked(
-                      {
-                        key: `pair:approve:${p.request_id}`,
-                        scope: "overview",
-                        lang: uiLang,
-                      },
-                      async () => {
-                        await api("/api/v1/extension/pair/approve", {
-                          request_id: p.request_id,
-                        });
-                        await onRefresh();
-                        toast(
-                          en
-                            ? "Paired with Qingyi extension."
-                            : "已批准轻译浏览器扩展连接。",
-                          "success",
-                        );
-                      },
-                    )
-                  }
-                >
-                  {en ? "Allow Connection" : "允许连接"}
-                </Button>
+      ) : (
+        <SettingGroup title={en ? "Local model" : "本地模型"}>
+          <SettingRow
+            title={en ? "Self-check" : "自检"}
+            description={
+              testSample
+                ? en
+                  ? `${testSample.latencyMs} ms · "${testSample.output}"`
+                  : `${testSample.latencyMs} ms ·「${testSample.output}」`
+                : en
+                  ? "Translates one sentence with the local model only."
+                  : "只用本地模型翻译一句话，确认能用。"
+            }
+          >
+            <Button size="sm" busy={store.isBusy("overview:test")} onClick={handleQuickTest}>
+              {en ? "Run" : "运行"}
+            </Button>
+          </SettingRow>
+          <SettingRow title={en ? "Translator" : "翻译工作台"} description={en ? "Paste text or an image." : "粘贴文字或图片翻译。"}>
+            <span style={{ display: "inline-flex", gap: "8px" }}>
+              {isRunning ? (
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() =>
-                    void api("/api/v1/extension/pair/reject", {
-                      request_id: p.request_id,
-                    }).then(() => onRefresh())
-                  }
+                  icon={<IconExternalLink size={14} />}
+                  onClick={async () => {
+                    if (isDesktopMode) await nativeCommand("open-ui", "");
+                    else window.open("/ui", "_blank", "noopener,noreferrer");
+                  }}
                 >
-                  {en ? "Decline" : "拒绝"}
+                  WebUI
                 </Button>
-              </div>
-            </SettingRow>
-          ))}
+              ) : null}
+              <Button size="sm" icon={<IconTranslate size={14} />} onClick={() => onNavigate("translate")}>
+                {en ? "Open" : "打开"}
+              </Button>
+            </span>
+          </SettingRow>
         </SettingGroup>
-      ) : null}
+      )}
 
-      <SettingGroup
-        title={
-          en ? "Qingyi Browser Extension" : "内置「轻译 Qingyi」浏览器扩展"
-        }
-        padded
+      <Section
+        title={en ? "Route" : "翻译路由"}
+        description={en ? "Paragraphs try these in order." : "每段译文按这个顺序尝试。"}
         actions={
-          <div class="actions" style={{ margin: 0 }}>
-            <Button
-              size="sm"
-              variant={data.extension?.paired ? "secondary" : "primary"}
-              onClick={() =>
-                void runTracked(
-                  { key: "overview:open-ext-dir", scope: "overview", lang: uiLang },
-                  async () => {
-                    if (isDesktopMode) {
-                      await nativeCommand("open-extension-dir");
-                    } else {
-                      await api("/api/v1/extension/open-dir", {});
-                    }
-                  },
-                )
-              }
-            >
-              {en ? "Open Extension Folder" : "打开扩展目录"}
-            </Button>
-            <Button size="sm" onClick={() => onNavigate("connection")}>
-              {en ? "Dictionaries & Pairing" : "词库与配对管理"}
+          <Button size="sm" variant="ghost" onClick={() => onNavigate("channels")}>
+            {en ? "Manage" : "管理"}
+            <IconChevronRight size={14} />
+          </Button>
+        }
+        flush
+      >
+        <ol class="rt-list" aria-label={en ? "Route order" : "路由顺序"}>
+          {routes.slice(0, 5).map((r, i) => (
+            <li key={r.id} class="rt-row" style={{ gridTemplateColumns: "24px minmax(0, 1fr) minmax(0, 1fr) auto", minHeight: "48px", paddingInlineStart: "16px" }}>
+              <span class="rt-order">{i + 1}</span>
+              <span class="rt-name">{r.name}</span>
+              <span class="rt-model-name ui-muted">{r.model}</span>
+              <StatusDot tone={r.tone}>{r.text}</StatusDot>
+            </li>
+          ))}
+        </ol>
+        {routes.length <= 1 ? (
+          <div class="rt-foot">
+            <span class="rt-foot-desc">
+              {en
+                ? "Only the local model is set up. Add a cloud channel as a fallback while it starts."
+                : "目前只有本地模型。可以加一个云端渠道，在本地模型启动时顶上。"}
+            </span>
+            <Button size="sm" onClick={() => onNavigate("channels")}>
+              {en ? "Add channel" : "添加渠道"}
             </Button>
           </div>
+        ) : routes.length > 5 ? (
+          <div class="rt-foot">
+            <span class="rt-foot-desc">{en ? `${routes.length - 5} more` : `还有 ${routes.length - 5} 个`}</span>
+          </div>
+        ) : null}
+      </Section>
+
+      <SettingGroup
+        title={en ? "Clients" : "客户端"}
+        actions={
+          <Button size="sm" variant="ghost" onClick={() => onNavigate("connection")}>
+            {en ? "Manage" : "管理"}
+            <IconChevronRight size={14} />
+          </Button>
         }
       >
-        <div class="grid-2">
-          <CopyField
-            label={
-              en
-                ? "Unpacked Extension Directory (load once in browser)"
-                : "浏览器加载目录（开启开发者模式加载一次即可，后续随管理器自动更新）"
-            }
-            value={data.extension?.directory || ""}
-            lang={uiLang}
-          />
-          <CopyField
-            label={en ? "Extension & Cache Summary" : "配对与缓存概况"}
-            value={
-              data.extension?.paired
-                ? en
-                  ? `Paired · ${data.translation_store?.model_entries ?? 0} cached · ${data.translation_store?.pack_entries ?? 0} dict`
-                  : `已配对 · 缓存 ${data.translation_store?.model_entries ?? 0} 条 · 词库 ${data.translation_store?.pack_entries ?? 0} 条`
-                : en
-                  ? "Unpaired — load directory in Chrome/Edge/ego, then click Pair in Qingyi Settings"
-                  : "待配对：在 Chrome / Edge / ego 扩展页「加载已解压的扩展程序」选中左侧目录后点配对"
-            }
-            lang={uiLang}
-          />
-        </div>
-        {data.temp_storage.bytes > 0 ? (
-          <p class="hint" style={{ marginTop: "6px", marginBottom: 0 }}>
-            {en
-              ? `Resumable staging cache: ${formatBytes(data.temp_storage.bytes, uiLang)}`
-              : `未完成下载暂存：${formatBytes(data.temp_storage.bytes, uiLang)}（可在「更新与设置」清理）。`}
-          </p>
-        ) : null}
+        <SettingRow
+          title={
+            grants.length
+              ? en
+                ? `${grants.length} paired · ${online.length} online`
+                : `已配对 ${grants.length} 个 · ${online.length} 个在线`
+              : en
+                ? "No clients yet"
+                : "还没有客户端"
+          }
+          description={
+            grants.length
+              ? online.length
+                ? online.map((g) => g.label || g.client_id || g.extension_id).join("、")
+                : `${en ? "Last seen" : "最近在线"}：${relativeTime(
+                    grants
+                      .map((g) => g.last_seen_at)
+                      .filter(Boolean)
+                      .sort()
+                      .pop(),
+                    en,
+                  )}`
+              : en
+                ? "Pair the browser extension or T3 PowerTools to translate pages through mistral."
+                : "配对浏览器扩展或 T3 PowerTools 后，网页翻译会走 mistral。"
+          }
+        >
+          {data.extension?.bundle_version ? <Tag>{`ext v${data.extension.bundle_version}`}</Tag> : null}
+        </SettingRow>
       </SettingGroup>
     </section>
   );

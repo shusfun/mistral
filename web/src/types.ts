@@ -1,8 +1,17 @@
+import type {
+  ChannelView,
+  ClientGrantItem,
+  ClientPairingTicket,
+  RouteHealth,
+} from "./llm-types";
+
 export type RouteId =
   | "overview"
   | "translate"
   | "instances"
   | "models"
+  | "channels"
+  | "cache"
   | "device"
   | "connection"
   | "activity"
@@ -61,16 +70,12 @@ export interface ManagerSettings {
   engine_version?: string;
   allowed_extensions?: string[];
   max_running_deployments?: number;
-  cloud_api_url?: string;
-  cloud_model?: string;
-  cloud_service_type?: "chat" | "deepl";
-  deepl_url?: string;
   daily_request_limit?: number;
   daily_token_limit?: number;
   default_target_lang?: string;
   protected_terms?: string[];
   cache_budget_bytes?: number;
-  translate_routing?: "local-first" | "local-only" | "cloud-only";
+  cache_fallback_any?: boolean;
   screenshot_hotkey?: string;
   launch_at_login?: boolean;
   cloud_image_confirmed?: boolean;
@@ -191,23 +196,6 @@ export interface TranslationStoreStatus {
   usage: UsageSummaryView;
 }
 
-export interface ExtensionPairingTicket {
-  request_id: string;
-  code: string;
-  extension_id: string;
-  version?: string;
-  status: string;
-  created_at: string;
-  expires_at: string;
-}
-
-export interface ExtensionGrantItem {
-  id: string;
-  extension_id: string;
-  label?: string;
-  created_at: string;
-}
-
 export interface ExtensionStatus {
   directory: string;
   bundle_version: string;
@@ -215,8 +203,8 @@ export interface ExtensionStatus {
   connected_recent: boolean;
   last_seen_at?: string;
   reported_version?: string;
-  grants: ExtensionGrantItem[];
-  pending_pairings: ExtensionPairingTicket[];
+  grants: ClientGrantItem[];
+  pending_pairings: ClientPairingTicket[];
 }
 
 export interface OCRStatus {
@@ -233,14 +221,17 @@ export interface OCRStatus {
 export interface StatusResponse {
   status: RuntimeState;
   settings: ManagerSettings;
-  has_cloud_key: boolean;
-  has_deepl_key?: boolean;
   recovered_from_backup: boolean;
   evicted_deployments?: string[];
   temp_storage: TempStorageReport;
   translation_store?: TranslationStoreStatus;
   extension?: ExtensionStatus;
   extension_version?: string;
+  channels?: ChannelView[];
+  route_order?: string[];
+  cold_start_fastlane?: boolean;
+  cache_fallback_any?: boolean;
+  route_health?: Record<string, RouteHealth>;
   ocr: OCRStatus;
   operations: OperationItem[];
   platform: string;

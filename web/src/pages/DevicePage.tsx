@@ -14,6 +14,7 @@ import {
 } from "@shared/design-system";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import type { DeviceInfoResponse } from "../types";
+import { PageHeader } from "../ui/primitives";
 
 // M-34: All device fields & memory units localized cleanly without mixed raw English ("unknown" -> "未知")
 export function DevicePage({
@@ -64,10 +65,9 @@ export function DevicePage({
 
   return (
     <section class="panel mg-section">
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navDevice")}</h1>
-          <Badge
+      <PageHeader
+        title={t(locale, "navDevice")}
+        meta={<><Badge
             tone={
               deviceInfo?.cuda || deviceInfo?.metal ? "success" : "neutral"
             }
@@ -77,9 +77,8 @@ export function DevicePage({
               : deviceInfo?.metal
                 ? "Metal"
                 : "CPU"}
-          </Badge>
-        </div>
-        <Button
+          </Badge></>}
+        actions={<><Button
           size="sm"
           icon={<IconRefresh size={13} />}
           busy={store.isBusy("device:detect")}
@@ -91,8 +90,8 @@ export function DevicePage({
           }
         >
           {en ? "Re-detect" : "重新检测"}
-        </Button>
-      </div>
+        </Button></>}
+      />
 
       <FeedbackBanner scope="device" lang={uiLang} />
 

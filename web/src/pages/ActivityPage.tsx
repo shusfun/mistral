@@ -3,6 +3,7 @@ import {
   Button,
   DataList,
   FeedbackBanner,
+  IconListChecks,
   IconRefresh,
   IconSquare,
   SettingGroup,
@@ -22,6 +23,8 @@ import {
   type ManagerLocale,
 } from "../i18n";
 import type { OperationItem } from "../types";
+import { PageHeader } from "../ui/primitives";
+import { EmptyState } from "../ui/primitives";
 
 export function ActivityPage({
   operations,
@@ -111,10 +114,9 @@ export function ActivityPage({
 
   return (
     <section class="panel mg-section">
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navActivity")}</h1>
-          <Badge tone={runningCount > 0 ? "info" : "neutral"}>
+      <PageHeader
+        title={t(locale, "navActivity")}
+        meta={<><Badge tone={runningCount > 0 ? "info" : "neutral"}>
             {runningCount > 0
               ? en
                 ? `${runningCount} Running`
@@ -122,16 +124,15 @@ export function ActivityPage({
               : en
                 ? `${sorted.length} Total`
                 : `共 ${sorted.length} 条`}
-          </Badge>
-        </div>
-        <Button
+          </Badge></>}
+        actions={<><Button
           size="sm"
           icon={<IconRefresh size={13} />}
           onClick={() => void onRefresh()}
         >
           {en ? "Refresh" : "刷新"}
-        </Button>
-      </div>
+        </Button></>}
+      />
 
       <FeedbackBanner scope="activity" lang={uiLang} />
 
@@ -143,7 +144,23 @@ export function ActivityPage({
         }
         padded
       >
-        <DataList
+        {!sorted.length ? (
+          <EmptyState
+            compact
+            icon={<IconListChecks size={20} />}
+            title={en ? "No tasks yet" : "还没有任务"}
+            action={
+              <Button size="sm" variant="primary" onClick={() => (window.location.hash = "#models")}>
+                {en ? "Browse models" : "去下载模型"}
+              </Button>
+            }
+          >
+            {en
+              ? "Downloads, imports and updates show up here with their progress."
+              : "下载、导入和更新会显示在这里，并带进度。"}
+          </EmptyState>
+        ) : null}
+        {sorted.length ? <DataList
           items={sorted}
           getKey={(op) => op.id}
           emptyMessage={
@@ -271,7 +288,7 @@ export function ActivityPage({
               </div>
             );
           }}
-        />
+        /> : null}
       </SettingGroup>
     </section>
   );

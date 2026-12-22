@@ -35,6 +35,7 @@ import type {
   RecommendationResponse,
   StatusResponse,
 } from "../types";
+import { PageHeader } from "../ui/primitives";
 
 export function ModelsPage({
   data,
@@ -293,10 +294,9 @@ export function ModelsPage({
 
   return (
     <section class="panel mg-section">
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navModels")}</h1>
-          <Badge tone={data.settings.engine ? "success" : "neutral"}>
+      <PageHeader
+        title={t(locale, "navModels")}
+        meta={<><Badge tone={data.settings.engine ? "success" : "neutral"}>
             {data.settings.engine
               ? `${en ? "Engine" : "引擎"}: ${data.settings.engine_version || (en ? "Ready" : "已安装")}`
               : en
@@ -307,18 +307,16 @@ export function ModelsPage({
             {en
               ? `${installedModels.length} Installed`
               : `已装 ${installedModels.length} 个模型`}
-          </Badge>
-        </div>
-
-        <Button
+          </Badge></>}
+        actions={<><Button
           size="sm"
           icon={<IconRefresh size={13} />}
           busy={loadingAssets}
           onClick={() => void fetchAssets(true, selectedBackend, activeRepo)}
         >
           {en ? "Check Releases" : "刷新上游列表"}
-        </Button>
-      </div>
+        </Button></>}
+      />
 
       <FeedbackBanner scope="models" lang={uiLang} />
 

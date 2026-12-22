@@ -1,0 +1,134 @@
+// 渠道路由、缓存统计与客户端授权的接口类型，对应 contract.md 第 1.4、2、3.3 节。
+
+export type ChannelKind = "llm" | "deepl";
+export type ResolvedProtocol =
+  | "openai_chat"
+  | "openai_responses"
+  | "anthropic"
+  | "gemini";
+export type ChannelProtocol = "auto" | ResolvedProtocol;
+export type ModelTestStatus = "untested" | "ok" | "failed";
+
+export interface ChannelModelItem {
+  id: string;
+  label?: string;
+  status: ModelTestStatus;
+  error?: string;
+  tested_at?: string;
+}
+
+export interface ChannelModels {
+  fetched_at?: string;
+  items: ChannelModelItem[];
+}
+
+export interface ChannelParams {
+  temperature: number;
+  max_tokens: number;
+  disable_thinking: boolean;
+}
+
+export interface ChannelView {
+  id: string;
+  label: string;
+  kind: ChannelKind;
+  protocol?: ChannelProtocol;
+  base_url: string;
+  has_key: boolean;
+  model?: string;
+  enabled: boolean;
+  detected?: Record<string, ResolvedProtocol>;
+  models?: ChannelModels;
+  params: ChannelParams;
+}
+
+export type RouteState = "ok" | "cooldown" | "failed" | "disabled";
+
+export interface RouteHealth {
+  state: RouteState;
+  until?: string;
+  last_error?: string;
+}
+
+export interface ChannelsResponse {
+  channels: ChannelView[];
+  route_order: string[];
+  cold_start_fastlane: boolean;
+  cache_fallback_any?: boolean;
+  health: Record<string, RouteHealth>;
+}
+
+/** 保存请求：api_key 省略表示沿用原值，null 表示清除。 */
+export interface ChannelDraft {
+  id?: string;
+  label: string;
+  kind: ChannelKind;
+  protocol: ChannelProtocol;
+  base_url: string;
+  api_key?: string | null;
+  model: string;
+  enabled: boolean;
+  params?: ChannelParams;
+}
+
+export interface ChannelTestResult {
+  ok: boolean;
+  protocol?: ResolvedProtocol;
+  latency_ms: number;
+  sample?: string;
+  error?: string;
+}
+
+export interface CacheScopeStat {
+  scope: string;
+  route_id?: string;
+  model?: string;
+  entries: number;
+  bytes: number;
+  hits: number;
+  misses: number;
+}
+
+export interface CacheStatsResponse {
+  budget_bytes: number;
+  used_bytes: number;
+  scopes: CacheScopeStat[];
+  since: string;
+}
+
+export type CacheClearTarget =
+  | { scope: string }
+  | { route_id: string }
+  | { model: string }
+  | { all: true };
+
+export type ClientType = "browser_extension" | "t3_powertools";
+
+export interface ClientGrantItem {
+  id: string;
+  client_type?: ClientType;
+  client_id?: string;
+  /** 旧版后端只有 extension_id；新版改为 client_id。 */
+  extension_id?: string;
+  label?: string;
+  version?: string;
+  created_at: string;
+  connected_recent?: boolean;
+  last_seen_at?: string | null;
+  reported_version?: string;
+}
+
+export interface ClientPairingTicket {
+  request_id: string;
+  code: string;
+  client_type?: ClientType;
+  client_id?: string;
+  client_label?: string;
+  extension_id?: string;
+  version?: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export const LOCAL_ROUTE_ID = "local";
