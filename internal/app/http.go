@@ -490,6 +490,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		DailyRequestLimit     *int64    `json:"daily_request_limit"`
 		DailyTokenLimit       *int64    `json:"daily_token_limit"`
 		DefaultTargetLang     *string   `json:"default_target_lang"`
+		ProtectedTerms        *[]string `json:"protected_terms"`
 		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
 		TranslateRouting      *string   `json:"translate_routing"`
 		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
@@ -641,6 +642,9 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
 		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
+	}
+	if v.ProtectedTerms != nil {
+		a.config.ProtectedTerms = cleanProtectedTerms(*v.ProtectedTerms)
 	}
 	var updatedBudget int64
 	if v.CacheBudgetBytes != nil {

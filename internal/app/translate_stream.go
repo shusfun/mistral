@@ -233,6 +233,17 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Segments that are only terms or identifiers are answered as written, without waking a model.
+	customTerms := root.customProtectedTerms()
+	for i, item := range req.Items {
+		if res.Translations[i] == nil && keepsOriginal(item.Source, customTerms) {
+			kept := item.Source
+			res.Translations[i] = &kept
+			res.Sources[i] = "term"
+			res.Hits++
+		}
+	}
+
 	runtimeState := "stopped"
 	if target != nil {
 		runtimeState = target.stateSnapshot().State
@@ -521,6 +532,24 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pendingSegs = append(pendingSegs, req.Segments...)
 	}
+
+	customTerms := root.customProtectedTerms()
+	modelSegs := pendingSegs[:0]
+	for _, seg := range pendingSegs {
+		if keepsOriginal(seg.Source, customTerms) {
+			completedCount++
+			_ = sendEvent(map[string]any{
+				"type":        "segment",
+				"index":       seg.Index,
+				"translation": seg.Source,
+				"channel":     "cache",
+				"source_kind": "term",
+			})
+			continue
+		}
+		modelSegs = append(modelSegs, seg)
+	}
+	pendingSegs = modelSegs
 
 	if len(pendingSegs) == 0 {
 		_ = sendEvent(map[string]any{

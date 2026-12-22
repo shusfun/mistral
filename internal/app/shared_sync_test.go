@@ -29,7 +29,7 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 	if hyPrompt != wantHy {
 		t.Fatalf("HY-MT prompt mismatch:\ngot:  %q\nwant: %q", hyPrompt, wantHy)
 	}
-	if got := TranslationPolicyID("tencent/Hunyuan-MT-7B"); got != "qingyi-paragraph-v3-hunyuan-mt-1" {
+	if got := TranslationPolicyID("tencent/Hunyuan-MT-7B"); got != "qingyi-paragraph-v3-hunyuan-mt-1-tv2" {
 		t.Fatalf("unexpected Hunyuan policy ID: %q", got)
 	}
 
@@ -41,7 +41,7 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 	if genSingle != wantSingle {
 		t.Fatalf("general single prompt mismatch:\ngot:  %q\nwant: %q", genSingle, wantSingle)
 	}
-	if got := TranslationPolicyID("Qwen/Qwen3-4B"); got != "qingyi-paragraph-v3" {
+	if got := TranslationPolicyID("Qwen/Qwen3-4B"); got != "qingyi-paragraph-v3-tv2" {
 		t.Fatalf("unexpected default policy ID: %q", got)
 	}
 

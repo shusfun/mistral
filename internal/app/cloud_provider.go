@@ -185,6 +185,25 @@ func (a *App) callChatEndpointDetailed(ctx context.Context, endpoint, bearer, mo
 }
 
 func (a *App) translateChatWithSplit(ctx context.Context, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
+	custom := a.customProtectedTerms()
+	if keepsOriginal(source, custom) {
+		return source, nil
+	}
+	if shielded, terms := shieldTerms(source, custom); terms != nil {
+		out, err := a.translateChatWhole(ctx, channel, endpoint, bearer, modelID, promptModel, shielded, targetLang, trace)
+		if err == nil {
+			return unshieldTerms(out, terms), nil
+		}
+		if err.Error() != "invalid_response" || ctx.Err() != nil {
+			return "", err
+		}
+		// The model lost a term placeholder: a coherent sentence matters more than the term, so translate it unshielded.
+		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.term_fallback", "outcome", "success", "channel", channel, "terms", len(terms), "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateChatWithSplit")
+	}
+	return a.translateShielded(ctx, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace)
+}
+
+func (a *App) translateShielded(ctx context.Context, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
 	out, err := a.translateChatWhole(ctx, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace)
 	if err == nil || err.Error() != "invalid_response" || ctx.Err() != nil {
 		return out, err
@@ -193,7 +212,7 @@ func (a *App) translateChatWithSplit(ctx context.Context, channel, endpoint, bea
 		return "", err
 	}
 	locs := placeholderRe.FindAllStringIndex(source, -1)
-	if len(locs) == 0 || len(locs) > 12 {
+	if len(locs) == 0 || len(locs) > maxProtectedPlaceholders {
 		return "", err
 	}
 	// The model lost or reordered placeholders: translate the text between them piece by piece so inline markup keeps its place.

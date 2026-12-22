@@ -182,7 +182,7 @@ func (a *App) translateLocalSegment(ctx context.Context, process *engineProcess,
 	modelName := a.config.Model
 	a.state.Requests++
 	a.mu.Unlock()
-	translation, err := a.root().callChatModelSingle(ctx, process.target+"/v1/chat/completions", "", process.modelID, modelName, source, targetLang, trace)
+	translation, err := a.root().translateChatWithSplit(ctx, "local", process.target+"/v1/chat/completions", "", process.modelID, modelName, source, targetLang, trace)
 	return translation, modelName, err
 }
 

@@ -741,39 +741,42 @@ async function launch() {
             tag === "BUTTON" ||
             tag === "LABEL"));
 
-      const annotation = document.createElement("span");
-      annotation.dataset.qingyi = "translation";
-      annotation.setAttribute("translate", "no");
-      annotation.setAttribute("lang", targetLangAttr);
+      // A segment the manager kept as written (terms, identifiers) needs no second copy under it.
+      if (cleanText !== unit.source.replace(/__QY\d+__/g, "").trim()) {
+        const annotation = document.createElement("span");
+        annotation.dataset.qingyi = "translation";
+        annotation.setAttribute("translate", "no");
+        annotation.setAttribute("lang", targetLangAttr);
 
-      if (
-        isInlineControl &&
-        unit.kind === "element" &&
-        (tag === "BUTTON" || tag === "A") &&
-        unit.source.length <= 28
-      ) {
-        annotation.style.cssText =
-          "display:inline;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.88);margin-inline-start:var(--qingyi-translation-inset, 5px);";
-        annotation.textContent = `· ${cleanText}`;
-      } else if (unit.kind === "inline-run") {
-        annotation.style.cssText =
-          "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
-        annotation.textContent = cleanText;
-      } else {
-        annotation.style.cssText =
-          "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block-start:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
-        annotation.textContent = cleanText;
-      }
+        if (
+          isInlineControl &&
+          unit.kind === "element" &&
+          (tag === "BUTTON" || tag === "A") &&
+          unit.source.length <= 28
+        ) {
+          annotation.style.cssText =
+            "display:inline;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.88);margin-inline-start:var(--qingyi-translation-inset, 5px);";
+          annotation.textContent = `· ${cleanText}`;
+        } else if (unit.kind === "inline-run") {
+          annotation.style.cssText =
+            "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
+          annotation.textContent = cleanText;
+        } else {
+          annotation.style.cssText =
+            "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block-start:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
+          annotation.textContent = cleanText;
+        }
 
-      if (
-        unit.kind === "inline-run" &&
-        unit.anchorNode?.parentNode === unit.el
-      ) {
-        unit.el.insertBefore(annotation, unit.anchorNode.nextSibling);
-      } else {
-        unit.el.append(annotation);
+        if (
+          unit.kind === "inline-run" &&
+          unit.anchorNode?.parentNode === unit.el
+        ) {
+          unit.el.insertBefore(annotation, unit.anchorNode.nextSibling);
+        } else {
+          unit.el.append(annotation);
+        }
+        unit.annotation = annotation;
       }
-      unit.annotation = annotation;
     }
 
     emit(childTrace(t), "render.end", {

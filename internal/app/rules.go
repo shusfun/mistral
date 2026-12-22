@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"github.com/shusfun/mistral/shared"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -47,6 +49,7 @@ type TranslationRules struct {
 	SingleTextModelPattern string `json:"singleTextModelPattern"`
 	SplitLimit             int    `json:"splitLimit"`
 	PlaceholderPattern     string `json:"placeholderPattern"`
+	ProtectedTerms         []string `json:"protectedTerms"`
 	Policies               struct {
 		Default   PolicySpec `json:"default"`
 		HunyuanMt PolicySpec `json:"hunyuanMt"`
@@ -182,17 +185,21 @@ func ValidTranslatedSegment(source, value string) bool {
 	if utf8.RuneCountInString(value) >= maxLen {
 		return false
 	}
-	srcPh := ExtractPlaceholders(source)
-	valPh := ExtractPlaceholders(value)
-	if len(srcPh) != len(valPh) {
-		return false
-	}
-	for i := range srcPh {
-		if srcPh[i] != valPh[i] {
-			return false
+	// Inline-markup placeholders must keep their order; term placeholders may move or repeat with the sentence.
+	split := func(all []string) (ordered, terms []string) {
+		for _, p := range all {
+			if termTokenRe.MatchString(p) {
+				terms = append(terms, p)
+			} else {
+				ordered = append(ordered, p)
+			}
 		}
+		sort.Strings(terms)
+		return ordered, slices.Compact(terms)
 	}
-	return true
+	srcPh, srcTerms := split(ExtractPlaceholders(source))
+	valPh, valTerms := split(ExtractPlaceholders(value))
+	return slices.Equal(srcPh, valPh) && slices.Equal(srcTerms, valTerms)
 }
 
 func NormalizeRuleLang(raw string) string {

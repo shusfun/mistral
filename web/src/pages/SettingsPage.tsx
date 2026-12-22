@@ -129,6 +129,9 @@ export function SettingsPage({
   const [defaultTargetLang, setDefaultTargetLang] = useState(
     cfg.default_target_lang || "zh-CN",
   );
+  const [protectedTermsText, setProtectedTermsText] = useState(
+    (cfg.protected_terms ?? []).join("\n"),
+  );
   const [serviceType, setServiceType] = useState<"chat" | "deepl">(
     cfg.cloud_service_type || "chat",
   );
@@ -259,6 +262,10 @@ export function SettingsPage({
         await api("/api/v1/settings", {
           translate_routing: routing,
           default_target_lang: defaultTargetLang,
+          protected_terms: protectedTermsText
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean),
           cloud_service_type: serviceType,
           cloud_api_url: cloudUrl.trim(),
           cloud_model: cloudModel.trim(),
@@ -500,6 +507,27 @@ export function SettingsPage({
             value={defaultTargetLang}
             options={targetLangOptions}
             onValueChange={(v) => setDefaultTargetLang(v)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          title={
+            en
+              ? "Terms Kept Untranslated (one per line)"
+              : "保留原文的术语（每行一个）"
+          }
+          description={
+            en
+              ? "Added to the built-in list of development terms and code identifiers."
+              : "在内置的开发术语和代码标识符之外追加。"
+          }
+          vertical
+        >
+          <Textarea
+            rows={3}
+            placeholder="Qingyi"
+            value={protectedTermsText}
+            onValueInput={(v) => setProtectedTermsText(v)}
           />
         </SettingRow>
 

@@ -3,14 +3,15 @@
   "singleTextModelPattern": "(?:^|/)(?:HY-MT|Hunyuan(?:-MT-|-\\d+B-MT(?:-|$)))",
   "splitLimit": 900,
   "placeholderPattern": "__QY\\d+__|https?://[^\\s<>\"）)、。，；：！？「」『』【】《》]*[^\\s<>\"）)、。，；：！？「」『』【】《》.,!?;:'\"\\]}>]|\\{\\{[^{}]+\\}\\}|\\$\\{[^{}]+\\}|%[sdif]|\\{[a-zA-Z_]\\w*\\}",
+  "protectedTerms": ["JavaScript", "TypeScript", "Python", "Rust", "Java", "Kotlin", "Golang", "C++", "C#", "PHP", "Ruby", "Scala", "Haskell", "Elixir", "Erlang", "Lua", "Perl", "Zig", "WebAssembly", "Wasm", "Node.js", "Deno", "Vue.js", "Next.js", "Nuxt", "Svelte", "Django", "Laravel", "Spring Boot", "FastAPI", "PyTorch", "TensorFlow", "NumPy", "Kubernetes", "Docker", "Git", "GitHub", "GitLab", "Linux", "Ubuntu", "Debian", "macOS", "Android", "iOS", "Chrome", "Chromium", "Firefox", "Safari", "WebKit", "npm", "pnpm", "pip", "Homebrew", "VS Code", "Vim", "Neovim", "Emacs", "PostgreSQL", "MySQL", "SQLite", "Redis", "MongoDB", "GraphQL", "gRPC", "JSON", "YAML", "TOML", "XML", "HTML", "CSS", "HTTP", "HTTPS", "TCP", "UDP", "DNS", "TLS", "SSH", "API", "SDK", "CLI", "CPU", "GPU", "CUDA", "OpenAI", "Hugging Face", "LLM", "GGUF", "Service Worker", "Service Workers", "Service worker", "Service workers", "service worker", "service workers", "Web Worker", "Web Workers", "Web worker", "Web workers", "web worker", "web workers", "WebSocket", "WebSockets", "WebRTC", "WebGL", "WebGPU", "IndexedDB", "localStorage", "sessionStorage", "CORS", "DOM", "OAuth", "JWT", "Cookie Store", "Stack Overflow", "Hacker News", "Wikipedia", "MDN"],
   "policies": {
     "default": {
       "id": "qingyi-paragraph-v3",
-      "templateVersion": 1
+      "templateVersion": 2
     },
     "hunyuanMt": {
       "id": "qingyi-paragraph-v3-hunyuan-mt-1",
-      "templateVersion": 1
+      "templateVersion": 2
     }
   },
   "targetLanguages": [
