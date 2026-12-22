@@ -430,7 +430,9 @@ export function ManagerSection({
 
       <SettingGroup title={en ? "Managed in mistral" : "在 mistral 中管理"}>
         <SettingRow
-          title={en ? "Models, channels and quotas" : "模型、渠道与每日上限"}
+          title={
+            en ? "Models, channels and route order" : "模型、渠道与路由顺序"
+          }
           description={
             en
               ? "Local deployments, cloud channels and keys, route order."
