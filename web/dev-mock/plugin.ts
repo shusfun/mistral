@@ -295,6 +295,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         item.status = failed ? "failed" : "ok";
         item.error = failed ? error : undefined;
         item.tested_at = new Date().toISOString();
+        item.latency_ms = failed ? undefined : latency;
       }
       send(res, 200, failed
         ? { ok: false, protocol, latency_ms: latency, error }
