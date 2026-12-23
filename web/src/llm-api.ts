@@ -4,6 +4,8 @@ import type {
   CacheClearTarget,
   CacheStatsResponse,
   ChannelDraft,
+  ChannelModels,
+  ChannelProbeDraft,
   ChannelView,
   ChannelsResponse,
   ChannelTestResult,
@@ -36,6 +38,13 @@ export const llmApi = {
 
   testChannel: (id: string, model?: string) =>
     api<ChannelTestResult>("/api/v1/channels/test", model ? { id, model } : { id }),
+
+  /** 草稿拉取：不带 id，直接用填写中的地址和 Key 请求上游。 */
+  fetchDraftModels: (draft: ChannelProbeDraft) =>
+    api<{ ok: boolean; models: ChannelModels }>("/api/v1/channels/models", draft),
+
+  /** 草稿测试：不带 id，不落盘；探测到的协议随结果返回。 */
+  testDraft: (draft: ChannelProbeDraft) => api<ChannelTestResult>("/api/v1/channels/test", draft),
 
   cacheStats: () => api<CacheStatsResponse>("/api/v1/cache/stats"),
 

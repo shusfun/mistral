@@ -53,40 +53,10 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := req.Channel
-	kind := strings.TrimSpace(strings.ToLower(in.Kind))
-	if kind != "llm" && kind != "deepl" {
-		fail(w, 400, "invalid_channel_kind")
+	kind, proto, normBase, model, code := normalizeChannelConnection(in.Kind, in.Protocol, in.BaseURL, in.Model, true)
+	if code != "" {
+		fail(w, 400, code)
 		return
-	}
-
-	proto := ""
-	normBase := strings.TrimSpace(in.BaseURL)
-	model := strings.TrimSpace(in.Model)
-	if kind == "llm" {
-		var ok bool
-		proto, ok = normalizeChannelProtocol(in.Protocol)
-		if !ok {
-			fail(w, 400, "invalid_protocol")
-			return
-		}
-		var err error
-		normBase, _, err = NormalizeLLMBaseURL(in.BaseURL)
-		if err != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-		if model == "" {
-			fail(w, 400, "model_required")
-			return
-		}
-	} else {
-		model = ""
-		if normBase != "" {
-			if _, err := ResolveDeepLEndpoint(normBase, ""); err != nil {
-				fail(w, 400, "invalid_endpoint")
-				return
-			}
-		}
 	}
 
 	// Distinguish omitted/empty (keep existing key), explicit null (clear key), and non-empty string (replace key).
@@ -336,12 +306,94 @@ func (a *App) channelsOrderHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// normalizeChannelConnection 是保存与草稿请求共用的连接校验：类型、协议、地址规范化（只允许 https 或回环 http）和模型。
+// 返回非空 code 时调用方按 400 报错。
+func normalizeChannelConnection(rawKind, rawProtocol, rawBaseURL, rawModel string, requireModel bool) (kind, proto, base, model, code string) {
+	kind = strings.TrimSpace(strings.ToLower(rawKind))
+	if kind != "llm" && kind != "deepl" {
+		return "", "", "", "", "invalid_channel_kind"
+	}
+	base = strings.TrimSpace(rawBaseURL)
+	model = strings.TrimSpace(rawModel)
+	if kind == "deepl" {
+		if base != "" {
+			if _, err := ResolveDeepLEndpoint(base, ""); err != nil {
+				return "", "", "", "", "invalid_endpoint"
+			}
+		}
+		return kind, "", base, "", ""
+	}
+	var ok bool
+	if proto, ok = normalizeChannelProtocol(rawProtocol); !ok {
+		return "", "", "", "", "invalid_protocol"
+	}
+	var err error
+	if base, _, err = NormalizeLLMBaseURL(rawBaseURL); err != nil {
+		return "", "", "", "", "invalid_endpoint"
+	}
+	if requireModel && model == "" {
+		return "", "", "", "", "model_required"
+	}
+	return kind, proto, base, model, ""
+}
+
+// channelProbeRequest 带 id 时针对已保存渠道；不带 id 时是新增抽屉里的草稿配置，只用来请求上游。
+type channelProbeRequest struct {
+	ID       string         `json:"id"`
+	Kind     string         `json:"kind"`
+	Protocol string         `json:"protocol"`
+	BaseURL  string         `json:"base_url"`
+	APIKey   string         `json:"api_key"`
+	Model    string         `json:"model"`
+	Params   *ChannelParams `json:"params"`
+}
+
+func (req channelProbeRequest) isDraft() bool {
+	return strings.TrimSpace(req.ID) == "" && strings.TrimSpace(req.Kind) != ""
+}
+
+// draftChannel 把草稿入参校验成一个只存在于本次请求的渠道：没有 id，不进配置，不落盘。
+func (req channelProbeRequest) draftChannel(requireModel bool) (Channel, string) {
+	kind, proto, base, model, code := normalizeChannelConnection(req.Kind, req.Protocol, req.BaseURL, req.Model, requireModel)
+	if code != "" {
+		return Channel{}, code
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key == "" {
+		if kind == "deepl" {
+			return Channel{}, "deepl_key_required"
+		}
+		return Channel{}, "cloud_key_required"
+	}
+	params := defaultChannelParams()
+	if req.Params != nil {
+		params = *req.Params
+		params.Temperature = max(params.Temperature, 0)
+		params.MaxTokens = max(params.MaxTokens, 0)
+	}
+	return Channel{Kind: kind, Protocol: proto, BaseURL: base, APIKey: key, Model: model, Enabled: true, Params: params}, ""
+}
+
+// scrubSecret 保证错误信息里不会带出 Key，哪怕上游把它回显在报错里。
+func scrubSecret(msg, secret string) string {
+	if secret = strings.TrimSpace(secret); secret == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secret, "[redacted]")
+}
+
 func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
-	var req struct {
-		ID string `json:"id"`
+	var req channelProbeRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, "invalid_json")
+		return
 	}
-	if err := decode(r, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+	if req.isDraft() {
+		root.draftModelsHandler(w, r, req)
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -391,13 +443,73 @@ func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "channel": channelToView(updated)})
 }
 
+func (a *App) draftModelsHandler(w http.ResponseWriter, r *http.Request, req channelProbeRequest) {
+	ch, code := req.draftChannel(false)
+	if code != "" {
+		fail(w, 400, code)
+		return
+	}
+	if ch.Kind != "llm" {
+		fail(w, 400, "models_not_supported")
+		return
+	}
+	items, err := fetchChannelModels(r.Context(), ch)
+	if err != nil {
+		fail(w, 502, scrubSecret(err.Error(), ch.APIKey))
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":     true,
+		"models": mergeChannelModels(nil, items, time.Now().UTC().Format(time.RFC3339)),
+	})
+}
+
+// draftTestHandler 用草稿配置翻一句样例：不记熔断、不写探测结果、不落盘；探测到的协议随结果返回，由管理台在保存时带上。
+func (a *App) draftTestHandler(w http.ResponseWriter, r *http.Request, req channelProbeRequest) {
+	root := a.root()
+	ch, code := req.draftChannel(true)
+	if code != "" {
+		fail(w, 400, code)
+		return
+	}
+	root.mu.Lock()
+	tgtLang := root.config.DefaultTargetLang
+	root.mu.Unlock()
+	if tgtLang == "" {
+		tgtLang = "zh-CN"
+	}
+	started := time.Now()
+	sample, proto, err := root.translateViaChannel(r.Context(), ch, ch.Model, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
+	latencyMs := time.Since(started).Milliseconds()
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"ok":         false,
+			"protocol":   proto,
+			"latency_ms": latencyMs,
+			"error":      scrubSecret(err.Error(), ch.APIKey),
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":         true,
+		"protocol":   proto,
+		"latency_ms": latencyMs,
+		"sample":     scrubSecret(sample, ch.APIKey),
+	})
+}
+
 func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
-	var req struct {
-		ID    string `json:"id"`
-		Model string `json:"model"`
+	var req channelProbeRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, "invalid_json")
+		return
 	}
-	if err := decode(r, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+	if req.isDraft() {
+		root.draftTestHandler(w, r, req)
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}

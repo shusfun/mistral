@@ -1,19 +1,25 @@
 // 浮层原语：抽屉、更多菜单、可搜索组合框。
-// 浮层统一挂在 body 上（Portal），z-index 高于 .modal-backdrop，避免在抽屉或弹窗里被遮挡。
+// 浮层统一挂在 body 上（Portal）。层级：抽屉 < 弹窗（.modal-backdrop，含确认框）< 下拉与菜单（.ui-popover）。
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { IconChevronDown, IconClose, IconCheck } from "@shared/design-system";
+import { IconChevronDown, IconClose, IconCheck, useOverlayClose } from "@shared/design-system";
 import { IconMore } from "./icons";
 
 const FOCUSABLE =
   'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * 右侧抽屉。关闭规则走共享的 useOverlayClose：点遮罩不关，只能用 X、取消或 Esc；
+ * dirty 时三种方式都先确认「放弃未保存的修改？」。footer 传函数时拿到 requestCancel，接到「取消」按钮上。
+ */
 export function Drawer({
   open,
   title,
   description,
   onClose,
+  dirty = false,
+  lang,
   footer,
   children,
   width = 440,
@@ -22,35 +28,34 @@ export function Drawer({
   title: ComponentChildren;
   description?: ComponentChildren;
   onClose: () => void;
-  footer?: ComponentChildren;
+  dirty?: boolean;
+  lang?: string;
+  footer?: ComponentChildren | ((requestCancel: () => void) => ComponentChildren);
   children: ComponentChildren;
   width?: number;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const requestClose = useOverlayClose({ open, onClose, dirty, lang });
+  const en = lang === "en";
 
   useEffect(() => {
     if (!open) return;
     previous.current = document.activeElement as HTMLElement | null;
-    panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    panelRef.current?.querySelector<HTMLElement>(`.ui-drawer-body :is(${FOCUSABLE})`)?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector(".ui-popover[data-open]")) {
+      if (e.key !== "Tab" || !panelRef.current || document.querySelector(".modal-backdrop")) return;
+      const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
-        onClose();
-      }
-      if (e.key === "Tab" && panelRef.current) {
-        const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-        if (!items.length) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -58,16 +63,12 @@ export function Drawer({
       window.removeEventListener("keydown", onKey);
       if (previous.current?.isConnected) previous.current.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
+  const requestCancel = () => void requestClose("cancel");
   return createPortal(
-    <div
-      class="ui-drawer-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div class="ui-drawer-backdrop">
       <div
         ref={panelRef}
         class="ui-drawer"
@@ -81,12 +82,20 @@ export function Drawer({
             <h2 id={titleId}>{title}</h2>
             {description ? <p>{description}</p> : null}
           </div>
-          <button type="button" class="ui-icon-btn ghost sm" aria-label="关闭" title="关闭" onClick={onClose}>
+          <button
+            type="button"
+            class="ui-icon-btn ghost sm ui-drawer-close"
+            aria-label={en ? "Close" : "关闭"}
+            title={en ? "Close" : "关闭"}
+            onClick={() => void requestClose("close-button")}
+          >
             <IconClose size={16} />
           </button>
         </div>
         <div class="ui-drawer-body">{children}</div>
-        {footer ? <div class="ui-drawer-foot">{footer}</div> : null}
+        {footer ? (
+          <div class="ui-drawer-foot">{typeof footer === "function" ? footer(requestCancel) : footer}</div>
+        ) : null}
       </div>
     </div>,
     document.body,

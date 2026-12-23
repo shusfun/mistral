@@ -260,7 +260,16 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/channels/models" && method === "POST") {
-      const body = parseJSON<{ id?: string }>(await readBody(req));
+      const body = parseJSON<{ id?: string; kind?: string; base_url?: string; api_key?: string }>(await readBody(req));
+      if (!body?.id && body?.kind) {
+        // 新增抽屉的草稿拉取：不建渠道，只回模型列表。
+        await sleep(700);
+        if (!body.api_key?.trim()) return fail(res, 400, "cloud_key_required"), true;
+        if (body.kind !== "llm") return fail(res, 400, "models_not_supported"), true;
+        const ids = ["claude-haiku-5-5", "claude-sonnet-5-5", "gpt-5.4-mini", "gemini-3-flash"];
+        send(res, 200, { ok: true, models: { fetched_at: new Date().toISOString(), items: ids.map((id) => ({ id, status: "untested" })) } });
+        return true;
+      }
       const ch = state.channels.find((c) => c.id === body?.id);
       if (!ch) return fail(res, 404, "channel_not_found"), true;
       await sleep(700);
@@ -279,7 +288,15 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/channels/test" && method === "POST") {
-      const body = parseJSON<{ id?: string; model?: string }>(await readBody(req));
+      const body = parseJSON<{ id?: string; model?: string; kind?: string; protocol?: string; api_key?: string }>(await readBody(req));
+      if (!body?.id && body?.kind) {
+        // 新增抽屉的草稿测试：不落盘，只回结果。
+        await sleep(600);
+        if (!body.api_key?.trim()) return fail(res, 400, "cloud_key_required"), true;
+        const protocol = body.kind === "deepl" ? undefined : body.protocol && body.protocol !== "auto" ? body.protocol : guessProtocol(body.model || "");
+        send(res, 200, { ok: true, protocol, latency_ms: 612, sample: "你好，世界。" });
+        return true;
+      }
       const ch = state.channels.find((c) => c.id === body?.id);
       if (!ch) return fail(res, 404, "channel_not_found"), true;
       const model = body?.model || ch.model || "";

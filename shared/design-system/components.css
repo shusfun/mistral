@@ -1333,6 +1333,57 @@ dialog {
   animation: ds-modal-pop 160ms var(--ease-out) both;
 }
 
+.modal-card {
+  position: relative;
+}
+
+.modal-card[data-closable] > h2 {
+  padding-inline-end: 36px;
+}
+
+.modal-body {
+  min-width: 0;
+}
+
+/* 弹窗右上角关闭：hover 时 X 转 90°，按下缩一下 */
+button.modal-close {
+  position: absolute;
+  inset-block-start: 18px;
+  inset-inline-end: 14px;
+  inline-size: 28px;
+  min-height: 28px;
+  block-size: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-muted);
+}
+
+button.modal-close .ds-icon {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+button.modal-close:is(:hover, :focus-visible) {
+  background: var(--color-sunken);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+button.modal-close:is(:hover, :focus-visible) .ds-icon {
+  transform: rotate(90deg);
+}
+
+button.modal-close:active .ds-icon {
+  transform: rotate(90deg) scale(0.85);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.modal-close .ds-icon {
+    transition: none;
+  }
+}
+
 /* Feedback Banners & Floating Toasts */
 .floating-feedback {
   position: fixed;

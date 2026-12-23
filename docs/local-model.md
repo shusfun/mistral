@@ -34,7 +34,7 @@
 
 - **服务地址规范化**：仅允许 `https://`（回环地址 `127.0.0.1`、`localhost`、`[::1]` 允许 `http://`），会自动去掉末尾 `/`、`/v1`、`/v1beta` 以及 `/chat/completions`、`/responses`、`/messages` 等端点后缀。示例：`https://api.example.com`。
 - **自动探测规则**：优先复用 `detected[model]` 中已记住的协议；否则按模型名推断首选协议（`claude*` → `anthropic`，`gemini*` → `gemini`，其余 → `openai_chat`）。遇 `404`、`405` 或报错含 `unsupported`、`not found`、`unknown model` 等字样的 `400` 时，依次改试 `openai_chat → openai_responses → anthropic → gemini`（跳过已试）；`401` 与 `403` 不换协议，直接报鉴权失败。
-- **拉取模型与测试**：保存渠道后可调用 `POST /api/v1/channels/models` 拉取并合并模型列表（已测模型保留状态，新增标为 `untested`）；`POST /api/v1/channels/test` 用固定句子 `Hello, world.` 实测翻译，返回延迟、生效协议与译文示例。
+- **拉取模型与测试**：带 `id` 调用 `POST /api/v1/channels/models` 拉取并合并已保存渠道的模型列表（已测模型保留状态，新增标为 `untested`）；`POST /api/v1/channels/test` 用固定句子 `Hello, world.` 实测翻译，返回延迟、生效协议与译文示例。新增渠道还没保存时，两个接口都可以不带 `id`、改带草稿 `{ kind, base_url, api_key, protocol, model? }`：校验与保存接口一致，直接请求上游，不落盘、不建渠道、不写 Key，错误信息擦除 Key；草稿拉取返回 `{ok, models}`，管理台保存时把列表一并写进渠道。
 - **参数与关闭思考**：默认 `temperature: 0`；`max_tokens` 为 `0` 时按源文估算自动计算（范围 `512–8192`）。开启「关闭思考」后：`openai_responses` 发送 `reasoning.effort: "minimal"`、`gemini` 发送 `thinkingConfig.thinkingBudget: 0`（服务端返回 `400` 时自动去掉该字段重试一次），`anthropic` 不发送 `thinking` 字段。
 - **熔断与并发**：每个路由独立维护熔断状态。`429`、`5xx`、超时、网络错误进入「冷却中」，冷却时间从 **5 秒**起每次失败翻倍，最长 **5 分钟**（带 `Retry-After` 时以它为准）；冷却结束后进入半开状态放行 1 个探测请求，成功即恢复。`401`、`403` 或配置错误标记为「失败」，不自动恢复，需修正配置并重新测试通过后重置。云端每条渠道独立并发 **4**。
 - **冷启动快通道**（`cold_start_fastlane`，默认开启）：当本地模型排在路由第一位且正在冷启动加载中时，视口内段落（`priority 0`）会先尝试下一个可用云端渠道，其余段落等待本地就绪后推理。

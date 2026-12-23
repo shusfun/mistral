@@ -272,6 +272,12 @@ details {
   margin-bottom: var(--space-2);
 }
 
+/* 管理台弹窗内边距是 --space-6：关闭按钮跟着下移，和标题同一行居中 */
+.modal-card > button.modal-close {
+  inset-block-start: 22px;
+  inset-inline-end: 18px;
+}
+
 .toast {
   border-radius: var(--radius-sm);
 }
@@ -894,6 +900,15 @@ button.ui-icon-btn.ghost,
   transform: scale(0.9);
 }
 
+/* 抽屉关闭：X 转 90° 而不是放大 */
+.ui-drawer-close:not(:disabled):is(:hover, :focus-visible) .ds-icon {
+  transform: rotate(90deg);
+}
+
+.ui-drawer-close:not(:disabled):active .ds-icon {
+  transform: rotate(90deg) scale(0.85);
+}
+
 .ui-icon-btn.danger:not(:disabled):is(:hover, :focus-visible) {
   color: var(--color-danger);
   background: var(--color-danger-soft);
@@ -1030,11 +1045,11 @@ button.ui-icon-btn.ghost,
   color: var(--color-danger);
 }
 
-/* 抽屉与浮层：z-index 高于共享 .modal-backdrop（9000），浮层再高于抽屉 */
+/* 层级：抽屉（8900）< 共享弹窗 .modal-backdrop（9000，抽屉里弹出的确认框要盖住抽屉）< 下拉与菜单（9300） */
 .ui-drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 9100;
+  z-index: 8900;
   display: flex;
   justify-content: flex-end;
   background: color-mix(in srgb, var(--material-overlay) 70%, transparent);
@@ -1295,6 +1310,11 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   margin-bottom: 6px;
   font-size: var(--font-xs);
   font-weight: var(--weight-medium);
+}
+
+/* 字段标签行里的小按钮（如「拉取模型」）：负外边距吃掉多出的高度，按钮出现或消失时下面的输入框不跳 */
+.ui-field-label .ui-field-action {
+  margin-block: -6px;
 }
 
 .ui-field-note {

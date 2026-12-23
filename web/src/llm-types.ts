@@ -71,6 +71,20 @@ export interface ChannelDraft {
   model: string;
   enabled: boolean;
   params?: ChannelParams;
+  /** 新增时草稿拉到的模型列表与测试结果，保存时一并写进渠道。 */
+  models?: ChannelModels;
+  /** 新增时草稿测试探测到的协议（按模型）。 */
+  detected?: Record<string, string>;
+}
+
+/** 还没保存的渠道配置：只用来拉取模型和测试，后端不落盘、不建渠道、不写 Key。 */
+export interface ChannelProbeDraft {
+  kind: ChannelKind;
+  protocol: ChannelProtocol;
+  base_url: string;
+  api_key: string;
+  model?: string;
+  params?: ChannelParams;
 }
 
 export interface ChannelTestResult {

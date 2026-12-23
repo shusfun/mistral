@@ -1,5 +1,6 @@
 // 渠道编辑抽屉：地址、Key（永不回显）、协议、模型组合框、就地测试。
-import { useEffect, useId, useMemo, useState } from "preact/hooks";
+// 新增时不用先保存：地址和 Key 填好就能拉取模型、测试（草稿请求不落盘），保存时把拉到的列表一并写进渠道。
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
   Disclosure,
@@ -11,11 +12,13 @@ import {
   TextInput,
   resolveError,
 } from "@shared/design-system";
+import { canFetchChannelModels, channelProbeSignature, validChannelBaseUrl } from "@shared/channel-probe";
 import { ApiError } from "../api";
 import { effectiveProtocol, llmApi, protocolLabel, relativeTime } from "../llm-api";
 import type {
   ChannelDraft,
   ChannelKind,
+  ChannelModels,
   ChannelProtocol,
   ChannelTestResult,
   ChannelView,
@@ -43,14 +46,51 @@ function draftFrom(ch?: ChannelView): ChannelDraft {
   };
 }
 
-function validBaseUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw.trim());
-    if (u.protocol === "https:") return Boolean(u.host);
-    return u.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
-  } catch {
-    return false;
+type FieldErrors = { base_url?: string; model?: string; key?: string; form?: string };
+
+/** 拉取失败按原因报在最相关的字段下：Key 不对报在 Key，地址不对报在地址，其余报在模型。 */
+function fetchErrorField(code: string): keyof FieldErrors {
+  if (code === "cloud_key_required" || code === "deepl_key_required") return "key";
+  if (code === "invalid_endpoint" || code === "cloud_connection_failed" || code === "http_404") return "base_url";
+  return "model";
+}
+
+/** 草稿测试结果写回草稿模型列表，保存时带上测试状态。 */
+function markDraftModel(models: ChannelModels | undefined, id: string, ok: boolean, error: string | undefined, latency: number): ChannelModels {
+  const items = [...(models?.items || [])];
+  const at = new Date().toISOString();
+  const next = { id, status: ok ? ("ok" as const) : ("failed" as const), error: ok ? undefined : error, tested_at: at, latency_ms: ok ? latency : undefined };
+  const i = items.findIndex((m) => m.id === id);
+  if (i >= 0) items[i] = { ...items[i], ...next };
+  else items.push(next);
+  return { fetched_at: models?.fetched_at, items };
+}
+
+const AUTO_FETCH_DELAY = 300;
+
+/**
+ * 拉取与测试的报错翻成人话：上游 HTTP 状态码、Key 被拒这几种在这里最常见，
+ * 通用文案（「可展开下方详情」）在抽屉里没有详情可展开，不能用。
+ */
+function probeErrorMessage(code: string | undefined, lang: "en" | "zh-CN", keyMissing: boolean): string {
+  const en = lang === "en";
+  const c = code || "operation_failed";
+  if (c === "cloud_key_required" || c === "deepl_key_required") {
+    if (keyMissing) return en ? "Enter the API key first." : "还没填 API Key。";
+    return en ? "The service rejected this API key. Check that it is correct." : "服务拒绝了这个 API Key，检查是否填对。";
   }
+  if (c === "cloud_connection_failed")
+    return en ? "Could not reach the service. Check the address." : "连不上这个服务，检查地址是否正确。";
+  if (c === "cloud_rate_limited") return en ? "Rate limited by the service. Try again later." : "服务限流了，稍后再试。";
+  const http = /^http_(\d{3})$/.exec(c);
+  if (http) {
+    const st = Number(http[1]);
+    if (st === 404) return en ? "Not found (HTTP 404). Check the address or model ID." : "找不到（HTTP 404），检查地址或模型 ID。";
+    if (st >= 500)
+      return en ? `The service failed (HTTP ${st}). Try another model or retry later.` : `服务端出错（HTTP ${st}），换个模型或稍后再试。`;
+    return en ? `The service answered HTTP ${st}.` : `服务返回 HTTP ${st}。`;
+  }
+  return resolveError(c, lang).message;
 }
 
 export function ChannelEditor({
@@ -76,13 +116,17 @@ export function ChannelEditor({
   const [keyInput, setKeyInput] = useState("");
   const [replacingKey, setReplacingKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
-  const [errors, setErrors] = useState<{ base_url?: string; model?: string; key?: string; form?: string }>({});
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [fetching, setFetching] = useState(false);
-  const [fetchError, setFetchError] = useState("");
   const [test, setTest] = useState<TestOutcome | undefined>(lastTest);
-  const ids = { url: useId(), key: useId(), model: useId(), modelNote: useId(), proto: useId() };
+  // 新增时草稿拉到的模型和探测到的协议，只在前端，保存时一并提交。
+  const [draftModels, setDraftModels] = useState<ChannelModels | undefined>();
+  const [draftDetected, setDraftDetected] = useState<Record<string, string>>({});
+  const fetchedSig = useRef("");
+  const autoTimer = useRef<number | undefined>(undefined);
+  const ids = { url: useId(), urlNote: useId(), key: useId(), keyNote: useId(), model: useId(), modelNote: useId(), proto: useId() };
 
   useEffect(() => {
     if (!open) return;
@@ -92,20 +136,38 @@ export function ChannelEditor({
     setReplacingKey(false);
     setClearKey(false);
     setErrors({});
-    setFetchError("");
     setTest(lastTest);
+    setDraftModels(undefined);
+    setDraftDetected({});
+    fetchedSig.current = "";
+    window.clearTimeout(autoTimer.current);
   }, [open, channel?.id]);
+
+  useEffect(() => () => window.clearTimeout(autoTimer.current), []);
 
   const isNew = !current?.id;
   const hasSavedKey = Boolean(current?.has_key) && !clearKey;
   const patch = (p: Partial<ChannelDraft>) => setDraft((d) => ({ ...d, ...p }));
+  const clearError = (field: keyof FieldErrors) => {
+    if (errors[field]) setErrors((e) => ({ ...e, [field]: undefined }));
+  };
   const dirty = useMemo(() => {
     const base = draftFrom(current);
-    return isNew || keyInput !== "" || clearKey || JSON.stringify(base) !== JSON.stringify(draft);
-  }, [draft, current, keyInput, clearKey, isNew]);
+    return keyInput !== "" || clearKey || JSON.stringify(base) !== JSON.stringify(draft);
+  }, [draft, current, keyInput, clearKey]);
+
+  const models = isNew ? draftModels : current?.models;
+  const canFetch = canFetchChannelModels({
+    isNew,
+    kind: draft.kind,
+    baseUrl: draft.base_url,
+    key: keyInput,
+    hasSavedKey,
+  });
+  const probeSig = channelProbeSignature({ baseUrl: draft.base_url, protocol: draft.protocol, key: keyInput });
 
   const modelOptions = useMemo<ComboOption[]>(() => {
-    const items = current?.models?.items || [];
+    const items = models?.items || [];
     const g = {
       ok: en ? "Tested · works" : "测试通过",
       untested: en ? "Not tested" : "未测试",
@@ -118,18 +180,25 @@ export function ChannelEditor({
         value: m.id,
         label: m.label && m.label !== m.id ? m.label : undefined,
         group: g[m.status],
-        hint: m.status === "failed" ? m.error : m.tested_at ? relativeTime(m.tested_at, en) : undefined,
+        hint:
+          m.status === "failed"
+            ? probeErrorMessage(m.error, lang, false)
+            : m.tested_at
+              ? relativeTime(m.tested_at, en)
+              : undefined,
       }));
-  }, [current?.models, en]);
+  }, [models, en]);
 
-  const validate = () => {
-    const next: typeof errors = {};
-    if (!draft.base_url.trim()) next.base_url = en ? "Enter the service address." : "请填写服务地址。";
-    else if (!validBaseUrl(draft.base_url))
+  const validate = (forTest = false) => {
+    const next: FieldErrors = {};
+    if (!draft.base_url.trim()) {
+      if (draft.kind === "llm") next.base_url = en ? "Enter the service address." : "请填写服务地址。";
+    } else if (!validChannelBaseUrl(draft.base_url))
       next.base_url = en
         ? "Use https://, or http:// only for 127.0.0.1 / localhost."
         : "只能用 https://；本机地址（127.0.0.1、localhost）才可以用 http://。";
     if (draft.kind === "llm" && !draft.model.trim()) next.model = en ? "Choose or type a model." : "请选择或输入模型。";
+    if (forTest && isNew && !keyInput.trim()) next.key = en ? "Enter the API key to test." : "填好 API Key 才能测试。";
     setErrors(next);
     return !Object.keys(next).length;
   };
@@ -143,6 +212,8 @@ export function ChannelEditor({
         model: draft.kind === "llm" ? draft.model.trim() : "",
         base_url: draft.base_url.trim(),
         api_key: clearKey ? null : keyInput.trim() || undefined,
+        ...(isNew && draft.kind === "llm" && draftModels ? { models: draftModels } : {}),
+        ...(isNew && draft.kind === "llm" && Object.keys(draftDetected).length ? { detected: draftDetected } : {}),
       });
       setCurrent(res.channel);
       setDraft(draftFrom(res.channel));
@@ -163,7 +234,43 @@ export function ChannelEditor({
     }
   };
 
+  const runDraftTest = async () => {
+    if (!validate(true)) return;
+    const model = draft.kind === "llm" ? draft.model.trim() : "";
+    setTesting(true);
+    const started = Date.now();
+    let outcome: TestOutcome;
+    try {
+      const res = await llmApi.testDraft({
+        kind: draft.kind,
+        protocol: draft.protocol,
+        base_url: draft.base_url.trim(),
+        api_key: keyInput.trim(),
+        model: model || undefined,
+        params: draft.params,
+      });
+      outcome = { ...res, at: Date.now(), model };
+    } catch (err) {
+      const code = err instanceof ApiError ? err.message : "";
+      const field = code ? fetchErrorField(code) : "form";
+      if (field !== "model" && field !== "form") {
+        setErrors((e) => ({ ...e, [field]: probeErrorMessage(code, lang, !keyInput.trim()) }));
+      }
+      outcome = { ok: false, latency_ms: Date.now() - started, error: code || "operation_failed", at: Date.now(), model };
+    } finally {
+      setTesting(false);
+    }
+    setTest(outcome);
+    if (draft.kind === "llm" && model) {
+      setDraftModels((m) => markDraftModel(m, model, outcome.ok, outcome.error, outcome.latency_ms));
+      if (outcome.ok && outcome.protocol) {
+        setDraftDetected((d) => ({ ...d, [model]: outcome.protocol! }));
+      }
+    }
+  };
+
   const runTest = async () => {
+    if (isNew) return runDraftTest();
     const saved = dirty ? await save() : current;
     if (!saved?.id) return;
     setTesting(true);
@@ -177,7 +284,7 @@ export function ChannelEditor({
       const outcome: TestOutcome = {
         ok: false,
         latency_ms: Date.now() - started,
-        error: resolveError(err, lang).message,
+        error: err instanceof ApiError ? err.message : resolveError(err, lang).message,
         at: Date.now(),
         model: saved.model,
       };
@@ -189,28 +296,76 @@ export function ChannelEditor({
   };
 
   const fetchModels = async () => {
-    if (!current?.id) return;
+    if (!canFetch || fetching) return;
+    window.clearTimeout(autoTimer.current);
     setFetching(true);
-    setFetchError("");
+    setErrors((e) => ({ ...e, model: undefined, ...(isNew ? { key: undefined, base_url: undefined } : {}) }));
+    const sig = probeSig;
     try {
-      const res = await llmApi.fetchModels(current.id);
-      setCurrent(res.channel);
-      onSaved(res.channel);
+      if (isNew) {
+        const res = await llmApi.fetchDraftModels({
+          kind: draft.kind,
+          protocol: draft.protocol,
+          base_url: draft.base_url.trim(),
+          api_key: keyInput.trim(),
+        });
+        // 保留已经测过的模型状态：重新拉取不该抹掉刚才的测试结果。
+        setDraftModels((prev) => {
+          const tested = new Map((prev?.items || []).filter((m) => m.tested_at).map((m) => [m.id, m]));
+          return { ...res.models, items: res.models.items.map((m) => tested.get(m.id) || m) };
+        });
+        fetchedSig.current = sig;
+      } else if (current?.id) {
+        const res = await llmApi.fetchModels(current.id);
+        setCurrent(res.channel);
+        onSaved(res.channel);
+      }
     } catch (err) {
-      setFetchError(resolveError(err, lang).message);
+      const code = err instanceof ApiError ? err.message : "";
+      const msg = code ? probeErrorMessage(code, lang, isNew ? !keyInput.trim() : !hasSavedKey) : resolveError(err, lang).message;
+      const field = isNew ? fetchErrorField(code) : "model";
+      setErrors((e) => ({
+        ...e,
+        [field]: field === "model" ? `${en ? "Could not fetch models" : "拉取失败"}：${msg}` : msg,
+      }));
+      // 失败也记下这组配置，避免失焦反复自动重试同一个错误；改了地址或 Key 会重新自动拉取。
+      if (isNew) fetchedSig.current = sig;
     } finally {
       setFetching(false);
     }
   };
 
-  const detected = current ? effectiveProtocol({ ...current, model: draft.model, protocol: draft.protocol }) : undefined;
-  const modelCount = current?.models?.items.length || 0;
+  /** Key（或地址）失焦时，地址和 Key 都有值就自动拉取一次；同一组配置不重复拉。 */
+  const scheduleAutoFetch = () => {
+    if (!isNew || !canFetch || fetching || fetchedSig.current === probeSig) return;
+    window.clearTimeout(autoTimer.current);
+    autoTimer.current = window.setTimeout(() => void fetchModels(), AUTO_FETCH_DELAY);
+  };
 
+  const detected = isNew
+    ? draft.protocol === "auto" && draftDetected[draft.model]
+      ? { protocol: draftDetected[draft.model], detected: true }
+      : undefined
+    : current
+      ? effectiveProtocol({ ...current, model: draft.model, protocol: draft.protocol })
+      : undefined;
+  const modelCount = models?.items.length || 0;
+  const staleList = isNew && Boolean(draftModels) && fetchedSig.current !== probeSig;
+
+  // 测试失败的原因就近写在模型下面（DeepL 没有模型字段，写在 Key 下面）；底栏只留一个短结论，不折行。
+  const testError =
+    test && !test.ok
+      ? probeErrorMessage(test.error, lang, isNew ? !keyInput.trim() : !hasSavedKey && !keyInput.trim())
+      : "";
+  const testForCurrentModel = !test?.model || draft.kind !== "llm" || test.model === draft.model.trim();
+  const modelTestError = draft.kind === "llm" && testForCurrentModel ? testError : "";
   const testLine = test ? (
-    <span class="ui-inline-result" data-tone={test.ok ? "ok" : "error"} role="status">
+    <span class="ui-inline-result" data-tone={test.ok ? "ok" : "error"} role="status" title={testError || undefined}>
       {test.ok
         ? `${en ? "Works" : "可用"} · ${test.latency_ms} ms${test.protocol ? ` · ${protocolLabel(test.protocol)}` : ""}`
-        : `${en ? "Failed" : "失败"}：${resolveError(test.error || "operation_failed", lang).message}`}
+        : en
+          ? "Test failed"
+          : "测试未通过"}
     </span>
   ) : null;
 
@@ -226,15 +381,17 @@ export function ChannelEditor({
           : current?.base_url
       }
       onClose={onClose}
-      footer={
+      dirty={dirty}
+      lang={lang === "en" ? "en" : "zh-CN"}
+      footer={(requestCancel) => (
         <>
           <div class="ui-spacer rt-test-line">
-            <Button size="sm" busy={testing} disabled={saving} onClick={() => void runTest()}>
+            <Button size="sm" busy={testing} disabled={saving || fetching} onClick={() => void runTest()}>
               {en ? "Test" : "测试"}
             </Button>
             {testLine}
           </div>
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="sm" variant="ghost" onClick={requestCancel}>
             {en ? "Cancel" : "取消"}
           </Button>
           <Button
@@ -249,7 +406,7 @@ export function ChannelEditor({
             {en ? "Save" : "保存"}
           </Button>
         </>
-      }
+      )}
     >
       <div class="ui-form">
         {errors.form ? (
@@ -286,11 +443,20 @@ export function ChannelEditor({
           placeholder={draft.kind === "deepl" ? "https://api-free.deepl.com" : "https://api.example.com"}
           value={draft.base_url}
           error={errors.base_url}
-          hint={en ? "The /v1 and endpoint suffixes are optional." : "末尾的 /v1 和具体端点可以省略。"}
+          hint={
+            draft.kind === "deepl"
+              ? en
+                ? "Leave blank to pick Free or Pro from the key."
+                : "留空会按 Key 自动选择 Free 或 Pro 地址。"
+              : en
+                ? "The /v1 and endpoint suffixes are optional."
+                : "末尾的 /v1 和具体端点可以省略。"
+          }
           onValueInput={(v) => {
             patch({ base_url: v });
-            if (errors.base_url) setErrors((e) => ({ ...e, base_url: undefined }));
+            clearError("base_url");
           }}
+          onBlur={scheduleAutoFetch}
         />
 
         <div class="field">
@@ -319,10 +485,19 @@ export function ChannelEditor({
               autocomplete="off"
               placeholder={draft.kind === "deepl" ? "…:fx" : "sk-…"}
               value={keyInput}
-              onValueInput={setKeyInput}
+              error={errors.key}
+              onValueInput={(v) => {
+                setKeyInput(v);
+                clearError("key");
+              }}
+              onBlur={scheduleAutoFetch}
             />
           )}
-          {clearKey ? (
+          {errors.key || (draft.kind === "deepl" && testError) ? (
+            <span id={ids.keyNote} class="ui-field-note" data-tone="error" role="alert">
+              {errors.key || `${en ? "Test failed" : "测试未通过"}：${testError}`}
+            </span>
+          ) : clearKey ? (
             <span class="ui-field-note" data-tone="error">
               {en ? "The saved key will be removed when you save." : "保存后会清除已存的 Key。"}{" "}
               <a href="#" onClick={(e) => (e.preventDefault(), setClearKey(false))}>
@@ -366,15 +541,16 @@ export function ChannelEditor({
             <div class="field">
               <div class="ui-field-label">
                 <label for={ids.model}>{en ? "Model" : "模型"}</label>
-                {current?.id ? (
+                {canFetch ? (
                   <Button
                     size="sm"
                     variant="ghost"
+                    class="ui-field-action"
                     icon={<IconRefresh size={13} />}
                     busy={fetching}
                     onClick={() => void fetchModels()}
                   >
-                    {modelCount ? (en ? "Refresh list" : "刷新列表") : en ? "Fetch models" : "拉取模型"}
+                    {modelCount && !staleList ? (en ? "Refresh list" : "刷新列表") : en ? "Fetch models" : "拉取模型"}
                   </Button>
                 ) : null}
               </div>
@@ -385,35 +561,47 @@ export function ChannelEditor({
                 invalid={Boolean(errors.model)}
                 placeholder={en ? "Search or type a model ID" : "搜索或直接输入模型 ID"}
                 emptyText={
-                  current?.id
+                  fetching
                     ? en
-                      ? "No models fetched yet."
-                      : "还没有拉取模型列表。"
-                    : en
-                      ? "Save first to fetch the model list."
-                      : "保存后可以拉取模型列表。"
+                      ? "Fetching models…"
+                      : "正在拉取模型列表…"
+                    : canFetch
+                      ? en
+                        ? "No models fetched yet. Use “Fetch models”, or type an ID."
+                        : "还没有拉取模型列表，点「拉取模型」或直接输入 ID。"
+                      : en
+                        ? "Fill in the address and key to fetch the model list."
+                        : "填好地址和 Key 后可以拉取模型列表"
                 }
                 options={modelOptions}
                 onChange={(v) => {
                   patch({ model: v });
-                  if (errors.model) setErrors((e) => ({ ...e, model: undefined }));
+                  clearError("model");
                 }}
               />
-              <span id={ids.modelNote} class="ui-field-note" data-tone={errors.model || fetchError ? "error" : undefined}>
+              <span
+                id={ids.modelNote}
+                class="ui-field-note"
+                data-tone={errors.model || modelTestError ? "error" : undefined}
+                role={errors.model || modelTestError ? "alert" : undefined}
+              >
                 {errors.model ||
-                  (fetchError
-                    ? `${en ? "Could not fetch models" : "拉取失败"}：${fetchError}`
-                    : current?.models?.fetched_at
+                  (modelTestError ? `${en ? "Test failed" : "测试未通过"}：${modelTestError}` : null) ||
+                  (fetching
+                    ? en
+                      ? "Fetching the model list…"
+                      : "正在拉取模型列表…"
+                    : models?.fetched_at
                       ? en
-                        ? `${modelCount} models · fetched ${relativeTime(current.models.fetched_at, en)}`
-                        : `共 ${modelCount} 个模型 · ${relativeTime(current.models.fetched_at, en)}拉取`
-                      : current?.id
+                        ? `${modelCount} models · fetched ${relativeTime(models.fetched_at, en)}${staleList ? " · address or key changed, refresh to update" : ""}`
+                        : `共 ${modelCount} 个模型 · ${relativeTime(models.fetched_at, en)}拉取${staleList ? " · 地址或 Key 已改，刷新后更新" : ""}`
+                      : isNew && !canFetch
                         ? en
-                          ? "Any model ID works; fetching the list just makes picking easier."
-                          : "可以直接输入任意模型 ID；拉取列表只是方便挑选。"
+                          ? "Type any model ID, or fill in the address and key to fetch the list."
+                          : "可以直接输入模型 ID；填好地址和 Key 后会自动拉取列表。"
                         : en
-                          ? "Type a model ID, or save first and fetch the list."
-                          : "先直接输入模型 ID，或保存后拉取列表。")}
+                          ? "Any model ID works; fetching the list just makes picking easier."
+                          : "可以直接输入任意模型 ID；拉取列表只是方便挑选。")}
               </span>
             </div>
 

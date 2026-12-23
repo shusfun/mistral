@@ -1,8 +1,16 @@
 import { createContext, type ComponentChildren, type JSX } from "preact";
 import { createPortal } from "preact/compat";
-import { useContext, useEffect, useId, useRef, useState } from "preact/hooks";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "preact/hooks";
 import { normalizeUiLang, type UiLang } from "./errors";
 import {
+  confirmAction,
   feedbackStore,
   toast,
   type FeedbackMessage,
@@ -19,6 +27,11 @@ import {
   IconUpload,
   IconSpinner,
 } from "./icons";
+import {
+  createOverlayStack,
+  decideOverlayClose,
+  type OverlayCloseSource,
+} from "./overlay-policy";
 
 export function useFeedbackStore() {
   const [, setTick] = useState(0);
@@ -168,6 +181,7 @@ export type TextInputProps = {
   error?: string;
   onValueInput?: (value: string, event: Event) => void;
   onChange?: (event: Event) => void;
+  onBlur?: (event: FocusEvent) => void;
 };
 
 export function TextInput({
@@ -796,11 +810,102 @@ export function MetricGrid({
   );
 }
 
+const overlayStack = createOverlayStack();
+
+function hasOpenPopover() {
+  return (
+    typeof document !== "undefined" &&
+    Boolean(document.querySelector(".ui-popover[data-open]"))
+  );
+}
+
+/**
+ * 抽屉与弹窗共用的关闭入口：登记到浮层栈，最上层才响应 Esc；
+ * 返回的 requestClose(source) 按 overlay-policy 决定忽略、直接关或先确认「放弃未保存的修改？」。
+ */
+export function useOverlayClose({
+  open,
+  onClose,
+  dirty = false,
+  lang,
+}: {
+  open: boolean;
+  onClose?: () => void;
+  dirty?: boolean;
+  lang?: string | null;
+}) {
+  const idRef = useRef(0);
+  const confirming = useRef(false);
+  const latest = useRef({ onClose, dirty, lang });
+  latest.current = { onClose, dirty, lang };
+
+  const requestClose = useCallback(async (source: OverlayCloseSource) => {
+    const { onClose: close, dirty: isDirty, lang: l } = latest.current;
+    if (confirming.current) return;
+    const decision = decideOverlayClose(source, {
+      dirty: isDirty,
+      closable: Boolean(close),
+      isTop: overlayStack.isTop(idRef.current),
+      popoverOpen: hasOpenPopover(),
+    });
+    if (decision === "ignore") return;
+    if (decision === "confirm") {
+      const en =
+        normalizeUiLang(
+          l ??
+            (typeof document !== "undefined"
+              ? document.documentElement.lang
+              : null),
+        ) === "en";
+      confirming.current = true;
+      const discard = await confirmAction({
+        title: en ? "Discard unsaved changes?" : "放弃未保存的修改？",
+        message: en
+          ? "What you entered here will not be kept."
+          : "关闭后，刚才填写的内容不会保留。",
+        confirmLabel: en ? "Discard" : "放弃修改",
+        cancelLabel: en ? "Keep editing" : "继续编辑",
+        danger: true,
+        lang: en ? "en" : "zh-CN",
+      });
+      confirming.current = false;
+      if (!discard) return;
+    }
+    close?.();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = overlayStack.push();
+    idRef.current = id;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !overlayStack.isTop(id) || hasOpenPopover())
+        return;
+      e.preventDefault();
+      void requestClose("escape");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      overlayStack.remove(id);
+    };
+  }, [open, requestClose]);
+
+  return requestClose;
+}
+
 export interface DialogProps {
   open: boolean;
   title: string;
+  /** 不给就是必须先做选择的弹窗：没有 X，Esc 也不关。 */
   onClose?: () => void;
-  children: ComponentChildren;
+  /** 有未保存修改时，X 和 Esc 会先确认。 */
+  dirty?: boolean;
+  lang?: string | null;
+  /** 传函数时拿到 requestCancel，接到弹窗里的「取消」按钮上，走同一套确认。 */
+  children:
+    | ComponentChildren
+    | ((requestCancel: () => void) => ComponentChildren);
   labelledById?: string;
 }
 
@@ -808,53 +913,66 @@ export function Dialog({
   open,
   title,
   onClose,
+  dirty,
+  lang,
   children,
   labelledById = "modal-heading",
 }: DialogProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const requestClose = useOverlayClose({ open, onClose, dirty, lang });
+  const en =
+    normalizeUiLang(
+      lang ??
+        (typeof document !== "undefined"
+          ? document.documentElement.lang
+          : null),
+    ) === "en";
 
   useEffect(() => {
     if (!open) return;
     previousFocus.current = document.activeElement as HTMLElement | null;
     const firstFocusable = cardRef.current?.querySelector<HTMLElement>(
-      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      '.modal-body input:not(:disabled), .modal-body select:not(:disabled), .modal-body textarea:not(:disabled), .modal-body button:not(:disabled), .modal-body [tabindex]:not([tabindex="-1"])',
     );
     firstFocusable?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
       if (previousFocus.current?.isConnected) {
         previousFocus.current.focus();
       }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
+  // 点遮罩不关：误点不该丢掉弹窗里的内容，只能用 X、取消或 Esc。
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) onClose();
-      }}
-    >
+    <div class="modal-backdrop">
       <div
         ref={cardRef}
         class="modal-card"
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledById}
+        data-closable={onClose ? "" : undefined}
       >
         <h2 id={labelledById}>{title}</h2>
-        {children}
+        {onClose ? (
+          <button
+            type="button"
+            class="modal-close"
+            aria-label={en ? "Close" : "关闭"}
+            title={en ? "Close" : "关闭"}
+            onClick={() => void requestClose("close-button")}
+          >
+            <IconClose size={16} />
+          </button>
+        ) : null}
+        <div class="modal-body">
+          {typeof children === "function"
+            ? children(() => void requestClose("cancel"))
+            : children}
+        </div>
       </div>
     </div>
   );
