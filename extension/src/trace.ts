@@ -77,18 +77,30 @@ export interface TraceSink {
   clear(): Promise<void>;
   stats?(): Record<string, number>;
 }
+export const DEFAULT_TRACE_FLUSH_INTERVAL = 8000;
+const OP_END_EVENTS = new Set(["operation.end", "batch.complete"]);
+
 export class TraceBuffer {
   private events: TraceEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private lastFlush = 0;
+  private lastFailure = 0;
   private serial = Promise.resolve();
   dropped = 0;
   flushes = 0;
   constructor(
     private sink: TraceSink,
     private now = () => Date.now(),
-    private interval = 60000,
+    private interval = DEFAULT_TRACE_FLUSH_INTERVAL,
   ) {}
+  private scheduleFlush(delayMs: number, force = false) {
+    const wait = Math.max(0, delayMs);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.flush(force).catch(() => {});
+    }, wait);
+  }
   record(trace: Trace, event: string, fields: Partial<TraceEvent> = {}) {
     if (this.events.length >= 6000) {
       this.dropped++;
@@ -104,14 +116,15 @@ export class TraceBuffer {
         ...fields,
       }),
     );
-    if (!this.timer)
-      this.timer = setTimeout(
-        () => {
-          this.timer = undefined;
-          void this.flush().catch(() => {});
-        },
-        Math.max(0, this.lastFlush + this.interval - this.now(), this.interval),
-      );
+    // Flush shortly after an operation finishes (unless backing off from a failure),
+    // otherwise debounce within 5–10s. Idle buffers never write.
+    const inBackoff =
+      this.lastFailure > 0 && this.now() < this.lastFailure + this.interval;
+    if (OP_END_EVENTS.has(event) && !inBackoff) {
+      this.scheduleFlush(1000, true);
+    } else if (!this.timer) {
+      this.scheduleFlush(Math.max(0, this.lastFlush + this.interval - this.now(), this.interval));
+    }
   }
   recordBatch(
     items: { trace: Trace; event: string; fields?: Partial<TraceEvent> }[],
@@ -122,19 +135,19 @@ export class TraceBuffer {
       }
     }
   }
-  async flush() {
+  async flush(force = false) {
     if (!this.events.length) return;
+    const inBackoff =
+      this.lastFailure > 0 && this.now() < this.lastFailure + this.interval;
     const delay = this.lastFlush + this.interval - this.now();
-    if (delay > 0) {
-      if (!this.timer)
-        this.timer = setTimeout(() => {
-          this.timer = undefined;
-          void this.flush().catch(() => {});
-        }, delay);
+    if ((!force || inBackoff) && delay > 0) {
+      if (!this.timer) this.scheduleFlush(delay);
       return;
     }
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
     this.lastFlush = this.now();
     const batch = this.events.splice(0);
     this.serial = this.serial
@@ -142,8 +155,10 @@ export class TraceBuffer {
       .then(async () => {
         try {
           await this.sink.append(batch);
+          this.lastFailure = 0;
           this.flushes++;
         } catch (e) {
+          this.lastFailure = this.now();
           const available = Math.max(0, 6000 - this.events.length);
           if (available) this.events.unshift(...batch.slice(-available));
           this.dropped += Math.max(0, batch.length - available);
@@ -153,14 +168,9 @@ export class TraceBuffer {
     try {
       await this.serial;
     } finally {
-      if (this.events.length && !this.timer)
-        this.timer = setTimeout(
-          () => {
-            this.timer = undefined;
-            void this.flush().catch(() => {});
-          },
-          Math.max(1, this.lastFlush + this.interval - this.now()),
-        );
+      if (this.events.length && !this.timer) {
+        this.scheduleFlush(Math.max(1, this.lastFlush + this.interval - this.now()));
+      }
     }
   }
   async readPage(

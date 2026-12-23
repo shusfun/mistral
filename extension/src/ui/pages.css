@@ -449,7 +449,44 @@
   margin: 0;
 }
 
+.qy-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  min-width: 0;
+}
+
+.qy-route-reason {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qy-trace-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+}
+
+.qy-trace-meta {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 720px) {
+  .qy-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .qy-shell {
     grid-template-columns: minmax(0, 1fr);
   }

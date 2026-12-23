@@ -2,6 +2,8 @@
 // settings page, in-page content script and PDF reader render outside Chrome.
 // Only served by `npm run preview:dev`; never part of the extension build.
 
+import pkg from "../../package.json";
+
 type Handler = (msg: any) => unknown | Promise<unknown>;
 type Listener = (
   m: any,
@@ -22,7 +24,7 @@ export function installChromeMock(handlers: Record<string, Handler>) {
   const storage: Record<string, unknown> = {};
   const runtime = {
     id: EXTENSION_ID,
-    getManifest: () => ({ version: "0.3.0" }),
+    getManifest: () => ({ version: pkg.version }),
     getURL: (p: string) =>
       p === "assets/pdf.worker.min.mjs"
         ? "/node_modules/pdfjs-dist/build/pdf.worker.min.mjs"

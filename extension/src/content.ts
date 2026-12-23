@@ -34,6 +34,15 @@ import {
   originFromSegment,
   type TranslationOrigin,
 } from "./inpage/origin";
+import {
+  addBoundedDirtyRoot,
+  disconnectBackoffMs,
+  MAX_DIRTY_ROOTS,
+  MODEL_REFILL,
+  MODEL_WINDOW,
+  pickModelWindow,
+  shouldRetryDisconnect,
+} from "./inpage/stream-policy";
 import { rebuildParagraphs } from "@shared/paragraph-rebuild";
 import type { StreamEvent } from "./manager-client";
 
@@ -47,11 +56,23 @@ const FATAL_PAGE_ERRORS = new Set([
   "MANAGER_OFFLINE",
   "MANAGER_UPDATING",
   "MANAGER_UNPAIRED",
+  "origin_rejected",
   "KEY_REQUIRED",
+  "cloud_key_required",
+  "cloud_auth_rejected",
   "DEEPL_KEY_REQUIRED",
+  "deepl_key_required",
+  "deepl_auth_rejected",
   "LOCAL_MODEL_NOT_INSTALLED",
+  "model_not_installed",
+  "install_engine_and_model_first",
   "LOCAL_RUNTIME_STOPPED",
+  "runtime_stopped",
   "LOCAL_RUNTIME_COOLDOWN",
+  "runtime_cooldown",
+  "local_route_disabled",
+  "no_available_route",
+  "channel_not_found",
 ]);
 
 if (window.__qingyi3?.runtime.id !== chrome.runtime.id) {
@@ -155,6 +176,7 @@ async function launch() {
     dispatched: boolean;
     queued?: { streamId: string; index: number; priority: number };
     failed?: boolean;
+    disconnectRetries?: number;
     version: number;
     isConnected(): boolean;
   };
@@ -164,8 +186,6 @@ async function launch() {
   const pendingUnits = new Set<Unit>();
   const queuedUnits = new Set<Unit>();
   const modelQueue = new Map<Unit, number>();
-  const MODEL_WINDOW = 32;
-  const MODEL_REFILL = 16;
   let runtimeLoading = false;
   const dirtyRoots = new Set<Node>();
   const observedRoots = new Set<Node>();
@@ -718,7 +738,21 @@ async function launch() {
         overlay.showErrorDetails({
           rect: anchor.getBoundingClientRect(),
           message: resolved.message,
-          code: unit.errorCode || "TRANSLATION_FAILED",
+          code: resolved.code,
+          actionLabel: resolved.action?.label,
+          onAction: resolved.action
+            ? () => {
+                if (resolved.action!.kind === "open-settings") {
+                  void send("OPEN_SETTINGS", {
+                    section: resolved.action!.route || "manager",
+                  }).catch(() => {});
+                } else {
+                  void send("OPEN_MANAGER", {
+                    route: resolved.action!.route || "",
+                  }).catch(() => {});
+                }
+              }
+            : undefined,
           onRetry: () => retryUnit(unit),
         });
       },
@@ -862,6 +896,15 @@ async function launch() {
         annotation.setAttribute("translate", "no");
         annotation.setAttribute("lang", targetLangAttr);
 
+        const csDisplay = (() => {
+          try {
+            return getComputedStyle(unit.el).display;
+          } catch {
+            return "";
+          }
+        })();
+        const isFlexOrGrid = /(^|-)flex$|(^|-)grid$/.test(csDisplay);
+
         if (
           isInlineControl &&
           unit.kind === "element" &&
@@ -871,14 +914,40 @@ async function launch() {
           annotation.style.cssText = ANNOTATION_INLINE_CSS;
           annotation.textContent = `· ${cleanText}`;
         } else if (unit.kind === "inline-run") {
-          annotation.style.cssText = ANNOTATION_RUN_CSS;
+          annotation.style.cssText = isFlexOrGrid
+            ? ANNOTATION_INLINE_CSS
+            : ANNOTATION_RUN_CSS;
+          annotation.textContent = cleanText;
+        } else if (isFlexOrGrid) {
+          // Avoid disrupting flex/grid item alignment when the unit itself is a flex/grid container (E-05).
+          annotation.style.cssText =
+            csDisplay.includes("grid")
+              ? ANNOTATION_BLOCK_CSS + "grid-column:1 / -1;"
+              : ANNOTATION_INLINE_CSS;
           annotation.textContent = cleanText;
         } else {
           annotation.style.cssText = ANNOTATION_BLOCK_CSS;
           annotation.textContent = cleanText;
         }
 
-        if (
+        if (unit.kind === "inline-run" && isFlexOrGrid) {
+          // Find the inline element wrapping the last text part so the flex/grid parent keeps its child count (E-05).
+          const lastPartEl = unit.parts[unit.parts.length - 1]?.node.parentElement;
+          let targetChild: Element | null = lastPartEl || null;
+          while (targetChild && targetChild.parentNode !== unit.el) {
+            targetChild = targetChild.parentElement;
+          }
+          if (targetChild) {
+            targetChild.append(annotation);
+          } else if (
+            unit.anchorNode instanceof Element &&
+            unit.anchorNode.parentNode === unit.el
+          ) {
+            unit.anchorNode.append(annotation);
+          } else {
+            unit.el.append(annotation);
+          }
+        } else if (
           unit.kind === "inline-run" &&
           unit.anchorNode?.parentNode === unit.el
         ) {
@@ -1037,19 +1106,33 @@ async function launch() {
           const code =
             err instanceof Error ? err.message : "TRANSLATION_FAILED";
           if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+            const retryable: Unit[] = [];
+            let maxAttempt = 0;
             for (const u of batch) {
-              if (u.translation === undefined) {
+              if (u.translation !== undefined) continue;
+              const prev = u.disconnectRetries ?? 0;
+              if (shouldRetryDisconnect(prev)) {
+                u.disconnectRetries = prev + 1;
+                maxAttempt = Math.max(maxAttempt, u.disconnectRetries);
                 u.dispatched = false;
                 pendingUnits.add(u);
+                retryable.push(u);
+              } else {
+                markUnitFailed(u, "EXTENSION_DISCONNECTED");
               }
             }
-            setTimeout(() => {
-              if (token === generation && active) kick();
-            }, 350);
-            return;
+            if (retryable.length > 0) {
+              setTimeout(() => {
+                if (token === generation && active) kick();
+              }, disconnectBackoffMs(maxAttempt));
+              return;
+            }
           }
           for (const u of batch) {
-            if (u.translation === undefined) u.dispatched = false;
+            if (u.translation === undefined) {
+              u.dispatched = false;
+              clearMark(u);
+            }
           }
           pause("error", code);
         })
@@ -1066,25 +1149,17 @@ async function launch() {
   // Text waiting for the model is sent a window at a time, so what the reader scrolls to never sits behind the whole page.
   function pumpModelQueue() {
     if (!active || !trace || modelQueue.size === 0) return;
-    const picked: { u: Unit; p: number }[] = [];
-    const rest: { u: Unit; p: number }[] = [];
-    for (const u of modelQueue.keys()) {
-      if (!u.isConnected()) {
-        modelQueue.delete(u);
-        removeUnitAccounting(u);
-        continue;
-      }
-      const p = pageForeground ? computeViewportPriority(u.el) : 3;
-      if (p === 0 && picked.length < 256) picked.push({ u, p });
-      else rest.push({ u, p });
-    }
-    if (queuedUnits.size + picked.length <= MODEL_REFILL) {
-      rest.sort((a, b) => a.p - b.p);
-      const room = Math.min(
-        MODEL_WINDOW - queuedUnits.size - picked.length,
-        256 - picked.length,
-      );
-      picked.push(...rest.slice(0, Math.max(0, room)));
+    const { picked, disconnected } = pickModelWindow({
+      queue: modelQueue.keys(),
+      queuedCount: queuedUnits.size,
+      getPriority: (u) => (pageForeground ? computeViewportPriority(u.el) : 3),
+      isConnected: (u) => u.isConnected(),
+      windowSize: MODEL_WINDOW,
+      refillAt: MODEL_REFILL,
+    });
+    for (const u of disconnected) {
+      modelQueue.delete(u);
+      removeUnitAccounting(u);
     }
     if (picked.length) streamUnits(picked);
   }
@@ -1147,12 +1222,20 @@ async function launch() {
             "neutral",
           );
         } else {
-          const code = ev.error || "TRANSLATION_FAILED";
+          const code = ev.error || "translation_failed";
           if (FATAL_PAGE_ERRORS.has(code)) {
+            // Cancel stream immediately on fatal errors instead of waiting for the batch to finish (E-12).
             fatalError = code;
-          } else {
-            markUnitFailed(u, code);
+            for (const { u: item } of picked) {
+              if (item.translation === undefined) {
+                item.dispatched = false;
+                clearMark(item);
+              }
+            }
+            pause("error", code);
+            return;
           }
+          markUnitFailed(u, code);
           updateProgress();
         }
         if (queuedUnits.size <= MODEL_REFILL) pumpModelQueue();
@@ -1171,25 +1254,47 @@ async function launch() {
       trace: streamTrace,
     })
       .then(() => {
-        if (fatalError) throw new Error(fatalError);
+        if (token !== generation || fatalError) return;
+        // Clear pending placeholders and mark any segment that never received a result as failed (E-12).
+        for (const { u } of picked) {
+          if (u.translation === undefined && !u.failed && u.isConnected()) {
+            leaveManagerQueue(u);
+            markUnitFailed(u, "STREAM_INTERRUPTED");
+          }
+        }
+        updateProgress();
       })
       .catch((err) => {
-        if (token !== generation) return;
-        const code = err instanceof Error ? err.message : "TRANSLATION_FAILED";
+        if (token !== generation || fatalError) return;
+        const code = err instanceof Error ? err.message : "translation_failed";
         if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+          const retryable: Unit[] = [];
+          let maxAttempt = 0;
           for (const { u } of picked) {
-            if (u.translation === undefined) {
+            if (u.translation !== undefined) continue;
+            const prev = u.disconnectRetries ?? 0;
+            if (shouldRetryDisconnect(prev)) {
+              u.disconnectRetries = prev + 1;
+              maxAttempt = Math.max(maxAttempt, u.disconnectRetries);
               u.dispatched = false;
               pendingUnits.add(u);
+              retryable.push(u);
+            } else {
+              markUnitFailed(u, "EXTENSION_DISCONNECTED");
             }
           }
-          setTimeout(() => {
-            if (token === generation && active) kick();
-          }, 350);
-          return;
+          if (retryable.length > 0) {
+            setTimeout(() => {
+              if (token === generation && active) kick();
+            }, disconnectBackoffMs(maxAttempt));
+            return;
+          }
         }
         for (const { u } of picked) {
-          if (u.translation === undefined) u.dispatched = false;
+          if (u.translation === undefined) {
+            u.dispatched = false;
+            clearMark(u);
+          }
         }
         pause("error", code);
       })
@@ -1235,13 +1340,13 @@ async function launch() {
         if (m.type === "childList") {
           for (const n of Array.from(m.addedNodes)) {
             if (n.nodeType === 3 && n.textContent?.trim()) {
-              dirtyRoots.add(targetEl);
+              addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
             } else if (n instanceof Element && !n.matches("[data-qingyi]")) {
-              dirtyRoots.add(n);
+              addBoundedDirtyRoot(dirtyRoots, n, MAX_DIRTY_ROOTS);
             }
           }
         } else if (m.type === "attributes") {
-          dirtyRoots.add(targetEl);
+          addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
         } else if (m.type === "characterData") {
           const existingList = unitsByElement.get(targetEl);
           if (
@@ -1252,7 +1357,7 @@ async function launch() {
               ),
             )
           ) {
-            dirtyRoots.add(targetEl);
+            addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
           }
         }
       }
@@ -1377,19 +1482,26 @@ async function launch() {
         return;
       }
       const resolved = resolveError(errorCode, overlay.getLang());
+      const action = resolved.action;
       updateProgress(
         resolved.message,
         "",
         resolved.isCancelled ? "neutral" : "error",
         !resolved.isCancelled,
         !resolved.isCancelled
-          ? isEn
-            ? "Open mistral"
-            : "打开管理器排查"
+          ? action?.label || (isEn ? "Open mistral" : "打开管理器排查")
           : undefined,
         !resolved.isCancelled
           ? () => {
-              void send("OPEN_MANAGER", {}).catch(() => {});
+              if (action?.kind === "open-settings") {
+                void send("OPEN_SETTINGS", {
+                  section: action.route || "manager",
+                }).catch(() => {});
+              } else {
+                void send("OPEN_MANAGER", {
+                  route: action?.route || "",
+                }).catch(() => {});
+              }
             }
           : undefined,
       );
@@ -1418,6 +1530,7 @@ async function launch() {
     nextMode: string,
     provided?: Trace,
     userInitiated = false,
+    skipInitialScan = false,
   ): Promise<void> {
     startQueue = startQueue
       .catch(() => {})
@@ -1451,16 +1564,18 @@ async function launch() {
         unitsByElement = new WeakMap();
 
         emit(trace, "operation.start", { outcome: "started" });
-        watchDom();
-        const scanRoot = info.siteRule?.articleOnly
-          ? detectMainArticleRoot(document)
-          : document.body;
-        if (scanRoot) scan(scanRoot);
-        updateProgress(
-          overlay.getLang() === "en" ? "Scanning page" : "正在扫描页面",
-          "",
-          "neutral",
-        );
+        if (!skipInitialScan) {
+          watchDom();
+          const scanRoot = info.siteRule?.articleOnly
+            ? detectMainArticleRoot(document)
+            : document.body;
+          if (scanRoot) scan(scanRoot);
+          updateProgress(
+            overlay.getLang() === "en" ? "Scanning page" : "正在扫描页面",
+            "",
+            "neutral",
+          );
+        }
       });
     return startQueue;
   }
@@ -1475,9 +1590,8 @@ async function launch() {
 
   async function translateSelectedArea(elements: Element[]) {
     if (!active) {
-      await start(info.mode || "bilingual", undefined, true);
-      pendingUnits.clear();
-      for (const u of allUnits) u.dispatched = true;
+      // Skip initial full-page scan so area selection never accidentally translates the whole page (E-13).
+      await start(info.mode || "bilingual", undefined, true, true);
     }
     for (const el of elements) {
       const list = unitsByElement.get(el) || [];
@@ -1557,6 +1671,7 @@ async function launch() {
         }
       });
 
+      let partialFailed = 0;
       if (missingIdx.length > 0) {
         const res = await send("TRANSLATE", {
           sources: missingIdx.map((i) => sources[i]),
@@ -1567,22 +1682,36 @@ async function launch() {
         missingIdx.forEach((origIdx, j) => {
           const tr = res.translations?.[j];
           if (!tr) {
-            throw new Error(res.errors?.[j] || "TRANSLATION_FAILED");
+            partialFailed++;
+            const segErr = resolveError(
+              res.errors?.[j] || "translation_failed",
+              overlay.getLang(),
+            );
+            outTexts[origIdx] =
+              overlay.getLang() === "en"
+                ? `[Failed: ${segErr.message}]`
+                : `[未译出：${segErr.message}]`;
+            return;
           }
           outTexts[origIdx] = tr;
           usedOrigin = originFromSegment({
             channel: res.channels?.[j],
+            source_kind: res.sourceKinds?.[j],
             route_id: res.routes?.[j]?.id,
             route_label: res.routes?.[j]?.label,
             model: res.routes?.[j]?.model,
           });
         });
+        if (partialFailed === sources.length) {
+          throw new Error(res.errors?.find(Boolean) || "translation_failed");
+        }
       }
 
+      const joiner = sessionState.preserveLineBreaks ? "\n" : "\n\n";
       overlay.showSelectionPopover({
         rect: sessionState.rect,
         source: joinedSource,
-        translation: outTexts.join("\n\n"),
+        translation: outTexts.join(joiner),
         origin: describeOrigin(usedOrigin, overlay.getLang()),
         ...commonCallbacks,
       });
@@ -1702,6 +1831,28 @@ async function launch() {
     },
     { capture: true, passive: true },
   );
+
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      if (!allUnits.size) return;
+      const found = findTranslatedUnitAt(e.target);
+      if (!found || !found.translation) return;
+      clearTimeout(hoverTimer);
+      hoverUnit = found;
+      const r = found.el.getBoundingClientRect();
+      showHoverFor(found, r.top);
+    },
+    true,
+  );
+
+  addEventListener("keydown", (e) => {
+    if ((e as KeyboardEvent).key === "Escape") {
+      clearTimeout(hoverTimer);
+      hoverUnit = undefined;
+      overlay.hideHoverCard(true);
+    }
+  });
 
   addEventListener(
     "scroll",

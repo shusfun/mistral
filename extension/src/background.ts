@@ -21,6 +21,7 @@ import {
 import { IndexedTraceSink } from "./trace-idb";
 import {
   clearLegacyBrowserCache,
+  fetchManagerCapabilities,
   inspectLegacyBrowserCache,
   lookupManagerBatch,
   pollManagerPairing,
@@ -36,6 +37,18 @@ import {
   type StreamEvent,
   type StreamSegmentInput,
 } from "./manager-client";
+import {
+  createPairingCancelTracker,
+  createStreamGate,
+  executeManagerCall,
+} from "./manager-gateway";
+import {
+  DEFAULT_TRANSLATION_LIMITS,
+  chunkSegmentsByLimits,
+  splitOversizedSegments,
+  unicodeLength,
+  type TranslationLimits,
+} from "./segments";
 
 const ready = chrome.storage.local.setAccessLevel({
   accessLevel: "TRUSTED_CONTEXTS",
@@ -140,9 +153,55 @@ async function clearManagerToken() {
 // Auto-reload tracking when manager updates the unpacked extension directory (ADR 0005 / Stage 3).
 let baselineBundleVersion: string | null = null;
 
-// Route labels from the last heartbeat, so pages can name the route a segment took.
-// In memory only; refreshed whenever the settings page or startup sends a heartbeat.
+// Route labels and input limits from the last heartbeat/capabilities call (in memory only).
 const routeLabels = new Map<string, ManagerRoute>();
+let cachedLimits: TranslationLimits = { ...DEFAULT_TRANSLATION_LIMITS };
+let cachedLimitsAt = 0;
+const LIMITS_TTL_MS = 60_000;
+
+const streamGate = createStreamGate(4);
+const pairingCancelTracker = createPairingCancelTracker(32);
+
+async function getManagerLimits(
+  localUrl: string,
+  token: string,
+  forceRefresh = false,
+): Promise<TranslationLimits> {
+  if (!token) return { ...DEFAULT_TRANSLATION_LIMITS };
+  if (!forceRefresh && cachedLimitsAt > 0 && Date.now() - cachedLimitsAt < LIMITS_TTL_MS) {
+    return cachedLimits;
+  }
+  const caps = await fetchManagerCapabilities(localUrl, token);
+  cachedLimits = caps.limits;
+  cachedLimitsAt = Date.now();
+  return cachedLimits;
+}
+
+async function runManagerRequest<T>(
+  localUrl: string,
+  execute: () => Promise<T>,
+  stream?: { foreground: boolean; signal: AbortSignal },
+): Promise<T> {
+  return executeManagerCall({
+    gate: streamGate,
+    stream,
+    onStreamStart: () => {
+      activeStreams++;
+    },
+    onStreamEnd: () => {
+      onStreamFinished();
+    },
+    onUnpaired: async () => {
+      await clearManagerToken();
+      routeLabels.clear();
+    },
+    probeUpdating: async () => {
+      const h = await probeManagerHealth(localUrl);
+      return h.reachable && !h.ok;
+    },
+    execute,
+  });
+}
 
 function rememberRoutes(routes: ManagerRoute[] | undefined) {
   if (!routes) return;
@@ -284,22 +343,16 @@ async function registerSite(url: string, mode: "auto" | "never" | "default") {
 }
 
 async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
+  const trusted = own(s);
   const dom = senderOrigin(s);
-  requireValue((dom && s.tab?.id !== undefined) || own(s), "WEB_PAGE_REQUIRED");
+  requireValue((dom && s.tab?.id !== undefined) || trusted, "WEB_PAGE_REQUIRED");
   requireValue(validTrace(m.trace), "INVALID_TRACE");
-  requireValue(
-    Array.isArray(m.sources) &&
-      m.sources.length > 0 &&
-      m.sources.length <= 512 &&
-      m.sources.every(
-        (v: unknown) =>
-          typeof v === "string" && v.length > 0 && v.length <= 24000,
-      ),
-    "BATCH_LIMIT",
-  );
 
   const base = await config();
-  const domain = m.domain || dom || "https://qingyi.local";
+  const domain =
+    trusted && typeof m.domain === "string" && m.domain
+      ? m.domain
+      : dom || "https://qingyi.local";
   const { config: c, rule } = await effectiveConfigForDomain(base, domain);
   const sourceLang = normalizeLang(
     rule?.sourceLang ||
@@ -307,38 +360,79 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
   );
   const targetLang = normalizeLang(m.targetLang || c.targetLang || "zh-CN");
   const token = await readManagerToken();
+  const limits = await getManagerLimits(c.localUrl, token);
+
+  requireValue(
+    Array.isArray(m.sources) &&
+      m.sources.length > 0 &&
+      m.sources.length <= 512 &&
+      m.sources.every(
+        (v: unknown) => typeof v === "string" && unicodeLength(v) > 0,
+      ),
+    "BATCH_LIMIT",
+  );
+  const rawSources = m.sources as string[];
   const t = m.trace as Trace;
 
   const start = performance.now();
-  record(t, "cache.start", { outcome: "started", items: m.sources.length });
+  record(t, "cache.start", { outcome: "started", items: rawSources.length });
   try {
-    const res = await lookupManagerBatch(
-      c.localUrl,
-      token,
-      {
-        items: (m.sources as string[]).map((source) => ({
-          source,
-          source_lang: sourceLang,
-          target_lang: targetLang,
-          domain,
-        })),
-        routing: rule?.routing,
-        model: rule?.model,
-        warmup: m.warmup !== false,
-      },
-      t,
-    );
-    void observeManagerBundleVersion(res.extension_version);
+    // Oversized segments cannot hit cache directly and would be rejected by C4; report them as miss.
+    const translations: (string | null)[] = new Array(rawSources.length).fill(null);
+    const sources: string[] = new Array(rawSources.length).fill("miss");
+    const lookupEntries: { origIdx: number; source: string }[] = [];
+    for (let i = 0; i < rawSources.length; i++) {
+      if (unicodeLength(rawSources[i]) <= limits.max_segment_chars) {
+        lookupEntries.push({ origIdx: i, source: rawSources[i] });
+      }
+    }
+    let hits = 0;
+    let runtimeState = "ready";
+    let extVersion: string | undefined;
+    const chunks = chunkSegmentsByLimits(lookupEntries, limits);
+    for (const chunk of chunks) {
+      const res = await runManagerRequest(c.localUrl, () =>
+        lookupManagerBatch(
+          c.localUrl,
+          token,
+          {
+            items: chunk.map((entry) => ({
+              source: entry.source,
+              source_lang: sourceLang,
+              target_lang: targetLang,
+              domain,
+            })),
+            routing: rule?.routing,
+            model: rule?.model,
+            warmup: m.warmup !== false,
+          },
+          t,
+        ),
+      );
+      if (res.extension_version) extVersion = res.extension_version;
+      runtimeState = res.runtime_state || runtimeState;
+      hits += res.hits || 0;
+      chunk.forEach((entry, idx) => {
+        translations[entry.origIdx] = res.translations?.[idx] ?? null;
+        sources[entry.origIdx] = res.sources?.[idx] ?? "miss";
+      });
+    }
+    void observeManagerBundleVersion(extVersion);
     record(t, "cache.end", {
       outcome: "success",
-      items: m.sources.length,
-      hits: res.hits,
+      items: rawSources.length,
+      hits,
       durationMs: performance.now() - start,
     });
-    return res;
+    return {
+      translations,
+      sources,
+      hits,
+      runtime_state: runtimeState,
+      ...(extVersion ? { extension_version: extVersion } : {}),
+    };
   } catch (err) {
     const code = err instanceof Error ? err.message : "MANAGER_OFFLINE";
-    if (code === "MANAGER_UNPAIRED") await clearManagerToken();
     record(t, "cache.end", {
       outcome: "failed",
       reason: code,
@@ -348,65 +442,19 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
   }
 }
 
-// The browser allows six connections to the manager; keep some free for lookups, priority updates and heartbeats.
-const MAX_MANAGER_STREAMS = 4;
-let openManagerStreams = 0;
-const managerStreamWaiters: { foreground: boolean; grant: () => void }[] = [];
-
-function acquireManagerStream(
-  foreground: boolean,
-  signal: AbortSignal,
-): Promise<void> {
-  if (openManagerStreams < MAX_MANAGER_STREAMS) {
-    openManagerStreams++;
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      const i = managerStreamWaiters.indexOf(waiter);
-      if (i >= 0) managerStreamWaiters.splice(i, 1);
-      reject(new Error("CANCELLED"));
-    };
-    const waiter = {
-      foreground,
-      grant: () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      },
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    const firstBackground = foreground
-      ? managerStreamWaiters.findIndex((w) => !w.foreground)
-      : -1;
-    if (firstBackground >= 0) {
-      managerStreamWaiters.splice(firstBackground, 0, waiter);
-    } else {
-      managerStreamWaiters.push(waiter);
-    }
-  });
-}
-
-function releaseManagerStream() {
-  const next = managerStreamWaiters.shift();
-  if (next) next.grant();
-  else openManagerStreams--;
-}
-
 async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
+  const trusted = own(s);
   const dom = senderOrigin(s);
   const tabId = s.tab?.id ?? 0;
   const frameId = s.frameId || 0;
-  requireValue((dom && tabId > 0) || own(s), "WEB_PAGE_REQUIRED");
+  requireValue((dom && tabId > 0) || trusted, "WEB_PAGE_REQUIRED");
   requireValue(validTrace(m.trace), "INVALID_TRACE");
-  requireValue(
-    Array.isArray(m.segments) &&
-      m.segments.length > 0 &&
-      m.segments.length <= 256,
-    "BATCH_LIMIT",
-  );
 
   const base = await config();
-  const domain = m.domain || dom || "https://qingyi.local";
+  const domain =
+    trusted && typeof m.domain === "string" && m.domain
+      ? m.domain
+      : dom || "https://qingyi.local";
   const { config: c, rule } = await effectiveConfigForDomain(base, domain);
   const sourceLang = normalizeLang(
     rule?.sourceLang ||
@@ -414,11 +462,20 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
   );
   const targetLang = normalizeLang(m.targetLang || c.targetLang || "zh-CN");
   const token = await readManagerToken();
+  const limits = await getManagerLimits(c.localUrl, token);
+
+  requireValue(
+    Array.isArray(m.segments) &&
+      m.segments.length > 0 &&
+      m.segments.length <= limits.max_segments,
+    "translation_too_many_segments",
+  );
+
   const t = m.trace as Trace;
   const streamId = String(m.streamId || crypto.randomUUID());
   const tabForeground = tabId ? isTabActive(tabId) : true;
 
-  const segments: StreamSegmentInput[] = m.segments.map((seg: any) => {
+  const rawSegments: StreamSegmentInput[] = m.segments.map((seg: any) => {
     const rawPrio = Number.isInteger(seg.priority) ? seg.priority : 2;
     const priority =
       rawPrio === 0 ? (tabForeground ? 0 : 3) : tabForeground ? rawPrio : 3;
@@ -429,6 +486,25 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     };
   });
 
+  // Split any segment exceeding C4 max_segment_chars before sending so the whole batch isn't rejected (E-15).
+  const { expanded, mapping } = splitOversizedSegments(
+    rawSegments,
+    limits.max_segment_chars,
+  );
+  const partialState = new Map<
+    number,
+    { total: number; parts: (string | undefined)[]; failed?: string; lastEv?: StreamEvent }
+  >();
+  for (const mapEntry of mapping) {
+    if (mapEntry.totalParts > 1 && !partialState.has(mapEntry.origIndex)) {
+      partialState.set(mapEntry.origIndex, {
+        total: mapEntry.totalParts,
+        parts: new Array(mapEntry.totalParts),
+      });
+    }
+  }
+  const batches = chunkSegmentsByLimits(expanded, limits);
+
   const jobId = crypto.randomUUID();
   const controller = new AbortController();
   activeJobs.set(jobId, {
@@ -437,66 +513,104 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     controller,
     trace: t,
   });
-  activeStreams++;
+
+  const emitToTab = (event: StreamEvent) => {
+    if (tabId > 0) {
+      void chrome.tabs
+        .sendMessage(
+          tabId,
+          { type: "STREAM_EVENT", streamId, event: withRouteLabel(event) },
+          { frameId },
+        )
+        .catch(() => {});
+    }
+  };
 
   const start = performance.now();
   record(t, "batch.translate.start", {
     outcome: "started",
-    items: segments.length,
+    items: rawSegments.length,
   });
 
-  let streamOpen = false;
   try {
-    await acquireManagerStream(tabForeground, controller.signal);
-    streamOpen = true;
-    await streamManagerTranslate(
+    await runManagerRequest(
       c.localUrl,
-      token,
-      {
-        segments,
-        source_lang: sourceLang,
-        target_lang: targetLang,
-        domain,
-        routing: rule?.routing,
-        model: rule?.model,
-        tab_id: tabId || undefined,
-        session_id: t.sessionId || undefined,
-        stream_id: streamId,
-      },
-      t,
-      controller.signal,
-      (event) => {
-        if (tabId > 0) {
-          void chrome.tabs
-            .sendMessage(
-              tabId,
-              { type: "STREAM_EVENT", streamId, event: withRouteLabel(event) },
-              { frameId },
-            )
-            .catch(() => {});
+      async () => {
+        for (let b = 0; b < batches.length; b++) {
+          const batch = batches[b];
+          const batchStreamId = b === 0 ? streamId : `${streamId}-${b}`;
+          await streamManagerTranslate(
+            c.localUrl,
+            token,
+            {
+              segments: batch,
+              source_lang: sourceLang,
+              target_lang: targetLang,
+              domain,
+              routing: rule?.routing,
+              model: rule?.model,
+              tab_id: tabId || undefined,
+              session_id: t.sessionId || undefined,
+              stream_id: batchStreamId,
+            },
+            t,
+            controller.signal,
+            (event) => {
+              if (event.type !== "segment") {
+                if (event.type === "stage") emitToTab(event);
+                return;
+              }
+              const mapEntry = mapping[event.index];
+              if (!mapEntry) return;
+              if (mapEntry.totalParts === 1) {
+                emitToTab({ ...event, index: mapEntry.origIndex });
+                return;
+              }
+              const st = partialState.get(mapEntry.origIndex);
+              if (!st || st.failed) return;
+              if (!event.translation) {
+                st.failed = event.error || "translation_failed";
+                emitToTab({
+                  ...event,
+                  index: mapEntry.origIndex,
+                  translation: undefined,
+                  error: st.failed,
+                });
+                return;
+              }
+              st.parts[mapEntry.partIndex] = event.translation;
+              st.lastEv = event;
+              if (st.parts.every((p) => typeof p === "string")) {
+                emitToTab({
+                  ...event,
+                  index: mapEntry.origIndex,
+                  translation: st.parts.join(""),
+                });
+              }
+            },
+          );
         }
+        emitToTab({ type: "done", completed: rawSegments.length, failed: 0 });
       },
+      { foreground: tabForeground, signal: controller.signal },
     );
     record(childTrace(t), "batch.complete", {
       outcome: "success",
-      items: segments.length,
+      items: rawSegments.length,
       durationMs: performance.now() - start,
     });
     return { ok: true, streamId };
   } catch (err) {
     const code = err instanceof Error ? err.message : "TRANSLATION_FAILED";
-    if (code === "MANAGER_UNPAIRED") await clearManagerToken();
     record(childTrace(t), "batch.complete", {
       outcome: code === "CANCELLED" ? "cancelled" : "failed",
       reason: code,
-      items: segments.length,
+      items: rawSegments.length,
       durationMs: performance.now() - start,
     });
     throw err;
   } finally {
-    if (streamOpen) releaseManagerStream();
     activeJobs.delete(jobId);
-    onStreamFinished();
   }
 }
 
@@ -520,97 +634,135 @@ async function handleReprioritize(m: any, s: chrome.runtime.MessageSender) {
     senderOrigin(s) || "https://qingyi.local",
   );
   const tabForeground = tabId ? isTabActive(tabId) : true;
-  await updateManagerStreamPriority(
-    c.localUrl,
-    await readManagerToken(),
-    m.streamId,
-    m.updates.map((u: any) => ({
-      index: u.index,
-      priority: tabForeground ? Math.min(3, Math.max(0, u.priority)) : 3,
-    })),
-    m.trace as Trace,
+  await runManagerRequest(c.localUrl, async () =>
+    updateManagerStreamPriority(
+      c.localUrl,
+      await readManagerToken(),
+      m.streamId,
+      m.updates.map((u: any) => ({
+        index: u.index,
+        priority: tabForeground ? Math.min(3, Math.max(0, u.priority)) : 3,
+      })),
+      m.trace as Trace,
+    ),
   );
   return {};
 }
 
 async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
+  const trusted = own(s);
   const dom = senderOrigin(s);
-  requireValue((dom && s.tab?.id !== undefined) || own(s), "WEB_PAGE_REQUIRED");
+  requireValue((dom && s.tab?.id !== undefined) || trusted, "WEB_PAGE_REQUIRED");
   requireValue(validTrace(m.trace), "INVALID_TRACE");
-  requireValue(
-    Array.isArray(m.sources) && m.sources.length > 0 && m.sources.length <= 64,
-    "BATCH_LIMIT",
-  );
 
   const base = await config();
-  const domain = m.domain || dom || "https://qingyi.local";
+  const domain =
+    trusted && typeof m.domain === "string" && m.domain
+      ? m.domain
+      : dom || "https://qingyi.local";
   const { config: c, rule } = await effectiveConfigForDomain(base, domain);
   const sourceLang = normalizeLang(m.sourceLang || rule?.sourceLang || "auto");
   const targetLang = normalizeLang(m.targetLang || c.targetLang || "zh-CN");
   const token = await readManagerToken();
+  const limits = await getManagerLimits(c.localUrl, token);
+
+  requireValue(
+    Array.isArray(m.sources) &&
+      m.sources.length > 0 &&
+      m.sources.length <= Math.min(64, limits.max_segments),
+    "translation_too_many_segments",
+  );
   const t = m.trace as Trace;
   const controller = new AbortController();
-  if (own(s) && typeof m.opId === "string") activeUiOps.set(m.opId, controller);
+  if (trusted && typeof m.opId === "string") activeUiOps.set(m.opId, controller);
 
   const sources: string[] = m.sources;
   const translations: (string | null)[] = new Array(sources.length).fill(null);
   const channels: ("local" | "cloud" | "cache")[] = new Array(
     sources.length,
   ).fill("cache");
+  const sourceKinds: (string | undefined)[] = new Array(sources.length);
   const errors: (string | undefined)[] = new Array(sources.length);
   const routes: ({ id: string; label?: string; model?: string } | null)[] =
     new Array(sources.length).fill(null);
   const prio = Number.isInteger(m.priority) ? m.priority : 0;
 
-  activeStreams++;
+  const rawSegments: StreamSegmentInput[] = sources.map((source, index) => ({
+    index,
+    source: String(source),
+    priority: prio,
+  }));
+  const { expanded, mapping } = splitOversizedSegments(
+    rawSegments,
+    limits.max_segment_chars,
+  );
+  const partTranslations = new Map<number, (string | undefined)[]>();
+  for (const entry of mapping) {
+    if (entry.totalParts > 1 && !partTranslations.has(entry.origIndex)) {
+      partTranslations.set(entry.origIndex, new Array(entry.totalParts));
+    }
+  }
+  const batches = chunkSegmentsByLimits(expanded, limits);
+  const foreground = s.tab?.id ? isTabActive(s.tab.id) : true;
+
   try {
-    await streamManagerTranslate(
+    await runManagerRequest(
       c.localUrl,
-      token,
-      {
-        segments: sources.map((source, index) => ({
-          index,
-          source,
-          priority: prio,
-        })),
-        source_lang: sourceLang,
-        target_lang: targetLang,
-        domain,
-        routing: rule?.routing,
-        model: rule?.model,
-      },
-      t,
-      controller.signal,
-      (ev) => {
-        if (ev.type === "segment") {
-          if (ev.translation) {
-            translations[ev.index] = ev.translation;
-            channels[ev.index] = ev.channel || "local";
-            if (ev.route_id) {
-              routes[ev.index] = {
-                id: ev.route_id,
-                label: routeLabels.get(ev.route_id)?.label,
-                model: ev.model,
-              };
-            }
-          } else {
-            errors[ev.index] = ev.error || "TRANSLATION_FAILED";
-          }
+      async () => {
+        for (const batch of batches) {
+          await streamManagerTranslate(
+            c.localUrl,
+            token,
+            {
+              segments: batch,
+              source_lang: sourceLang,
+              target_lang: targetLang,
+              domain,
+              routing: rule?.routing,
+              model: rule?.model,
+            },
+            t,
+            controller.signal,
+            (ev) => {
+              if (ev.type !== "segment") return;
+              const entry = mapping[ev.index];
+              if (!entry) return;
+              const oi = entry.origIndex;
+              if (ev.translation) {
+                if (entry.totalParts === 1) {
+                  translations[oi] = ev.translation;
+                } else {
+                  const arr = partTranslations.get(oi)!;
+                  arr[entry.partIndex] = ev.translation;
+                  if (arr.every((p) => typeof p === "string")) {
+                    translations[oi] = arr.join("");
+                  }
+                }
+                channels[oi] = ev.channel || "local";
+                if (ev.source_kind) sourceKinds[oi] = ev.source_kind;
+                if (ev.route_id) {
+                  routes[oi] = {
+                    id: ev.route_id,
+                    label: routeLabels.get(ev.route_id)?.label,
+                    model: ev.model,
+                  };
+                }
+              } else {
+                errors[oi] = ev.error || "translation_failed";
+                translations[oi] = null;
+              }
+            },
+          );
         }
       },
+      { foreground, signal: controller.signal },
     );
     if (!translations.some((v) => v !== null)) {
-      throw new Error(errors.find(Boolean) || "TRANSLATION_FAILED");
+      throw new Error(errors.find(Boolean) || "translation_failed");
     }
-    return { translations, channels, routes, errors, trace: t };
-  } catch (err) {
-    if (err instanceof Error && err.message === "MANAGER_UNPAIRED") {
-      await clearManagerToken();
-    }
-    throw err;
+    return { translations, channels, sourceKinds, routes, errors, trace: t };
   } finally {
-    if (own(s) && typeof m.opId === "string") activeUiOps.delete(m.opId);
-    onStreamFinished();
+    if (trusted && typeof m.opId === "string") activeUiOps.delete(m.opId);
   }
 }
 
@@ -622,7 +774,10 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
   switch (m.type) {
     case "PUBLIC": {
       const base = await config();
-      const dom = m.domain || senderOrigin(s);
+      const dom =
+        trusted && typeof m.domain === "string" && m.domain
+          ? m.domain
+          : senderOrigin(s);
       const data = await chrome.storage.local.get([
         "sites",
         "site.rules",
@@ -684,19 +839,24 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
       const t = validTrace(m.trace) ? m.trace : newTrace();
       const base = await config();
       const token = await readManagerToken();
-      return saveRevisionToManager(
-        base.localUrl,
-        token,
-        {
-          source: String(m.source || ""),
-          translation: String(m.translation || ""),
-          domain: String(m.domain ?? dom ?? "*"),
-          source_lang: normalizeLang(m.sourceLang || "auto"),
-          target_lang: normalizeLang(
-            m.targetLang || base.targetLang || "zh-CN",
-          ),
-        },
-        t,
+      return runManagerRequest(base.localUrl, () =>
+        saveRevisionToManager(
+          base.localUrl,
+          token,
+          {
+            source: String(m.source || ""),
+            translation: String(m.translation || ""),
+            domain:
+              trusted && typeof m.domain === "string" && m.domain
+                ? m.domain
+                : dom || "*",
+            source_lang: normalizeLang(m.sourceLang || "auto"),
+            target_lang: normalizeLang(
+              m.targetLang || base.targetLang || "zh-CN",
+            ),
+          },
+          t,
+        ),
       );
     }
     case "CANCEL":
@@ -720,15 +880,6 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
         token,
         typeof m.route === "string" ? m.route : "",
       );
-    }
-    case "QUICK_PAIR": {
-      const base = await config();
-      const started = await requestManagerPairing(
-        base.localUrl,
-        chrome.runtime.id,
-        chrome.runtime.getManifest().version,
-      );
-      return started;
     }
     case "POSITION":
       requireValue(
@@ -783,10 +934,11 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           "ui.translationStyle",
           AUTH_KEY,
         ]);
+        const { [AUTH_KEY]: authEntry, ...publicStored } = stored;
         result = {
           ...publicConfig(await config()),
-          paired: Boolean(stored[AUTH_KEY]?.token),
-          ...stored,
+          paired: Boolean(authEntry?.token),
+          ...publicStored,
           siteRules: normalizeSiteRules(stored.sites, stored["site.rules"]),
         };
         break;
@@ -848,6 +1000,7 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           );
           void observeManagerBundleVersion(hb.extension_version);
           rememberRoutes(hb.routes);
+          void getManagerLimits(base.localUrl, token, true);
           const hbCompat = checkApiCompatibility(
             hb.api_version ?? health.apiVersion,
             hb.min_client_api_version ?? health.minClientApiVersion,
@@ -868,21 +1021,44 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
             cloudConfigured: hb.cloud_configured,
           };
         } catch (err) {
-          if (err instanceof Error && err.message === "MANAGER_UNPAIRED") {
+          const code =
+            err instanceof Error ? err.message : "MANAGER_CONNECTION_ERROR";
+          if (code === "MANAGER_UNPAIRED") {
             await clearManagerToken();
+            routeLabels.clear();
+            result = {
+              reachable: true,
+              updating: false,
+              paired: false,
+              managerVersion: health.version,
+              apiVersion: health.apiVersion,
+            };
+          } else {
+            // Non-auth heartbeat errors keep paired=true and report connectionError (E-07).
+            result = {
+              reachable: true,
+              updating: false,
+              paired: true,
+              connectionError: code,
+              managerVersion: health.version,
+              apiVersion: health.apiVersion,
+              compatible: true,
+            };
           }
-          result = {
-            reachable: true,
-            updating: false,
-            paired: false,
-            managerVersion: health.version,
-          };
         }
+        break;
+      }
+      case "UNPAIR": {
+        await clearManagerToken();
+        routeLabels.clear();
+        cachedLimits = { ...DEFAULT_TRANSLATION_LIMITS };
+        cachedLimitsAt = 0;
+        result = { unpaired: true };
         break;
       }
       case "PAIR_REQUEST": {
         const base = configFrom(m.config || {}, await config());
-        await chrome.storage.local.set({ [CONFIG_KEY]: base });
+        // Do not persist localUrl until pairing is approved (E-06).
         result = await requestManagerPairing(
           base.localUrl,
           chrome.runtime.id,
@@ -890,16 +1066,35 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
         );
         break;
       }
+      case "PAIR_CANCEL": {
+        if (typeof m.requestId === "string" && m.requestId.trim()) {
+          pairingCancelTracker.cancel(m.requestId);
+        }
+        result = { cancelled: true };
+        break;
+      }
       case "PAIR_POLL": {
-        const base = await config();
-        const poll = await pollManagerPairing(
-          base.localUrl,
-          String(m.requestId || ""),
-        );
+        const requestId = String(m.requestId || "").trim();
+        if (pairingCancelTracker.isCancelled(requestId)) {
+          result = { status: "cancelled" };
+          break;
+        }
+        const base = m.config?.localUrl
+          ? configFrom(m.config, await config())
+          : await config();
+        const poll = await pollManagerPairing(base.localUrl, requestId);
+        // Re-check cancellation after awaiting network so late approved responses are dropped (E-06).
+        if (pairingCancelTracker.isCancelled(requestId)) {
+          result = { status: "cancelled" };
+          break;
+        }
         if (poll.status === "approved" && poll.token) {
+          await chrome.storage.local.set({ [CONFIG_KEY]: base });
           await saveManagerToken(poll.token, poll.extensionVersion);
           baselineBundleVersion =
             poll.extensionVersion || baselineBundleVersion;
+          pairingCancelTracker.clear(requestId);
+          void getManagerLimits(base.localUrl, poll.token, true);
         }
         result = poll;
         break;

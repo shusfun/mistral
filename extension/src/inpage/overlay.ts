@@ -1,7 +1,13 @@
 import themeTokens from "@shared/design-system/tokens.css";
 import ladderTokens from "../ui/tokens-ladder.css";
 import progressStyles from "../ui/progress.css";
-import { normalizePageLang as normalizeUiLang } from "./errors-lite";
+import { decideOverlayClose } from "@shared/design-system/overlay-policy";
+import { orderedPlaceholders, validTranslation } from "../types";
+import {
+  DEFAULT_UI_LANG,
+  normalizePageLang as normalizeUiLang,
+  resolvePageError,
+} from "./errors-lite";
 import type { OriginText } from "./origin";
 
 const ICON_CLOSE =
@@ -11,19 +17,62 @@ const ICON_RETRY =
 const ICON_PEN =
   '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5l2 2L6 12l-2.6.6L4 10z"/></svg>';
 
-// Pick the card palette from the page itself when the user left the theme on "system".
-function hostPrefersDark(): boolean {
-  const pick = (el: Element | null) => {
-    if (!el) return null;
-    const m = getComputedStyle(el).backgroundColor.match(
-      /rgba?\(([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?/,
-    );
-    if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) return null;
+// Pick the card palette from the page itself when the user left the theme on "system" (E-17).
+function parseCssColorDark(raw: string): boolean | null {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s || s === "transparent") return null;
+
+  let m = s.match(/rgba?\(([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?\)/);
+  if (m) {
+    if (m[4] !== undefined && Number(m[4]) < 0.5) return null;
     const [r, g, b] = [m[1], m[2], m[3]].map((v) => Number(v) / 255);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
+  }
+
+  m = s.match(/hsla?\(([\d.]+)(?:deg|rad|turn)?[ ,]+([\d.]+)%[ ,]+([\d.]+)%(?:[ ,/]+([\d.]+))?\)/);
+  if (m) {
+    if (m[4] !== undefined && Number(m[4]) < 0.5) return null;
+    return Number(m[3]) / 100 < 0.45;
+  }
+
+  m = s.match(/ok(?:lch|lab)\(([\d.]+)(%)?(?:[^/)]*)(?:\/\s*([\d.]+)(%)?)?\)/);
+  if (m) {
+    if (m[3] !== undefined) {
+      const alpha = m[4] ? Number(m[3]) / 100 : Number(m[3]);
+      if (alpha < 0.5) return null;
+    }
+    const lightness = m[2] ? Number(m[1]) / 100 : Number(m[1]);
+    return lightness < 0.55;
+  }
+
+  m = s.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/);
+  if (m) {
+    if (m[4] !== undefined && Number(m[4]) < 0.5) return null;
+    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
+  }
+
+  return null;
+}
+
+function hostPrefersDark(): boolean {
+  const pickScheme = (el: Element | null) => {
+    if (!el) return null;
+    const cs = (getComputedStyle(el).colorScheme || "").toLowerCase();
+    const tokens = cs.split(/\s+/).filter(Boolean);
+    if (tokens.includes("dark") && !tokens.includes("light")) return true;
+    if (tokens.includes("light") && !tokens.includes("dark")) return false;
+    return null;
   };
-  const fromPage = pick(document.body) ?? pick(document.documentElement);
-  if (fromPage !== null) return fromPage;
+  const pickBg = (el: Element | null) => {
+    if (!el) return null;
+    return parseCssColorDark(getComputedStyle(el).backgroundColor);
+  };
+  const fromBg = pickBg(document.body) ?? pickBg(document.documentElement);
+  const fromScheme =
+    pickScheme(document.body) ?? pickScheme(document.documentElement);
+  if (fromBg !== null) return fromBg;
+  if (fromScheme !== null) return fromScheme;
   return matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
 }
 
@@ -69,7 +118,7 @@ export function createInPageOverlay(
 ) {
   let lang = normalizeUiLang(
     initial.locale ||
-      (typeof navigator !== "undefined" ? navigator.language : "zh-CN"),
+      (typeof navigator !== "undefined" ? navigator.language : DEFAULT_UI_LANG),
   );
   let progressVisible = initial.progressVisible;
   let position = initial.position;
@@ -125,7 +174,7 @@ export function createInPageOverlay(
       <button type="button" class="state-action btn" hidden></button>
     </section>
     <section class="popover" hidden role="dialog"></section>
-    <section class="hovercard" hidden role="tooltip"></section>
+    <section class="hovercard" hidden role="region" aria-label="译文详情"></section>
     <div class="area-banner" hidden></div>
     <div class="area-rect" hidden></div>
   `;
@@ -165,6 +214,10 @@ export function createInPageOverlay(
       "aria-label",
       isEn ? "Translation progress" : "翻译进度",
     );
+    hoverEl.setAttribute(
+      "aria-label",
+      isEn ? "Translation details" : "译文详情",
+    );
   }
   syncLabels();
 
@@ -185,13 +238,15 @@ export function createInPageOverlay(
     }
   }
 
-  function clampPositionToViewport() {
-    if (!position || drag) return;
-    // Compensate if <html> has transform/filter creating a shifted containing block (Q-V2).
-    let offsetLeft = 0;
-    let offsetTop = 0;
+  function getHostOffset(): { left: number; top: number } {
     const docRect = document.documentElement?.getBoundingClientRect?.();
-    if (docRect && !host.matches(":popover-open")) {
+    let isPopoverOpen = false;
+    try {
+      isPopoverOpen = host.matches(":popover-open");
+    } catch {
+      isPopoverOpen = false;
+    }
+    if (docRect && !isPopoverOpen) {
       const cs = getComputedStyle(document.documentElement);
       if (
         cs.transform !== "none" ||
@@ -199,18 +254,24 @@ export function createInPageOverlay(
         cs.perspective !== "none" ||
         cs.contain.includes("paint")
       ) {
-        offsetLeft = docRect.left;
-        offsetTop = docRect.top;
+        return { left: docRect.left, top: docRect.top };
       }
     }
+    return { left: 0, top: 0 };
+  }
+
+  function clampPositionToViewport() {
+    if (!position || drag) return;
+    // Compensate if <html> has transform/filter creating a shifted containing block (Q-V2).
+    const offset = getHostOffset();
     const maxLeft = Math.max(7, innerWidth - boxWidth - 7);
     const maxTop = Math.max(7, innerHeight - boxHeight - 7);
     const left = Math.max(7, Math.min(maxLeft, position.x * innerWidth));
     const top = Math.max(7, Math.min(maxTop, position.y * innerHeight));
     box.style.right = "auto";
     box.style.bottom = "auto";
-    box.style.left = `${left - offsetLeft}px`;
-    box.style.top = `${top - offsetTop}px`;
+    box.style.left = `${left - offset.left}px`;
+    box.style.top = `${top - offset.top}px`;
   }
 
   function maybeUnmountIfIdle() {
@@ -320,7 +381,14 @@ export function createInPageOverlay(
     if (!drag || (e as PointerEvent).pointerId !== drag.pointer) return;
     const moved = drag.moved;
     drag = undefined;
-    if (!moved) return;
+    if (!moved) {
+      suppressClick = false;
+      return;
+    }
+    // Reset suppressClick shortly after pointerup so a drag without a subsequent click never eats the next click (E-19).
+    setTimeout(() => {
+      suppressClick = false;
+    }, 0);
     const r = box.getBoundingClientRect();
     position = {
       x: Math.max(0, Math.min(1, r.left / Math.max(1, innerWidth))),
@@ -391,8 +459,9 @@ export function createInPageOverlay(
       ? `Requests sent to mistral: ${snap.requests}`
       : `发往 mistral 的段落：${snap.requests}`;
 
+    const doneCount = snap.rendered + snap.failed;
     const pct = snap.discovered
-      ? Math.min(100, Math.round((snap.rendered / snap.discovered) * 100))
+      ? Math.min(100, Math.round((doneCount / snap.discovered) * 100))
       : 0;
     fillEl.style.transform = `scaleX(${pct / 100})`;
     pctEl.textContent = snap.discovered ? `${pct}%` : "";
@@ -417,9 +486,19 @@ export function createInPageOverlay(
   }
 
   // --- Selection Translation & Inline Revision Popover ---
+  let popoverGuard: {
+    mode: "selection" | "revision" | "error";
+    isDirty: () => boolean;
+    showConfirm: () => void;
+    confirmOpen: boolean;
+  } | null = null;
+  let lastPopoverRect: DOMRect | null = null;
+
   function positionPopoverNear(rect: DOMRect) {
+    lastPopoverRect = rect;
     ensureMounted();
     popoverEl.hidden = false;
+    const offset = getHostOffset();
     const popRect = popoverEl.getBoundingClientRect();
     const w = popRect.width || 340;
     const h = popRect.height || 180;
@@ -429,15 +508,64 @@ export function createInPageOverlay(
       spaceBelow >= h + 15 || rect.top < h + 15
         ? Math.min(innerHeight - h - 11, rect.bottom + 7)
         : Math.max(11, rect.top - h - 7);
-    popoverEl.style.left = `${left}px`;
-    popoverEl.style.top = `${top}px`;
+    popoverEl.style.left = `${left - offset.left}px`;
+    popoverEl.style.top = `${top - offset.top}px`;
   }
 
   function closePopover() {
+    popoverGuard = null;
+    lastPopoverRect = null;
     popoverEl.classList.remove("narrow");
     popoverEl.hidden = true;
     popoverEl.replaceChildren();
     maybeUnmountIfIdle();
+  }
+
+  function requestClosePopover(
+    source: "backdrop" | "close-button" | "cancel" | "escape",
+  ) {
+    if (!popoverGuard || popoverGuard.mode !== "revision") {
+      closePopover();
+      return;
+    }
+    const decision = decideOverlayClose(source, {
+      dirty: popoverGuard.isDirty(),
+      closable: true,
+      isTop: true,
+      popoverOpen: false,
+    });
+    if (decision === "ignore") return;
+    if (decision === "confirm") {
+      popoverGuard.showConfirm();
+      return;
+    }
+    closePopover();
+  }
+
+  function renderTextWithPlaceholderChips(
+    container: HTMLElement,
+    text: string,
+    isEn: boolean,
+  ) {
+    const tokenRe = /__QY(\d+)__/g;
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    let count = 0;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > cursor) {
+        container.append(document.createTextNode(text.slice(cursor, match.index)));
+      }
+      count++;
+      const chip = document.createElement("span");
+      chip.className = "qy-ph-chip";
+      chip.setAttribute("contenteditable", "false");
+      chip.textContent = isEn ? `Part ${count}` : `片段 ${count}`;
+      container.append(chip);
+      cursor = match.index + match[0].length;
+    }
+    if (cursor < text.length) {
+      container.append(document.createTextNode(text.slice(cursor)));
+    }
   }
 
   function showSelectionPopover(params: {
@@ -454,6 +582,12 @@ export function createInPageOverlay(
     onRetranslateSource?: (editedSource: string) => void;
   }) {
     const isEn = en();
+    popoverGuard = {
+      mode: "selection",
+      isDirty: () => false,
+      showConfirm: closePopover,
+      confirmOpen: false,
+    };
     popoverEl.replaceChildren();
 
     const head = document.createElement("div");
@@ -567,6 +701,7 @@ export function createInPageOverlay(
 
         editSrcBtn.onclick = () => {
           editorWrap!.hidden = !editorWrap!.hidden;
+          positionPopoverNear(params.rect);
           if (!editorWrap!.hidden) srcArea.focus();
         };
         actions.append(editSrcBtn);
@@ -622,10 +757,97 @@ export function createInPageOverlay(
 
     const srcBox = document.createElement("div");
     srcBox.className = "popover-source";
-    srcBox.textContent = params.source;
+    renderTextWithPlaceholderChips(srcBox, params.source, isEn);
 
-    const editor = document.createElement("textarea");
-    editor.value = params.initialTranslation;
+    // Protect internal __QY0__ placeholders with non-editable chips and per-segment inputs (E-02).
+    const tokens = orderedPlaceholders(params.source);
+    let readCurrentValue: () => string;
+    let focusFirst: () => void;
+    let editorNode: HTMLElement;
+
+    if (tokens.length === 0) {
+      const editor = document.createElement("textarea");
+      editor.value = params.initialTranslation;
+      readCurrentValue = () => editor.value.trim();
+      focusFirst = () => editor.focus();
+      editorNode = editor;
+    } else {
+      const segWrap = document.createElement("div");
+      segWrap.className = "qy-rev-segments";
+      const tokenRe = /__QY\d+__/g;
+      const matches = [...params.initialTranslation.matchAll(tokenRe)];
+      const slots: HTMLTextAreaElement[] = [];
+
+      tokens.forEach((_tok, i) => {
+        const start = matches[i] ? matches[i].index! + matches[i][0].length : 0;
+        const end = matches[i + 1] ? matches[i + 1].index! : params.initialTranslation.length;
+        const initialSlice = matches[i]
+          ? params.initialTranslation.slice(start, end)
+          : i === 0
+            ? params.initialTranslation.replace(/__QY\d+__/g, "")
+            : "";
+
+        const sep = document.createElement("div");
+        sep.className = "qy-rev-sep";
+        const chip = document.createElement("span");
+        chip.className = "qy-ph-chip";
+        chip.setAttribute("contenteditable", "false");
+        chip.textContent = isEn ? `Part ${i + 1}` : `片段 ${i + 1}`;
+        sep.append(chip);
+        segWrap.append(sep);
+
+        const area = document.createElement("textarea");
+        area.rows = 2;
+        area.value = initialSlice;
+        slots.push(area);
+        segWrap.append(area);
+      });
+
+      readCurrentValue = () =>
+        tokens.map((tok, i) => `${tok}${slots[i]?.value ?? ""}`).join("").trim();
+      focusFirst = () => slots[0]?.focus();
+      editorNode = segWrap;
+    }
+
+    const initialTrimmed = params.initialTranslation.trim();
+    const confirmBar = document.createElement("div");
+    confirmBar.className = "qy-rev-confirm";
+    confirmBar.hidden = true;
+    const confirmText = document.createElement("span");
+    confirmText.textContent = isEn
+      ? "Discard unsaved revision?"
+      : "放弃未保存的修订？";
+    const confirmActions = document.createElement("div");
+    confirmActions.className = "qy-rev-confirm-actions";
+    const keepEditingBtn = document.createElement("button");
+    keepEditingBtn.type = "button";
+    keepEditingBtn.className = "btn";
+    keepEditingBtn.textContent = isEn ? "Keep editing" : "继续编辑";
+    keepEditingBtn.onclick = () => {
+      confirmBar.hidden = true;
+      if (popoverGuard) popoverGuard.confirmOpen = false;
+      positionPopoverNear(lastPopoverRect || params.rect);
+      focusFirst();
+    };
+    const discardBtn = document.createElement("button");
+    discardBtn.type = "button";
+    discardBtn.className = "btn";
+    discardBtn.textContent = isEn ? "Discard" : "放弃并关闭";
+    discardBtn.onclick = closePopover;
+    confirmActions.append(keepEditingBtn, discardBtn);
+    confirmBar.append(confirmText, confirmActions);
+
+    popoverGuard = {
+      mode: "revision",
+      isDirty: () => readCurrentValue() !== initialTrimmed,
+      confirmOpen: false,
+      showConfirm: () => {
+        if (popoverGuard) popoverGuard.confirmOpen = true;
+        confirmBar.hidden = false;
+        positionPopoverNear(lastPopoverRect || params.rect);
+        keepEditingBtn.focus();
+      },
+    };
 
     const statusMsg = document.createElement("div");
     statusMsg.className = "popover-status";
@@ -637,15 +859,24 @@ export function createInPageOverlay(
     cancelBtn.type = "button";
     cancelBtn.className = "btn";
     cancelBtn.textContent = isEn ? "Cancel" : "取消";
-    cancelBtn.onclick = closePopover;
+    cancelBtn.onclick = () => requestClosePopover("cancel");
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "btn primary";
     saveBtn.textContent = isEn ? "Save revision" : "保存修订";
     saveBtn.onclick = async () => {
-      const nextVal = editor.value.trim();
-      if (!nextVal) return;
+      const nextVal = readCurrentValue();
+      if (!validTranslation(params.source, nextVal)) {
+        statusMsg.hidden = false;
+        statusMsg.setAttribute("role", "alert");
+        statusMsg.textContent = resolvePageError(
+          "invalid_translation",
+          lang,
+        ).message;
+        positionPopoverNear(lastPopoverRect || params.rect);
+        return;
+      }
       saveBtn.disabled = true;
       try {
         await callbacks.onSaveRevision({
@@ -657,19 +888,16 @@ export function createInPageOverlay(
       } catch (err) {
         saveBtn.disabled = false;
         statusMsg.hidden = false;
-        statusMsg.textContent =
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? "Save failed."
-              : "保存失败。";
+        statusMsg.setAttribute("role", "alert");
+        statusMsg.textContent = resolvePageError(err, lang).message;
+        positionPopoverNear(lastPopoverRect || params.rect);
       }
     };
 
     actions.append(cancelBtn, saveBtn);
-    popoverEl.append(head, srcBox, editor, actions, statusMsg);
+    popoverEl.append(head, srcBox, editorNode, confirmBar, actions, statusMsg);
     positionPopoverNear(params.rect);
-    editor.focus();
+    focusFirst();
   }
 
   function closeButton(isEn: boolean) {
@@ -679,7 +907,7 @@ export function createInPageOverlay(
     close.innerHTML = ICON_CLOSE;
     close.setAttribute("aria-label", isEn ? "Close" : "关闭");
     close.title = isEn ? "Close" : "关闭";
-    close.onclick = closePopover;
+    close.onclick = () => requestClosePopover("close-button");
     return close;
   }
 
@@ -711,19 +939,20 @@ export function createInPageOverlay(
   ) {
     ensureMounted();
     el.hidden = false;
+    const offset = getHostOffset();
     const r = el.getBoundingClientRect();
     const w = r.width || 320;
     const h = r.height || 120;
     const gap = 8;
     // Small chips sit in the margin beside the line so neither text is covered.
     if (preferSide && rect.right + gap + w <= innerWidth - gap) {
-      el.style.left = `${rect.right + gap}px`;
-      el.style.top = `${Math.max(gap, Math.min(innerHeight - h - gap, rect.top))}px`;
+      el.style.left = `${rect.right + gap - offset.left}px`;
+      el.style.top = `${Math.max(gap, Math.min(innerHeight - h - gap, rect.top)) - offset.top}px`;
       return;
     }
     if (preferSide) {
-      el.style.left = `${Math.max(gap, Math.min(innerWidth - w - gap, rect.left))}px`;
-      el.style.top = `${Math.min(innerHeight - h - gap, rect.bottom + gap)}px`;
+      el.style.left = `${Math.max(gap, Math.min(innerWidth - w - gap, rect.left)) - offset.left}px`;
+      el.style.top = `${Math.min(innerHeight - h - gap, rect.bottom + gap) - offset.top}px`;
       return;
     }
     // Tall paragraphs: anchor to the line under the pointer instead of the whole block.
@@ -736,8 +965,8 @@ export function createInPageOverlay(
       top0 >= h + gap * 2
         ? top0 - h - gap
         : Math.min(innerHeight - h - gap, bottom0 + gap);
-    el.style.left = `${left}px`;
-    el.style.top = `${Math.max(gap, top)}px`;
+    el.style.left = `${left - offset.left}px`;
+    el.style.top = `${Math.max(gap, top) - offset.top}px`;
   }
 
   // --- Hover details: source text and where the translation came from ---
@@ -748,6 +977,16 @@ export function createInPageOverlay(
   hoverEl.addEventListener("pointerleave", () => {
     hoverPinned = false;
     hideHoverCard();
+  });
+  hoverEl.addEventListener("focusin", () => {
+    hoverPinned = true;
+  });
+  hoverEl.addEventListener("focusout", (e) => {
+    const next = (e as FocusEvent).relatedTarget as Node | null;
+    if (!next || !hoverEl.contains(next)) {
+      hoverPinned = false;
+      hideHoverCard();
+    }
   });
 
   function showHoverCard(params: {
@@ -806,10 +1045,18 @@ export function createInPageOverlay(
     rect: DOMRect;
     message: string;
     code: string;
+    actionLabel?: string;
+    onAction?: () => void;
     onRetry: () => void;
   }) {
     const isEn = en();
     hideHoverCard(true);
+    popoverGuard = {
+      mode: "error",
+      isDirty: () => false,
+      showConfirm: closePopover,
+      confirmOpen: false,
+    };
     popoverEl.replaceChildren();
     popoverEl.classList.add("narrow");
     const head = document.createElement("div");
@@ -837,6 +1084,17 @@ export function createInPageOverlay(
       params.onRetry();
     };
     actions.append(retry);
+    if (params.actionLabel && params.onAction) {
+      const fixBtn = document.createElement("button");
+      fixBtn.type = "button";
+      fixBtn.className = "btn";
+      fixBtn.textContent = params.actionLabel;
+      fixBtn.onclick = () => {
+        closePopover();
+        params.onAction!();
+      };
+      actions.append(fixBtn);
+    }
     popoverEl.append(head, body, code, actions);
     positionPopoverNear(params.rect);
     retry.focus();
@@ -845,6 +1103,16 @@ export function createInPageOverlay(
   // --- Area Selection Mode ("框选区域翻译") ---
   let areaModeActive = false;
   let areaStart: { x: number; y: number } | null = null;
+
+  function swallowClickOnce(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
+  function onAreaCancel() {
+    stopAreaSelection();
+  }
 
   function stopAreaSelection() {
     if (!areaModeActive) return;
@@ -856,6 +1124,8 @@ export function createInPageOverlay(
     window.removeEventListener("pointerdown", onAreaDown, true);
     window.removeEventListener("pointermove", onAreaMove, true);
     window.removeEventListener("pointerup", onAreaUp, true);
+    window.removeEventListener("pointercancel", onAreaCancel, true);
+    window.removeEventListener("blur", onAreaCancel, true);
     maybeUnmountIfIdle();
   }
 
@@ -864,6 +1134,7 @@ export function createInPageOverlay(
     if ((e.target as Element)?.closest?.("qingyi-overlay")) return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     areaStart = { x: e.clientX, y: e.clientY };
     areaRectEl.style.left = `${e.clientX}px`;
     areaRectEl.style.top = `${e.clientY}px`;
@@ -888,6 +1159,15 @@ export function createInPageOverlay(
     if (!areaModeActive || !areaStart) return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
+    // Swallow the trailing click emitted by pointerup so host links/buttons never fire (E-13).
+    window.addEventListener("click", swallowClickOnce, {
+      capture: true,
+      once: true,
+    });
+    setTimeout(() => {
+      window.removeEventListener("click", swallowClickOnce, true);
+    }, 100);
     const left = Math.min(areaStart.x, e.clientX);
     const top = Math.min(areaStart.y, e.clientY);
     const right = Math.max(areaStart.x, e.clientX);
@@ -931,6 +1211,8 @@ export function createInPageOverlay(
     window.addEventListener("pointerdown", onAreaDown, true);
     window.addEventListener("pointermove", onAreaMove, true);
     window.addEventListener("pointerup", onAreaUp, true);
+    window.addEventListener("pointercancel", onAreaCancel, true);
+    window.addEventListener("blur", onAreaCancel, true);
   }
 
   // Global Esc & outside-click dismissal for popover / area mode, and always-in-viewport resize clamp (Q-46).
@@ -940,7 +1222,8 @@ export function createInPageOverlay(
         e.preventDefault();
         stopAreaSelection();
       } else if (!popoverEl.hidden) {
-        closePopover();
+        e.preventDefault();
+        requestClosePopover("escape");
       }
     }
   });
@@ -951,7 +1234,7 @@ export function createInPageOverlay(
       if (popoverEl.hidden) return;
       const path = e.composedPath();
       if (!path.includes(popoverEl)) {
-        closePopover();
+        requestClosePopover("backdrop");
       }
     },
     true,

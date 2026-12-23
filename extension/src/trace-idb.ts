@@ -1,4 +1,4 @@
-import type { TraceEvent } from "./types";
+import { encoder, type TraceEvent } from "./types";
 import type { TraceSink } from "./trace";
 export class IndexedTraceSink implements TraceSink {
   private database?: Promise<IDBDatabase>;
@@ -51,7 +51,7 @@ export class IndexedTraceSink implements TraceSink {
       req.onsuccess = () => {
         let total = Number(req.result) || 0;
         for (const event of events) {
-          const bytes = new TextEncoder().encode(JSON.stringify(event)).length;
+          const bytes = encoder.encode(JSON.stringify(event)).length;
           submitted += bytes + 96;
           store.add({ event, bytes, traceId: event.traceId });
           total += bytes;
@@ -89,6 +89,20 @@ export class IndexedTraceSink implements TraceSink {
   ): Promise<TraceEvent[]> {
     const db = await this.open();
     const skipTarget = Math.max(0, Math.floor(offset) || 0);
+    if (limit === undefined && skipTarget === 0 && !batchId) {
+      return new Promise<TraceEvent[]>((resolve, reject) => {
+        const tx = db.transaction("events", "readonly"),
+          s = tx.objectStore("events"),
+          request = traceId
+            ? s.index("traceId").getAll(IDBKeyRange.only(traceId))
+            : s.getAll();
+        request.onsuccess = () => {
+          const rows = (request.result || []) as { event: TraceEvent }[];
+          resolve(rows.map((r) => r.event));
+        };
+        request.onerror = () => reject(request.error);
+      });
+    }
     return new Promise<TraceEvent[]>((resolve, reject) => {
       const tx = db.transaction("events", "readonly"),
         s = tx.objectStore("events"),

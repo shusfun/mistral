@@ -13,8 +13,10 @@ import {
 import { DiagnosticSection } from "./DiagnosticSection";
 import { ManagerSection } from "./ManagerSection";
 import { ReadingSection } from "./ReadingSection";
+import { DEFAULT_UI_LANG } from "../inpage/errors-lite";
 import { applyThemeDom, runTracedUiOp, scopedRpc } from "./rpc";
 import { SkeletonLines } from "../ui/status";
+import pkg from "../../package.json";
 import type { SectionId, SettingsView } from "./types";
 
 const SECTIONS: {
@@ -75,18 +77,18 @@ export function App() {
     detail?: string;
   } | null>(null);
 
-  const lang: UiLang = normalizeUiLang(config?.["ui.locale"] || "zh-CN");
+  const lang: UiLang = normalizeUiLang(config?.["ui.locale"] || DEFAULT_UI_LANG);
   const en = lang === "en";
 
   const version =
     typeof chrome !== "undefined" && chrome.runtime?.getManifest
       ? chrome.runtime.getManifest().version
-      : "0.2.2";
+      : pkg.version;
 
   const syncConfig = (c: SettingsView) => {
     setConfig(c);
     applyThemeDom(c["ui.theme"] || "system");
-    document.documentElement.lang = c["ui.locale"] === "en" ? "en" : "zh-CN";
+    document.documentElement.lang = c["ui.locale"] === "en" ? "en" : DEFAULT_UI_LANG;
   };
 
   const loadInitial = async () => {

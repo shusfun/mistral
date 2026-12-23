@@ -1,9 +1,38 @@
 import { traceparent } from "./trace";
-import { decoder, type Trace } from "./types";
+import type { Trace } from "./types";
+import {
+  DEFAULT_TRANSLATION_LIMITS,
+  normalizeLimits,
+  type TranslationLimits,
+} from "./segments";
 
 // Client API this extension speaks; the manager advertises its own range (contract v1 §2).
 export const CLIENT_API_VERSION = 1;
 export const MIN_MANAGER_API_VERSION = 1;
+
+// Legal management console routes mirrored from web/src/App.tsx (contract C7).
+export const ALLOWED_MANAGER_ROUTES = new Set<string>([
+  "overview",
+  "translate",
+  "instances",
+  "models",
+  "channels",
+  "cache",
+  "device",
+  "connection",
+  "activity",
+  "updates",
+]);
+
+export function sanitizeManagerRoute(raw?: string | null): string {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/^#/, "")
+    .split("?")[0]
+    .split("/")[0]
+    .trim();
+  return ALLOWED_MANAGER_ROUTES.has(cleaned) ? cleaned : "";
+}
 
 export interface ManagerHealth {
   reachable: boolean;
@@ -15,7 +44,12 @@ export interface ManagerHealth {
   minClientApiVersion?: number;
 }
 
-export type ManagerRouteState = "ok" | "cooldown" | "failed" | "disabled";
+export type ManagerRouteState =
+  | "ok"
+  | "cooldown"
+  | "half_open"
+  | "failed"
+  | "disabled";
 
 export interface ManagerRoute {
   id: string;
@@ -23,6 +57,9 @@ export interface ManagerRoute {
   kind: "local" | "llm" | "deepl" | string;
   model: string;
   state: ManagerRouteState | string;
+  until?: string;
+  last_error?: string;
+  last_error_detail?: string;
 }
 
 export interface ManagerHeartbeat {
@@ -35,6 +72,10 @@ export interface ManagerHeartbeat {
   default_target_lang: string;
   cloud_configured: boolean;
   routes?: ManagerRoute[];
+}
+
+export interface ManagerCapabilities {
+  limits: TranslationLimits;
 }
 
 export type ApiCompatibility =
@@ -65,13 +106,26 @@ export function normalizeRoutes(raw: unknown): ManagerRoute[] {
       (r): r is Record<string, unknown> =>
         !!r && typeof r === "object" && typeof (r as any).id === "string",
     )
-    .map((r) => ({
-      id: String(r.id),
-      label: typeof r.label === "string" && r.label ? r.label : String(r.id),
-      kind: typeof r.kind === "string" ? r.kind : "llm",
-      model: typeof r.model === "string" ? r.model : "",
-      state: typeof r.state === "string" ? r.state : "ok",
-    }));
+    .map((r) => {
+      const state = typeof r.state === "string" && r.state ? r.state : "ok";
+      const route: ManagerRoute = {
+        id: String(r.id),
+        label: typeof r.label === "string" && r.label ? r.label : String(r.id),
+        kind: typeof r.kind === "string" ? r.kind : "llm",
+        model: typeof r.model === "string" ? r.model : "",
+        state,
+      };
+      if (state === "cooldown" && typeof r.until === "string" && r.until) {
+        route.until = r.until;
+      }
+      if (typeof r.last_error === "string" && r.last_error) {
+        route.last_error = r.last_error;
+      }
+      if (typeof r.last_error_detail === "string" && r.last_error_detail) {
+        route.last_error_detail = r.last_error_detail;
+      }
+      return route;
+    });
 }
 
 export interface PairingStartResult {
@@ -86,6 +140,8 @@ export interface PairingPollResult {
   code?: string;
   token?: string;
   extensionVersion?: string;
+  apiVersion?: number;
+  expiresAt?: string;
 }
 
 export interface ManagerLookupItem {
@@ -132,6 +188,7 @@ export type StreamEvent =
       route_label?: string;
       error?: string;
       fallback_reason?: string;
+      retry_after_seconds?: number;
     }
   | {
       type: "done";
@@ -154,28 +211,51 @@ const LEGACY_STORAGE_KEYS = [
   "pack.source",
 ];
 
-function mapManagerErrorCode(status: number, bodyCode?: string): string {
-  if (status === 401 || status === 403 || bodyCode === "invalid_token") {
-    return "MANAGER_UNPAIRED";
-  }
-  if (bodyCode === "manager_updating") return "MANAGER_UPDATING";
-  if (
-    bodyCode === "cloud_not_configured" ||
-    bodyCode === "cloud_key_required"
-  ) {
+// Map business error codes returned by HTTP responses or NDJSON stream events (contract C1).
+export function mapBusinessErrorCode(bodyCode?: string): string | undefined {
+  if (!bodyCode) return undefined;
+  const code = bodyCode.trim();
+  if (!code) return undefined;
+  if (code === "invalid_token") return "MANAGER_UNPAIRED";
+  if (code === "origin_rejected") return "origin_rejected";
+  if (code === "manager_updating") return "MANAGER_UPDATING";
+  if (code === "cloud_not_configured" || code === "cloud_key_required") {
     return "KEY_REQUIRED";
   }
-  if (bodyCode === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
-  if (bodyCode === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
-  if (bodyCode === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
+  if (code === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
+  if (code === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
+  if (code === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
   if (
-    bodyCode === "install_engine_and_model_first" ||
-    bodyCode === "model_not_installed"
+    code === "install_engine_and_model_first" ||
+    code === "model_not_installed"
   ) {
     return "LOCAL_MODEL_NOT_INSTALLED";
   }
-  if (bodyCode) return bodyCode;
+  if (code === "INVALID_TRANSLATION") return "invalid_translation";
+  return code;
+}
+
+export function mapManagerErrorCode(status: number, bodyCode?: string): string {
+  // Always prioritize explicit business error codes before HTTP status fallbacks (E-04).
+  const mapped = mapBusinessErrorCode(bodyCode);
+  if (mapped) return mapped;
+  if (status === 401 || status === 403) {
+    return "MANAGER_UNPAIRED";
+  }
   return `LOCAL_HTTP_${status}`;
+}
+
+async function mapFetchError(
+  localUrl: string,
+  fetchImpl: typeof fetch,
+  err: unknown,
+  signal?: AbortSignal,
+): Promise<Error> {
+  if (signal?.aborted) return new Error("CANCELLED");
+  if (err instanceof Error && err.message.startsWith("MANAGER_")) return err;
+  const health = await probeManagerHealth(localUrl, fetchImpl);
+  if (health.reachable && !health.ok) return new Error("MANAGER_UPDATING");
+  return new Error("MANAGER_OFFLINE");
 }
 
 export async function probeManagerHealth(
@@ -214,6 +294,33 @@ export async function probeManagerHealth(
   }
 }
 
+export async function fetchManagerCapabilities(
+  localUrl: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ManagerCapabilities> {
+  if (!token) return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 2500);
+  try {
+    const resp = await fetchImpl(`${localUrl}/api/v1/capabilities`, {
+      method: "GET",
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ac.signal,
+    });
+    if (!resp.ok) {
+      return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+    }
+    const data = await resp.json().catch(() => ({}));
+    return { limits: normalizeLimits(data?.limits) };
+  } catch {
+    return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const EXTENSION_CLIENT_LABEL = "轻译浏览器扩展";
 
 export function pairingRequestBody(extensionId: string, version: string) {
@@ -239,8 +346,8 @@ export async function requestManagerPairing(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(pairingRequestBody(extensionId, version)),
     });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err);
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -258,15 +365,16 @@ export async function pollManagerPairing(
   localUrl: string,
   requestId: string,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<PairingPollResult> {
   let resp: Response;
   try {
     resp = await fetchImpl(
       `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
-      { method: "GET", cache: "no-store" },
+      { method: "GET", cache: "no-store", signal },
     );
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err, signal);
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -277,6 +385,11 @@ export async function pollManagerPairing(
     code: data.code,
     token: data.token,
     extensionVersion: data.extension_version,
+    apiVersion: Number.isInteger(data.api_version)
+      ? data.api_version
+      : undefined,
+    expiresAt:
+      typeof data.expires_at === "string" ? data.expires_at : undefined,
   };
 }
 
@@ -296,8 +409,8 @@ export async function sendManagerHeartbeat(
       },
       body: JSON.stringify({ version }),
     });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err);
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -333,16 +446,24 @@ export async function lookupManagerBatch(
       },
       body: JSON.stringify(params),
     });
-  } catch {
-    const health = await probeManagerHealth(localUrl, fetchImpl);
-    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
-    throw new Error("MANAGER_OFFLINE");
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err);
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
   }
   return data as ManagerLookupResponse;
+}
+
+function normalizeStreamEvent(parsed: StreamEvent): StreamEvent {
+  if (parsed && parsed.type === "segment" && parsed.error) {
+    return {
+      ...parsed,
+      error: mapManagerErrorCode(200, parsed.error),
+    };
+  }
+  return parsed;
 }
 
 export async function streamManagerTranslate(
@@ -378,12 +499,7 @@ export async function streamManagerTranslate(
       body: JSON.stringify(params),
     });
   } catch (err) {
-    if (signal.aborted) throw new Error("CANCELLED");
-    const health = await probeManagerHealth(localUrl, fetchImpl);
-    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
-    throw err instanceof Error && err.message.startsWith("MANAGER_")
-      ? err
-      : new Error("MANAGER_OFFLINE");
+    throw await mapFetchError(localUrl, fetchImpl, err, signal);
   }
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
@@ -393,28 +509,30 @@ export async function streamManagerTranslate(
     throw new Error("INVALID_PROVIDER_RESPONSE");
   }
 
+  // Dedicated TextDecoder per stream so concurrent multi-byte UTF-8 chunks never corrupt each other (E-01).
+  const streamDecoder = new TextDecoder();
   const reader = resp.body.getReader();
   let buffer = "";
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += streamDecoder.decode(value, { stream: true });
       let nl = buffer.indexOf("\n");
       while (nl >= 0) {
         const line = buffer.slice(0, nl).trim();
         buffer = buffer.slice(nl + 1);
         if (line) {
           const parsed = JSON.parse(line) as StreamEvent;
-          onEvent(parsed);
+          onEvent(normalizeStreamEvent(parsed));
         }
         nl = buffer.indexOf("\n");
       }
     }
-    buffer += decoder.decode();
+    buffer += streamDecoder.decode();
     const tail = buffer.trim();
     if (tail) {
-      onEvent(JSON.parse(tail) as StreamEvent);
+      onEvent(normalizeStreamEvent(JSON.parse(tail) as StreamEvent));
     }
   } catch (err) {
     if (signal.aborted) throw new Error("CANCELLED");
@@ -433,15 +551,20 @@ export async function updateManagerStreamPriority(
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  const resp = await fetchImpl(`${localUrl}/api/v1/translate/priority`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      traceparent: traceparent(trace),
-    },
-    body: JSON.stringify({ stream_id: streamId, updates }),
-  });
+  let resp: Response;
+  try {
+    resp = await fetchImpl(`${localUrl}/api/v1/translate/priority`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        traceparent: traceparent(trace),
+      },
+      body: JSON.stringify({ stream_id: streamId, updates }),
+    });
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err);
+  }
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -473,8 +596,8 @@ export async function saveRevisionToManager(
       },
       body: JSON.stringify(entry),
     });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
+  } catch (err) {
+    throw await mapFetchError(localUrl, fetchImpl, err);
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -489,12 +612,17 @@ export async function showManagerDesktopOrWeb(
   hashRoute = "",
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ opened: "desktop" | "tab"; reachable: boolean }> {
+  const cleanRoute = sanitizeManagerRoute(hashRoute);
   const health = await probeManagerHealth(localUrl, fetchImpl);
-  if (health.reachable && token && !hashRoute) {
+  if (health.reachable && token) {
     try {
       const r = await fetchImpl(`${localUrl}/api/v1/manager/show`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(cleanRoute ? { route: cleanRoute } : {}),
       });
       if (r.ok) {
         return { opened: "desktop", reachable: true };
@@ -503,7 +631,7 @@ export async function showManagerDesktopOrWeb(
       // fall through to browser tab
     }
   }
-  const target = `${localUrl}/manage${hashRoute ? `#${hashRoute.replace(/^#/, "")}` : ""}`;
+  const target = `${localUrl}/manage${cleanRoute ? `#${cleanRoute}` : ""}`;
   if (typeof chrome !== "undefined" && chrome.tabs?.create) {
     await chrome.tabs.create({ url: target, active: true });
   }

@@ -1,4 +1,6 @@
 import { emitToPage, installChromeMock, params, sleep } from "./chrome-mock";
+import { DEFAULT_UI_LANG } from "../inpage/errors-lite";
+import { DEFAULT_LOCAL_URL } from "../types";
 import {
   ARTICLE_HTML,
   HOST_CSS,
@@ -14,14 +16,18 @@ const view = params.get("view") || "options";
 const theme = params.get("theme") || "light";
 const state = params.get("state") || "paired";
 const stage = params.get("stage") || "done";
-const locale = params.get("lang") === "en" ? "en" : "zh-CN";
+const locale = params.get("lang") === "en" ? "en" : DEFAULT_UI_LANG;
 
 const settings = {
-  localUrl: "http://127.0.0.1:19820",
+  localUrl: DEFAULT_LOCAL_URL,
   mode: (params.get("mode") as "bilingual" | "chinese") || "bilingual",
   targetLang: "zh-CN",
   translateAttributes: true,
-  paired: state !== "unpaired" && state !== "pairing",
+  paired:
+    state !== "unpaired" &&
+    state !== "pairing" &&
+    state !== "rejected" &&
+    state !== "expired",
   "ui.theme": theme,
   "ui.locale": locale,
   "ui.progressVisible": true,
@@ -50,7 +56,14 @@ installChromeMock({
     code: "482913",
     status: "pending",
   }),
-  PAIR_POLL: () => ({ status: "pending" }),
+  PAIR_POLL: () => ({
+    status:
+      state === "rejected"
+        ? "rejected"
+        : state === "expired"
+          ? "expired"
+          : "pending",
+  }),
   TRACE_READ: () => ({
     events: traceEvents(),
     hasMore: false,
@@ -79,6 +92,18 @@ installChromeMock({
     };
   },
   TRANSLATE_STREAM: async (m) => {
+    if (state === "error") {
+      emitToPage({
+        type: "STREAM_EVENT",
+        streamId: m.streamId,
+        event: {
+          type: "segment",
+          index: 0,
+          error: "cloud_key_required",
+        },
+      });
+      return { ok: true, streamId: m.streamId };
+    }
     const jobs = (m.segments as { index: number; source: string }[]).map(
       async (seg) => {
         const plan = planFor(seg.source, stage);
@@ -133,7 +158,7 @@ async function boot() {
   if (view === "options") {
     if (params.get("section")) location.hash = params.get("section")!;
     await import("../options");
-    if (state === "pairing") {
+    if (state === "pairing" || state === "rejected" || state === "expired") {
       for (let i = 0; i < 40; i++) {
         await sleep(100);
         const btn = [...document.querySelectorAll("button")].find((b) =>
@@ -145,6 +170,31 @@ async function boot() {
         }
       }
     }
+    return;
+  }
+  if (view === "revision") {
+    const { createInPageOverlay } = await import("../inpage/overlay");
+    document.documentElement.dataset.theme = theme;
+    document.body.style.cssText =
+      theme === "dark"
+        ? "margin:0;background:#0f1115;color:#d6d9de;min-height:100vh;"
+        : "margin:0;background:#fbfaf7;color:#1f2328;min-height:100vh;";
+    const ov = createInPageOverlay(
+      { theme, locale, progressVisible: false, isTopFrame: true },
+      {
+        onOpenSettings: () => {},
+        onSavePosition: () => {},
+        onSaveRevision: async () => {},
+        onAreaSelected: () => {},
+      },
+    );
+    ov.showRevisionEditor({
+      rect: new DOMRect(120, 60, 420, 32),
+      source:
+        "__QY0__Read more in __QY1__the error handling guide__QY2__ or release notes.",
+      initialTranslation:
+        "__QY0__更多内容见 __QY1__错误处理指南__QY2__ 或发布说明。",
+    });
     return;
   }
   if (view === "pdf") {

@@ -69,15 +69,22 @@ export const MiB = 1024 * 1024;
 export const CONFIG_KEY = "qingyi.reading.v4";
 export const AUTH_KEY = "qingyi.manager.auth";
 
+declare const __MISTRAL_DEV_MANAGER_URL__: string | undefined;
+
+export const DEFAULT_LOCAL_URL =
+  typeof __MISTRAL_DEV_MANAGER_URL__ !== "undefined" &&
+  __MISTRAL_DEV_MANAGER_URL__
+    ? __MISTRAL_DEV_MANAGER_URL__
+    : "http://127.0.0.1:19820";
+
 export const DEFAULTS: Config = {
-  localUrl: "http://127.0.0.1:19820",
+  localUrl: DEFAULT_LOCAL_URL,
   mode: "chinese",
   targetLang: "zh-CN",
   translateAttributes: true,
 };
 
 export const encoder = new TextEncoder();
-export const decoder = new TextDecoder();
 
 export async function sha256(value: string | Uint8Array): Promise<string> {
   const data = typeof value === "string" ? encoder.encode(value) : value;
