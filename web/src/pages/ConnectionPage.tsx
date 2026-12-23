@@ -30,6 +30,13 @@ import {
 import { api, isDesktopMode, nativeCommand } from "../api";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import type { StatusResponse } from "../types";
+import { EmptyState, IconButton, PageHeader, Section, StatusDot } from "../ui/primitives";
+import { IconPlug } from "../ui/icons";
+import { ClientIcon, clientTypeLabel } from "../components/PairingDialog";
+import { relativeTime } from "../llm-api";
+import type { ClientType } from "../llm-types";
+
+const CLIENT_GROUPS: ClientType[] = ["t3_powertools", "browser_extension"];
 
 interface RevisionItem {
   key: string;
@@ -260,6 +267,17 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
 
   const packs = data.translation_store?.pack_list || [];
   const ext = data.extension;
+  const grants = ext?.grants || [];
+  const pending = (ext?.pending_pairings || []).filter((p) => p.status === "pending");
+  const onlineCount = grants.filter((g) => g.connected_recent).length;
+  const openExtensionDir = () =>
+    void runTracked({ key: "conn:open-ext-dir", scope: "connection", lang: uiLang }, async () => {
+      if (isDesktopMode) {
+        await nativeCommand("open-extension-dir");
+      } else {
+        await api("/api/v1/extension/open-dir", {});
+      }
+    });
 
   return (
     <section class="panel mg-section">
@@ -271,152 +289,173 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         onChange={(e) => void handlePackFileChosen(e)}
       />
 
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navConnection")}</h1>
-          <Badge tone={ext?.paired ? "success" : "neutral"}>
-            {ext?.paired
-              ? en
-                ? "Qingyi Paired"
-                : "轻译已配对"
-              : en
-                ? "OpenAI v1"
-                : "本机服务"}
-          </Badge>
-          <span class="hint">{data.endpoint}</span>
-        </div>
-        <div class="actions" style={{ margin: 0 }}>
-          <Button
-            size="sm"
-            icon={<IconDownload size={13} />}
-            busy={store.isBusy("conn:export")}
-            onClick={handleExportDiagnostics}
-          >
-            {en ? "Export Diagnostics" : "导出脱敏诊断包"}
-          </Button>
-        </div>
-      </div>
-
-      <FeedbackBanner scope="connection" lang={uiLang} />
-
-      {/* 1. Bundled Qingyi Browser Extension Setup & Pairing */}
-      <SettingGroup
-        title={
+      <PageHeader
+        title={t(locale, "navConnection")}
+        meta={
+          <>
+            <StatusDot tone={onlineCount ? "ok" : "off"}>
+              {en ? `${onlineCount} of ${grants.length} clients online` : `${grants.length} 个客户端，${onlineCount} 个在线`}
+            </StatusDot>
+            <span class="ui-mono">{data.endpoint}</span>
+          </>
+        }
+        description={
           en
-            ? "Qingyi Browser Extension Setup & Pairing"
-            : "轻译浏览器扩展加载与配对"
+            ? "Apps that translate through mistral, the local API, dictionaries and logs."
+            : "通过 mistral 翻译的客户端、本机 API、词库和日志。"
         }
         actions={
           <Button
             size="sm"
-            variant="primary"
-            icon={<IconExternalLink size={13} />}
-            onClick={() =>
-              void runTracked(
-                { key: "conn:open-ext-dir", scope: "connection", lang: uiLang },
-                async () => {
-                  if (isDesktopMode) {
-                    await nativeCommand("open-extension-dir");
-                  } else {
-                    await api("/api/v1/extension/open-dir", {});
-                  }
-                },
-              )
-            }
+            icon={<IconDownload size={14} />}
+            busy={store.isBusy("conn:export")}
+            onClick={handleExportDiagnostics}
           >
-            {en ? "Open Extension Folder" : "打开扩展目录"}
+            {en ? "Export diagnostics" : "导出诊断包"}
           </Button>
         }
-        padded
+      />
+
+      <FeedbackBanner scope="connection" lang={uiLang} />
+
+      <Section
+        title={en ? "Connected clients" : "已连接的客户端"}
+        description={
+          en
+            ? "Each client gets its own token when you allow it. Revoking signs only that client out."
+            : "每个客户端在你点「允许」后拿到自己的凭证；撤销只影响那一个客户端。"
+        }
+        flush
+      >
+        {pending.length ? (
+          <div class="cl-group">
+            <div class="cl-group-head">{en ? "Waiting for approval" : "等待审批"}</div>
+            {pending.map((p) => (
+              <div key={p.request_id} class="cl-row">
+                <span class="cl-name">
+                  <strong>{p.client_label || clientTypeLabel(p.client_type, en)}</strong>
+                  <span class="ui-muted ui-mono">
+                    {en ? "Code" : "核对码"} {p.code}
+                  </span>
+                </span>
+                <StatusDot tone="info">{en ? "Pending" : "待审批"}</StatusDot>
+                <span class="cl-cell">{p.version ? `v${p.version}` : ""}</span>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => window.dispatchEvent(new CustomEvent("mistral:review-pairing", { detail: p.request_id }))}
+                >
+                  {en ? "Review" : "审批"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {CLIENT_GROUPS.map((type) => {
+          const items = grants.filter((g) => (g.client_type || "browser_extension") === type);
+          if (!items.length) return null;
+          return (
+            <div key={type} class="cl-group">
+              <div class="cl-group-head">
+                <ClientIcon type={type} size={14} />
+                <span>{clientTypeLabel(type, en)}</span>
+                <span class="ui-num">{items.length}</span>
+              </div>
+              {items.map((g) => {
+                const name = g.label || clientTypeLabel(type, en);
+                const id = g.client_id || g.extension_id || "";
+                const version = g.reported_version || g.version;
+                const outdated = type === "browser_extension" && version && ext?.bundle_version && version !== ext.bundle_version;
+                return (
+                  <div key={g.id} class="cl-row">
+                    <span class="cl-name">
+                      <strong title={name}>{name}</strong>
+                      <span class="ui-muted ui-mono ui-truncate" title={id}>
+                        {id ? `${id.slice(0, 16)}${id.length > 16 ? "…" : ""}` : ""}
+                      </span>
+                    </span>
+                    <StatusDot tone={g.connected_recent ? "ok" : "off"}>
+                      {g.connected_recent ? (en ? "Online" : "在线") : en ? "Offline" : "离线"}
+                    </StatusDot>
+                    <span class="cl-cell" title={outdated ? (en ? `Bundled: v${ext!.bundle_version}` : `随附版本 v${ext!.bundle_version}`) : undefined}>
+                      {version ? `v${version}` : en ? "Unknown" : "未知"}
+                      {outdated ? <span style={{ color: "var(--color-warning)" }}>{en ? " · update" : " · 待更新"}</span> : null}
+                      <br />
+                      {g.connected_recent
+                        ? en
+                          ? "Active now"
+                          : "正在使用"
+                        : g.last_seen_at
+                          ? relativeTime(g.last_seen_at, en)
+                          : en
+                            ? "Never seen"
+                            : "从未上线"}
+                    </span>
+                    <IconButton
+                      label={en ? `Revoke ${name}` : `撤销${name}的授权`}
+                      icon={<IconTrash size={15} />}
+                      tone="danger"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: en ? `Revoke ${name}?` : `撤销「${name}」的授权？`,
+                          message: en
+                            ? "It stops translating through mistral right away and has to pair again to come back."
+                            : "它会立刻停止通过 mistral 翻译，之后要重新配对才能再用。",
+                          danger: true,
+                          confirmLabel: en ? "Revoke" : "撤销",
+                          lang: uiLang,
+                        });
+                        if (!ok) return;
+                        await runTracked({ key: `conn:revoke:${g.id}`, scope: "connection", lang: uiLang }, async () => {
+                          await api("/api/v1/extension/pair/revoke", { id: g.id });
+                          await onRefresh();
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+        {!grants.length && !pending.length ? (
+          <EmptyState
+            icon={<IconPlug size={20} />}
+            title={en ? "No clients yet" : "还没有客户端连接"}
+            action={
+              <Button size="sm" variant="primary" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
+                {en ? "Open extension folder" : "打开扩展目录"}
+              </Button>
+            }
+          >
+            {en
+              ? "Click Pair in the browser extension or in T3 PowerTools, then allow it here."
+              : "在浏览器扩展或 T3 PowerTools 里点「配对」，再回到这里允许。"}
+          </EmptyState>
+        ) : null}
+      </Section>
+
+      <Section
+        title={en ? "Install the browser extension" : "安装浏览器扩展"}
+        description={
+          en
+            ? "Once: in Chrome, Edge or ego, turn on Developer mode, choose Load unpacked and pick this folder. Later updates install themselves."
+            : "只需一次：在 Chrome、Edge 或 ego 的扩展页打开开发者模式，选「加载已解压的扩展程序」并选中这个目录，以后会自动更新。"
+        }
+        actions={
+          grants.length || pending.length ? (
+            <Button size="sm" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
+              {en ? "Open folder" : "打开目录"}
+            </Button>
+          ) : null
+        }
       >
         <CopyField
-          label={
-            en
-              ? "Step 1 · Load this unpacked directory once in Chrome / Edge / ego (Developer Mode)"
-              : "第一步 · 在 Chrome / Edge / ego 扩展页开启开发者模式，「加载已解压的扩展程序」选中以下目录（仅需一次，后续自动热更新）"
-          }
+          label={en ? `Extension folder · bundled v${ext?.bundle_version || "?"}` : `扩展目录 · 随附 v${ext?.bundle_version || "?"}`}
           value={ext?.directory || ""}
           lang={uiLang}
         />
-
-        {(ext?.pending_pairings?.length || 0) > 0
-          ? ext!.pending_pairings.map((p) => (
-              <SettingRow
-                key={p.request_id}
-                title={
-                  en
-                    ? `Pending Pairing Request · Code ${p.code}`
-                    : `待批准配对请求 · 核对码 ${p.code}`
-                }
-                description={`${p.extension_id}${p.version ? ` · v${p.version}` : ""}`}
-              >
-                <div class="actions" style={{ margin: 0 }}>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() =>
-                      void api("/api/v1/extension/pair/approve", {
-                        request_id: p.request_id,
-                      }).then(() => onRefresh())
-                    }
-                  >
-                    {en ? "Allow" : "允许连接"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      void api("/api/v1/extension/pair/reject", {
-                        request_id: p.request_id,
-                      }).then(() => onRefresh())
-                    }
-                  >
-                    {en ? "Decline" : "拒绝"}
-                  </Button>
-                </div>
-              </SettingRow>
-            ))
-          : null}
-
-        {(ext?.grants?.length || 0) > 0 ? (
-          <DataList
-            items={ext!.grants}
-            getKey={(g) => g.id}
-            emptyMessage=""
-            renderItem={(g) => (
-              <SettingRow
-                title={g.label || g.extension_id}
-                description={`ID: ${g.extension_id}`}
-              >
-                <div class="actions" style={{ margin: 0 }}>
-                  <Badge tone="success">
-                    {en ? "Authorized" : "已授权专用凭证"}
-                  </Badge>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    icon={<IconTrash size={12} />}
-                    onClick={async () => {
-                      const ok = await confirmAction({
-                        message: en
-                          ? "Revoke this extension pairing token?"
-                          : "确定撤销该浏览器扩展的配对凭证吗？",
-                        danger: true,
-                        lang: uiLang,
-                      });
-                      if (!ok) return;
-                      await api("/api/v1/extension/pair/revoke", { id: g.id });
-                      await onRefresh();
-                    }}
-                  >
-                    {en ? "Revoke" : "撤销"}
-                  </Button>
-                </div>
-              </SettingRow>
-            )}
-          />
-        ) : null}
-      </SettingGroup>
+      </Section>
 
       {/* 2. Dictionary Packs (qingyi-pack-v1) */}
       <SettingGroup

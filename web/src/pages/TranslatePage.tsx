@@ -5,7 +5,6 @@ import {
   useState,
 } from "preact/hooks";
 import {
-  Badge,
   Button,
   CopyButton,
   FeedbackBanner,
@@ -45,6 +44,7 @@ import type {
   RouteId,
   StatusResponse,
 } from "../types";
+import { Tag } from "../ui/primitives";
 
 interface CropBox {
   x0: number;
@@ -130,7 +130,10 @@ export function TranslatePage({
 
   const [routing, setRouting] = useState<
     "local-first" | "local-only" | "cloud-only"
-  >(data.settings.translate_routing || "local-first");
+  >("local-first");
+  const hasCloudChannel = (data.channels || []).some(
+    (c) => c.enabled && (c.has_key || c.kind === "llm"),
+  );
   const [targetLang, setTargetLang] = useState("zh-CN");
   const [selectedDeployment, setSelectedDeployment] = useState("");
   const [result, setResult] = useState<DesktopTranslateResponse | null>(null);
@@ -615,6 +618,8 @@ export function TranslatePage({
         return en ? "Local" : "本地";
       case "cloud":
         return en ? "Cloud" : "云端";
+      case "cache":
+        return en ? "Cache" : "缓存";
       default:
         return ch || "—";
     }
@@ -667,15 +672,15 @@ export function TranslatePage({
                 }}
               >
                 <p class="mg-para-trans">{seg.translation}</p>
-                <Badge
+                <Tag
                   tone={
                     seg.channel === "revision" || seg.channel === "dictionary"
-                      ? "success"
-                      : "neutral"
+                      ? "accent"
+                      : undefined
                   }
                 >
                   {channelLabel(seg.channel)}
-                </Badge>
+                </Tag>
               </div>
             ) : (
               <span class="field-error">
@@ -732,10 +737,11 @@ export function TranslatePage({
               setRouting(value);
             }}
             options={[
-              { value: "local-first", label: en ? "Local-first" : "本地优先" },
-              { value: "local-only", label: en ? "Local-only" : "仅本地" },
-              { value: "cloud-only", label: en ? "Cloud" : "仅云端" },
+              { value: "local-first", label: en ? "Route order" : "按路由表" },
+              { value: "local-only", label: en ? "Local only" : "仅本地" },
+              { value: "cloud-only", label: en ? "Cloud only" : "仅云端" },
             ]}
+            ariaLabel={en ? "Routing for this translation" : "本次翻译的路由"}
           />
 
           {data.deployments.length > 1 ? (
@@ -813,13 +819,13 @@ export function TranslatePage({
               {en ? "Install OCR" : "安装 OCR"}
             </Button>
           ) : null}
-          {routing !== "local-only" && !data.has_cloud_key ? (
+          {routing !== "local-only" && !hasCloudChannel ? (
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => onNavigate("updates")}
+              onClick={() => onNavigate("channels")}
             >
-              {en ? "Cloud Key" : "配置云端"}
+              {en ? "Add cloud channel" : "添加云端渠道"}
             </Button>
           ) : null}
         </div>

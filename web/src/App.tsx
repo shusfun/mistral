@@ -5,6 +5,7 @@ import {
   ConfirmHost,
   FloatingFeedback,
   IconBox,
+  IconDatabase,
   IconCpu,
   IconLayoutGrid,
   IconListChecks,
@@ -45,6 +46,11 @@ import { ModelsPage } from "./pages/ModelsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { SettingsPage, type UpdateCheckView } from "./pages/SettingsPage";
 import { TranslatePage } from "./pages/TranslatePage";
+import { ChannelsPage } from "./pages/ChannelsPage";
+import { CachePage } from "./pages/CachePage";
+import { PairingDialog } from "./components/PairingDialog";
+import { IconRoute } from "./ui/icons";
+import { StatusDot } from "./ui/primitives";
 import type {
   CatalogAsset,
   DeviceInfoResponse,
@@ -58,6 +64,8 @@ const VALID_ROUTES = new Set<RouteId>([
   "translate",
   "instances",
   "models",
+  "channels",
+  "cache",
   "device",
   "connection",
   "activity",
@@ -228,6 +236,11 @@ export function App() {
           deployments: StatusResponse["deployments"];
           extension_version?: string;
           extension?: StatusResponse["extension"];
+          channels?: StatusResponse["channels"];
+          route_order?: StatusResponse["route_order"];
+          route_health?: StatusResponse["route_health"];
+          cold_start_fastlane?: boolean;
+          cache_fallback_any?: boolean;
         };
         setData((prev) => {
           if (!prev) return prev;
@@ -241,6 +254,15 @@ export function App() {
             operations: payload.operations || [],
             deployments: payload.deployments || prev.deployments,
             ...(payload.extension ? { extension: payload.extension } : {}),
+            ...(payload.channels ? { channels: payload.channels } : {}),
+            ...(payload.route_order ? { route_order: payload.route_order } : {}),
+            ...(payload.route_health ? { route_health: payload.route_health } : {}),
+            ...(typeof payload.cold_start_fastlane === "boolean"
+              ? { cold_start_fastlane: payload.cold_start_fastlane }
+              : {}),
+            ...(typeof payload.cache_fallback_any === "boolean"
+              ? { cache_fallback_any: payload.cache_fallback_any }
+              : {}),
             ...(payload.extension_version
               ? { extension_version: payload.extension_version }
               : {}),
@@ -369,6 +391,10 @@ export function App() {
         return <IconServer size={16} />;
       case "models":
         return <IconBox size={16} />;
+      case "channels":
+        return <IconRoute size={16} />;
+      case "cache":
+        return <IconDatabase size={16} />;
       case "device":
         return <IconCpu size={16} />;
       case "connection":
@@ -380,21 +406,46 @@ export function App() {
     }
   };
 
-  const navItems: { id: RouteId; label: string; badge?: number }[] = [
-    { id: "overview", label: t(locale, "navOverview") },
-    { id: "translate", label: t(locale, "navTranslate") },
+  const failedRoutes = Object.values(data?.route_health || {}).filter(
+    (h) => h.state === "failed",
+  ).length;
+  const pendingPairings = (data?.extension?.pending_pairings || []).filter(
+    (p) => p.status === "pending",
+  ).length;
+  const navGroups: {
+    label?: string;
+    items: { id: RouteId; label: string; badge?: number; tone?: "warn" }[];
+  }[] = [
     {
-      id: "instances",
-      label: t(locale, "navInstances"),
-      badge: data?.deployments.filter((d) => d.status.state === "running")
-        .length,
+      items: [
+        { id: "overview", label: t(locale, "navOverview") },
+        { id: "translate", label: t(locale, "navTranslate") },
+      ],
     },
-    { id: "models", label: t(locale, "navModels") },
-    { id: "device", label: t(locale, "navDevice") },
-    { id: "connection", label: t(locale, "navConnection") },
-    { id: "activity", label: t(locale, "navActivity"), badge: runningOps },
-    { id: "updates", label: t(locale, "navUpdates") },
+    {
+      label: en ? "Models & routing" : "模型与路由",
+      items: [
+        {
+          id: "instances",
+          label: t(locale, "navInstances"),
+          badge: data?.deployments.filter((d) => d.status.state === "running").length,
+        },
+        { id: "models", label: t(locale, "navModels") },
+        { id: "channels", label: t(locale, "navChannels"), badge: failedRoutes, tone: "warn" },
+        { id: "cache", label: t(locale, "navCache") },
+      ],
+    },
+    {
+      label: en ? "System" : "系统",
+      items: [
+        { id: "device", label: t(locale, "navDevice") },
+        { id: "connection", label: t(locale, "navConnection"), badge: pendingPairings, tone: "warn" },
+        { id: "activity", label: t(locale, "navActivity"), badge: runningOps },
+        { id: "updates", label: t(locale, "navUpdates") },
+      ],
+    },
   ];
+
 
   return (
     <FloatingFeedback>
@@ -404,40 +455,41 @@ export function App() {
         <aside class="mg-sidebar">
           <div class="mg-sidebar-head">
             <Brand />
-            <Badge
-              tone={
-                data && !needsAuth
-                  ? "success"
-                  : initialLoading
-                    ? "info"
-                    : "warning"
-              }
+            <StatusDot
+              tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
             >
               {data && !needsAuth
                 ? t(locale, "connected")
                 : initialLoading
                   ? t(locale, "connecting")
                   : t(locale, "unauthorized")}
-            </Badge>
+            </StatusDot>
           </div>
 
-          <nav class="mg-nav" aria-label="Workspace navigation">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                class="mg-nav-btn"
-                aria-current={routeState.route === item.id ? "page" : undefined}
-                onClick={() => navigateRoute(item.id)}
-              >
-                <span class="mg-nav-btn-label">
-                  {navIcon(item.id)}
-                  <span>{item.label}</span>
-                </span>
-                {item.badge && item.badge > 0 ? (
-                  <Badge tone="info">{item.badge}</Badge>
-                ) : null}
-              </button>
+          <nav class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
+            {navGroups.map((group, gi) => (
+              <div key={gi} role="group" aria-label={group.label}>
+                {group.label ? <div class="mg-nav-group">{group.label}</div> : null}
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    class="mg-nav-btn"
+                    aria-current={routeState.route === item.id ? "page" : undefined}
+                    onClick={() => navigateRoute(item.id)}
+                  >
+                    <span class="mg-nav-btn-label">
+                      {navIcon(item.id)}
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge && item.badge > 0 ? (
+                      <span class="mg-nav-count" data-tone={item.tone}>
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
 
@@ -538,6 +590,17 @@ export function App() {
                       await loadModelsList();
                     }}
                   />
+                ) : routeState.route === "channels" ? (
+                  <ChannelsPage data={data} locale={locale} onNavigate={navigateRoute} />
+                ) : routeState.route === "cache" ? (
+                  <CachePage
+                    data={data}
+                    locale={locale}
+                    onNavigate={navigateRoute}
+                    onRefresh={async () => {
+                      await loadStatus();
+                    }}
+                  />
                 ) : routeState.route === "device" ? (
                   <DevicePage
                     deviceInfo={deviceInfo}
@@ -610,6 +673,16 @@ export function App() {
         }}
         onDismiss={dismissLogin}
       />
+
+      {data && !needsAuth ? (
+        <PairingDialog
+          pending={data.extension?.pending_pairings || []}
+          en={en}
+          onDecided={async () => {
+            await loadStatus();
+          }}
+        />
+      ) : null}
 
       <ConfirmHost lang={uiLang} />
       <ToastViewport />
