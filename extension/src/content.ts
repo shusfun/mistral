@@ -1,5 +1,6 @@
 import { newTrace, childTrace, validTrace } from "./trace";
 import {
+  extractTokenSlices,
   MiB,
   normalizeLang,
   normalizeSource,
@@ -835,14 +836,8 @@ async function launch() {
     }
 
     const tokens = unit.parts.map((p) => p.token);
-    const matches =
-      unit.parts.length === 1 && tokens[0] === ""
-        ? [{ index: 0, 0: "" }]
-        : [...value.matchAll(/__QY\d+__/g)];
-    if (
-      matches.length !== tokens.length ||
-      matches.some((m, i) => m[0] !== tokens[i])
-    ) {
+    const slices = extractTokenSlices(tokens, value);
+    if (!slices) {
       markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
@@ -860,11 +855,10 @@ async function launch() {
     unit.showingOriginal = false;
 
     if (mode === "chinese") {
+      // 按译文里的出现顺序依次填回各文本节点：语序调换时保证读起来的顺序正确，
+      // 代价是行内样式可能落到相邻词上；按占位符名回填会把语义读反。
       unit.parts.forEach((p, i) => {
-        const text = value.slice(
-          matches[i].index! + tokens[i].length,
-          i + 1 < matches.length ? matches[i + 1].index : undefined,
-        );
+        const text = slices[i]?.text ?? "";
         p.current = text;
         p.node.data = text;
       });

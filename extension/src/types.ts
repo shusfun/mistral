@@ -186,6 +186,26 @@ export function placeholders(s: string): string[] {
   return [...orderedPlaceholders(s)].sort();
 }
 
+export function extractTokenSlices(
+  tokens: string[],
+  value: string,
+): { token: string; text: string }[] | null {
+  if (tokens.length === 1 && tokens[0] === "") {
+    return [{ token: "", text: value }];
+  }
+  const matches = [...value.matchAll(/__QY\d+__/g)];
+  if (matches.length !== tokens.length) return null;
+  const expected = [...tokens].sort();
+  const actual = matches.map((m) => m[0]).sort();
+  if (expected.some((tok, i) => tok !== actual[i])) return null;
+  return matches.map((m, i) => {
+    const token = m[0];
+    const start = m.index! + token.length;
+    const end = i + 1 < matches.length ? matches[i + 1].index : undefined;
+    return { token, text: value.slice(start, end) };
+  });
+}
+
 export function validTranslation(
   source: string,
   value: unknown,
@@ -194,7 +214,7 @@ export function validTranslation(
     typeof value === "string" &&
     value.trim().length > 0 &&
     value.length < Math.max(4000, source.length * 12) &&
-    JSON.stringify(orderedPlaceholders(source)) ===
-      JSON.stringify(orderedPlaceholders(value))
+    JSON.stringify(placeholders(source)) ===
+      JSON.stringify(placeholders(value))
   );
 }

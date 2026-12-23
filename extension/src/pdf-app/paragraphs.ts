@@ -24,8 +24,8 @@ export function rebuildPdfParagraphEntries(
   for (const item of items) {
     if (!("str" in item)) continue;
     const previous = lines.at(-1);
-    const text = item.str.trim();
-    if (!text) {
+    const trimmed = item.str.trim();
+    if (!trimmed) {
       if (previous) {
         previous.endsLine ||= item.hasEOL;
         previous.trailingSpace ||= item.str.length > 0;
@@ -50,14 +50,14 @@ export function rebuildPdfParagraphEntries(
         previous.trailingSpace ||
         /^\s/.test(item.str) ||
         x - previous.right > 0.15 * height;
-      previous.text += (separator ? " " : "") + text;
+      previous.text += (separator ? " " : "") + trimmed;
       previous.right = Math.max(previous.right, x + item.width);
       previous.height = Math.max(previous.height, height);
       previous.endsLine = item.hasEOL;
       previous.trailingSpace = trailingSpace;
     } else {
       lines.push({
-        text,
+        text: item.str.replace(/\s+$/, ""),
         x,
         y,
         right: x + item.width,
