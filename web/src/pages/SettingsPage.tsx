@@ -110,11 +110,9 @@ export function SettingsPage({
   const [mirrorsText, setMirrorsText] = useState((cfg.mirrors || []).join("\n"));
   const [allowedExtText, setAllowedExtText] = useState((cfg.allowed_extensions || []).join("\n"));
 
-  // 翻译默认值与云端用量上限
+  // 翻译默认值
   const [defaultTargetLang, setDefaultTargetLang] = useState(cfg.default_target_lang || "zh-CN");
   const [protectedTermsText, setProtectedTermsText] = useState((cfg.protected_terms ?? []).join("\n"));
-  const [dailyReqLimit, setDailyReqLimit] = useState(cfg.daily_request_limit ?? 0);
-  const [dailyTokLimit, setDailyTokLimit] = useState(cfg.daily_token_limit ?? 0);
 
   const lines = (text: string) =>
     text
@@ -164,8 +162,6 @@ export function SettingsPage({
       await api("/api/v1/settings", {
         default_target_lang: defaultTargetLang,
         protected_terms: lines(protectedTermsText),
-        daily_request_limit: Math.max(0, Math.floor(Number(dailyReqLimit) || 0)),
-        daily_token_limit: Math.max(0, Math.floor(Number(dailyTokLimit) || 0)),
       });
       await onRefresh();
       toast(en ? "Translation defaults saved." : "翻译设置已保存。", "success");
@@ -338,34 +334,6 @@ export function SettingsPage({
           vertical
         >
           <Textarea rows={3} placeholder="Qingyi" value={protectedTermsText} onValueInput={setProtectedTermsText} />
-        </SettingRow>
-        <SettingRow
-          title={en ? "Daily cloud request limit" : "每日云端请求上限"}
-          description={en ? "0 means no limit." : "0 表示不限制。"}
-          controlWidth="narrow"
-        >
-          <NumberStepper
-            en={en}
-            name={en ? "Daily cloud requests" : "每日云端请求上限"}
-            min={0}
-            max={1000000}
-            value={dailyReqLimit}
-            onValueInput={(v) => setDailyReqLimit(Number(v) || 0)}
-          />
-        </SettingRow>
-        <SettingRow
-          title={en ? "Daily cloud token limit" : "每日云端 Token 上限"}
-          description={en ? "0 means no limit." : "0 表示不限制。"}
-          controlWidth="narrow"
-        >
-          <NumberStepper
-            en={en}
-            name={en ? "Daily cloud tokens" : "每日云端 Token 上限"}
-            min={0}
-            max={1000000000}
-            value={dailyTokLimit}
-            onValueInput={(v) => setDailyTokLimit(Number(v) || 0)}
-          />
         </SettingRow>
         <SettingRow
           title={en ? "Cloud usage today" : "今日云端用量"}

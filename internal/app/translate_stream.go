@@ -716,7 +716,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release(cloudChannelConcurrency)
 		}()
-		tr, _, err := root.translateViaChannel(streamCtx, rt.channel, "", seg.Source, tgtLang, trace, true)
+		tr, _, err := root.translateViaChannel(streamCtx, rt.channel, "", seg.Source, tgtLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanent(rt.id, err.Error())

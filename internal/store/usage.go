@@ -1,9 +1,7 @@
 package store
 
 import (
-	"errors"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -50,49 +48,8 @@ type UsageAttempt struct {
 	Estimated        bool
 }
 
-type QuotaGate struct {
-	mu      sync.Mutex
-	pending int64
-}
-
 func localTodayKey(now time.Time) string {
 	return now.Local().Format("2006-01-02")
-}
-
-func (s *Store) ReserveCloudQuota(dailyRequestLimit, dailyTokenLimit int64) (func(), error) {
-	if dailyRequestLimit <= 0 && dailyTokenLimit <= 0 {
-		return func() {}, nil
-	}
-	s.quota.mu.Lock()
-	defer s.quota.mu.Unlock()
-
-	today := localTodayKey(time.Now())
-	var cloudReq, cloudTok int64
-	_ = s.db.QueryRow(
-		`SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(prompt_tokens + completion_tokens), 0)
-		 FROM daily_usage WHERE day = ? AND channel = 'cloud'`,
-		today,
-	).Scan(&cloudReq, &cloudTok)
-
-	if dailyRequestLimit > 0 && cloudReq+s.quota.pending >= dailyRequestLimit {
-		return nil, errors.New("DAILY_QUOTA_REACHED")
-	}
-	if dailyTokenLimit > 0 && cloudTok >= dailyTokenLimit {
-		return nil, errors.New("DAILY_QUOTA_REACHED")
-	}
-
-	s.quota.pending++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.quota.mu.Lock()
-			s.quota.pending--
-			if s.quota.pending < 0 {
-				s.quota.pending = 0
-			}
-			s.quota.mu.Unlock()
-		})
-	}, nil
 }
 
 func (s *Store) RecordUsage(a UsageAttempt) error {

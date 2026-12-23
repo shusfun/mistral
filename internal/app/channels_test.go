@@ -237,7 +237,7 @@ func TestFourProtocolsRequestAuthAndResponse(t *testing.T) {
 			BaseURL: srv.URL, APIKey: "sk-proto", Model: tc.model, Enabled: true,
 			Params: defaultChannelParams(),
 		}
-		got, usedProto, err := a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), ch, tc.model, "Hello, world.", "zh-CN", "", false)
+		got, usedProto, err := a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), ch, tc.model, "Hello, world.", "zh-CN", "")
 		if err != nil || usedProto != tc.proto || got != tc.want {
 			t.Fatalf("protocol %s: got (%q, %q, %v), want (%q, %q, nil)", tc.proto, got, usedProto, err, tc.want, tc.proto)
 		}
@@ -288,7 +288,7 @@ func TestAutoProbeFallback404AndNoFallback401(t *testing.T) {
 	a.config.RouteOrder = []string{ch.ID}
 	a.mu.Unlock()
 
-	got, proto, err := a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), ch, "custom-model", "Hello", "zh-CN", "", false)
+	got, proto, err := a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), ch, "custom-model", "Hello", "zh-CN", "")
 	if err != nil || proto != "openai_responses" || got != "探测成功" {
 		t.Fatalf("expected fallback to openai_responses, got (%q, %q, %v)", got, proto, err)
 	}
@@ -307,7 +307,7 @@ func TestAutoProbeFallback404AndNoFallback401(t *testing.T) {
 		BaseURL: srv.URL, APIKey: "sk-bad", Model: "claude-test", Enabled: true,
 		Params: defaultChannelParams(),
 	}
-	_, _, err = a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), chAuth, "claude-test", "Hello", "zh-CN", "", false)
+	_, _, err = a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), chAuth, "claude-test", "Hello", "zh-CN", "")
 	if err == nil || !isPermanentRouteError(err) {
 		t.Fatalf("expected permanent auth error, got %v", err)
 	}

@@ -14,7 +14,7 @@ Closing the window hides `mistral` to the system tray; choosing **Quit** stops a
 
 1. Launch `mistral` (browser console also available at `http://127.0.0.1:19820/manage`).
 2. **Local inference**: In **Models** or **Deployments**, select `HY-MT1.5-1.8B-Q4_K_M.gguf` and click **Deploy and start**. `mistral` downloads the matching CUDA 12.x, Metal, or CPU runtime and recommends `Sequences` concurrency based on VRAM headroom.
-3. **Cloud fallback (optional)**: In **Settings**, configure an OpenAI-compatible Chat endpoint or DeepL API key (encrypted via OS DPAPI / Keychain), choose **Local First**, **Local Only**, or **Cloud Only**, and set optional daily request/token caps.
+3. **Cloud fallback (optional)**: In **Settings**, configure an OpenAI-compatible Chat endpoint or DeepL API key (encrypted via OS DPAPI / Keychain) and choose **Local First**, **Local Only**, or **Cloud Only**.
 
 ## 2. Load & Pair the Bundled Qingyi Extension
 

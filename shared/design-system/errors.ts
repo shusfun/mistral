@@ -501,10 +501,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "模型返回的译文丢失或打乱了占位符，已保留原文以确保排版安全。",
     en: "Returned translation altered required placeholders; original text kept.",
   },
-  DAILY_QUOTA_REACHED: {
-    zh: "今日云端用量已达设定的上限，云端请求已暂停（本地模型不受影响）。",
-    en: "Daily cloud usage limit reached; cloud requests are paused (local models continue normally).",
-  },
   LOCAL_TOKEN_REQUIRED: {
     zh: "请先填写本地管理器 mistral 的访问 Token。",
     en: "Enter the local mistral access token in settings first.",

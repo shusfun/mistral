@@ -491,8 +491,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		MaxRunningDeployments *int      `json:"max_running_deployments"`
 		ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
 		CacheFallbackAny      *bool     `json:"cache_fallback_any"`
-		DailyRequestLimit     *int64    `json:"daily_request_limit"`
-		DailyTokenLimit       *int64    `json:"daily_token_limit"`
 		DefaultTargetLang     *string   `json:"default_target_lang"`
 		ProtectedTerms        *[]string `json:"protected_terms"`
 		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
@@ -522,14 +520,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.MaxRunningDeployments != nil && (*v.MaxRunningDeployments < 0 || *v.MaxRunningDeployments > 32) {
 		fail(w, 400, "invalid_tuning")
-		return
-	}
-	if v.DailyRequestLimit != nil && (*v.DailyRequestLimit < 0 || *v.DailyRequestLimit > 100_000_000) {
-		fail(w, 400, "invalid_quota_limit")
-		return
-	}
-	if v.DailyTokenLimit != nil && (*v.DailyTokenLimit < 0 || *v.DailyTokenLimit > 100_000_000_000) {
-		fail(w, 400, "invalid_quota_limit")
 		return
 	}
 	if v.CacheBudgetBytes != nil && (*v.CacheBudgetBytes < 32<<20 || *v.CacheBudgetBytes > 16<<30) {
@@ -599,12 +589,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.CacheFallbackAny != nil {
 		a.config.CacheFallbackAny = *v.CacheFallbackAny
-	}
-	if v.DailyRequestLimit != nil {
-		a.config.DailyRequestLimit = *v.DailyRequestLimit
-	}
-	if v.DailyTokenLimit != nil {
-		a.config.DailyTokenLimit = *v.DailyTokenLimit
 	}
 	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
 		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)

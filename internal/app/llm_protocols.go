@@ -419,7 +419,7 @@ func routeErrorRetryAfter(err error) time.Duration {
 }
 
 func isTransientRouteError(err error) bool {
-	if err == nil || err.Error() == "cancelled" || err.Error() == "invalid_response" || err.Error() == "empty_response" || err.Error() == "DAILY_QUOTA_REACHED" {
+	if err == nil || err.Error() == "cancelled" || err.Error() == "invalid_response" || err.Error() == "empty_response" {
 		return false
 	}
 	var pe *protocolHTTPError

@@ -159,7 +159,6 @@ function mapManagerErrorCode(status: number, bodyCode?: string): string {
     return "MANAGER_UNPAIRED";
   }
   if (bodyCode === "manager_updating") return "MANAGER_UPDATING";
-  if (bodyCode === "DAILY_QUOTA_REACHED") return "DAILY_QUOTA_REACHED";
   if (
     bodyCode === "cloud_not_configured" ||
     bodyCode === "cloud_key_required"

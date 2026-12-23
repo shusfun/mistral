@@ -271,20 +271,9 @@ func localCacheScope(target *App) string {
 	return "local:" + weightRev + ":" + TranslationPolicyID(model)
 }
 
-func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, checkQuota bool) (string, string, error) {
+func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
 	root := a.root()
 	st := root.ensureTranslationStore()
-	if checkQuota && st != nil {
-		root.mu.Lock()
-		reqLim := root.config.DailyRequestLimit
-		tokLim := root.config.DailyTokenLimit
-		root.mu.Unlock()
-		release, err := st.ReserveCloudQuota(reqLim, tokLim)
-		if err != nil {
-			return "", "", err
-		}
-		defer release()
-	}
 
 	if ch.Kind == "deepl" {
 		chars := utf8.RuneCountInString(source)

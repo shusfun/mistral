@@ -63,8 +63,6 @@ type Config struct {
 	RouteOrder            []string      `json:"route_order,omitempty"`
 	ColdStartFastlane     bool          `json:"cold_start_fastlane"`
 	CacheFallbackAny      bool          `json:"cache_fallback_any"`
-	DailyRequestLimit     int64         `json:"daily_request_limit,omitempty"`
-	DailyTokenLimit       int64         `json:"daily_token_limit,omitempty"`
 	DefaultTargetLang     string        `json:"default_target_lang,omitempty"`
 	ProtectedTerms        []string      `json:"protected_terms,omitempty"`
 	CacheBudgetBytes      int64         `json:"cache_budget_bytes,omitempty"`

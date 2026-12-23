@@ -46,10 +46,6 @@ const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
     "本地模型连续启动失败处于冷却期，请在 mistral 查看原因或改用 CPU。",
     "Local model is in crash cooldown. Check mistral or switch to CPU.",
   ],
-  DAILY_QUOTA_REACHED: [
-    "今日云端用量已达上限，云端请求已暂停（本地模型不受影响）。",
-    "Daily cloud quota reached; cloud requests paused.",
-  ],
   TIMEOUT: ["翻译请求响应超时。", "Translation request timed out."],
   NETWORK_OR_RESPONSE_ERROR: [
     "网络连接异常或服务未响应。",

@@ -430,7 +430,7 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	sample, proto, err := root.translateViaChannel(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"), false)
+	sample, proto, err := root.translateViaChannel(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
 	latencyMs := time.Since(started).Milliseconds()
 
 	if err != nil {

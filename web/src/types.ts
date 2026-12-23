@@ -70,8 +70,6 @@ export interface ManagerSettings {
   engine_version?: string;
   allowed_extensions?: string[];
   max_running_deployments?: number;
-  daily_request_limit?: number;
-  daily_token_limit?: number;
   default_target_lang?: string;
   protected_terms?: string[];
   cache_budget_bytes?: number;

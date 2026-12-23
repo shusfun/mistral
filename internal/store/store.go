@@ -112,7 +112,6 @@ type Store struct {
 
 	hot     *ByteLRU[hotCacheEntry]
 	decoded *ByteLRU[*decodedBlock]
-	quota   *QuotaGate
 }
 
 func Open(dbPath string, validator ValidatorFunc) (*Store, error) {
@@ -143,7 +142,6 @@ func Open(dbPath string, validator ValidatorFunc) (*Store, error) {
 		flushInterval: 15 * time.Second,
 		hot:           NewByteLRU[hotCacheEntry](8 * MiB),
 		decoded:       NewByteLRU[*decodedBlock](16 * MiB),
-		quota:         &QuotaGate{},
 	}
 	if err := s.runMigrations(); err != nil {
 		_ = db.Close()

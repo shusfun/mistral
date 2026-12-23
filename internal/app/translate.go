@@ -272,7 +272,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return "", errors.New("route_unavailable")
 		}
-		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace, true)
+		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanent(rt.id, err.Error())

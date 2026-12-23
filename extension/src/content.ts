@@ -52,7 +52,6 @@ const FATAL_PAGE_ERRORS = new Set([
   "LOCAL_MODEL_NOT_INSTALLED",
   "LOCAL_RUNTIME_STOPPED",
   "LOCAL_RUNTIME_COOLDOWN",
-  "DAILY_QUOTA_REACHED",
 ]);
 
 if (window.__qingyi3?.runtime.id !== chrome.runtime.id) {
@@ -1373,20 +1372,6 @@ async function launch() {
           isEn ? "Pair Now" : "立即配对",
           () => {
             void send("OPEN_SETTINGS", { section: "manager" }).catch(() => {});
-          },
-        );
-        return;
-      }
-      if (errorCode === "DAILY_QUOTA_REACHED") {
-        const resolved = resolveError(errorCode, overlay.getLang());
-        updateProgress(
-          isEn ? "Daily cloud limit reached" : "已达今日云端上限",
-          resolved.message,
-          "warning",
-          true,
-          isEn ? "Open mistral" : "打开管理器",
-          () => {
-            void send("OPEN_MANAGER", { route: "updates" }).catch(() => {});
           },
         );
         return;
