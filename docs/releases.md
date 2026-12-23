@@ -18,3 +18,21 @@
 ## 独立运行时与 OCR 通道
 
 - `.github/workflows/runtime-assets.yml` 与 `.github/workflows/ocr-assets.yml` 继续沿用本仓库独立的 `runtime-v*` 与 `ocr-v*` prerelease 通道，不进入管理器应用更新清单。
+
+## 发布记录
+
+### v0.2.1（2026-12-23）
+
+本版本将翻译后端升级为多渠道有序路由架构，支持五种协议（含 LLM 协议自动探测）、近似 LRU 翻译缓存、多客户端配对及术语保护，并移除每日云端用量上限。
+
+- **多渠道有序路由与协议适配**（[ADR 0010](decisions/0010-多渠道大模型路由与客户端接入.md)，已接受）：
+  - 支持本地模型与多个云端渠道组成有序路由表（`route_order`），各路由独立维护熔断冷却（5 秒起翻倍，最长 5 分钟）与并发控制（云端每渠道独立并发 4）；冷启动快通道与换模型回退命中旧译文默认开启。
+  - 支持 `OpenAI Chat`、`OpenAI Responses`、`Anthropic`、`Gemini`（含 `auto` 自动探测并按模型记忆）以及 `DeepL` 共五种协议，支持拉取模型列表（`/models`）与就地翻译测试；测试成功后在模型条目记录最近一次延迟（`latency_ms`），失败清零。
+  - 旧版单云端配置与 `extension_tokens` 在首次加载时一次性迁移并清理，不留双轨。
+- **近似 LRU 缓存**：新增 `model_blocks.used_seq` 迁移（`0002_model_blocks_lru.sql`），命中仅在内存记账、随新写入同一事务合并刷盘（空闲零写入）；支持 `GET /api/v1/cache/stats` 与按 `scope` / `route_id` / `model` / `all` 清理。
+- **客户端配对与隔离**：支持轻译浏览器扩展与 **T3 PowerTools** 等本机客户端通过 6 位核对码配对，按 `(client_type, client_id)` 独立授权与记录在线状态；`/healthz` 与心跳接口暴露 `api_version: 1`、`min_client_api_version: 1` 与 `routes` 摘要；修复短 `ExtensionID[:8]` 越界风险。
+- **删除每日云端用量上限**（[ADR 0011](decisions/0011-删除每日云端用量上限.md)）：移除 `daily_request_limit`、`daily_token_limit`、`QuotaGate` 与 `DAILY_QUOTA_REACHED`，旧配置加载时平滑丢弃；保留 `daily_usage` 60 天用量统计。
+- **管理台与扩展视觉精修**：新增「渠道」路由、缓存统计与客户端连接界面，渠道列表右侧展示当前模型最近一次测试结果（延迟 · 相对时间），排序按钮常占位避免悬停抖动；扩展界面视觉精修并补齐管理器 v1 接入字段，设置页入口文案更新为「模型、渠道与路由顺序」。
+- **修复**：真后端拉取模型接口 `POST /api/v1/channels/models` 改为返回 `{ok, channel}`，与保存接口和管理台保持一致（提交 `67bca83`）。
+- **术语保护与占位符上限**（来自快照提交 `ecf1030`）：翻译规则模板升至 `v2`，新增内置与自定义 `protectedTerms` 及代码/标识符保护（纯术语或标识符段直接保留原文跳过推理），单段占位符总数超过 12 时自动关闭术语保护以避免小模型漏标触发重试。
+- **文档**：同步更新 `README.md`、`docs/local-model*.md`、`docs/usage*.md` 与 ADR 0010 / 0011。

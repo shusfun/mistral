@@ -81,7 +81,7 @@ export function App() {
   const version =
     typeof chrome !== "undefined" && chrome.runtime?.getManifest
       ? chrome.runtime.getManifest().version
-      : "0.2.0";
+      : "0.2.1";
 
   const syncConfig = (c: SettingsView) => {
     setConfig(c);
