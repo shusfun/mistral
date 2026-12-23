@@ -37,34 +37,98 @@ import type {
 } from "../types";
 import { PageHeader } from "../ui/primitives";
 
+type CatalogRepo = {
+  id: string;
+  name?: string;
+  description?: string;
+  format?: string;
+};
+
+interface ModelsSessionCache {
+  repositories: CatalogRepo[];
+  selectedRepo: string;
+  customRepo: string;
+  backend: string;
+  engineAsset: CatalogAsset | null;
+  catalogModels: CatalogAsset[];
+  assetErrors: Record<string, string>;
+  loaded: boolean;
+}
+
+const modelsSessionCache: ModelsSessionCache = {
+  repositories: [],
+  selectedRepo: "",
+  customRepo: "",
+  backend: "",
+  engineAsset: null,
+  catalogModels: [],
+  assetErrors: {},
+  loaded: false,
+};
+
+/** 供模型页和部署页共用的加速后端下拉选项，只列出当前操作系统支持的项。 */
+export function getBackendOptions(
+  locale: ManagerLocale,
+  platformOrOs?: string,
+): { value: string; label: string }[] {
+  const os = (platformOrOs || "").toLowerCase().split("/")[0];
+  const opts: { value: string; label: string }[] = [
+    { value: "auto", label: formatBackend(locale, "auto") },
+    { value: "cpu", label: formatBackend(locale, "cpu") },
+  ];
+  if (os === "darwin") {
+    opts.push({ value: "metal", label: formatBackend(locale, "metal") });
+  } else if (os === "windows" || os === "linux") {
+    opts.push({ value: "cuda", label: formatBackend(locale, "cuda") });
+  } else {
+    opts.push({ value: "cuda", label: formatBackend(locale, "cuda") });
+    opts.push({ value: "metal", label: formatBackend(locale, "metal") });
+  }
+  return opts;
+}
+
 export function ModelsPage({
   data,
   installedModels,
   deviceInfo,
   locale,
+  active = true,
   onRefresh,
 }: {
   data: StatusResponse;
   installedModels: CatalogAsset[];
   deviceInfo: DeviceInfoResponse | null;
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const osKey = deviceInfo?.os || data.platform;
 
   const [selectedBackend, setSelectedBackend] = useState<string>(
-    data.settings.backend || "auto",
+    modelsSessionCache.loaded
+      ? modelsSessionCache.backend || data.settings.backend || "auto"
+      : data.settings.backend || "auto",
   );
-  const [repositories, setRepositories] = useState<
-    { id: string; name?: string; description?: string; format?: string }[]
-  >([]);
-  const [selectedRepo, setSelectedRepo] = useState("");
-  const [customRepo, setCustomRepo] = useState("");
-  const [engineAsset, setEngineAsset] = useState<CatalogAsset | null>(null);
-  const [catalogModels, setCatalogModels] = useState<CatalogAsset[]>([]);
-  const [assetErrors, setAssetErrors] = useState<Record<string, string>>({});
+  const [repositories, setRepositories] = useState<CatalogRepo[]>(
+    modelsSessionCache.repositories,
+  );
+  const [selectedRepo, setSelectedRepo] = useState(
+    modelsSessionCache.selectedRepo,
+  );
+  const [customRepo, setCustomRepo] = useState(modelsSessionCache.customRepo);
+  const [engineAsset, setEngineAsset] = useState<CatalogAsset | null>(
+    modelsSessionCache.engineAsset,
+  );
+  const [catalogModels, setCatalogModels] = useState<CatalogAsset[]>(
+    modelsSessionCache.catalogModels,
+  );
+  const [assetErrors, setAssetErrors] = useState<Record<string, string>>(
+    modelsSessionCache.assetErrors,
+  );
   const [loadingAssets, setLoadingAssets] = useState(false);
   const [recMap, setRecMap] = useState<Record<string, RecommendationResponse>>(
     {},
@@ -77,6 +141,7 @@ export function ModelsPage({
     refresh = false,
     backendArg = selectedBackend,
     repoArg = activeRepo,
+    reposOverride?: CatalogRepo[],
   ) => {
     setLoadingAssets(true);
     try {
@@ -91,9 +156,26 @@ export function ModelsPage({
         errors?: Record<string, string>;
       }>(`/api/v1/assets?${params.toString()}`);
 
-      setEngineAsset(res.engine || null);
-      setCatalogModels(res.models || []);
-      setAssetErrors(res.errors || {});
+      const nextEngine = res.engine || null;
+      const nextModels = res.models || [];
+      const nextErrors = res.errors || {};
+      setEngineAsset(nextEngine);
+      setCatalogModels(nextModels);
+      setAssetErrors(nextErrors);
+
+      modelsSessionCache.loaded = true;
+      modelsSessionCache.backend = backendArg;
+      modelsSessionCache.selectedRepo = repoArg === customRepo.trim() && customRepo.trim()
+        ? selectedRepo
+        : repoArg;
+      modelsSessionCache.customRepo = customRepo;
+      modelsSessionCache.engineAsset = nextEngine;
+      modelsSessionCache.catalogModels = nextModels;
+      modelsSessionCache.assetErrors = nextErrors;
+      if (reposOverride) {
+        modelsSessionCache.repositories = reposOverride;
+      }
+
       if (refresh) {
         toast(
           en
@@ -104,28 +186,26 @@ export function ModelsPage({
       }
     } catch (err) {
       const resolved = resolveError(err, uiLang);
-      setAssetErrors({ models: resolved.code || "networkError" });
+      const nextErrors = { models: resolved.code || "networkError" };
+      setAssetErrors(nextErrors);
+      modelsSessionCache.assetErrors = nextErrors;
     } finally {
       setLoadingAssets(false);
     }
   };
 
   useEffect(() => {
+    if (modelsSessionCache.loaded) return;
     void (async () => {
       try {
-        const cat = await api<{
-          repositories: {
-            id: string;
-            name?: string;
-            description?: string;
-            format?: string;
-          }[];
-        }>("/api/v1/catalog");
+        const cat = await api<{ repositories: CatalogRepo[] }>("/api/v1/catalog");
         const repos = cat.repositories || [];
         setRepositories(repos);
         const first = repos[0]?.id || "";
         setSelectedRepo(first);
-        await fetchAssets(false, selectedBackend, first);
+        modelsSessionCache.repositories = repos;
+        modelsSessionCache.selectedRepo = first;
+        await fetchAssets(false, selectedBackend, first, repos);
       } catch {
         await fetchAssets(false, selectedBackend, "");
       }
@@ -332,21 +412,23 @@ export function ModelsPage({
       >
         <SettingRow
           title={en ? "Target Acceleration Backend" : "硬件加速后端"}
-          controlWidth="medium"
+          controlWidth="wide"
         >
           <Select
             value={selectedBackend}
-            options={[
-              { value: "auto", label: formatBackend(locale, "auto") },
-              { value: "cpu", label: formatBackend(locale, "cpu") },
-              { value: "cuda", label: formatBackend(locale, "cuda") },
-              { value: "metal", label: formatBackend(locale, "metal") },
-            ]}
+            options={getBackendOptions(locale, osKey)}
             onValueChange={(v) => {
               setSelectedBackend(v);
               void fetchAssets(false, v, activeRepo);
             }}
           />
+          <Button
+            size="sm"
+            busy={store.isBusy("models:save-backend")}
+            onClick={handleSaveBackend}
+          >
+            {en ? "Set Default" : "设为默认后端"}
+          </Button>
         </SettingRow>
 
         <SettingRow
@@ -354,9 +436,13 @@ export function ModelsPage({
           description={
             assetErrors.engine
               ? resolveError(assetErrors.engine, uiLang).message
-              : en
-                ? "Verified by SHA-256 digest with instant previous-version rollback"
-                : "自动校验 SHA-256 摘要，支持一键切回上一版本"
+              : data.settings.previous_engine
+                ? en
+                  ? "Verified by SHA-256 digest with instant previous-version rollback"
+                  : "自动校验 SHA-256 摘要，支持一键切回上一版本"
+                : en
+                  ? "Verified by SHA-256 digest"
+                  : "自动校验 SHA-256 摘要"
           }
         >
           <div class="actions" style={{ margin: 0 }}>
@@ -374,13 +460,6 @@ export function ModelsPage({
                 : en
                   ? "Download Runtime"
                   : "下载并安装运行时"}
-            </Button>
-            <Button
-              size="sm"
-              busy={store.isBusy("models:save-backend")}
-              onClick={handleSaveBackend}
-            >
-              {en ? "Set Default Backend" : "设为默认后端"}
             </Button>
             {data.settings.previous_engine ? (
               <Button
@@ -522,8 +601,8 @@ export function ModelsPage({
               void fetchAssets(false, selectedBackend, v);
             }}
           />
-          <div style={{ display: "flex", gap: "8px", alignItems: "end" }}>
-            <div style={{ flex: 1 }}>
+          <div class="model-repo-load">
+            <div style={{ flex: 1, minWidth: 0 }}>
               <TextInput
                 label={
                   en
@@ -532,7 +611,10 @@ export function ModelsPage({
                 }
                 placeholder="Qwen/Qwen3-4B-GGUF"
                 value={customRepo}
-                onValueInput={(v) => setCustomRepo(v)}
+                onValueInput={(v) => {
+                  setCustomRepo(v);
+                  modelsSessionCache.customRepo = v;
+                }}
               />
             </div>
             <Button

@@ -177,9 +177,25 @@ button.danger:hover:not(:disabled),
 }
 
 button:disabled {
-  opacity: 0.48;
+  opacity: 0.65;
+  color: var(--color-muted);
+  background: var(--color-sunken);
+  border-color: var(--color-border-strong);
   cursor: not-allowed;
   box-shadow: none;
+}
+
+button.primary:disabled {
+  opacity: 0.52;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: transparent;
+}
+
+button.ghost:disabled {
+  opacity: 0.52;
+  background: transparent;
+  border-color: transparent;
 }
 
 button[aria-busy="true"] {
@@ -520,6 +536,11 @@ label.field,
   font-weight: var(--weight-medium);
 }
 
+.field-bare {
+  margin: 0;
+  gap: 4px;
+}
+
 .field-label-text {
   color: var(--color-text);
   font-size: var(--font-xs);
@@ -827,6 +848,23 @@ legend {
 
 legend + * {
   clear: both;
+}
+
+h1,
+h2,
+h3,
+.ui-page-title,
+.ui-section-title,
+.setting-group-title {
+  text-wrap: balance;
+}
+
+p,
+.setting-row-desc,
+.ui-page-desc,
+.ui-section-desc,
+.field-hint {
+  text-wrap: pretty;
 }
 
 h1,
@@ -1225,11 +1263,15 @@ pre,
 code {
   font-family: var(--font-code);
   font-size: 12.5px;
+}
+
+code {
   overflow-wrap: anywhere;
 }
 
 pre {
-  white-space: pre-wrap;
+  white-space: pre;
+  overflow-wrap: normal;
   background: var(--color-sunken);
   border: 1px solid var(--color-border);
   padding: 10px 12px;
@@ -1244,9 +1286,9 @@ details.ds-disclosure,
 details {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-panel);
-  box-shadow: var(--shadow-xs);
-  margin: 0 0 14px;
+  background: transparent;
+  box-shadow: none;
+  margin: 0 0 12px;
   min-width: 0;
   overflow: hidden;
 }
@@ -1257,21 +1299,25 @@ details > summary {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 16px;
+  padding: 8px 12px;
   cursor: pointer;
   user-select: none;
-  font-weight: var(--weight-bold);
-  font-size: var(--font-sm);
-  color: var(--color-text);
-  transition: background-color var(--motion-fast) var(--ease-out);
+  font-weight: var(--weight-medium);
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 details > summary::-webkit-details-marker {
   display: none;
 }
 
-details > summary:hover {
+details > summary:hover,
+details[open] > summary {
   background: color-mix(in srgb, var(--color-text) 3%, transparent);
+  color: var(--color-text);
 }
 
 details > summary .ds-chevron {
@@ -1288,7 +1334,7 @@ details[open] > summary {
 }
 
 .ds-disclosure-body {
-  padding: 12px 16px 14px;
+  padding: 10px 12px 12px;
 }
 
 /* Modals with Backdrop Blur */
@@ -1315,7 +1361,8 @@ details[open] > summary {
   backdrop-filter: blur(4px);
 }
 
-:root[data-frameless="true"] .modal-backdrop {
+:root[data-frameless="true"] .modal-backdrop,
+html.desktop:not(.fullscreen) .modal-backdrop {
   top: var(--titlebar-height);
 }
 
@@ -1387,22 +1434,69 @@ button.modal-close:active .ds-icon {
 /* Feedback Banners & Floating Toasts */
 .floating-feedback {
   position: fixed;
-  inset-inline-end: var(--space-5);
-  inset-block-start: calc(var(--control-height) + var(--space-5));
+  inset-inline-start: 50%;
+  inset-block-end: var(--space-5);
+  transform: translateX(-50%);
   z-index: 9400;
-  inline-size: min(25rem, calc(100vw - var(--space-8)));
-  max-block-size: 55dvh;
+  inline-size: min(28rem, calc(100vw - var(--space-8)));
+  max-block-size: 40dvh;
   overflow: auto;
   pointer-events: none;
 }
 
 .floating-feedback .feedback-banner {
   pointer-events: auto;
+  margin: 0;
+  box-shadow: var(--material-shadow-strong);
+}
+
+.feedback-banner-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.feedback-banner-content {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .feedback-dismiss {
-  float: inline-end;
-  margin-inline-start: var(--space-2);
+  flex: none;
+  margin: -2px -4px -2px 0;
+}
+
+.feedback-banner .feedback-details,
+.feedback-banner details {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  margin: 6px 0 0;
+}
+
+.feedback-banner .feedback-details > summary,
+.feedback-banner details > summary {
+  display: inline-flex;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 2px 0;
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-muted);
+  border-bottom: 0;
+}
+
+.feedback-banner .feedback-details > summary:hover,
+.feedback-banner details > summary:hover {
+  background: transparent;
+  color: var(--color-text);
+}
+
+.feedback-banner .feedback-details .ds-disclosure-body,
+.feedback-banner details .ds-disclosure-body {
+  padding: 6px 0 0;
 }
 
 .feedback-banner {

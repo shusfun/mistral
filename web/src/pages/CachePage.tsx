@@ -43,14 +43,17 @@ interface ScopeRow extends CacheScopeStat {
 export function CachePage({
   data,
   locale,
+  active = true,
   onRefresh,
   onNavigate,
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId) => void;
 }) {
+  void active;
   const en = locale === "en-US";
   const lang = en ? "en" : "zh-CN";
   const [stats, setStats] = useState<CacheStatsResponse | null>(null);
@@ -92,6 +95,7 @@ export function CachePage({
     if (!stats) return [];
     const byId = new Map((channels || []).map((c) => [c.id, c]));
     return [...stats.scopes]
+      .filter((s) => s.entries > 0)
       .map((s) => {
         if (s.route_id === LOCAL_ROUTE_ID) return { ...s, routeName: en ? "Local model" : "本地模型", routeKnown: true };
         const ch = s.route_id ? byId.get(s.route_id) : undefined;

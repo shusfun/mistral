@@ -10,8 +10,12 @@ import {
 } from "preact/hooks";
 import { normalizeUiLang, type UiLang } from "./errors";
 import {
-  confirmAction,
+  computeNextFocusIndex,
   feedbackStore,
+  formatStepperTitle,
+  hasActiveTopPopover,
+  isMaskedPlaceholder,
+  resolveCopyText,
   toast,
   type FeedbackMessage,
   type FeedbackTone,
@@ -85,6 +89,7 @@ export function Button({
 
 export function CopyButton({
   text,
+  getText,
   label,
   copiedLabel,
   variant = "secondary",
@@ -93,6 +98,7 @@ export function CopyButton({
   lang,
 }: {
   text: string;
+  getText?: () => Promise<string | undefined>;
   label?: string;
   copiedLabel?: string;
   variant?: "secondary" | "primary" | "ghost";
@@ -101,21 +107,62 @@ export function CopyButton({
   lang?: string | null;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const en = normalizeUiLang(lang) === "en";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const staticAllowed = Boolean(text && !isMaskedPlaceholder(text));
 
   return (
     <Button
       variant={variant}
       size={size}
-      disabled={disabled || !text}
+      busy={copying}
+      disabled={disabled || (!getText && !staticAllowed)}
       icon={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
       onClick={async () => {
+        if (copying) return;
+        let valueToCopy: string | undefined;
         try {
-          await navigator.clipboard.writeText(text);
+          if (getText) {
+            setCopying(true);
+            valueToCopy = await getText();
+          } else {
+            valueToCopy = text;
+          }
+          if (!valueToCopy || isMaskedPlaceholder(valueToCopy)) {
+            toast(
+              en ? "Value unavailable to copy." : "暂时无法复制真实内容。",
+              "error",
+            );
+            return;
+          }
+          await navigator.clipboard.writeText(valueToCopy);
+          if (!mountedRef.current) return;
           setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            if (mountedRef.current) setCopied(false);
+          }, 1600);
         } catch {
-          toast(en ? "Copy failed." : "复制失败。", "error");
+          if (mountedRef.current) {
+            toast(en ? "Copy failed." : "复制失败。", "error");
+          }
+        } finally {
+          if (mountedRef.current) setCopying(false);
         }
       }}
     >
@@ -200,7 +247,21 @@ export function TextInput({
       }}
     />
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -253,7 +314,8 @@ export function NumberStepper({
         <button
           type="button"
           class="ds-tool"
-          title={en ? `Decrease ${title}` : `减小${title}`}
+          title={formatStepperTitle("decrease", title, en)}
+          aria-label={formatStepperTitle("decrease", title, en)}
           disabled={disabled || (shown !== "" && Number(shown) <= min)}
           onClick={() => adjust(-1)}
         >
@@ -282,7 +344,8 @@ export function NumberStepper({
         <button
           type="button"
           class="ds-tool"
-          title={en ? `Increase ${title}` : `增大${title}`}
+          title={formatStepperTitle("increase", title, en)}
+          aria-label={formatStepperTitle("increase", title, en)}
           disabled={
             disabled ||
             (shown !== "" && max !== undefined && Number(shown) >= max)
@@ -472,7 +535,21 @@ export function Textarea({
       }}
     />
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -530,7 +607,21 @@ export function Select({
       <IconChevronDown size={14} class="ds-select-arrow" />
     </span>
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -577,7 +668,21 @@ export function SelectField({
       <IconChevronDown size={14} class="ds-select-arrow" />
     </span>
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -793,6 +898,39 @@ export function SettingRow({
   );
 }
 
+function MetricCardValue({ value }: { value: ComponentChildren }) {
+  const ref = useRef<HTMLElement>(null);
+  const [title, setTitle] = useState<string | undefined>(undefined);
+
+  const syncTitle = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.scrollWidth > el.clientWidth) {
+      const full = el.textContent?.trim();
+      setTitle(full || undefined);
+    } else {
+      setTitle(undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncTitle();
+    window.addEventListener("resize", syncTitle);
+    return () => window.removeEventListener("resize", syncTitle);
+  }, [value, syncTitle]);
+
+  return (
+    <strong
+      ref={ref}
+      class="metric-card-value"
+      title={title}
+      onMouseEnter={syncTitle}
+    >
+      {value}
+    </strong>
+  );
+}
+
 export function MetricGrid({
   items,
 }: {
@@ -803,7 +941,7 @@ export function MetricGrid({
       {items.map((item, idx) => (
         <div key={idx} class="metric-card">
           <span class="metric-card-label">{item.label}</span>
-          <strong class="metric-card-value">{item.value}</strong>
+          <MetricCardValue value={item.value} />
         </div>
       ))}
     </div>
@@ -811,12 +949,34 @@ export function MetricGrid({
 }
 
 const overlayStack = createOverlayStack();
+const stalePopoversByOverlay = new Map<number, Set<Element>>();
+let dialogFocusStack: number[] = [];
 
-function hasOpenPopover() {
-  return (
-    typeof document !== "undefined" &&
-    Boolean(document.querySelector(".ui-popover[data-open]"))
-  );
+const DIALOG_FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function snapshotOpenPopovers(): Set<Element> {
+  if (typeof document === "undefined") return new Set();
+  return new Set(document.querySelectorAll(".ui-popover[data-open]"));
+}
+
+function dismissOpenPopovers() {
+  if (typeof document === "undefined") return;
+  if (document.querySelector(".ui-popover[data-open]")) {
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  }
+  window.dispatchEvent(new CustomEvent("ds:close-popovers"));
+}
+
+function hasOpenPopover(overlayId?: number) {
+  if (typeof document === "undefined") return false;
+  const open = Array.from(document.querySelectorAll(".ui-popover[data-open]"));
+  if (!open.length) return false;
+  const stale =
+    overlayId !== undefined
+      ? stalePopoversByOverlay.get(overlayId) ?? new Set<Element>()
+      : new Set<Element>();
+  return hasActiveTopPopover(open, stale);
 }
 
 /**
@@ -836,6 +996,7 @@ export function useOverlayClose({
 }) {
   const idRef = useRef(0);
   const confirming = useRef(false);
+  const confirmIdRef = useRef<number | null>(null);
   const latest = useRef({ onClose, dirty, lang });
   latest.current = { onClose, dirty, lang };
 
@@ -846,7 +1007,7 @@ export function useOverlayClose({
       dirty: isDirty,
       closable: Boolean(close),
       isTop: overlayStack.isTop(idRef.current),
-      popoverOpen: hasOpenPopover(),
+      popoverOpen: hasOpenPopover(idRef.current),
     });
     if (decision === "ignore") return;
     if (decision === "confirm") {
@@ -858,7 +1019,7 @@ export function useOverlayClose({
               : null),
         ) === "en";
       confirming.current = true;
-      const discard = await confirmAction({
+      const req = feedbackStore.enqueueConfirmRequest({
         title: en ? "Discard unsaved changes?" : "放弃未保存的修改？",
         message: en
           ? "What you entered here will not be kept."
@@ -868,6 +1029,11 @@ export function useOverlayClose({
         danger: true,
         lang: en ? "en" : "zh-CN",
       });
+      confirmIdRef.current = req.id;
+      const discard = await req.promise;
+      if (confirmIdRef.current === req.id) {
+        confirmIdRef.current = null;
+      }
       confirming.current = false;
       if (!discard) return;
     }
@@ -878,8 +1044,9 @@ export function useOverlayClose({
     if (!open) return;
     const id = overlayStack.push();
     idRef.current = id;
+    stalePopoversByOverlay.set(id, snapshotOpenPopovers());
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !overlayStack.isTop(id) || hasOpenPopover())
+      if (e.key !== "Escape" || !overlayStack.isTop(id) || hasOpenPopover(id))
         return;
       e.preventDefault();
       void requestClose("escape");
@@ -887,7 +1054,14 @@ export function useOverlayClose({
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      stalePopoversByOverlay.delete(id);
       overlayStack.remove(id);
+      if (confirmIdRef.current !== null) {
+        const pendingId = confirmIdRef.current;
+        confirmIdRef.current = null;
+        confirming.current = false;
+        feedbackStore.cancelConfirm(pendingId);
+      }
     };
   }, [open, requestClose]);
 
@@ -909,6 +1083,8 @@ export interface DialogProps {
   labelledById?: string;
 }
 
+let nextDialogFocusId = 1;
+
 export function Dialog({
   open,
   title,
@@ -916,8 +1092,10 @@ export function Dialog({
   dirty,
   lang,
   children,
-  labelledById = "modal-heading",
+  labelledById,
 }: DialogProps) {
+  const autoId = useId();
+  const headingId = labelledById ?? autoId;
   const cardRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const requestClose = useOverlayClose({ open, onClose, dirty, lang });
@@ -931,12 +1109,39 @@ export function Dialog({
 
   useEffect(() => {
     if (!open) return;
+    const focusId = nextDialogFocusId++;
+    dialogFocusStack = [...dialogFocusStack, focusId];
+    dismissOpenPopovers();
     previousFocus.current = document.activeElement as HTMLElement | null;
     const firstFocusable = cardRef.current?.querySelector<HTMLElement>(
       '.modal-body input:not(:disabled), .modal-body select:not(:disabled), .modal-body textarea:not(:disabled), .modal-body button:not(:disabled), .modal-body [tabindex]:not([tabindex="-1"])',
     );
     firstFocusable?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      if (dialogFocusStack[dialogFocusStack.length - 1] !== focusId) return;
+      const card = cardRef.current;
+      if (!card) return;
+      const items = Array.from(card.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)).filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+      if (!items.length) {
+        e.preventDefault();
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      const currentIdx = active ? items.indexOf(active) : -1;
+      const nextIdx = computeNextFocusIndex(currentIdx, items.length, e.shiftKey);
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        items[nextIdx].focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      dialogFocusStack = dialogFocusStack.filter((id) => id !== focusId);
       if (previousFocus.current?.isConnected) {
         previousFocus.current.focus();
       }
@@ -953,10 +1158,10 @@ export function Dialog({
         class="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-labelledby={labelledById}
+        aria-labelledby={headingId}
         data-closable={onClose ? "" : undefined}
       >
-        <h2 id={labelledById}>{title}</h2>
+        <h2 id={headingId}>{title}</h2>
         {onClose ? (
           <button
             type="button"
@@ -1071,37 +1276,40 @@ export function FeedbackBanner({
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
     >
-      <div>
-        <span>{item.message}</span>
+      <div class="feedback-banner-row">
+        <div class="feedback-banner-content">
+          <span>{item.message}</span>
+          {item.actionLabel && item.actionHref ? (
+            <>
+              {" "}
+              <a href={item.actionHref} target="_blank" rel="noreferrer">
+                {item.actionLabel}
+              </a>
+            </>
+          ) : null}
+          {item.actionLabel && item.onAction ? (
+            <>
+              {" "}
+              <Button variant="ghost" size="sm" onClick={item.onAction}>
+                {item.actionLabel}
+              </Button>
+            </>
+          ) : null}
+        </div>
         {(inline || layer) && scope && !directMessage ? (
           <Button
             size="sm"
             variant="ghost"
             class="feedback-dismiss"
             aria-label={en ? "Dismiss notification" : "关闭消息"}
+            title={en ? "Dismiss notification" : "关闭消息"}
             icon={<IconClose size={14} />}
             onClick={() => store.clearBanner(scope)}
           />
         ) : null}
-        {item.actionLabel && item.actionHref ? (
-          <>
-            {" "}
-            <a href={item.actionHref} target="_blank" rel="noreferrer">
-              {item.actionLabel}
-            </a>
-          </>
-        ) : null}
-        {item.actionLabel && item.onAction ? (
-          <>
-            {" "}
-            <Button variant="ghost" size="sm" onClick={item.onAction}>
-              {item.actionLabel}
-            </Button>
-          </>
-        ) : null}
       </div>
       {item.detail ? (
-        <details style={{ marginTop: "8px" }}>
+        <details class="feedback-details">
           <summary>
             <span>{en ? "Technical details" : "展开原始原因"}</span>
             <IconChevronRight size={14} class="ds-chevron" />
@@ -1324,6 +1532,7 @@ export function CopyField({
   value,
   masked = false,
   copyValue,
+  resolveCopy,
   copyLabel,
   copiedMessage,
   lang,
@@ -1332,12 +1541,13 @@ export function CopyField({
   value: string;
   masked?: boolean;
   copyValue?: string;
+  resolveCopy?: () => Promise<string | undefined>;
   copyLabel?: string;
   copiedMessage?: string;
   lang?: string | null;
 }) {
   const en = normalizeUiLang(lang) === "en";
-  const actualCopy = copyValue ?? value;
+  const actualCopy = resolveCopyText({ value, masked, copyValue }) || "";
   const display =
     masked && value ? "••••••••••••••••" : value || (en ? "Unknown" : "未知");
 
@@ -1349,6 +1559,7 @@ export function CopyField({
       </div>
       <CopyButton
         text={actualCopy}
+        getText={actualCopy ? undefined : resolveCopy}
         label={copyLabel || (en ? "Copy" : "复制")}
         copiedLabel={copiedMessage ? (en ? "Copied" : "已复制") : undefined}
         size="sm"
