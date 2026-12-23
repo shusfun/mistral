@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
@@ -28,11 +28,13 @@ import { PageHeader, Section, StatusDot, Tag, type Tone } from "../ui/primitives
 export function OverviewPage({
   data,
   locale,
+  active = true,
   onRefresh,
   onNavigate,
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId) => void;
 }) {
@@ -40,6 +42,7 @@ export function OverviewPage({
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
   const [testSample, setTestSample] = useState<{ latencyMs: number; output: string } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   const st = data.status;
   const hasEngine = Boolean(data.settings.engine);
@@ -60,7 +63,9 @@ export function OverviewPage({
           ? "busy"
           : "off";
   const stateText = !ready
-    ? t(locale, "state_uninstalled")
+    ? en
+      ? "Runtime & model not downloaded"
+      : "未下载运行时和模型"
     : isTransitioning
       ? formatStage(locale, st.stage) || formatRuntimeState(locale, st.state)
       : formatRuntimeState(locale, st.state);
@@ -99,10 +104,32 @@ export function OverviewPage({
   // 路由概览：按 route_order 列前几个，状态取 route_health。
   const channels = data.channels || [];
   const health = data.route_health || {};
-  const routes = (data.route_order || [LOCAL_ROUTE_ID])
+  const hasCooldown =
+    Boolean(isCooldown && st.cooldown_until && Date.parse(st.cooldown_until) > Date.now()) ||
+    Object.values(health).some(
+      (h) => h.state === "cooldown" && h.until && Date.parse(h.until) > Date.now(),
+    );
+
+  useEffect(() => {
+    if (!active || !hasCooldown) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [active, hasCooldown]);
+
+  const rawRoutes = (data.route_order || [LOCAL_ROUTE_ID])
     .map((id) => {
       if (id === LOCAL_ROUTE_ID) {
-        return { id, name: en ? "Local model" : "本地模型", model: data.settings.model, tone: stateTone, text: stateText };
+        return {
+          id,
+          name: en ? "Local model" : "本地模型",
+          model: data.settings.model,
+          tone: stateTone,
+          text: stateText,
+          enabled: ready,
+        };
       }
       const ch = channels.find((c) => c.id === id);
       if (!ch) return null;
@@ -121,13 +148,33 @@ export function OverviewPage({
         : !ch.has_key
           ? en ? "No key" : "缺少 Key"
           : h?.state === "cooldown"
-            ? `${en ? "Cooling down" : "冷却中"} ${countdown(h.until)}`
+            ? `${en ? "Cooling down" : "冷却中"} ${countdown(h.until, now)}`
             : h?.state === "failed"
               ? en ? "Failed" : "失败"
               : en ? "Ready" : "正常";
-      return { id, name: ch.label, model: ch.kind === "deepl" ? "DeepL" : ch.model || "", tone, text };
+      return {
+        id,
+        name: ch.label,
+        model: ch.kind === "deepl" ? "DeepL" : ch.model || "",
+        tone,
+        text,
+        enabled: ch.enabled,
+      };
     })
-    .filter(Boolean) as { id: string; name: string; model: string; tone: Tone; text: string }[];
+    .filter(Boolean) as {
+    id: string;
+    name: string;
+    model: string;
+    tone: Tone;
+    text: string;
+    enabled: boolean;
+  }[];
+
+  let nextOrderNum = 0;
+  const routes = rawRoutes.map((r) => ({
+    ...r,
+    orderLabel: r.enabled ? String(++nextOrderNum) : "—",
+  }));
 
   const grants = data.extension?.grants || [];
   const online = grants.filter((g) => g.connected_recent);
@@ -161,7 +208,7 @@ export function OverviewPage({
         actions={
           !ready ? (
             <Button size="sm" variant="primary" onClick={() => onNavigate("models")}>
-              {en ? "Get runtime & model" : "下载运行时和模型"}
+              {en ? "Go to Models & Runtime" : "去模型与运行时下载"}
             </Button>
           ) : (
             <>
@@ -203,34 +250,36 @@ export function OverviewPage({
 
       <FeedbackBanner scope="overview" lang={uiLang} />
 
-      {st.error ? (
+      {st.error && ready ? (
         <div class="feedback-banner" data-tone="error" role="alert">
-          <div>
-            <strong>{resolveError(st.error, uiLang).message}</strong>
-            {st.cooldown_until ? (
-              <span>
-                {" "}
-                {en
-                  ? `Retrying at ${new Date(st.cooldown_until).toLocaleTimeString()}.`
-                  : `将在 ${new Date(st.cooldown_until).toLocaleTimeString()} 自动重试。`}
-              </span>
-            ) : null}
-            {(isFailed || isCooldown) && data.selected_backend !== "cpu" ? (
-              <>
-                {" "}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  busy={store.isBusy("overview:fallback-cpu")}
-                  onClick={() => void handleRuntimeAction("fallback-cpu")}
-                >
-                  {en ? "Use CPU instead" : "改用 CPU"}
-                </Button>
-              </>
-            ) : null}
+          <div class="feedback-banner-row">
+            <div class="feedback-banner-content">
+              <strong>{resolveError(st.error, uiLang).message}</strong>
+              {st.cooldown_until ? (
+                <span>
+                  {" "}
+                  {en
+                    ? `Retrying in ${countdown(st.cooldown_until, now) || "0s"} (${new Date(st.cooldown_until).toLocaleTimeString()}).`
+                    : `将在 ${countdown(st.cooldown_until, now) || "0s"} 后自动重试（${new Date(st.cooldown_until).toLocaleTimeString()}）。`}
+                </span>
+              ) : null}
+              {(isFailed || isCooldown) && data.selected_backend !== "cpu" ? (
+                <>
+                  {" "}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    busy={store.isBusy("overview:fallback-cpu")}
+                    onClick={() => void handleRuntimeAction("fallback-cpu")}
+                  >
+                    {en ? "Use CPU instead" : "改用 CPU"}
+                  </Button>
+                </>
+              ) : null}
+            </div>
           </div>
           {st.detail || st.last_failure?.log_tail ? (
-            <details style={{ marginTop: "8px" }}>
+            <details class="feedback-details">
               <summary>
                 <span>{en ? "Engine log" : "引擎日志"}</span>
                 <IconChevronRight size={14} class="ds-chevron" />
@@ -243,20 +292,30 @@ export function OverviewPage({
         </div>
       ) : null}
 
+      <div class="overview-metrics">
       <MetricGrid
         items={[
           { label: en ? "Default model" : "默认模型", value: st.model || data.settings.model || t(locale, "unknown") },
           { label: en ? "Backend" : "加速后端", value: formatBackend(locale, st.backend || data.selected_backend) },
           {
-            label: en ? "Running / requests" : "运行实例 / 累计请求",
-            value: `${activeDeployments}/${data.deployments.length} · ${formatCount(st.requests ?? 0, en)}`,
+            label: en ? "Running instances" : "运行实例",
+            value: `${activeDeployments}/${data.deployments.length}`,
           },
           {
-            label: en ? "Cached translations" : "缓存译文",
-            value: ts ? `${formatCount(ts.model_entries, en)} · ${formatBytes(ts.model_cache_bytes, uiLang)}` : t(locale, "unknown"),
+            label: en ? "Total requests" : "累计请求",
+            value: formatCount(st.requests ?? 0, en),
+          },
+          {
+            label: en ? "Cached entries" : "缓存条数",
+            value: ts ? formatCount(ts.model_entries, en) : t(locale, "unknown"),
+          },
+          {
+            label: en ? "Cache size" : "缓存占用",
+            value: ts ? formatBytes(ts.model_cache_bytes, uiLang) : t(locale, "unknown"),
           },
         ]}
       />
+      </div>
 
       {!ready ? (
         <SettingGroup title={en ? "Get started" : "开始使用"}>
@@ -273,7 +332,7 @@ export function OverviewPage({
             {hasEngine ? (
               <StatusDot tone="ok">{en ? "Ready" : "已就绪"}</StatusDot>
             ) : (
-              <Button size="sm" variant="primary" onClick={() => onNavigate("models")}>
+              <Button size="sm" variant="secondary" onClick={() => onNavigate("models")}>
                 {en ? "Install" : "去安装"}
               </Button>
             )}
@@ -291,7 +350,7 @@ export function OverviewPage({
             {hasModel ? (
               <StatusDot tone="ok">{en ? "Ready" : "已就绪"}</StatusDot>
             ) : (
-              <Button size="sm" variant={hasEngine ? "primary" : "secondary"} onClick={() => onNavigate("models")}>
+              <Button size="sm" variant="secondary" onClick={() => onNavigate("models")}>
                 {en ? "Download" : "去下载"}
               </Button>
             )}
@@ -350,9 +409,14 @@ export function OverviewPage({
         flush
       >
         <ol class="rt-list" aria-label={en ? "Route order" : "路由顺序"}>
-          {routes.slice(0, 5).map((r, i) => (
-            <li key={r.id} class="rt-row" style={{ gridTemplateColumns: "24px minmax(0, 1fr) minmax(0, 1fr) auto", minHeight: "48px", paddingInlineStart: "16px" }}>
-              <span class="rt-order">{i + 1}</span>
+          {routes.slice(0, 5).map((r) => (
+            <li
+              key={r.id}
+              class="rt-row"
+              data-disabled={!r.enabled ? "" : undefined}
+              style={{ gridTemplateColumns: "24px minmax(0, 1fr) minmax(0, 1fr) auto", minHeight: "48px", paddingInlineStart: "16px" }}
+            >
+              <span class="rt-order" aria-hidden={!r.enabled ? "true" : undefined}>{r.orderLabel}</span>
               <span class="rt-name">{r.name}</span>
               <span class="rt-model-name ui-muted">{r.model}</span>
               <StatusDot tone={r.tone}>{r.text}</StatusDot>
@@ -413,7 +477,19 @@ export function OverviewPage({
                 : "配对浏览器扩展或 T3 PowerTools 后，网页翻译会走 mistral。"
           }
         >
-          {data.extension?.bundle_version ? <Tag>{`ext v${data.extension.bundle_version}`}</Tag> : null}
+          {data.extension?.bundle_version ? (
+            <Tag
+              title={
+                en
+                  ? "Bundled browser extension version shipped with mistral"
+                  : "mistral 随附的轻译浏览器扩展版本"
+              }
+            >
+              {en
+                ? `Bundled ext v${data.extension.bundle_version}`
+                : `随附扩展 v${data.extension.bundle_version}`}
+            </Tag>
+          ) : null}
         </SettingRow>
       </SettingGroup>
     </section>

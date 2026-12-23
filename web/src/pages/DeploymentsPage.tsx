@@ -8,6 +8,7 @@ import {
   FeedbackBanner,
   IconArrowLeft,
   IconBox,
+  IconChevronRight,
   IconExternalLink,
   IconPlay,
   IconPlus,
@@ -50,12 +51,14 @@ import type {
   StatusResponse,
 } from "../types";
 import { PageHeader } from "../ui/primitives";
+import { getBackendOptions } from "./ModelsPage";
 
 export function DeploymentsPage({
   data,
   subPath,
   installedModels,
   locale,
+  active = true,
   onRefresh,
   onNavigateHash,
 }: {
@@ -63,12 +66,16 @@ export function DeploymentsPage({
   subPath: string; // "" | "new" | "<deploymentId>"
   installedModels: CatalogAsset[];
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: (trace?: string) => Promise<void>;
   onNavigateHash: (hash: string) => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const runtimeReady = Boolean(data.settings.engine && data.model_revision);
+  const defaultIdleMinutes = data.settings.idle_minutes ?? 30;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -88,8 +95,8 @@ export function DeploymentsPage({
   const [formModelKey, setFormModelKey] = useState("");
   const [formBackend, setFormBackend] = useState("auto");
   const [formAutoStart, setFormAutoStart] = useState(true);
-  const [formIdleMinutes, setFormIdleMinutes] = useState(10);
-  const [formRecommend, setFormRecommend] = useState(true);
+  const [formIdleMinutes, setFormIdleMinutes] = useState(defaultIdleMinutes);
+  const [formRecommend, setFormRecommend] = useState(false);
   const [formContext, setFormContext] = useState(4096);
   const [formSequences, setFormSequences] = useState(1);
   const [formGpuLayers, setFormGpuLayers] = useState(0);
@@ -132,8 +139,8 @@ export function DeploymentsPage({
       );
       setFormBackend(data.settings.backend || "auto");
       setFormAutoStart(true);
-      setFormIdleMinutes(10);
-      setFormRecommend(true);
+      setFormIdleMinutes(defaultIdleMinutes);
+      setFormRecommend(false);
       setFormContext(4096);
       setFormSequences(1);
       setFormGpuLayers(0);
@@ -158,12 +165,14 @@ export function DeploymentsPage({
         matchedInstalled
           ? `${matchedInstalled.id}@${matchedInstalled.version}`
           : editingDep.model
-            ? `${editingDep.model}@${editingDep.model_version || ""}`
+            ? editingDep.model_version
+              ? `${editingDep.model}@${editingDep.model_version}`
+              : editingDep.model
             : "",
       );
       setFormBackend(editingDep.backend || "auto");
       setFormAutoStart(editingDep.auto_start);
-      setFormIdleMinutes(editingDep.idle_minutes ?? 10);
+      setFormIdleMinutes(editingDep.idle_minutes ?? defaultIdleMinutes);
       setFormRecommend(false);
       setFormContext(editingDep.tuning?.context || 0);
       setFormSequences(editingDep.tuning?.sequences || 0);
@@ -545,6 +554,13 @@ export function DeploymentsPage({
               size="sm"
               busy={store.isBusy("dep-form:recommend")}
               disabled={!formModelKey}
+              title={
+                !formModelKey
+                  ? en
+                    ? "Select an installed model first"
+                    : "请先选择本地模型"
+                  : undefined
+              }
               onClick={handleRecommend}
             >
               {en ? "Auto-recommend" : "按本机硬件自动推荐"}
@@ -587,11 +603,11 @@ export function DeploymentsPage({
                   : [
                       {
                         value: formModelKey || "",
-                        label:
-                          formModelKey ||
-                          (en
+                        label: formModelKey
+                          ? `${formModelKey}（${en ? "Not installed" : "未安装"}）`
+                          : en
                             ? "No models installed yet"
-                            : "尚未安装模型（请先前往模型库下载）"),
+                            : "尚未安装模型（请先前往模型库下载）",
                       },
                     ]
               }
@@ -605,12 +621,7 @@ export function DeploymentsPage({
           >
             <Select
               value={formBackend}
-              options={[
-                { value: "auto", label: formatBackend(locale, "auto") },
-                { value: "cpu", label: formatBackend(locale, "cpu") },
-                { value: "cuda", label: formatBackend(locale, "cuda") },
-                { value: "metal", label: formatBackend(locale, "metal") },
-              ]}
+              options={getBackendOptions(locale, data.platform)}
               onValueChange={(v) => {
                 setFormBackend(v);
                 void loadCapabilities(v);
@@ -768,6 +779,13 @@ export function DeploymentsPage({
           <Button
             busy={store.isBusy("dep-form:save")}
             disabled={Boolean(isRunningNow)}
+            title={
+              isRunningNow
+                ? en
+                  ? "This deployment is running. Use 'Deploy & Restart' to apply changes."
+                  : "实例正在运行，请使用「部署并重启生效」应用修改"
+                : undefined
+            }
             onClick={() => void handleSaveDeployment(false)}
           >
             {en ? "Save Configuration Only" : "仅保存配置"}
@@ -908,7 +926,7 @@ export function DeploymentsPage({
                     </div>
                     <p class="hint" style={{ margin: "4px 0 0" }}>
                       {[
-                        d.model || "—",
+                        d.model && d.model !== d.id ? d.model : "",
                         formatBackend(locale, d.status.backend || d.backend),
                         d.auto_start
                           ? en
@@ -919,34 +937,48 @@ export function DeploymentsPage({
                             : "手动启动",
                         d.idle_minutes > 0
                           ? en
-                            ? `Idle ${d.idle_minutes}m`
-                            : `空闲 ${d.idle_minutes}m 释放`
+                            ? `Idle ${d.idle_minutes} min`
+                            : `空闲 ${d.idle_minutes} 分钟释放`
                           : en
                             ? "Keep warm"
                             : "常驻",
-                        `${en ? "Req" : "请求"}: ${d.status.requests ?? 0}`,
-                      ].join(" · ")}
+                        en
+                          ? `Requests ${d.status.requests ?? 0}`
+                          : `请求 ${d.status.requests ?? 0}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </p>
                   </div>
 
                   <div class="actions" style={{ margin: 0 }}>
                     {!isRunning && !isTransitioning ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        icon={<IconPlay size={12} />}
-                        busy={store.isBusy(`dep:${d.id}:start`)}
-                        disabled={isBusyRow}
-                        onClick={() => void handleDeploymentRuntime(d, "start")}
-                      >
-                        {st === "cooldown"
-                          ? en
-                            ? "Retry"
-                            : "重试"
-                          : en
-                            ? "Start"
-                            : "启动"}
-                      </Button>
+                      !runtimeReady ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => onNavigateHash("#models")}
+                        >
+                          {en ? "Get runtime & model" : "去模型与运行时下载"}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<IconPlay size={12} />}
+                          busy={store.isBusy(`dep:${d.id}:start`)}
+                          disabled={isBusyRow}
+                          onClick={() => void handleDeploymentRuntime(d, "start")}
+                        >
+                          {st === "cooldown"
+                            ? en
+                              ? "Retry"
+                              : "重试"
+                            : en
+                              ? "Start"
+                              : "启动"}
+                        </Button>
+                      )
                     ) : null}
                     {isRunning || isTransitioning ? (
                       <Button
@@ -1030,34 +1062,37 @@ export function DeploymentsPage({
                   </div>
                 </div>
 
-                {d.status.error ? (
+                {d.status.error && runtimeReady ? (
                   <div
                     class="feedback-banner"
                     data-tone="error"
                     style={{ marginTop: "10px", marginBottom: 0 }}
                   >
-                    <div>
-                      <span>{resolveError(d.status.error, uiLang).message}</span>
-                      {d.backend !== "cpu" ? (
-                        <>
-                          {" "}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            busy={store.isBusy(`dep:${d.id}:fallback-cpu`)}
-                            onClick={() =>
-                              void handleDeploymentRuntime(d, "fallback-cpu")
-                            }
-                          >
-                            {en ? "Use CPU" : "改用 CPU"}
-                          </Button>
-                        </>
-                      ) : null}
+                    <div class="feedback-banner-row">
+                      <div class="feedback-banner-content">
+                        <span>{resolveError(d.status.error, uiLang).message}</span>
+                        {d.backend !== "cpu" ? (
+                          <>
+                            {" "}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              busy={store.isBusy(`dep:${d.id}:fallback-cpu`)}
+                              onClick={() =>
+                                void handleDeploymentRuntime(d, "fallback-cpu")
+                              }
+                            >
+                              {en ? "Use CPU" : "改用 CPU"}
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
                     </div>
                     {d.status.last_failure?.log_tail || d.status.detail ? (
-                      <details style={{ marginTop: "6px" }}>
+                      <details class="feedback-details">
                         <summary>
                           <span>{en ? "Crash log tail" : "展开最后日志输出"}</span>
+                          <IconChevronRight size={14} class="ds-chevron" />
                         </summary>
                         <div class="ds-disclosure-body">
                           <pre>

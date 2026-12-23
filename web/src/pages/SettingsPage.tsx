@@ -36,6 +36,7 @@ const versionOf = (v?: string) => (v || "").replace(/^v/, "");
 export function SettingsPage({
   data,
   locale,
+  active = true,
   trayUpdateCheck,
   onRefresh,
   onLocaleSaved,
@@ -44,12 +45,14 @@ export function SettingsPage({
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   trayUpdateCheck: { result?: UpdateCheckView; error?: string } | null;
   onRefresh: (trace?: string) => Promise<void>;
   onLocaleSaved: (loc: ManagerLocale) => void;
   onThemePreview: (theme: "system" | "light" | "dark") => void;
   onManagerQuit: () => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -62,13 +65,17 @@ export function SettingsPage({
     bytes: number;
   } | null>(null);
 
+  const [legacyLoaded, setLegacyLoaded] = useState(false);
+
   const refreshLegacyDir = async () => {
     try {
       setLegacyDir(
         await api<{ exists: boolean; path: string; bytes: number }>("/api/v1/storage/legacy"),
       );
     } catch {
-      // 非关键信息，读不到就不显示这一行
+      setLegacyDir(null);
+    } finally {
+      setLegacyLoaded(true);
     }
   };
 
@@ -249,6 +256,16 @@ export function SettingsPage({
   };
 
   const handleResetUsage = async () => {
+    const ok = await confirmAction({
+      title: en ? "Reset usage counters?" : "清零用量统计？",
+      message: en
+        ? "Today's and cumulative cloud usage counters will be reset to 0."
+        : "今日和累计的云端请求计数都会重置为 0。",
+      danger: true,
+      confirmLabel: en ? "Reset" : "清零",
+      lang: uiLang,
+    });
+    if (!ok) return;
     await runTracked({ key: "updates:reset-usage", scope: "updates-translate", lang: uiLang }, async () => {
       await api("/api/v1/usage/clear", {});
       await onRefresh();
@@ -262,6 +279,24 @@ export function SettingsPage({
   }));
   const usage = data.translation_store?.usage;
   const available = freshCheck?.available ? versionOf(freshCheck.manifest?.version) : "";
+
+  const savedProtectedTerms = (cfg.protected_terms ?? []).join("\n");
+  const translateDirty =
+    defaultTargetLang !== (cfg.default_target_lang || "zh-CN") ||
+    lines(protectedTermsText).join("\n") !== lines(savedProtectedTerms).join("\n");
+
+  const savedMirrors = (cfg.mirrors || []).join("\n");
+  const savedAllowedExt = (cfg.allowed_extensions || []).join("\n");
+  const prefsDirty =
+    theme !== (cfg.theme || "system") ||
+    langChoice !== locale ||
+    autoStart !== cfg.auto_start ||
+    (Number(idleMinutes) || 0) !== (cfg.idle_minutes ?? 30) ||
+    (Number(maxRunning) || 0) !== (cfg.max_running_deployments ?? 0) ||
+    launchAtLogin !== Boolean(cfg.launch_at_login) ||
+    screenshotHotkey.trim() !== (cfg.screenshot_hotkey || "").trim() ||
+    lines(mirrorsText).join("\n") !== lines(savedMirrors).join("\n") ||
+    lines(allowedExtText).join("\n") !== lines(savedAllowedExt).join("\n");
 
   return (
     <section class="panel mg-section">
@@ -313,7 +348,15 @@ export function SettingsPage({
         actions={
           <Button
             size="sm"
-            variant="primary"
+            variant={translateDirty ? "primary" : "secondary"}
+            disabled={!translateDirty}
+            title={
+              !translateDirty
+                ? en
+                  ? "No unsaved changes"
+                  : "暂无未保存的改动"
+                : undefined
+            }
             busy={store.isBusy("updates:save-translate")}
             onClick={handleSaveTranslation}
           >
@@ -336,12 +379,12 @@ export function SettingsPage({
           <Textarea rows={3} placeholder="Qingyi" value={protectedTermsText} onValueInput={setProtectedTermsText} />
         </SettingRow>
         <SettingRow
-          title={en ? "Cloud usage today" : "今日云端用量"}
+          title={en ? "Cloud usage" : "云端用量统计"}
           description={
             usage
               ? en
-                ? `${formatCount(usage.today_cloud_requests, en)} requests · ${formatCount(usage.today_cloud_tokens, en)} tokens · ${formatCount(usage.total_cloud_requests, en)} requests in total`
-                : `${formatCount(usage.today_cloud_requests, en)} 次请求 · ${formatCount(usage.today_cloud_tokens, en)} Token · 累计 ${formatCount(usage.total_cloud_requests, en)} 次`
+                ? `Today ${formatCount(usage.today_cloud_requests, en)} (${formatCount(usage.today_cloud_tokens, en)} tokens) · ${formatCount(usage.total_cloud_requests, en)} total`
+                : `今日 ${formatCount(usage.today_cloud_requests, en)} 次（${formatCount(usage.today_cloud_tokens, en)} Token）· 累计 ${formatCount(usage.total_cloud_requests, en)} 次`
               : en
                 ? "Unknown"
                 : "未知"
@@ -357,7 +400,20 @@ export function SettingsPage({
       <SettingGroup
         title={en ? "Appearance & runtime" : "外观与运行"}
         actions={
-          <Button variant="primary" size="sm" busy={store.isBusy("updates:save-prefs")} onClick={handleSavePreferences}>
+          <Button
+            variant={prefsDirty ? "primary" : "secondary"}
+            size="sm"
+            disabled={!prefsDirty}
+            title={
+              !prefsDirty
+                ? en
+                  ? "No unsaved changes"
+                  : "暂无未保存的改动"
+                : undefined
+            }
+            busy={store.isBusy("updates:save-prefs")}
+            onClick={handleSavePreferences}
+          >
             {en ? "Save" : "保存"}
           </Button>
         }
@@ -529,11 +585,21 @@ export function SettingsPage({
             {en ? "Clean up" : "清理"}
           </Button>
         </SettingRow>
-        {legacyDir?.exists ? (
-          <SettingRow
-            title={en ? "Old mistral-gui data" : "旧版 mistral-gui 数据"}
-            description={`${legacyDir.path} · ${formatBytes(legacyDir.bytes, uiLang)}`}
-          >
+        <SettingRow
+          title={en ? "Old mistral-gui data" : "旧版 mistral-gui 数据"}
+          description={
+            !legacyLoaded
+              ? en
+                ? "Checking for legacy data directory…"
+                : "正在检查旧版数据目录…"
+              : legacyDir?.exists
+                ? `${legacyDir.path} · ${formatBytes(legacyDir.bytes, uiLang)}`
+                : en
+                  ? "No legacy data directory found."
+                  : "未发现旧版数据目录。"
+          }
+        >
+          {legacyDir?.exists ? (
             <Button
               size="sm"
               variant="ghost"
@@ -543,8 +609,8 @@ export function SettingsPage({
             >
               {en ? "Delete" : "删除"}
             </Button>
-          </SettingRow>
-        ) : null}
+          ) : null}
+        </SettingRow>
       </SettingGroup>
 
       <FeedbackBanner scope="updates-danger" lang={uiLang} />

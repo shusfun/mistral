@@ -7,7 +7,6 @@ import {
   DataList,
   Disclosure,
   FeedbackBanner,
-  IconCopy,
   IconDownload,
   IconExternalLink,
   IconEye,
@@ -52,12 +51,15 @@ interface RevisionItem {
 export function ConnectionPage({
   data,
   locale,
+  active = true,
   onRefresh,
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -75,6 +77,7 @@ export function ConnectionPage({
   const [revSource, setRevSource] = useState("");
   const [revTranslation, setRevTranslation] = useState("");
   const [revDomain, setRevDomain] = useState("*");
+  const [revError, setRevError] = useState<{ source?: string; translation?: string }>({});
 
   const loadRevisions = async () => {
     try {
@@ -219,14 +222,27 @@ export function ConnectionPage({
     );
   };
 
-  const handleSaveRevision = () =>
-    runTracked(
+  const handleSaveRevision = () => {
+    const src = revSource.trim();
+    const dst = revTranslation.trim();
+    if (!src || !dst) {
+      setRevError({
+        source: !src ? (en ? "Source text is required." : "请填写原文。") : undefined,
+        translation: !dst
+          ? en
+            ? "Preferred translation is required."
+            : "请填写固定译文。"
+          : undefined,
+      });
+      return;
+    }
+    setRevError({});
+    return runTracked(
       { key: "conn:save-rev", scope: "connection", lang: uiLang },
       async () => {
-        if (!revSource.trim() || !revTranslation.trim()) return;
         await api("/api/v1/revisions", {
-          source: revSource.trim(),
-          translation: revTranslation.trim(),
+          source: src,
+          translation: dst,
           source_lang: "auto",
           target_lang: data.settings.default_target_lang || "zh-CN",
           domain: revDomain.trim() || "*",
@@ -237,6 +253,7 @@ export function ConnectionPage({
         toast(en ? "Revision saved." : "已保存人工修订。", "success");
       },
     );
+  };
 
   const handleRefreshLogs = () =>
     runTracked(
@@ -318,6 +335,11 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
 
       <FeedbackBanner scope="connection" lang={uiLang} />
 
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "Clients & Extension" : "客户端与扩展"}</h2>
+        </div>
+
       <Section
         title={en ? "Connected clients" : "已连接的客户端"}
         description={
@@ -330,7 +352,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         {pending.length ? (
           <div class="cl-group">
             <div class="cl-group-head">{en ? "Waiting for approval" : "等待审批"}</div>
-            {pending.map((p) => (
+            {pending.map((p, idx) => (
               <div key={p.request_id} class="cl-row">
                 <span class="cl-name">
                   <strong>{p.client_label || clientTypeLabel(p.client_type, en)}</strong>
@@ -342,7 +364,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 <span class="cl-cell">{p.version ? `v${p.version}` : ""}</span>
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant={idx === 0 ? "primary" : "secondary"}
                   onClick={() => window.dispatchEvent(new CustomEvent("mistral:review-pairing", { detail: p.request_id }))}
                 >
                   {en ? "Review" : "审批"}
@@ -456,6 +478,12 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           lang={uiLang}
         />
       </Section>
+      </div>
+
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "Dictionaries & Revisions" : "词库与修订"}</h2>
+        </div>
 
       {/* 2. Dictionary Packs (qingyi-pack-v1) */}
       <SettingGroup
@@ -467,7 +495,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         actions={
           <Button
             size="sm"
-            variant="primary"
+            variant="secondary"
             icon={<IconUpload size={13} />}
             busy={store.isBusy("conn:import-pack")}
             onClick={handleImportPackDesktopOrFile}
@@ -479,6 +507,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         <DataList
           items={packs}
           getKey={(p) => p.id}
+          lang={uiLang}
           emptyMessage={
             en
               ? "No qingyi-pack-v1 dictionary packs imported yet."
@@ -495,19 +524,31 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 </Badge>
                 <Switch
                   checked={p.enabled}
+                  disabled={store.isBusy(`conn:pack-cfg:${p.id}`)}
                   onChange={(next) =>
-                    void api("/api/v1/packs/configure", {
-                      id: p.id,
-                      enabled: next,
-                    }).then(() => onRefresh())
+                    void runTracked(
+                      { key: `conn:pack-cfg:${p.id}`, scope: "connection", lang: uiLang },
+                      async () => {
+                        await api("/api/v1/packs/configure", {
+                          id: p.id,
+                          enabled: next,
+                        });
+                        await onRefresh();
+                      },
+                    )
                   }
                 />
                 {p.previous ? (
                   <Button
                     size="sm"
+                    busy={store.isBusy(`conn:pack-rb:${p.id}`)}
                     onClick={() =>
-                      void api("/api/v1/packs/rollback", { id: p.id }).then(() =>
-                        onRefresh(),
+                      void runTracked(
+                        { key: `conn:pack-rb:${p.id}`, scope: "connection", lang: uiLang },
+                        async () => {
+                          await api("/api/v1/packs/rollback", { id: p.id });
+                          await onRefresh();
+                        },
                       )
                     }
                   >
@@ -517,19 +558,25 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 {p.staging ? (
                   <Button
                     size="sm"
+                    busy={store.isBusy(`conn:pack-abort:${p.id}`)}
                     onClick={() =>
-                      void api("/api/v1/packs/abort", { id: p.id }).then(() =>
-                        onRefresh(),
+                      void runTracked(
+                        { key: `conn:pack-abort:${p.id}`, scope: "connection", lang: uiLang },
+                        async () => {
+                          await api("/api/v1/packs/abort", { id: p.id });
+                          await onRefresh();
+                        },
                       )
                     }
                   >
                     {en ? "Abort Staging" : "中止暂存"}
                   </Button>
                 ) : null}
-                <Button
-                  size="sm"
-                  variant="danger"
-                  icon={<IconTrash size={12} />}
+                <IconButton
+                  label={en ? `Delete pack ${p.id}` : `删除词库包 ${p.id}`}
+                  icon={<IconTrash size={14} />}
+                  tone="danger"
+                  busy={store.isBusy(`conn:pack-del:${p.id}`)}
                   onClick={async () => {
                     const ok = await confirmAction({
                       message: en
@@ -539,8 +586,13 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                       lang: uiLang,
                     });
                     if (!ok) return;
-                    await api("/api/v1/packs/delete", { id: p.id });
-                    await onRefresh();
+                    await runTracked(
+                      { key: `conn:pack-del:${p.id}`, scope: "connection", lang: uiLang },
+                      async () => {
+                        await api("/api/v1/packs/delete", { id: p.id });
+                        await onRefresh();
+                      },
+                    );
                   }}
                 />
               </div>
@@ -561,6 +613,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             <Button
               size="sm"
               variant="danger"
+              busy={store.isBusy("conn:rev-clear")}
               onClick={async () => {
                 const ok = await confirmAction({
                   message: en
@@ -570,8 +623,13 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                   lang: uiLang,
                 });
                 if (!ok) return;
-                await api("/api/v1/revisions/delete", { clear: true });
-                await Promise.all([loadRevisions(), onRefresh()]);
+                await runTracked(
+                  { key: "conn:rev-clear", scope: "connection", lang: uiLang },
+                  async () => {
+                    await api("/api/v1/revisions/delete", { clear: true });
+                    await Promise.all([loadRevisions(), onRefresh()]);
+                  },
+                );
               }}
             >
               {en ? "Clear All" : "清空全部"}
@@ -584,28 +642,40 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           <TextInput
             label={en ? "Source text" : "原文"}
             value={revSource}
-            onValueInput={(v) => setRevSource(v)}
+            error={revError.source}
+            onValueInput={(v) => {
+              setRevSource(v);
+              if (revError.source && v.trim()) {
+                setRevError((prev) => ({ ...prev, source: undefined }));
+              }
+            }}
           />
           <TextInput
             label={en ? "Preferred translation" : "固定译文"}
             value={revTranslation}
-            onValueInput={(v) => setRevTranslation(v)}
+            error={revError.translation}
+            onValueInput={(v) => {
+              setRevTranslation(v);
+              if (revError.translation && v.trim()) {
+                setRevError((prev) => ({ ...prev, translation: undefined }));
+              }
+            }}
           />
         </div>
-        <div class="actions">
-          <div style={{ width: "221px" }}>
+        <div class="conn-rev-bar">
+          <div class="conn-rev-domain">
             <TextInput
+              label={en ? "Site scope (* for all websites)" : "适用网站（* 表示所有网站）"}
               value={revDomain}
               onValueInput={(v) => setRevDomain(v)}
               placeholder="* / https://example.com"
             />
           </div>
           <Button
-            size="sm"
             variant="primary"
             icon={<IconPlus size={13} />}
             busy={store.isBusy("conn:save-rev")}
-            onClick={handleSaveRevision}
+            onClick={() => void handleSaveRevision()}
           >
             {en ? "Save Revision" : "添加修订"}
           </Button>
@@ -614,6 +684,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         <DataList
           items={revisions.slice(0, 50)}
           getKey={(r) => r.key}
+          lang={uiLang}
           emptyMessage={
             en
               ? "No user revisions saved yet."
@@ -624,19 +695,41 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
               title={`${r.source} → ${r.translation}`}
               description={`${r.domain} · v${r.revision}`}
             >
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<IconTrash size={12} />}
+              <IconButton
+                label={en ? `Delete revision for ${r.source}` : `删除修订「${r.source}」`}
+                icon={<IconTrash size={14} />}
+                tone="danger"
+                busy={store.isBusy(`conn:rev-del:${r.key}`)}
                 onClick={async () => {
-                  await api("/api/v1/revisions/delete", { key: r.key });
-                  await Promise.all([loadRevisions(), onRefresh()]);
+                  const ok = await confirmAction({
+                    title: en ? "Delete this revision?" : "删除这条人工修订？",
+                    message: en
+                      ? `Remove "${r.source} → ${r.translation}" (${r.domain})?`
+                      : `确定删除「${r.source} → ${r.translation}」（${r.domain}）吗？`,
+                    danger: true,
+                    confirmLabel: en ? "Delete" : "删除",
+                    lang: uiLang,
+                  });
+                  if (!ok) return;
+                  await runTracked(
+                    { key: `conn:rev-del:${r.key}`, scope: "connection", lang: uiLang },
+                    async () => {
+                      await api("/api/v1/revisions/delete", { key: r.key });
+                      await Promise.all([loadRevisions(), onRefresh()]);
+                    },
+                  );
                 }}
               />
             </SettingRow>
           )}
         />
       </SettingGroup>
+      </div>
+
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "API & Logs" : "API 与日志"}</h2>
+        </div>
 
       {/* 4. OpenAI v1 Endpoints & CLI */}
       <SettingGroup
@@ -661,7 +754,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             label={en ? "Bearer Access Token" : "本机 API Token"}
             value={revealed ? tokenValue : "••••••••••••••••••••••••••••••••"}
             masked={!revealed}
-            copyValue={tokenValue || undefined}
+            copyValue={revealed && tokenValue ? tokenValue : undefined}
+            resolveCopy={ensureToken}
             lang={uiLang}
           />
           <div class="actions" style={{ marginBottom: 0 }}>
@@ -678,17 +772,6 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 : en
                   ? "Reveal"
                   : "显示"}
-            </Button>
-            <Button
-              size="sm"
-              icon={<IconCopy size={13} />}
-              onClick={async () => {
-                const tok = await ensureToken();
-                await navigator.clipboard.writeText(tok);
-                toast(en ? "Token copied." : "已复制访问 Token。", "success");
-              }}
-            >
-              {en ? "Copy" : "复制"}
             </Button>
             <Button
               size="sm"
@@ -751,16 +834,25 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
       >
         <Disclosure
           open={logsOpen}
-          onToggleOpen={(next) => setLogsOpen(next)}
+          onToggleOpen={(next) => {
+            setLogsOpen(next);
+            if (next && logsContent === null && !store.isBusy("conn:logs")) {
+              void handleRefreshLogs();
+            }
+          }}
           summary={
             en ? "manager.log tail (64 KiB)" : "查看 manager.log 尾部内容（64 KiB）"
           }
         >
           {logsContent === null ? (
             <div class="muted">
-              {en
-                ? "Click 'Load Recent Logs' above to view."
-                : "点击右上角「读取最近日志」加载记录。"}
+              {store.isBusy("conn:logs")
+                ? en
+                  ? "Loading logs…"
+                  : "正在加载日志…"
+                : en
+                  ? "Click 'Load Recent Logs' above to view."
+                  : "点击右上角「读取最近日志」加载记录。"}
             </div>
           ) : logsContent === "" ? (
             <div class="muted">
@@ -773,6 +865,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           )}
         </Disclosure>
       </SettingGroup>
+      </div>
     </section>
   );
 }

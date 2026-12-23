@@ -12,20 +12,25 @@ import {
   runTracked,
   useFeedbackStore,
 } from "@shared/design-system";
-import { t, toUiLang, type ManagerLocale } from "../i18n";
-import type { DeviceInfoResponse } from "../types";
+import { formatBackend, t, toUiLang, type ManagerLocale } from "../i18n";
+import type { DeviceInfoResponse, StatusResponse } from "../types";
 import { PageHeader } from "../ui/primitives";
 
 // M-34: All device fields & memory units localized cleanly without mixed raw English ("unknown" -> "未知")
 export function DevicePage({
   deviceInfo,
+  data,
   locale,
+  active = true,
   onDetect,
 }: {
   deviceInfo: DeviceInfoResponse | null;
+  data?: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   onDetect: () => Promise<void>;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -53,7 +58,12 @@ export function DevicePage({
     ? deviceInfo.gpu_details.map((g, idx) => ({
         key: `${g.name}-${idx}`,
         title: g.name,
-        subtitle: `${g.driver} · ${en ? "VRAM" : "显存"}: ${g.total_bytes > 0 ? formatBytes(g.total_bytes, uiLang) : t(locale, "unknown")}${g.available_bytes > 0 ? ` (${en ? "Free" : "可用"} ${formatBytes(g.available_bytes, uiLang)})` : ""}`,
+        subtitle: [
+          g.driver ? `${en ? "Driver" : "驱动"}: ${g.driver}` : "",
+          `${en ? "VRAM" : "显存"}: ${g.total_bytes > 0 ? formatBytes(g.total_bytes, uiLang) : t(locale, "unknown")}${g.available_bytes > 0 ? ` (${en ? "Free" : "可用"} ${formatBytes(g.available_bytes, uiLang)})` : ""}`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       }))
     : (deviceInfo?.gpus || [])
         .filter((line) => line && line.trim())
@@ -126,7 +136,68 @@ export function DevicePage({
         ]}
       />
 
-      <SettingGroup title={en ? "Backend Compatibility" : "加速后端可用性"}>
+      <SettingGroup title={en ? "Backend Status" : "后端状态区分"}>
+        <SettingRow
+          title={en ? "Detected hardware" : "已检测到"}
+          description={
+            en
+              ? "Best acceleration backend detected on this machine"
+              : "本机硬件检测到的最高可用加速后端"
+          }
+        >
+          <Badge tone={deviceInfo?.cuda || deviceInfo?.metal ? "success" : "neutral"}>
+            {deviceInfo
+              ? deviceInfo.cuda
+                ? "CUDA"
+                : deviceInfo.metal
+                  ? "Metal"
+                  : "CPU"
+              : t(locale, "unknown")}
+          </Badge>
+        </SettingRow>
+        <SettingRow
+          title={en ? "Configured backend" : "当前设置"}
+          description={
+            en
+              ? "Default backend preference saved in settings"
+              : "设置里保存的默认推理后端偏好"
+          }
+        >
+          <Badge tone="neutral">
+            {data?.settings.backend
+              ? formatBackend(locale, data.settings.backend)
+              : t(locale, "unknown")}
+          </Badge>
+        </SettingRow>
+        <SettingRow
+          title={en ? "Active runtime" : "实际运行"}
+          description={
+            en
+              ? "Backend currently used by the default local model"
+              : "默认本地模型当前实际使用的后端"
+          }
+        >
+          <Badge
+            tone={
+              data?.status.state === "running"
+                ? data.status.degraded_cpu
+                  ? "warning"
+                  : "success"
+                : "neutral"
+            }
+          >
+            {!data
+              ? t(locale, "unknown")
+              : data.status.state === "running"
+                ? formatBackend(locale, data.status.backend || data.selected_backend)
+                : en
+                  ? "Not running"
+                  : "未运行"}
+          </Badge>
+        </SettingRow>
+      </SettingGroup>
+
+      <SettingGroup title={en ? "Backend Compatibility" : "加速后端可用性（已检测到）"}>
         <SettingRow
           title="CPU"
           description={
@@ -173,8 +244,10 @@ export function DevicePage({
             </Badge>
           </SettingRow>
         ) : null}
+      </SettingGroup>
 
-        {deviceInfo?.os === "windows" ? (
+      {deviceInfo?.os === "windows" ? (
+        <SettingGroup title={en ? "System Dependencies" : "系统依赖"}>
           <SettingRow
             title={
               en
@@ -197,8 +270,8 @@ export function DevicePage({
                 : t(locale, "unavailable")}
             </Badge>
           </SettingRow>
-        ) : null}
-      </SettingGroup>
+        </SettingGroup>
+      ) : null}
 
       <SettingGroup
         title={en ? "Graphics Adapters" : "图形显卡适配器（DXGI / 驱动）"}

@@ -3,6 +3,7 @@ import {
   Button,
   DataList,
   FeedbackBanner,
+  IconChevronRight,
   IconListChecks,
   IconRefresh,
   IconSquare,
@@ -22,19 +23,24 @@ import {
   toUiLang,
   type ManagerLocale,
 } from "../i18n";
-import type { OperationItem } from "../types";
+import type { OperationItem, RouteId } from "../types";
 import { PageHeader } from "../ui/primitives";
 import { EmptyState } from "../ui/primitives";
 
 export function ActivityPage({
   operations,
   locale,
+  active = true,
   onRefresh,
+  onNavigate,
 }: {
   operations: OperationItem[];
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
+  onNavigate?: (route: RouteId) => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -150,7 +156,14 @@ export function ActivityPage({
             icon={<IconListChecks size={20} />}
             title={en ? "No tasks yet" : "还没有任务"}
             action={
-              <Button size="sm" variant="primary" onClick={() => (window.location.hash = "#models")}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  if (onNavigate) onNavigate("models");
+                  else window.location.hash = "#models";
+                }}
+              >
                 {en ? "Browse models" : "去下载模型"}
               </Button>
             }
@@ -241,6 +254,13 @@ export function ActivityPage({
                         icon={<IconRefresh size={13} />}
                         busy={store.isBusy(`op:retry:${op.id}`)}
                         disabled={runningCount > 0}
+                        title={
+                          runningCount > 0
+                            ? en
+                              ? "Wait for running tasks to finish before retrying"
+                              : "有其他任务正在运行，请等待完成后重试"
+                            : undefined
+                        }
                         onClick={() => void handleRetryOp(op)}
                       >
                         {en ? "Retry" : "重试"}
@@ -274,9 +294,10 @@ export function ActivityPage({
                       <span>{resolveError(op.error, uiLang).message}</span>
                     </div>
                     {op.error.includes(":") ? (
-                      <details style={{ marginTop: "6px" }}>
+                      <details class="feedback-details">
                         <summary>
                           <span>{en ? "Technical details" : "展开原始原因"}</span>
+                          <IconChevronRight size={14} class="ds-chevron" />
                         </summary>
                         <div class="ds-disclosure-body">
                           <pre>{op.error}</pre>
