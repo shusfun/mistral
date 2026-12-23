@@ -6,6 +6,7 @@ export type OriginKind =
   | "revision"
   | "pack"
   | "term"
+  | "verbatim"
   | "memory"
   | "model";
 
@@ -29,6 +30,7 @@ function cacheOrigin(sourceKind: string): TranslationOrigin | undefined {
   if (sourceKind === "user") return { kind: "revision" };
   if (sourceKind.startsWith("pack:")) return { kind: "pack" };
   if (sourceKind === "term") return { kind: "term" };
+  if (sourceKind === "verbatim") return { kind: "verbatim" };
   if (sourceKind === "cache_fallback") return { kind: "cache_fallback" };
   if (sourceKind === "local-cache") return { kind: "cache", channel: "local" };
   if (sourceKind === "cloud-cache") return { kind: "cache", channel: "cloud" };
@@ -104,6 +106,11 @@ export function describeOrigin(
     case "term":
       return {
         title: en ? "Kept as written" : "术语保持原文",
+        tone: "neutral",
+      };
+    case "verbatim":
+      return {
+        title: en ? "Code" : "代码",
         tone: "neutral",
       };
     case "memory":

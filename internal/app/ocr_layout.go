@@ -12,9 +12,10 @@ import (
 )
 
 type OCRParagraph struct {
-	Merged string
-	Raw    string
-	Box    *[4]float64
+	Merged   string
+	Raw      string
+	Box      *[4]float64
+	Verbatim bool
 }
 
 type ocrLineGeom struct {
@@ -305,12 +306,39 @@ func segmentColumnBlocks(colLines []ocrLineGeom) [][]ocrLineGeom {
 		baseGap = medianFloat(intraGaps)
 	}
 
+	_, matchersErr := ensureRebuildMatchers()
+	type fenceState struct {
+		char   rune
+		length int
+	}
+	var fence *fenceState
+	if matchersErr == nil {
+		if open, ok := parseFenceMarkerGo(rows[0].text); ok {
+			fence = &fenceState{char: open.char, length: open.length}
+		}
+	}
+
 	var blocks [][]ocrLineGeom
 	cur := []ocrLineGeom{rows[0]}
 
 	for i := 1; i < len(rows); i++ {
 		prev := rows[i-1]
 		nxt := rows[i]
+		if fence != nil {
+			cur = append(cur, nxt)
+			if isClosingFenceGo(nxt.text, fence.char, fence.length) {
+				fence = nil
+			}
+			continue
+		}
+		if matchersErr == nil {
+			if open, ok := parseFenceMarkerGo(nxt.text); ok {
+				blocks = append(blocks, cur)
+				cur = []ocrLineGeom{nxt}
+				fence = &fenceState{char: open.char, length: open.length}
+				continue
+			}
+		}
 		gap := nxt.y0 - prev.y1
 
 		gapJump := gap > math.Max(0.75*medH, baseGap*1.85+0.15*medH)
@@ -365,7 +393,7 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 		out := make([]OCRParagraph, len(rebuilt))
 		mergedParts := make([]string, len(rebuilt))
 		for i, rp := range rebuilt {
-			out[i] = OCRParagraph{Merged: rp.Merged, Raw: rp.Raw}
+			out[i] = OCRParagraph{Merged: rp.Merged, Raw: rp.Raw, Verbatim: rp.Verbatim}
 			mergedParts[i] = rp.Merged
 		}
 		sep := "\n\n"
@@ -420,11 +448,15 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 	// Partition into spanning banners and multi-column bands
 	var orderedColumns [][]ocrLineGeom
 	var currentBand []ocrLineGeom
+	hasMultiColumn := false
 	flushBand := func() {
 		if len(currentBand) == 0 {
 			return
 		}
 		cols := splitBandIntoColumns(currentBand, medH)
+		if len(cols) > 1 {
+			hasMultiColumn = true
+		}
 		orderedColumns = append(orderedColumns, cols...)
 		currentBand = nil
 	}
@@ -438,6 +470,9 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 		}
 	}
 	flushBand()
+	if !hasMultiColumn {
+		orderedColumns = [][]ocrLineGeom{geoms}
+	}
 
 	var out []OCRParagraph
 	var rawAllLines []string
@@ -446,14 +481,28 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 	for _, col := range orderedColumns {
 		if preserveLineBreaks {
 			rows := mergeSameVisualRow(col)
-			for _, r := range rows {
+			rowLines := make([]string, len(rows))
+			for i, r := range rows {
+				rowLines[i] = r.text
 				rawAllLines = append(rawAllLines, r.text)
-				mergedAll = append(mergedAll, r.text)
+			}
+			subRebuilt := RebuildParagraphs(strings.Join(rowLines, "\n"), true)
+			lineCursor := 0
+			for _, sp := range subRebuilt {
+				cnt := strings.Count(sp.Raw, "\n") + 1
+				end := lineCursor + cnt
+				if end > len(rows) {
+					end = len(rows)
+				}
+				subSlice := rows[lineCursor:end]
+				lineCursor = end
 				out = append(out, OCRParagraph{
-					Merged: r.text,
-					Raw:    r.text,
-					Box:    normalizeUnionBox([]ocrLineGeom{r}, canvasW, canvasH),
+					Merged:   sp.Merged,
+					Raw:      sp.Raw,
+					Box:      normalizeUnionBox(subSlice, canvasW, canvasH),
+					Verbatim: sp.Verbatim,
 				})
+				mergedAll = append(mergedAll, sp.Merged)
 			}
 			continue
 		}
@@ -469,9 +518,10 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 			subRebuilt := RebuildParagraphs(blkRaw, false)
 			if len(subRebuilt) == 1 {
 				out = append(out, OCRParagraph{
-					Merged: subRebuilt[0].Merged,
-					Raw:    subRebuilt[0].Raw,
-					Box:    normalizeUnionBox(blk, canvasW, canvasH),
+					Merged:   subRebuilt[0].Merged,
+					Raw:      subRebuilt[0].Raw,
+					Box:      normalizeUnionBox(blk, canvasW, canvasH),
+					Verbatim: subRebuilt[0].Verbatim,
 				})
 				mergedAll = append(mergedAll, subRebuilt[0].Merged)
 				continue
@@ -487,9 +537,10 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 				subSlice := blk[lineCursor:end]
 				lineCursor = end
 				out = append(out, OCRParagraph{
-					Merged: sp.Merged,
-					Raw:    sp.Raw,
-					Box:    normalizeUnionBox(subSlice, canvasW, canvasH),
+					Merged:   sp.Merged,
+					Raw:      sp.Raw,
+					Box:      normalizeUnionBox(subSlice, canvasW, canvasH),
+					Verbatim: sp.Verbatim,
 				})
 				mergedAll = append(mergedAll, sp.Merged)
 			}

@@ -55,6 +55,7 @@ type TranslateSegmentResult struct {
 	Box         *[4]float64 `json:"box,omitempty"`
 	Translation string      `json:"translation,omitempty"`
 	Channel     string      `json:"channel,omitempty"`
+	SourceKind  string      `json:"source_kind,omitempty"`
 	Error       string      `json:"error,omitempty"`
 }
 
@@ -457,19 +458,21 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(builtParagraphs) == 0 && inputText != "" {
-		norm := strings.ReplaceAll(strings.ReplaceAll(inputText, "\r\n", "\n"), "\r", "\n")
+		norm := strings.ReplaceAll(strings.ReplaceAll(req.Text, "\r\n", "\n"), "\r", "\n")
 		for _, ln := range strings.Split(norm, "\n") {
 			if strings.TrimSpace(ln) != "" {
 				rawLineCount++
 			}
 		}
-		rebuilt := RebuildParagraphs(inputText, req.PreserveLines)
+		// Pass req.Text (not TrimSpace'd inputText) so leading indentation on an opening fence line is preserved verbatim.
+		rebuilt := RebuildParagraphs(req.Text, req.PreserveLines)
 		builtParagraphs = make([]OCRParagraph, 0, len(rebuilt))
 		for _, rp := range rebuilt {
 			if rp.Merged != "" {
 				builtParagraphs = append(builtParagraphs, OCRParagraph{
-					Merged: rp.Merged,
-					Raw:    rp.Raw,
+					Merged:   rp.Merged,
+					Raw:      rp.Raw,
+					Verbatim: rp.Verbatim,
 				})
 			}
 		}
@@ -501,13 +504,14 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if len(builtParagraphs) > maxTranslationSegments {
-		logStage("translate.end", "input_limit", -1)
-		fail(w, 400, "translation_too_many_segments")
-		return
-	}
+	// Verbatim fenced code blocks are never routed, billed, or cached, so exclude them from translation limits.
+	translatableCount := 0
 	totalRunes := 0
 	for _, bp := range builtParagraphs {
+		if bp.Verbatim {
+			continue
+		}
+		translatableCount++
 		segRunes := utf8.RuneCountInString(bp.Merged)
 		if segRunes > maxTranslationSegmentChars {
 			logStage("translate.end", "input_limit", -1)
@@ -515,6 +519,11 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		totalRunes += segRunes
+	}
+	if translatableCount > maxTranslationSegments {
+		logStage("translate.end", "input_limit", -1)
+		fail(w, 400, "translation_too_many_segments")
+		return
 	}
 	if totalRunes > maxTranslationTotalChars {
 		logStage("translate.end", "input_limit", -1)
@@ -559,6 +568,18 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			logStage("translate.end", "cancelled", i)
 			return
+		}
+		if item.Verbatim {
+			logStage("segment.end", "verbatim", i)
+			results[i] = TranslateSegmentResult{
+				Source:      seg,
+				RawSource:   rawSrc,
+				Box:         item.Box,
+				Translation: seg,
+				Channel:     "verbatim",
+				SourceKind:  "verbatim",
+			}
+			continue
 		}
 		logStage("dictionary.lookup", "started", i)
 		if st != nil {

@@ -19,6 +19,7 @@ export const HISTORY_MAX_ENTRIES = 5;
 export interface TranslateInputStats {
   segments: RebuiltParagraph[];
   segmentCount: number;
+  verbatimCount: number;
   maxSegmentChars: number;
   totalChars: number;
   rawChars: number;
@@ -141,11 +142,19 @@ export function evaluateTranslateInput(
     ? rebuildParagraphs(text, { preserveLineBreaks: options?.preserveLines })
     : [];
 
+  // Verbatim fenced code blocks are never routed, billed, or cached, so exclude them from limits (matches backend translate.go).
+  let segmentCount = 0;
+  let verbatimCount = 0;
   let maxSegmentChars = 0;
   let totalChars = 0;
   let exceededSegmentIndex = -1;
 
   for (let i = 0; i < segments.length; i++) {
+    if (segments[i].verbatim) {
+      verbatimCount++;
+      continue;
+    }
+    segmentCount++;
     const len = countCodePoints(segments[i].merged);
     if (len > maxSegmentChars) maxSegmentChars = len;
     totalChars += len;
@@ -154,7 +163,6 @@ export function evaluateTranslateInput(
     }
   }
 
-  const segmentCount = segments.length;
   const nearSegments = isNearLimit(segmentCount, limits.max_segments);
   const nearSegmentChars = isNearLimit(maxSegmentChars, limits.max_segment_chars);
   const nearTotalChars = isNearLimit(totalChars, limits.max_total_chars);
@@ -164,11 +172,13 @@ export function evaluateTranslateInput(
   const overTotalChars = totalChars > limits.max_total_chars;
 
   const anyExceeded = overSegments || overSegmentChars || overTotalChars;
-  const isShortText = segmentCount === 1 && totalChars <= SHORT_TEXT_MAX_CHARS;
+  const isShortText =
+    verbatimCount === 0 && segmentCount === 1 && totalChars <= SHORT_TEXT_MAX_CHARS;
 
   return {
     segments,
     segmentCount,
+    verbatimCount,
     maxSegmentChars,
     totalChars,
     rawChars,
@@ -187,7 +197,7 @@ export function evaluateTranslateInput(
       totalChars: overTotalChars,
       any: anyExceeded,
     },
-    canSubmit: segmentCount > 0 && !anyExceeded,
+    canSubmit: segments.length > 0 && !anyExceeded,
   };
 }
 
@@ -217,7 +227,12 @@ export function computeSegmentPlan(
   const pool = new Map<string, StreamSegmentItem[]>();
   if (reuseUnchanged && prevSegments) {
     for (const seg of prevSegments) {
-      if (seg.status === "done" && seg.translation) {
+      if (
+        seg.status === "done" &&
+        seg.translation &&
+        seg.source_kind !== "verbatim" &&
+        seg.channel !== "verbatim"
+      ) {
         const list = pool.get(seg.source);
         if (list) list.push(seg);
         else pool.set(seg.source, [seg]);
@@ -231,6 +246,18 @@ export function computeSegmentPlan(
 
   for (let i = 0; i < nextParagraphs.length; i++) {
     const para = nextParagraphs[i];
+    if (para.verbatim) {
+      items.push({
+        index: i,
+        source: para.merged,
+        raw_source: para.raw || para.merged,
+        translation: para.merged,
+        channel: "verbatim",
+        source_kind: "verbatim",
+        status: "done",
+      });
+      continue;
+    }
     const bucket = pool.get(para.merged);
     const reused = bucket?.shift();
     if (reused) {

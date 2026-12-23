@@ -28,7 +28,7 @@ import {
 import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";
-import { rebuildPdfParagraphs } from "./paragraphs";
+import { rebuildPdfParagraphEntries } from "./paragraphs";
 import {
   describeOrigin,
   originFromSegment,
@@ -47,6 +47,7 @@ interface PdfParagraph {
   id: string;
   page: number;
   source: string;
+  verbatim?: boolean;
   translation?: string;
   origin?: TranslationOrigin;
   pending?: boolean;
@@ -209,16 +210,30 @@ function PdfApp() {
       for (let p = 1; p <= doc.numPages; p++) {
         const page = await doc.getPage(p);
         const content = await page.getTextContent();
-        const merged = rebuildPdfParagraphs(content.items).flatMap((text) =>
-          splitSegments(text, 3000),
-        );
+        const rebuilt = rebuildPdfParagraphEntries(content.items);
+        const pageParagraphs: PdfParagraph[] = [];
+        let idx = 0;
+        for (const entry of rebuilt) {
+          if (entry.verbatim) {
+            pageParagraphs.push({
+              id: `p${p}-${idx++}`,
+              page: p,
+              source: entry.merged,
+              verbatim: true,
+            });
+          } else {
+            for (const text of splitSegments(entry.merged, 3000)) {
+              pageParagraphs.push({
+                id: `p${p}-${idx++}`,
+                page: p,
+                source: text,
+              });
+            }
+          }
+        }
         loadedPages.push({
           pageNumber: p,
-          paragraphs: merged.map((text, idx) => ({
-            id: `p${p}-${idx}`,
-            page: p,
-            source: text,
-          })),
+          paragraphs: pageParagraphs,
         });
       }
       setPages(loadedPages);
@@ -248,7 +263,9 @@ function PdfApp() {
   };
 
   const translateParagraphSubset = async (subset: PdfParagraph[]) => {
-    if (!subset.length || translating) return;
+    const translatable = subset.filter((p) => !p.verbatim);
+    if (!translatable.length || translating) return;
+    subset = translatable;
     const ac = new AbortController();
     abortRef.current = ac;
     setTranslating(true);
@@ -395,7 +412,9 @@ function PdfApp() {
   };
 
   const allParagraphs = pages.flatMap((p) => p.paragraphs);
-  const untranslatedParagraphs = allParagraphs.filter((p) => !p.translation);
+  const untranslatedParagraphs = allParagraphs.filter(
+    (p) => !p.translation && !p.verbatim,
+  );
 
   return (
     <div
@@ -564,11 +583,13 @@ function PdfApp() {
                   icon={<IconTranslate size={13} />}
                   disabled={
                     translating ||
-                    pg.paragraphs.every((p) => Boolean(p.translation))
+                    pg.paragraphs.every(
+                      (p) => Boolean(p.translation) || Boolean(p.verbatim),
+                    )
                   }
                   onClick={() =>
                     void translateParagraphSubset(
-                      pg.paragraphs.filter((p) => !p.translation),
+                      pg.paragraphs.filter((p) => !p.translation && !p.verbatim),
                     )
                   }
                 >
@@ -594,6 +615,20 @@ function PdfApp() {
                     </p>
                   ) : (
                     pg.paragraphs.map((para) => {
+                      if (para.verbatim) {
+                        return (
+                          <div
+                            key={para.id}
+                            class="pdf-para"
+                            data-state="verbatim"
+                          >
+                            <div class="pdf-para-verbatim-head">
+                              <Badge tone="neutral">{en ? "Code" : "代码"}</Badge>
+                            </div>
+                            <pre class="pdf-para-code"><code>{para.source}</code></pre>
+                          </div>
+                        );
+                      }
                       const originText = describeOrigin(para.origin, lang);
                       const state = para.translation
                         ? "done"

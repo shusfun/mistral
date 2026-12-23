@@ -2517,7 +2517,8 @@ textarea.mg-image-source-text:focus-visible,
   opacity: 0.25;
 }
 
-.mg-float-body[data-mode="translation"] .mg-para-item:is(:hover, :focus-within) .mg-para-tag-wrap {
+.mg-float-body[data-mode="translation"] .mg-para-item:is(:hover, :focus-within) .mg-para-tag-wrap,
+.mg-float-body[data-mode="translation"] .mg-para-item[data-verbatim="true"] .mg-para-tag-wrap {
   opacity: 1;
 }
 
@@ -2561,6 +2562,29 @@ textarea.mg-image-source-text:focus-visible,
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.mg-para-code {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--mg-hover);
+  color: var(--color-text);
+  font-family: var(--font-code);
+  font-size: var(--font-sm);
+  line-height: 1.55;
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 2;
+  flex: 1;
+  min-width: 0;
+}
+
+.mg-para-code code {
+  font-family: inherit;
+  font-size: inherit;
+  background: none;
+  padding: 0;
 }
 
 .mg-float-body[data-size="short"] .mg-para-trans {

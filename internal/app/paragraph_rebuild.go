@@ -8,8 +8,9 @@ import (
 )
 
 type RebuiltParagraph struct {
-	Merged string `json:"merged"`
-	Raw    string `json:"raw"`
+	Merged   string `json:"merged"`
+	Raw      string `json:"raw"`
+	Verbatim bool   `json:"verbatim,omitempty"`
 }
 
 var (
@@ -143,11 +144,50 @@ func MergeTwoLines(mergedSoFar, nextTrimmed string) string {
 	return mergedSoFar + " " + nextTrimmed
 }
 
+type fenceMarker struct {
+	char    rune
+	length  int
+	hasRest bool
+}
+
+func parseFenceMarkerGo(line string) (fenceMarker, bool) {
+	if !codeFenceRe.MatchString(line) {
+		return fenceMarker{}, false
+	}
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return fenceMarker{}, false
+	}
+	ch, _ := utf8.DecodeRuneInString(t)
+	length := 0
+	rest := t
+	for rest != "" {
+		r, size := utf8.DecodeRuneInString(rest)
+		if r != ch {
+			break
+		}
+		length++
+		rest = rest[size:]
+	}
+	return fenceMarker{
+		char:    ch,
+		length:  length,
+		hasRest: strings.TrimSpace(rest) != "",
+	}, true
+}
+
+func isClosingFenceGo(line string, openChar rune, openLen int) bool {
+	m, ok := parseFenceMarkerGo(line)
+	return ok && m.char == openChar && m.length >= openLen && !m.hasRest
+}
+
 func RebuildParagraphs(input string, preserveLineBreaks bool) []RebuiltParagraph {
 	norm := strings.ReplaceAll(strings.ReplaceAll(input, "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(norm, "\n")
 
-	if preserveLineBreaks {
+	cfg, err := ensureRebuildMatchers()
+	if err != nil {
+		// Fallback to simple line split if rules somehow fail to compile
 		out := make([]RebuiltParagraph, 0, len(lines))
 		for _, line := range lines {
 			t := strings.TrimSpace(line)
@@ -158,14 +198,48 @@ func RebuildParagraphs(input string, preserveLineBreaks bool) []RebuiltParagraph
 		return out
 	}
 
-	cfg, err := ensureRebuildMatchers()
-	if err != nil {
-		// Fallback to simple blank-line split if rules somehow fail to compile
-		return RebuildParagraphs(input, true)
+	out := make([]RebuiltParagraph, 0)
+	type fenceAccum struct {
+		char   rune
+		length int
+		lines  []string
+	}
+	var fence *fenceAccum
+	flushFence := func() {
+		if fence == nil {
+			return
+		}
+		block := strings.Join(fence.lines, "\n")
+		out = append(out, RebuiltParagraph{
+			Merged:   block,
+			Raw:      block,
+			Verbatim: true,
+		})
+		fence = nil
 	}
 
-	out := make([]RebuiltParagraph, 0)
-	inCodeFence := false
+	if preserveLineBreaks {
+		for _, rawLine := range lines {
+			if fence != nil {
+				fence.lines = append(fence.lines, rawLine)
+				if isClosingFenceGo(rawLine, fence.char, fence.length) {
+					flushFence()
+				}
+				continue
+			}
+			if open, ok := parseFenceMarkerGo(rawLine); ok {
+				fence = &fenceAccum{char: open.char, length: open.length, lines: []string{rawLine}}
+				continue
+			}
+			t := strings.TrimSpace(rawLine)
+			if t != "" {
+				out = append(out, RebuiltParagraph{Merged: t, Raw: t})
+			}
+		}
+		flushFence()
+		return out
+	}
+
 	type accum struct {
 		merged      string
 		rawLines    []string
@@ -185,20 +259,21 @@ func RebuildParagraphs(input string, preserveLineBreaks bool) []RebuiltParagraph
 	}
 
 	for _, rawLine := range lines {
-		trimmed := strings.TrimSpace(rawLine)
-		if codeFenceRe.MatchString(trimmed) {
-			flush()
-			out = append(out, RebuiltParagraph{Merged: trimmed, Raw: trimmed})
-			inCodeFence = !inCodeFence
+		if fence != nil {
+			fence.lines = append(fence.lines, rawLine)
+			if isClosingFenceGo(rawLine, fence.char, fence.length) {
+				flushFence()
+			}
 			continue
 		}
+		if open, ok := parseFenceMarkerGo(rawLine); ok {
+			flush()
+			fence = &fenceAccum{char: open.char, length: open.length, lines: []string{rawLine}}
+			continue
+		}
+		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == "" {
 			flush()
-			continue
-		}
-		if inCodeFence {
-			flush()
-			out = append(out, RebuiltParagraph{Merged: trimmed, Raw: trimmed})
 			continue
 		}
 		if acc == nil {
@@ -215,5 +290,6 @@ func RebuildParagraphs(input string, preserveLineBreaks bool) []RebuiltParagraph
 		}
 	}
 	flush()
+	flushFence()
 	return out
 }
