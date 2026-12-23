@@ -32,11 +32,18 @@
 | `auto` | `自动探测` | 按探测结果选择上述四种之一 | 同所选协议 | 自动按协议顺序尝试拉取 |
 | DeepL（`kind: "deepl"`） | `DeepL` | `POST https://api.deepl.com/v2/translate`（密钥以 `:fx` 结尾默认 `api-free.deepl.com`） | `Authorization: DeepL-Auth-Key` | 不支持 |
 
-- **服务地址规范化**：仅允许 `https://`（回环地址 `127.0.0.1`、`localhost`、`[::1]` 允许 `http://`），会自动去掉末尾 `/`、`/v1`、`/v1beta` 以及 `/chat/completions`、`/responses`、`/messages` 等端点后缀。示例：`https://api.example.com`。
-- **自动探测规则**：优先复用 `detected[model]` 中已记住的协议；否则按模型名推断首选协议（`claude*` → `anthropic`，`gemini*` → `gemini`，其余 → `openai_chat`）。遇 `404`、`405` 或报错含 `unsupported`、`not found`、`unknown model` 等字样的 `400` 时，依次改试 `openai_chat → openai_responses → anthropic → gemini`（跳过已试）；`401` 与 `403` 不换协议，直接报鉴权失败。
-- **拉取模型与测试**：带 `id` 调用 `POST /api/v1/channels/models` 拉取并合并已保存渠道的模型列表（已测模型保留状态，新增标为 `untested`）；`POST /api/v1/channels/test` 用固定句子 `Hello, world.` 实测翻译，返回延迟、生效协议与译文示例。新增渠道还没保存时，两个接口都可以不带 `id`、改带草稿 `{ kind, base_url, api_key, protocol, model? }`：校验与保存接口一致，直接请求上游，不落盘、不建渠道、不写 Key，错误信息擦除 Key；草稿拉取返回 `{ok, models}`，管理台保存时把列表一并写进渠道。
-- **参数与关闭思考**：默认 `temperature: 0`；`max_tokens` 为 `0` 时按源文估算自动计算（范围 `512–8192`）。开启「关闭思考」后：`openai_responses` 发送 `reasoning.effort: "minimal"`、`gemini` 发送 `thinkingConfig.thinkingBudget: 0`（服务端返回 `400` 时自动去掉该字段重试一次），`anthropic` 不发送 `thinking` 字段。
-- **熔断与并发**：每个路由独立维护熔断状态。`429`、`5xx`、超时、网络错误进入「冷却中」，冷却时间从 **5 秒**起每次失败翻倍，最长 **5 分钟**（带 `Retry-After` 时以它为准）；冷却结束后进入半开状态放行 1 个探测请求，成功即恢复。`401`、`403` 或配置错误标记为「失败」，不自动恢复，需修正配置并重新测试通过后重置。云端每条渠道独立并发 **4**。
+- **服务地址规范化**：仅允许 `https://`（回环地址 `127.0.0.1`、`localhost`、`[::1]` 等允许 `http://`），会自动去掉末尾 `/`、`/v1`、`/v1beta`、`/models`、已知端点后缀（`/chat/completions`、`/responses`、`/messages`）以及完整 Gemini 路径（`/v1beta/models/<model>:generateContent`）。若路径已显式带有版本段（例如 `/v1beta/openai`、`/api/v3`、`/api/paas/v4`），视为带版本基址，只追加端点路径而不重复拼接 `/v1`。DeepL 自定义地址会自动去掉查询串和片段。示例：`https://api.example.com`。
+- **自动探测规则**：优先复用 `detected[model]` 中已记住的协议；否则按模型名推断首选协议（`claude*` → `anthropic`，`gemini*` → `gemini`，其余 → `openai_chat`）。遇 `401`、`403`、`404`、`405` 或报错含 `unsupported`、`not found` 等字样的 `400` 时，依次改试剩余协议（`openai_chat → openai_responses → anthropic → gemini`，跳过已试）；「模型不存在」这类模型层错误（如 `unknown model`、`model_not_found`、`model does not exist`）不触发跨协议回退。全部失败后，按「鉴权错误（401/403）或 400 > 5xx > 404」优先级选出主错误码，并在 `attempts` 中列出每个已尝试协议与错误；失败响应不返回 `protocol`。该规则同时适用于 `fetchChannelModels` 与 `callLLMChannelWithProbe`。
+- **拉取模型与测试（C2）**：`POST /api/v1/channels/models` 与 `POST /api/v1/channels/test` 请求体支持 `{ id?, kind?, protocol?, base_url?, api_key?, model?, params? }`，分三种模式：
+  - **不带 `id`（草稿）**：校验与保存一致，直接请求上游，不落盘、不建渠道、不写 Key、不计用量。
+  - **带 `id` 且不带覆盖字段**（覆盖字段指 `base_url`、`protocol`、`api_key`、`kind`）：使用已保存配置请求；`models` 写回并合并模型列表（保留已测状态，新增标为 `untested`），`test` 写回测试状态与探测到的协议（单次测试最多写一次盘，内容未变不写盘，不计用量）。写回前会复核渠道仍存在且 `kind`/`protocol`/`base_url`/Key 未在途中被修改：已删除返回 `404 channel_not_found` 且不落盘，已修改则丢弃结果不写回；仅当测试的 `model` 等于渠道当前模型时才影响熔断。
+  - **带 `id` 且带覆盖字段**：用已保存配置叠加覆盖字段请求（`api_key` 省略或空串沿用已保存 Key），一律不落盘、不改熔断、不写探测结果、不返回 `channel`。
+  - **响应格式**：`models` 返回 `{ ok, models, channel? }`，`test` 返回 `{ ok, protocol?, latency_ms, sample?, error?, detail?, attempts?, channel? }`；只有实际落盘时才带 `channel`，测试失败时不返回 `protocol`。所有 `error`、`detail`、`sample`、`attempts[].error` 均会擦除 Key，`detail` 截取上游错误原文前 200 个 Unicode 字符。
+- **参数校验与保存**：`params.temperature` 允许 `0–2`，`params.max_tokens` 允许 `0–65536`（`0` 表示按源文估算自动计算，范围 `512–8192`），越界返回 `400 invalid_params`。保存时携带的 `detected` 协议名必须合法（非 `auto`），`models` 按 ID 去重且状态值限定为 `untested`/`ok`/`failed`。云端渠道允许空 Key 保存（健康状态显示 `failed` + `cloud_key_required`）。仅修改名称不重置熔断；保存成功返回带 `ok: true`。
+- **关闭思考重试**：开启「关闭思考」后：`openai_responses` 发送 `reasoning.effort: "minimal"`、`gemini` 发送 `thinkingConfig.thinkingBudget: 0`（仅当 `400` 错误体明确指出 reasoning/thinking 参数不被支持时自动去掉重试一次），`anthropic` 不发送 `thinking` 字段。
+- **熔断、路由健康（C3）与错误码（C1）**：
+  - 每个路由独立维护熔断状态：`429`、`5xx`、超时、网络错误进入 `cooldown`，初始 **5 秒**、每个冷却周期仅计一次退避翻倍至最长 **5 分钟**（带 `Retry-After` 时以它为准）；冷却结束后、尚无探测请求时状态为 `half_open`（不带 `until`），放行 1 个带租约超时的探测请求，成功即恢复。`401`/`403`（已填 Key 返回 `cloud_auth_rejected`，DeepL 返回 `deepl_auth_rejected`；未填 Key 为 `cloud_key_required`/`deepl_key_required`）及配置错误标记为 `failed`，不自动恢复。DeepL 遇到不支持的目标语言返回 `deepl_unsupported_lang`。
+  - 管理台渠道页、概览页与扩展 heartbeat 的 `routes` 共用同一套健康计算：`{ state, until?, last_error?, last_error_detail? }`，`state` 取值 `ok`、`cooldown`、`half_open`、`failed`、`disabled`；`until` 仅在 `cooldown` 时出现。本地模型（`local`）按真实运行时状态映射（可用或可按需启动 → `ok`，冷却 → `cooldown`/`half_open`，启动失败 → `failed`，未安装运行时或模型 → `disabled`）；不在 `route_order` 或未启用的渠道 → `disabled`；云端每条渠道独立并发 **4**。
 - **冷启动快通道**（`cold_start_fastlane`，默认开启）：当本地模型排在路由第一位且正在冷启动加载中时，视口内段落（`priority 0`）会先尝试下一个可用云端渠道，其余段落等待本地就绪后推理。
 
 ## 缓存、调度与离线提示

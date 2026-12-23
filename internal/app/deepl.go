@@ -87,7 +87,7 @@ func ResolveDeepLEndpoint(customURL, key string) (string, error) {
 		if err != nil || u.Host == "" || u.User != nil {
 			return "", errors.New("invalid_endpoint")
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")) {
+		if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHostname(u.Hostname())) {
 			return "", errors.New("invalid_endpoint")
 		}
 		p := strings.TrimRight(u.Path, "/")
@@ -98,6 +98,7 @@ func ResolveDeepLEndpoint(customURL, key string) (string, error) {
 			p += "/translate"
 		}
 		u.Path = p
+		u.RawQuery = ""
 		u.Fragment = ""
 		return u.String(), nil
 	}
@@ -119,7 +120,7 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 	xmlText, tokens := EncodeDeepLXML(source)
 	dlLang := deeplLangMap[NormalizeRuleLang(targetLang)]
 	if dlLang == "" {
-		dlLang = "ZH-HANS"
+		return "", &protocolHTTPError{Code: "deepl_unsupported_lang", Permanent: true}
 	}
 	body, err := json.Marshal(map[string]any{
 		"text":         []string{xmlText},
@@ -153,18 +154,24 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 		return "", errors.New("invalid_response")
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return "", &protocolHTTPError{Code: "deepl_key_required", StatusCode: resp.StatusCode, Permanent: true}
+		return "", &protocolHTTPError{
+			Code:        "deepl_auth_rejected",
+			StatusCode:  resp.StatusCode,
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			Permanent:   true,
+		}
 	}
 	if resp.StatusCode == 456 || resp.StatusCode == 429 {
 		return "", &protocolHTTPError{
-			Code:       "cloud_rate_limited",
-			StatusCode: resp.StatusCode,
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC()),
-			Transient:  true,
+			Code:        "cloud_rate_limited",
+			StatusCode:  resp.StatusCode,
+			RetryAfter:  parseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC()),
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			Transient:   true,
 		}
 	}
 	if resp.StatusCode != 200 {
-		return "", classifyHTTPFailure(resp.StatusCode, resp.Header.Get("Retry-After"), respBytes, false)
+		return "", classifyHTTPFailureWithKey(resp.StatusCode, resp.Header.Get("Retry-After"), respBytes, false, key)
 	}
 	var parsed struct {
 		Translations []struct {

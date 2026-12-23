@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -67,6 +68,34 @@ type routeEntry struct {
 
 func newChannelID() string {
 	return "ch_" + randomToken()[:8]
+}
+
+func newUniqueChannelID(existing []Channel) string {
+	used := make(map[string]bool, len(existing))
+	for _, ch := range existing {
+		used[ch.ID] = true
+	}
+	for i := 0; i < 64; i++ {
+		id := newChannelID()
+		if id != "local" && !used[id] {
+			return id
+		}
+	}
+	return "ch_" + randomToken()[:16]
+}
+
+func normalizedProtocolOrAuto(p string) string {
+	if n, ok := normalizeChannelProtocol(p); ok {
+		return n
+	}
+	return strings.TrimSpace(strings.ToLower(p))
+}
+
+func sameChannelConnection(a, b Channel) bool {
+	return a.Kind == b.Kind &&
+		normalizedProtocolOrAuto(a.Protocol) == normalizedProtocolOrAuto(b.Protocol) &&
+		a.BaseURL == b.BaseURL &&
+		strings.TrimSpace(a.APIKey) == strings.TrimSpace(b.APIKey)
 }
 
 func defaultChannelParams() ChannelParams {
@@ -418,39 +447,66 @@ func mergeChannelModels(existing *ChannelModels, fetched []ChannelModelItem, fet
 	}
 }
 
-func (a *App) recordDetectedProtocol(channelID, model, proto string) {
-	if channelID == "" || model == "" || proto == "" {
+func (a *App) recordDetectedProtocolFor(expected Channel, model, proto string) {
+	if expected.ID == "" || model == "" || proto == "" || !validChannelProtocol(proto) || proto == "auto" {
 		return
 	}
 	root := a.root()
-	changed := false
-	root.mu.Lock()
-	for i := range root.config.Channels {
-		ch := &root.config.Channels[i]
-		if ch.ID != channelID {
-			continue
-		}
-		if ch.Protocol != "" && ch.Protocol != "auto" {
-			break
-		}
-		if ch.Detected == nil {
-			ch.Detected = make(map[string]string)
-		}
-		if ch.Detected[model] != proto {
+	changed, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		for i := range cfg.Channels {
+			ch := &cfg.Channels[i]
+			if ch.ID != expected.ID {
+				continue
+			}
+			if !sameChannelConnection(*ch, expected) {
+				return false, nil, nil
+			}
+			if ch.Protocol != "" && ch.Protocol != "auto" {
+				return false, nil, nil
+			}
+			if ch.Detected != nil && ch.Detected[model] == proto {
+				return false, nil, nil
+			}
+			if ch.Detected == nil {
+				ch.Detected = make(map[string]string)
+			}
 			ch.Detected[model] = proto
-			changed = true
+			chID := expected.ID
+			commit := func(live *Config) {
+				for j := range live.Channels {
+					if live.Channels[j].ID != chID {
+						continue
+					}
+					if !sameChannelConnection(live.Channels[j], expected) {
+						return
+					}
+					if live.Channels[j].Protocol != "" && live.Channels[j].Protocol != "auto" {
+						return
+					}
+					if live.Channels[j].Detected == nil {
+						live.Channels[j].Detected = make(map[string]string)
+					}
+					live.Channels[j].Detected[model] = proto
+					return
+				}
+			}
+			return true, commit, nil
 		}
-		break
+		return false, nil, nil
+	})
+	if err != nil {
+		slog.Warn("channel.detected_save_failed", "channel_id", expected.ID, "model", model, "error", err)
+		return
 	}
-	root.mu.Unlock()
 	if changed {
-		_ = root.save()
 		root.notifyEventSubscribers()
 	}
 }
 
-func (a *App) updateChannelModelTestResult(channelID, model, detectedProto string, ok bool, errMsg string, latencyMs int64) {
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+func applyChannelModelTestResult(ch *Channel, model, detectedProto string, ok bool, errMsg string, latencyMs int64, nowStr string) bool {
+	if ch == nil {
+		return false
+	}
 	status := "failed"
 	if ok {
 		status = "ok"
@@ -458,48 +514,171 @@ func (a *App) updateChannelModelTestResult(channelID, model, detectedProto strin
 	} else {
 		latencyMs = 0
 	}
+	changed := false
+	if ok && detectedProto != "" && validChannelProtocol(detectedProto) && detectedProto != "auto" && (ch.Protocol == "" || ch.Protocol == "auto") && ch.Kind == "llm" {
+		if ch.Detected == nil {
+			ch.Detected = make(map[string]string)
+		}
+		if ch.Detected[model] != detectedProto {
+			ch.Detected[model] = detectedProto
+			changed = true
+		}
+	}
+	if ch.Kind == "llm" && model != "" {
+		if ch.Models == nil {
+			ch.Models = &ChannelModels{}
+		}
+		found := false
+		for j := range ch.Models.Items {
+			if ch.Models.Items[j].ID == model {
+				it := &ch.Models.Items[j]
+				if it.Status != status || it.Error != errMsg || it.LatencyMs != latencyMs {
+					it.Status = status
+					it.Error = errMsg
+					it.TestedAt = nowStr
+					it.LatencyMs = latencyMs
+					changed = true
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			ch.Models.Items = append(ch.Models.Items, ChannelModelItem{
+				ID:        model,
+				Label:     model,
+				Status:    status,
+				Error:     errMsg,
+				TestedAt:  nowStr,
+				LatencyMs: latencyMs,
+			})
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (a *App) updateChannelModelTestResult(channelID, model, detectedProto string, ok bool, errMsg string, latencyMs int64) bool {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	root := a.root()
+	changed := false
 	root.mu.Lock()
 	for i := range root.config.Channels {
-		ch := &root.config.Channels[i]
-		if ch.ID != channelID {
-			continue
+		if root.config.Channels[i].ID == channelID {
+			changed = applyChannelModelTestResult(&root.config.Channels[i], model, detectedProto, ok, errMsg, latencyMs, nowStr)
+			break
 		}
-		if ok && detectedProto != "" && (ch.Protocol == "" || ch.Protocol == "auto") && ch.Kind == "llm" {
-			if ch.Detected == nil {
-				ch.Detected = make(map[string]string)
-			}
-			ch.Detected[model] = detectedProto
-		}
-		if ch.Kind == "llm" && model != "" {
-			if ch.Models == nil {
-				ch.Models = &ChannelModels{}
-			}
-			found := false
-			for j := range ch.Models.Items {
-				if ch.Models.Items[j].ID == model {
-					ch.Models.Items[j].Status = status
-					ch.Models.Items[j].Error = errMsg
-					ch.Models.Items[j].TestedAt = nowStr
-					ch.Models.Items[j].LatencyMs = latencyMs
-					found = true
-					break
-				}
-			}
-			if !found {
-				ch.Models.Items = append(ch.Models.Items, ChannelModelItem{
-					ID:        model,
-					Label:     model,
-					Status:    status,
-					Error:     errMsg,
-					TestedAt:  nowStr,
-					LatencyMs: latencyMs,
-				})
-			}
-		}
-		break
 	}
 	root.mu.Unlock()
+	return changed
+}
+
+func localInstallStatusLocked(a *App) (hasEngine bool, hasModel bool) {
+	backend := a.config.Backend
+	if backend == "auto" {
+		backend = "cpu"
+		if a.config.Engine != "" {
+			for _, in := range a.installed {
+				if in.Path == a.config.Engine {
+					backend = in.Backend
+				}
+			}
+		}
+	}
+	enginePath := a.config.Engine
+	matched := false
+	for _, in := range a.installed {
+		if in.Kind == "engine" && in.Path == enginePath && in.Backend == backend {
+			matched = true
+		}
+	}
+	if !matched {
+		enginePath = ""
+		for _, in := range a.installed {
+			if in.Kind == "engine" && in.Backend == backend {
+				enginePath = in.Path
+			}
+		}
+	}
+	in, modelOK := a.modelLocked(a.config.Model, a.config.ModelVersion)
+	return enginePath != "", modelOK && in.Path != ""
+}
+
+func isLocalNotInstalledCode(code string) bool {
+	switch code {
+	case "install_engine_and_model_first", "engine_missing", "model_not_installed":
+		return true
+	default:
+		return false
+	}
+}
+
+func localRouteHealth(root *App, br *breakerRegistry, localInOrder bool) RouteHealth {
+	if !localInOrder {
+		return RouteHealth{State: "disabled"}
+	}
+	now := time.Now().UTC()
+	root.mu.Lock()
+	st := root.state
+	hasEngine, hasModel := localInstallStatusLocked(root)
+	root.mu.Unlock()
+
+	switch st.State {
+	case "cooldown":
+		if st.CooldownUntil != nil {
+			detail := formatErrorDetail(st.Detail, "")
+			if now.Before(*st.CooldownUntil) {
+				u := st.CooldownUntil.UTC()
+				return RouteHealth{State: "cooldown", Until: &u, LastError: st.Error, LastErrorDetail: detail}
+			}
+			return RouteHealth{State: "half_open", LastError: st.Error, LastErrorDetail: detail}
+		}
+	case "failed":
+		detail := formatErrorDetail(st.Detail, "")
+		if isLocalNotInstalledCode(st.Error) {
+			return RouteHealth{State: "disabled", LastError: st.Error, LastErrorDetail: detail}
+		}
+		return RouteHealth{State: "failed", LastError: st.Error, LastErrorDetail: detail}
+	case "running", "loading":
+		return br.snapshot("local", true)
+	}
+
+	if !hasEngine && !hasModel {
+		return RouteHealth{State: "disabled", LastError: "install_engine_and_model_first"}
+	}
+	if !hasEngine {
+		return RouteHealth{State: "disabled", LastError: "engine_missing"}
+	}
+	if !hasModel {
+		return RouteHealth{State: "disabled", LastError: "model_not_installed"}
+	}
+	return br.snapshot("local", true)
+}
+
+func channelRouteHealth(ch Channel, inOrder bool, br *breakerRegistry) RouteHealth {
+	if !inOrder || !ch.Enabled {
+		return RouteHealth{State: "disabled"}
+	}
+	if !isChannelConfigured(ch) {
+		switch ch.Kind {
+		case "deepl":
+			if strings.TrimSpace(ch.APIKey) == "" {
+				return RouteHealth{State: "failed", LastError: "deepl_key_required"}
+			}
+		case "llm":
+			if strings.TrimSpace(ch.BaseURL) == "" {
+				return RouteHealth{State: "failed", LastError: "invalid_endpoint"}
+			}
+			if strings.TrimSpace(ch.Model) == "" {
+				return RouteHealth{State: "failed", LastError: "model_required"}
+			}
+			if strings.TrimSpace(ch.APIKey) == "" {
+				return RouteHealth{State: "failed", LastError: "cloud_key_required"}
+			}
+		}
+		return RouteHealth{State: "failed", LastError: "cloud_not_configured"}
+	}
+	return br.snapshot(ch.ID, true)
 }
 
 func (a *App) routeHealthSnapshot() map[string]RouteHealth {
@@ -510,24 +689,21 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	order := append([]string(nil), root.config.RouteOrder...)
 	root.mu.Unlock()
 
-	health := make(map[string]RouteHealth, len(channels)+1)
-	localInOrder := false
+	inOrder := make(map[string]bool, len(order))
 	for _, id := range order {
-		if id == "local" {
-			localInOrder = true
-			break
-		}
+		inOrder[id] = true
 	}
-	health["local"] = br.snapshot("local", localInOrder)
+	health := make(map[string]RouteHealth, len(channels)+1)
+	health["local"] = localRouteHealth(root, br, inOrder["local"])
 	for _, ch := range channels {
-		health[ch.ID] = br.snapshot(ch.ID, ch.Enabled)
+		health[ch.ID] = channelRouteHealth(ch, inOrder[ch.ID], br)
 	}
 	return health
 }
 
 func (a *App) routeSummaryList() []map[string]any {
 	root := a.root()
-	br := root.ensureBreakers()
+	health := root.routeHealthSnapshot()
 	root.mu.Lock()
 	channels := cloneChannels(root.config.Channels)
 	order := append([]string(nil), root.config.RouteOrder...)
@@ -541,32 +717,52 @@ func (a *App) routeSummaryList() []map[string]any {
 	out := make([]map[string]any, 0, len(order))
 	for _, id := range order {
 		if id == "local" {
-			h := br.snapshot("local", true)
-			out = append(out, map[string]any{
+			h := health["local"]
+			entry := map[string]any{
 				"id":    "local",
 				"label": "本地模型",
 				"kind":  "local",
 				"model": localModel,
 				"state": h.State,
-			})
+			}
+			if h.Until != nil {
+				entry["until"] = h.Until
+			}
+			if h.LastError != "" {
+				entry["last_error"] = h.LastError
+			}
+			if h.LastErrorDetail != "" {
+				entry["last_error_detail"] = h.LastErrorDetail
+			}
+			out = append(out, entry)
 			continue
 		}
 		ch, ok := byID[id]
 		if !ok {
 			continue
 		}
-		h := br.snapshot(ch.ID, ch.Enabled)
+		h := health[ch.ID]
 		model := ch.Model
 		if ch.Kind == "deepl" {
 			model = "deepl"
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"id":    ch.ID,
 			"label": ch.Label,
 			"kind":  ch.Kind,
 			"model": model,
 			"state": h.State,
-		})
+		}
+		if h.Until != nil {
+			entry["until"] = h.Until
+		}
+		if h.LastError != "" {
+			entry["last_error"] = h.LastError
+		}
+		if h.LastErrorDetail != "" {
+			entry["last_error_detail"] = h.LastErrorDetail
+		}
+		out = append(out, entry)
 	}
 	return out
 }

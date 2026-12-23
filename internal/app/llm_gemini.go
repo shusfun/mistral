@@ -44,15 +44,15 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, t
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	// If the server rejects thinkingConfig with 400, retry once without it.
-	if status == http.StatusBadRequest && disableThinking {
+	// If the server explicitly rejects thinkingConfig/reasoning with 400, retry once without it.
+	if status == http.StatusBadRequest && disableThinking && isThinkingParamUnsupported(respBytes) {
 		respBytes, status, retryAfter, err = send(false)
 		if err != nil {
 			return chatUsageResult{}, err
 		}
 	}
 	if status != http.StatusOK {
-		return chatUsageResult{}, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	out, err := extractGeminiWithUsage(respBytes, utf8.RuneCountInString(source))
 	if err != nil {
@@ -115,7 +115,7 @@ func fetchGeminiModels(ctx context.Context, endpoint, apiKey string) ([]ChannelM
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return nil, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	var parsed struct {
 		Models []struct {

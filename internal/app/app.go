@@ -267,12 +267,14 @@ func New(addr, dir string) (*App, error) {
 	}
 	a.breakers = newBreakerRegistry()
 
-	d, scopeMappings, _, err := loadPersistedFileWithMigration(a.statePath)
+	needsSave := false
+	d, scopeMappings, migrated, err := loadPersistedFileWithMigration(a.statePath)
 	if err == nil {
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
 		a.pendingScopeMigrations = scopeMappings
+		needsSave = migrated
 	} else if !os.IsNotExist(err) {
 		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
 		bak, bakScopeMappings, _, bakErr := loadPersistedFileWithMigration(a.statePath + ".bak")
@@ -285,27 +287,36 @@ func New(addr, dir string) (*App, error) {
 		a.operations = bak.Operations
 		a.pendingScopeMigrations = bakScopeMappings
 		a.recoveredFromBackup = true
+		needsSave = true
+	} else {
+		needsSave = true
 	}
 
 	if a.config.Token == "" {
 		a.config.Token = randomToken()
+		needsSave = true
 	}
 	if a.config.Theme == "" {
 		a.config.Theme = "system"
+		needsSave = true
 	}
 	if len(a.config.RouteOrder) == 0 && len(a.config.Channels) == 0 {
 		a.config.RouteOrder = []string{"local"}
+		needsSave = true
 	}
 	if a.config.DefaultTargetLang == "" {
 		a.config.DefaultTargetLang = "zh-CN"
+		needsSave = true
 	}
 	if a.config.CacheBudgetBytes <= 0 {
 		a.config.CacheBudgetBytes = store.DefaultModelBudgetBytes
+		needsSave = true
 	}
 	// Populate empty legacy ModelVersion when a single installed revision matches (M-VA).
 	if a.config.ModelVersion == "" {
 		if m, ok := a.modelLocked(a.config.Model, ""); ok {
 			a.config.ModelVersion = m.Version
+			needsSave = true
 		}
 	}
 	a.restoreDeployments()
@@ -313,11 +324,14 @@ func New(addr, dir string) (*App, error) {
 		if a.operations[i].State == "running" {
 			a.operations[i].State = "interrupted"
 			a.operations[i].Error = "manager_restarted"
+			needsSave = true
 		}
 	}
 	cleanupStartupStaging(dir)
-	if err = a.save(); err != nil {
-		return nil, err
+	if needsSave {
+		if err = a.save(); err != nil {
+			return nil, err
+		}
 	}
 	return a, nil
 }
@@ -338,6 +352,50 @@ func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
 	return f.Close()
 }
 
+func cloneConfig(cfg Config) Config {
+	cp := cfg
+	cp.Deployments = append([]Deployment(nil), cfg.Deployments...)
+	cp.Mirrors = append([]string(nil), cfg.Mirrors...)
+	cp.AllowedExtensions = append([]string(nil), cfg.AllowedExtensions...)
+	cp.Channels = cloneChannels(cfg.Channels)
+	cp.RouteOrder = append([]string(nil), cfg.RouteOrder...)
+	cp.ProtectedTerms = append([]string(nil), cfg.ProtectedTerms...)
+	cp.ClientTokens = append([]ClientGrant(nil), cfg.ClientTokens...)
+	return cp
+}
+
+// persistConfigChange clones live config under persist lock, runs prepare against
+// the clone, persists to disk, and invokes commit on live config ONLY after the
+// disk write succeeds. Returning changed=false skips writing to disk.
+func (a *App) persistConfigChange(prepare func(cfg *Config) (changed bool, commit func(live *Config), err error)) (bool, error) {
+	root := a.root()
+	if root.parent != nil {
+		return false, nil
+	}
+	root.persist.Lock()
+	defer root.persist.Unlock()
+
+	root.mu.Lock()
+	cfgCopy := cloneConfig(root.config)
+	installedCopy := append([]Installed(nil), root.installed...)
+	opsCopy := append([]Operation(nil), root.operations...)
+	root.mu.Unlock()
+
+	changed, commit, err := prepare(&cfgCopy)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := root.writePersistedStateLocked(cfgCopy, installedCopy, opsCopy); err != nil {
+		return false, err
+	}
+	root.mu.Lock()
+	if commit != nil {
+		commit(&root.config)
+	}
+	root.mu.Unlock()
+	return true, nil
+}
+
 func (a *App) save() error {
 	if a.parent != nil {
 		return nil
@@ -345,14 +403,14 @@ func (a *App) save() error {
 	a.persist.Lock()
 	defer a.persist.Unlock()
 	a.mu.Lock()
-	cfgCopy := a.config
-	cfgCopy.Channels = cloneChannels(a.config.Channels)
-	cfgCopy.RouteOrder = append([]string(nil), a.config.RouteOrder...)
-	cfgCopy.ClientTokens = append([]ClientGrant(nil), a.config.ClientTokens...)
+	cfgCopy := cloneConfig(a.config)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
 	a.mu.Unlock()
+	return a.writePersistedStateLocked(cfgCopy, installedCopy, opsCopy)
+}
 
+func (a *App) writePersistedStateLocked(cfgCopy Config, installedCopy []Installed, opsCopy []Operation) error {
 	protTok, err := protectSecret(cfgCopy.Token)
 	if err != nil {
 		return err

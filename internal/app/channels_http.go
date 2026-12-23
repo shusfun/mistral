@@ -3,10 +3,16 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
 )
+
+var errProbeChannelDeleted = errors.New("channel_not_found")
+var errProbeChannelStale = errors.New("channel_stale")
 
 func (a *App) channelsListHandler(w http.ResponseWriter, _ *http.Request) {
 	root := a.root()
@@ -41,6 +47,72 @@ type channelSavePayload struct {
 	Detected map[string]string `json:"detected"`
 	Models   *ChannelModels    `json:"models"`
 	Params   *ChannelParams    `json:"params"`
+}
+
+func validateChannelParams(p ChannelParams) (ChannelParams, bool) {
+	if math.IsNaN(p.Temperature) || math.IsInf(p.Temperature, 0) || p.Temperature < 0 || p.Temperature > 2 {
+		return ChannelParams{}, false
+	}
+	if p.MaxTokens < 0 || p.MaxTokens > 65536 {
+		return ChannelParams{}, false
+	}
+	return p, true
+}
+
+func validateChannelDetected(in map[string]string) (map[string]string, bool) {
+	if in == nil {
+		return nil, true
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		mk := strings.TrimSpace(k)
+		pv := strings.TrimSpace(strings.ToLower(v))
+		if mk == "" || !validChannelProtocol(pv) || pv == "auto" {
+			return nil, false
+		}
+		out[mk] = pv
+	}
+	return out, true
+}
+
+func sanitizeAndValidateChannelModels(in *ChannelModels) (*ChannelModels, bool) {
+	if in == nil {
+		return nil, true
+	}
+	seen := make(map[string]bool, len(in.Items))
+	items := make([]ChannelModelItem, 0, len(in.Items))
+	for _, raw := range in.Items {
+		id := strings.TrimSpace(raw.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		status := strings.TrimSpace(strings.ToLower(raw.Status))
+		if status == "" {
+			status = "untested"
+		}
+		switch status {
+		case "untested", "ok", "failed":
+		default:
+			return nil, false
+		}
+		label := strings.TrimSpace(raw.Label)
+		if label == "" {
+			label = id
+		}
+		seen[id] = true
+		items = append(items, ChannelModelItem{
+			ID:        id,
+			Label:     label,
+			Status:    status,
+			Error:     raw.Error,
+			TestedAt:  raw.TestedAt,
+			LatencyMs: raw.LatencyMs,
+		})
+	}
+	return &ChannelModels{
+		FetchedAt: in.FetchedAt,
+		Items:     items,
+	}, true
 }
 
 func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +151,26 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var validatedParams *ChannelParams
+	if in.Params != nil {
+		vp, ok := validateChannelParams(*in.Params)
+		if !ok {
+			fail(w, 400, "invalid_params")
+			return
+		}
+		validatedParams = &vp
+	}
+	validatedDetected, detOK := validateChannelDetected(in.Detected)
+	if !detOK {
+		fail(w, 400, "invalid_protocol")
+		return
+	}
+	validatedModels, modelsOK := sanitizeAndValidateChannelModels(in.Models)
+	if !modelsOK {
+		fail(w, 400, "invalid_params")
+		return
+	}
+
 	label := strings.TrimSpace(in.Label)
 	if label == "" {
 		if kind == "deepl" {
@@ -93,56 +185,68 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(in.ID)
 	isNew := id == ""
 	var saved Channel
+	var orderCopy []string
+	var fastlane bool
+	shouldResetBreaker := false
 
-	root.mu.Lock()
-	if isNew {
-		id = newChannelID()
-		enabled := true
-		if in.Enabled != nil {
-			enabled = *in.Enabled
-		}
-		params := defaultChannelParams()
-		if in.Params != nil {
-			params = *in.Params
-			if params.Temperature < 0 {
-				params.Temperature = 0
+	_, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		if isNew {
+			id = newUniqueChannelID(cfg.Channels)
+			enabled := true
+			if in.Enabled != nil {
+				enabled = *in.Enabled
 			}
-			if params.MaxTokens < 0 {
-				params.MaxTokens = 0
+			params := defaultChannelParams()
+			if validatedParams != nil {
+				params = *validatedParams
 			}
+			ch := Channel{
+				ID:       id,
+				Label:    label,
+				Kind:     kind,
+				Protocol: proto,
+				BaseURL:  normBase,
+				Model:    model,
+				Enabled:  enabled,
+				Detected: validatedDetected,
+				Models:   validatedModels,
+				Params:   params,
+			}
+			if keyMode == "set" {
+				ch.APIKey = newKey
+			}
+			cfg.Channels = append(cfg.Channels, ch)
+			cfg.RouteOrder = append(cfg.RouteOrder, id)
+			saved = cloneChannel(ch)
+			orderCopy = append([]string(nil), cfg.RouteOrder...)
+			fastlane = cfg.ColdStartFastlane
+			shouldResetBreaker = false
+			commit := func(live *Config) {
+				live.Channels = append(live.Channels, cloneChannel(saved))
+				live.RouteOrder = append(live.RouteOrder, saved.ID)
+			}
+			return true, commit, nil
 		}
-		ch := Channel{
-			ID:       id,
-			Label:    label,
-			Kind:     kind,
-			Protocol: proto,
-			BaseURL:  normBase,
-			Model:    model,
-			Enabled:  enabled,
-			Detected: in.Detected,
-			Models:   in.Models,
-			Params:   params,
-		}
-		if keyMode == "set" {
-			ch.APIKey = newKey
-		}
-		root.config.Channels = append(root.config.Channels, ch)
-		root.config.RouteOrder = append(root.config.RouteOrder, id)
-		saved = cloneChannel(ch)
-	} else {
+
 		idx := -1
-		for i := range root.config.Channels {
-			if root.config.Channels[i].ID == id {
+		for i := range cfg.Channels {
+			if cfg.Channels[i].ID == id {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 {
-			root.mu.Unlock()
-			fail(w, 404, "channel_not_found")
-			return
+			return false, nil, errProbeChannelDeleted
 		}
-		ch := &root.config.Channels[idx]
+		ch := &cfg.Channels[idx]
+		prevKey := ch.APIKey
+		prevEnabled := ch.Enabled
+		prevParams := ch.Params
+		prevKind := ch.Kind
+		prevProto := normalizedProtocolOrAuto(ch.Protocol)
+		prevBase := ch.BaseURL
+		prevModel := ch.Model
+
 		baseChanged := ch.BaseURL != normBase || ch.Kind != kind
 		ch.Label = label
 		ch.Kind = kind
@@ -160,37 +264,54 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if baseChanged {
 			ch.Detected = nil
-		} else if in.Detected != nil {
-			ch.Detected = in.Detected
+		} else if validatedDetected != nil {
+			ch.Detected = validatedDetected
 		}
-		if in.Models != nil {
-			ch.Models = in.Models
+		if validatedModels != nil {
+			ch.Models = validatedModels
 		}
-		if in.Params != nil {
-			p := *in.Params
-			if p.Temperature < 0 {
-				p.Temperature = 0
-			}
-			if p.MaxTokens < 0 {
-				p.MaxTokens = 0
-			}
-			ch.Params = p
+		if validatedParams != nil {
+			ch.Params = *validatedParams
 		}
+		shouldResetBreaker = prevKind != ch.Kind ||
+			prevProto != normalizedProtocolOrAuto(ch.Protocol) ||
+			prevBase != ch.BaseURL ||
+			prevModel != ch.Model ||
+			prevEnabled != ch.Enabled ||
+			strings.TrimSpace(prevKey) != strings.TrimSpace(ch.APIKey) ||
+			prevParams != ch.Params
+
 		saved = cloneChannel(*ch)
-	}
-	orderCopy := append([]string(nil), root.config.RouteOrder...)
-	fastlane := root.config.ColdStartFastlane
-	root.mu.Unlock()
-
-	// Changing a channel resets its breaker so failed/auth-errored routes can be retried.
-	root.ensureBreakers().reset(id)
-
-	if err := root.save(); err != nil {
+		orderCopy = append([]string(nil), cfg.RouteOrder...)
+		fastlane = cfg.ColdStartFastlane
+		commit := func(live *Config) {
+			for i := range live.Channels {
+				if live.Channels[i].ID == saved.ID {
+					live.Channels[i] = cloneChannel(saved)
+					return
+				}
+			}
+		}
+		return true, commit, nil
+	})
+	if err != nil {
+		if errors.Is(err, errProbeChannelDeleted) {
+			fail(w, 404, "channel_not_found")
+			return
+		}
+		slog.Warn("channel.save_failed", "channel_id", id, "error", err)
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+
+	if shouldResetBreaker {
+		// Changing connection/model/key/params resets its breaker so failed/auth-errored routes can be retried.
+		// Renaming alone preserves current breaker state.
+		root.ensureBreakers().reset(id)
+	}
 	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{
+		"ok":                  true,
 		"channel":             channelToView(saved),
 		"route_order":         orderCopy,
 		"cold_start_fastlane": fastlane,
@@ -207,37 +328,59 @@ func (a *App) channelsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(req.ID)
-	root.mu.Lock()
-	found := false
-	next := make([]Channel, 0, len(root.config.Channels))
-	for _, ch := range root.config.Channels {
-		if ch.ID == id {
-			found = true
-			continue
+	var nextOrder []string
+	_, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		found := false
+		next := make([]Channel, 0, len(cfg.Channels))
+		for _, ch := range cfg.Channels {
+			if ch.ID == id {
+				found = true
+				continue
+			}
+			next = append(next, ch)
 		}
-		next = append(next, ch)
-	}
-	if !found {
-		root.mu.Unlock()
-		fail(w, 404, "channel_not_found")
-		return
-	}
-	root.config.Channels = next
-	nextOrder := make([]string, 0, len(root.config.RouteOrder))
-	for _, rid := range root.config.RouteOrder {
-		if rid != id {
-			nextOrder = append(nextOrder, rid)
+		if !found {
+			return false, nil, errProbeChannelDeleted
 		}
-	}
-	root.config.RouteOrder = nextOrder
-	root.mu.Unlock()
-
-	root.ensureBreakers().remove(id)
-	root.removeChannelSemaphore(id)
-	if err := root.save(); err != nil {
+		cfg.Channels = next
+		order := make([]string, 0, len(cfg.RouteOrder))
+		for _, rid := range cfg.RouteOrder {
+			if rid != id {
+				order = append(order, rid)
+			}
+		}
+		cfg.RouteOrder = order
+		nextOrder = append([]string(nil), order...)
+		commit := func(live *Config) {
+			filtered := make([]Channel, 0, len(live.Channels))
+			for _, ch := range live.Channels {
+				if ch.ID != id {
+					filtered = append(filtered, ch)
+				}
+			}
+			live.Channels = filtered
+			filteredOrder := make([]string, 0, len(live.RouteOrder))
+			for _, rid := range live.RouteOrder {
+				if rid != id {
+					filteredOrder = append(filteredOrder, rid)
+				}
+			}
+			live.RouteOrder = filteredOrder
+		}
+		return true, commit, nil
+	})
+	if err != nil {
+		if errors.Is(err, errProbeChannelDeleted) {
+			fail(w, 404, "channel_not_found")
+			return
+		}
+		slog.Warn("channel.delete_failed", "channel_id", id, "error", err)
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+
+	root.ensureBreakers().remove(id)
+	root.removeChannelSemaphore(id)
 	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "route_order": nextOrder})
 }
@@ -253,49 +396,60 @@ func (a *App) channelsOrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root.mu.Lock()
-	validIDs := make(map[string]bool, len(root.config.Channels))
-	for _, ch := range root.config.Channels {
-		validIDs[ch.ID] = true
-	}
-	seen := make(map[string]bool, len(req.RouteOrder))
-	localCount := 0
-	cleaned := make([]string, 0, len(req.RouteOrder))
-	for _, raw := range req.RouteOrder {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			root.mu.Unlock()
-			fail(w, 400, "invalid_route_order")
-			return
+	var cleaned []string
+	var fastlane bool
+	var validationCode string
+	_, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		validIDs := make(map[string]bool, len(cfg.Channels))
+		for _, ch := range cfg.Channels {
+			validIDs[ch.ID] = true
 		}
-		if id == "local" {
-			localCount++
-			if localCount > 1 {
-				root.mu.Unlock()
-				fail(w, 400, "duplicate_route_id")
-				return
+		seen := make(map[string]bool, len(req.RouteOrder))
+		localCount := 0
+		nextOrder := make([]string, 0, len(req.RouteOrder))
+		for _, raw := range req.RouteOrder {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				validationCode = "invalid_route_order"
+				return false, nil, errors.New(validationCode)
 			}
-		} else if !validIDs[id] {
-			root.mu.Unlock()
-			fail(w, 400, "unknown_channel_id")
+			if id == "local" {
+				localCount++
+				if localCount > 1 {
+					validationCode = "duplicate_route_id"
+					return false, nil, errors.New(validationCode)
+				}
+			} else if !validIDs[id] {
+				validationCode = "unknown_channel_id"
+				return false, nil, errors.New(validationCode)
+			}
+			if seen[id] {
+				validationCode = "duplicate_route_id"
+				return false, nil, errors.New(validationCode)
+			}
+			seen[id] = true
+			nextOrder = append(nextOrder, id)
+		}
+		cfg.RouteOrder = nextOrder
+		if req.ColdStartFastlane != nil {
+			cfg.ColdStartFastlane = *req.ColdStartFastlane
+		}
+		cleaned = append([]string(nil), nextOrder...)
+		fastlane = cfg.ColdStartFastlane
+		commit := func(live *Config) {
+			live.RouteOrder = append([]string(nil), cleaned...)
+			if req.ColdStartFastlane != nil {
+				live.ColdStartFastlane = *req.ColdStartFastlane
+			}
+		}
+		return true, commit, nil
+	})
+	if err != nil {
+		if validationCode != "" {
+			fail(w, 400, validationCode)
 			return
 		}
-		if seen[id] {
-			root.mu.Unlock()
-			fail(w, 400, "duplicate_route_id")
-			return
-		}
-		seen[id] = true
-		cleaned = append(cleaned, id)
-	}
-	root.config.RouteOrder = cleaned
-	if req.ColdStartFastlane != nil {
-		root.config.ColdStartFastlane = *req.ColdStartFastlane
-	}
-	fastlane := root.config.ColdStartFastlane
-	root.mu.Unlock()
-
-	if err := root.save(); err != nil {
+		slog.Warn("channel.order_save_failed", "error", err)
 		fail(w, 500, "settings_write_failed")
 		return
 	}
@@ -352,6 +506,14 @@ func (req channelProbeRequest) isDraft() bool {
 	return strings.TrimSpace(req.ID) == "" && strings.TrimSpace(req.Kind) != ""
 }
 
+// hasOverrides reports whether a probe request with id overrides any connection field (C2).
+func (req channelProbeRequest) hasOverrides() bool {
+	return strings.TrimSpace(req.BaseURL) != "" ||
+		strings.TrimSpace(req.Protocol) != "" ||
+		strings.TrimSpace(req.APIKey) != "" ||
+		strings.TrimSpace(req.Kind) != ""
+}
+
 // draftChannel 把草稿入参校验成一个只存在于本次请求的渠道：没有 id，不进配置，不落盘。
 func (req channelProbeRequest) draftChannel(requireModel bool) (Channel, string) {
 	kind, proto, base, model, code := normalizeChannelConnection(req.Kind, req.Protocol, req.BaseURL, req.Model, requireModel)
@@ -367,11 +529,65 @@ func (req channelProbeRequest) draftChannel(requireModel bool) (Channel, string)
 	}
 	params := defaultChannelParams()
 	if req.Params != nil {
-		params = *req.Params
-		params.Temperature = max(params.Temperature, 0)
-		params.MaxTokens = max(params.MaxTokens, 0)
+		vp, ok := validateChannelParams(*req.Params)
+		if !ok {
+			return Channel{}, "invalid_params"
+		}
+		params = vp
 	}
 	return Channel{Kind: kind, Protocol: proto, BaseURL: base, APIKey: key, Model: model, Enabled: true, Params: params}, ""
+}
+
+func overlayProbeChannel(saved Channel, req channelProbeRequest, requireModel bool) (Channel, string) {
+	kind := saved.Kind
+	if strings.TrimSpace(req.Kind) != "" {
+		kind = req.Kind
+	}
+	proto := saved.Protocol
+	if strings.TrimSpace(req.Protocol) != "" {
+		proto = req.Protocol
+	}
+	baseURL := saved.BaseURL
+	if strings.TrimSpace(req.BaseURL) != "" {
+		baseURL = req.BaseURL
+	}
+	model := saved.Model
+	if strings.TrimSpace(req.Model) != "" {
+		model = req.Model
+	}
+	normKind, normProto, normBase, normModel, code := normalizeChannelConnection(kind, proto, baseURL, model, requireModel)
+	if code != "" {
+		return Channel{}, code
+	}
+	key := strings.TrimSpace(saved.APIKey)
+	if strings.TrimSpace(req.APIKey) != "" {
+		key = strings.TrimSpace(req.APIKey)
+	}
+	if key == "" {
+		if normKind == "deepl" {
+			return Channel{}, "deepl_key_required"
+		}
+		return Channel{}, "cloud_key_required"
+	}
+	params := saved.Params
+	if req.Params != nil {
+		vp, ok := validateChannelParams(*req.Params)
+		if !ok {
+			return Channel{}, "invalid_params"
+		}
+		params = vp
+	}
+	out := cloneChannel(saved)
+	out.Kind = normKind
+	out.Protocol = normProto
+	out.BaseURL = normBase
+	out.APIKey = key
+	out.Model = normModel
+	out.Params = params
+	if out.BaseURL != saved.BaseURL || out.Kind != saved.Kind {
+		out.Detected = nil
+	}
+	return out, ""
 }
 
 // scrubSecret 保证错误信息里不会带出 Key，哪怕上游把它回显在报错里。
@@ -380,6 +596,47 @@ func scrubSecret(msg, secret string) string {
 		return msg
 	}
 	return strings.ReplaceAll(msg, secret, "[redacted]")
+}
+
+func writeChannelError(w http.ResponseWriter, status int, err error, secret string) {
+	code := scrubSecret(err.Error(), secret)
+	detail := routeErrorDetail(err, secret)
+	attempts := extractProbeAttempts(err)
+	for i := range attempts {
+		attempts[i].Error = scrubSecret(attempts[i].Error, secret)
+	}
+	resp := map[string]any{
+		"error": map[string]string{"code": code},
+	}
+	if detail != "" {
+		resp["detail"] = detail
+	}
+	if len(attempts) > 0 {
+		resp["attempts"] = attempts
+	}
+	writeJSON(w, status, resp)
+}
+
+func writeChannelTestFailure(w http.ResponseWriter, latencyMs int64, err error, secret string, updated *ChannelView) {
+	attempts := extractProbeAttempts(err)
+	for i := range attempts {
+		attempts[i].Error = scrubSecret(attempts[i].Error, secret)
+	}
+	resp := map[string]any{
+		"ok":         false,
+		"latency_ms": latencyMs,
+		"error":      scrubSecret(err.Error(), secret),
+	}
+	if detail := routeErrorDetail(err, secret); detail != "" {
+		resp["detail"] = detail
+	}
+	if len(attempts) > 0 {
+		resp["attempts"] = attempts
+	}
+	if updated != nil {
+		resp["channel"] = *updated
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
@@ -393,11 +650,11 @@ func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 		root.draftModelsHandler(w, r, req)
 		return
 	}
-	if strings.TrimSpace(req.ID) == "" {
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
-	id := strings.TrimSpace(req.ID)
 	root.mu.Lock()
 	var target Channel
 	found := false
@@ -413,34 +670,98 @@ func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "channel_not_found")
 		return
 	}
+
+	override := req.hasOverrides()
+	if override {
+		var code string
+		target, code = overlayProbeChannel(target, req, false)
+		if code != "" {
+			fail(w, 400, code)
+			return
+		}
+	}
 	if target.Kind != "llm" {
 		fail(w, 400, "models_not_supported")
 		return
 	}
 	items, err := fetchChannelModels(r.Context(), target)
 	if err != nil {
-		fail(w, 502, err.Error())
+		writeChannelError(w, 502, err, target.APIKey)
 		return
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
+	merged := mergeChannelModels(target.Models, items, nowStr)
 
-	root.mu.Lock()
-	var updated Channel
-	for i := range root.config.Channels {
-		if root.config.Channels[i].ID == id {
-			root.config.Channels[i].Models = mergeChannelModels(root.config.Channels[i].Models, items, nowStr)
-			updated = cloneChannel(root.config.Channels[i])
-			break
-		}
+	// Case ③: override probe never persists and never returns channel.
+	if override {
+		writeJSON(w, 200, map[string]any{
+			"ok":     true,
+			"models": merged,
+		})
+		return
 	}
-	root.mu.Unlock()
 
-	if err := root.save(); err != nil {
+	// Case ②: verify channel still exists and connection fields were not changed while in flight.
+	var updated Channel
+	persisted, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		idx := -1
+		for i := range cfg.Channels {
+			if cfg.Channels[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil, errProbeChannelDeleted
+		}
+		if !sameChannelConnection(cfg.Channels[idx], target) {
+			return false, nil, errProbeChannelStale
+		}
+		nextModels := mergeChannelModels(cfg.Channels[idx].Models, items, nowStr)
+		merged = nextModels
+		cfg.Channels[idx].Models = nextModels
+		updated = cloneChannel(cfg.Channels[idx])
+		commit := func(live *Config) {
+			for i := range live.Channels {
+				if live.Channels[i].ID == id {
+					if sameChannelConnection(live.Channels[i], target) {
+						live.Channels[i].Models = cloneChannel(updated).Models
+					}
+					return
+				}
+			}
+		}
+		return true, commit, nil
+	})
+	if err != nil {
+		if errors.Is(err, errProbeChannelDeleted) {
+			fail(w, 404, "channel_not_found")
+			return
+		}
+		if errors.Is(err, errProbeChannelStale) {
+			writeJSON(w, 200, map[string]any{
+				"ok":     true,
+				"models": merged,
+			})
+			return
+		}
+		slog.Warn("channel.models_save_failed", "channel_id", id, "error", err)
 		fail(w, 500, "settings_write_failed")
 		return
 	}
-	root.notifyEventSubscribers()
-	writeJSON(w, 200, map[string]any{"ok": true, "channel": channelToView(updated)})
+	if persisted {
+		root.notifyEventSubscribers()
+		writeJSON(w, 200, map[string]any{
+			"ok":      true,
+			"models":  updated.Models,
+			"channel": channelToView(updated),
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":     true,
+		"models": merged,
+	})
 }
 
 func (a *App) draftModelsHandler(w http.ResponseWriter, r *http.Request, req channelProbeRequest) {
@@ -455,7 +776,7 @@ func (a *App) draftModelsHandler(w http.ResponseWriter, r *http.Request, req cha
 	}
 	items, err := fetchChannelModels(r.Context(), ch)
 	if err != nil {
-		fail(w, 502, scrubSecret(err.Error(), ch.APIKey))
+		writeChannelError(w, 502, err, ch.APIKey)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -464,10 +785,10 @@ func (a *App) draftModelsHandler(w http.ResponseWriter, r *http.Request, req cha
 	})
 }
 
-// draftTestHandler 用草稿配置翻一句样例：不记熔断、不写探测结果、不落盘；探测到的协议随结果返回，由管理台在保存时带上。
+// draftTestHandler 用草稿配置翻一句样例：不记熔断、不写探测结果、不落盘、不计用量；探测到的协议随结果返回，由管理台在保存时带上。
 func (a *App) draftTestHandler(w http.ResponseWriter, r *http.Request, req channelProbeRequest) {
 	root := a.root()
-	ch, code := req.draftChannel(true)
+	ch, code := req.draftChannel(strings.ToLower(strings.TrimSpace(req.Kind)) != "deepl")
 	if code != "" {
 		fail(w, 400, code)
 		return
@@ -479,15 +800,10 @@ func (a *App) draftTestHandler(w http.ResponseWriter, r *http.Request, req chann
 		tgtLang = "zh-CN"
 	}
 	started := time.Now()
-	sample, proto, err := root.translateViaChannel(r.Context(), ch, ch.Model, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
+	sample, proto, err := root.probeChannelTranslation(r.Context(), ch, ch.Model, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
 	latencyMs := time.Since(started).Milliseconds()
 	if err != nil {
-		writeJSON(w, 200, map[string]any{
-			"ok":         false,
-			"protocol":   proto,
-			"latency_ms": latencyMs,
-			"error":      scrubSecret(err.Error(), ch.APIKey),
-		})
+		writeChannelTestFailure(w, latencyMs, err, ch.APIKey, nil)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -509,11 +825,11 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 		root.draftTestHandler(w, r, req)
 		return
 	}
-	if strings.TrimSpace(req.ID) == "" {
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
-	id := strings.TrimSpace(req.ID)
 	root.mu.Lock()
 	var target Channel
 	found := false
@@ -533,6 +849,20 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	if tgtLang == "" {
 		tgtLang = "zh-CN"
 	}
+
+	override := req.hasOverrides()
+	if override {
+		var code string
+		needModel := strings.ToLower(strings.TrimSpace(target.Kind)) != "deepl"
+		if strings.TrimSpace(req.Kind) != "" {
+			needModel = strings.ToLower(strings.TrimSpace(req.Kind)) != "deepl"
+		}
+		target, code = overlayProbeChannel(target, req, needModel)
+		if code != "" {
+			fail(w, 400, code)
+			return
+		}
+	}
 	testModel := strings.TrimSpace(req.Model)
 	if testModel == "" {
 		testModel = target.Model
@@ -542,35 +872,111 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	sample, proto, err := root.translateViaChannel(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
+	sample, proto, err := root.probeChannelTranslation(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
 	latencyMs := time.Since(started).Milliseconds()
 
-	if err != nil {
-		root.updateChannelModelTestResult(id, testModel, proto, false, err.Error(), latencyMs)
-		if isPermanentRouteError(err) {
-			root.ensureBreakers().recordPermanent(id, err.Error())
-		} else if isTransientRouteError(err) {
-			root.ensureBreakers().recordTransient(id, err.Error(), routeErrorRetryAfter(err))
+	// Case ③: override test never persists, never updates breaker, never returns channel.
+	if override {
+		if err != nil {
+			writeChannelTestFailure(w, latencyMs, err, target.APIKey, nil)
+			return
 		}
-		_ = root.save()
-		root.notifyEventSubscribers()
 		writeJSON(w, 200, map[string]any{
-			"ok":         false,
+			"ok":         true,
 			"protocol":   proto,
 			"latency_ms": latencyMs,
-			"error":      err.Error(),
+			"sample":     scrubSecret(sample, target.APIKey),
 		})
 		return
 	}
 
-	root.updateChannelModelTestResult(id, testModel, proto, true, "", latencyMs)
-	root.ensureBreakers().recordSuccess(id)
-	_ = root.save()
-	root.notifyEventSubscribers()
-	writeJSON(w, 200, map[string]any{
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	scrubbedErr := ""
+	detail := ""
+	if err != nil {
+		scrubbedErr = scrubSecret(err.Error(), target.APIKey)
+		detail = routeErrorDetail(err, target.APIKey)
+	}
+	var updatedView *ChannelView
+	var isCurrentModel bool
+	var stale bool
+
+	persisted, saveErr := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		idx := -1
+		for i := range cfg.Channels {
+			if cfg.Channels[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false, nil, errProbeChannelDeleted
+		}
+		if !sameChannelConnection(cfg.Channels[idx], target) {
+			return false, nil, errProbeChannelStale
+		}
+		isCurrentModel = cfg.Channels[idx].Kind == "deepl" || strings.TrimSpace(testModel) == strings.TrimSpace(cfg.Channels[idx].Model)
+		changed := applyChannelModelTestResult(&cfg.Channels[idx], testModel, proto, err == nil, scrubbedErr, latencyMs, nowStr)
+		if !changed {
+			return false, nil, nil
+		}
+		savedSnapshot := cloneChannel(cfg.Channels[idx])
+		v := channelToView(savedSnapshot)
+		updatedView = &v
+		commit := func(live *Config) {
+			for i := range live.Channels {
+				if live.Channels[i].ID == id {
+					if sameChannelConnection(live.Channels[i], target) {
+						live.Channels[i].Detected = cloneChannel(savedSnapshot).Detected
+						live.Channels[i].Models = cloneChannel(savedSnapshot).Models
+					}
+					return
+				}
+			}
+		}
+		return true, commit, nil
+	})
+	if saveErr != nil {
+		if errors.Is(saveErr, errProbeChannelDeleted) {
+			fail(w, 404, "channel_not_found")
+			return
+		}
+		if errors.Is(saveErr, errProbeChannelStale) {
+			stale = true
+		} else {
+			slog.Warn("channel.test_save_failed", "channel_id", id, "error", saveErr)
+			fail(w, 500, "settings_write_failed")
+			return
+		}
+	}
+
+	if !stale && isCurrentModel {
+		if err != nil {
+			if isPermanentRouteError(err) {
+				root.ensureBreakers().recordPermanentDetail(id, scrubbedErr, detail)
+			} else if isTransientRouteError(err) {
+				root.ensureBreakers().recordTransientDetail(id, scrubbedErr, detail, routeErrorRetryAfter(err))
+			}
+		} else {
+			root.ensureBreakers().recordSuccess(id)
+		}
+	}
+	if persisted {
+		root.notifyEventSubscribers()
+	}
+
+	if err != nil {
+		writeChannelTestFailure(w, latencyMs, err, target.APIKey, updatedView)
+		return
+	}
+	resp := map[string]any{
 		"ok":         true,
 		"protocol":   proto,
 		"latency_ms": latencyMs,
-		"sample":     sample,
-	})
+		"sample":     scrubSecret(sample, target.APIKey),
+	}
+	if updatedView != nil {
+		resp["channel"] = *updatedView
+	}
+	writeJSON(w, 200, resp)
 }

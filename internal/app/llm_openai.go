@@ -37,7 +37,7 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, sour
 		return chatUsageResult{}, err
 	}
 	if status != http.StatusOK {
-		return chatUsageResult{}, classifyHTTPFailure(status, retryAfter, respBytes, isLocal)
+		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, isLocal, apiKey)
 	}
 	out, err := extractChatCompletionWithUsage(respBytes, utf8.RuneCountInString(source))
 	if err != nil {
@@ -74,15 +74,15 @@ func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID, prompt,
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	// If the server rejects reasoning.effort with 400, retry once without it.
-	if status == http.StatusBadRequest && disableThinking {
+	// If the server explicitly rejects reasoning/thinking with 400, retry once without it.
+	if status == http.StatusBadRequest && disableThinking && isThinkingParamUnsupported(respBytes) {
 		respBytes, status, retryAfter, err = send(false)
 		if err != nil {
 			return chatUsageResult{}, err
 		}
 	}
 	if status != http.StatusOK {
-		return chatUsageResult{}, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	out, err := extractOpenAIResponsesWithUsage(respBytes, utf8.RuneCountInString(source))
 	if err != nil {
@@ -146,7 +146,7 @@ func fetchOpenAIModels(ctx context.Context, endpoint, apiKey string) ([]ChannelM
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return nil, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	var parsed struct {
 		Data []struct {
