@@ -462,8 +462,11 @@ func TestRouteFailoverAndModelListFormatsAndOrderValidation(t *testing.T) {
 	if mRec.Code != 200 {
 		t.Fatalf("models fetch failed: %d %s", mRec.Code, mRec.Body.String())
 	}
-	var mOut ChannelView
-	_ = json.Unmarshal(mRec.Body.Bytes(), &mOut)
+	var mWrap struct {
+		Channel ChannelView `json:"channel"`
+	}
+	_ = json.Unmarshal(mRec.Body.Bytes(), &mWrap)
+	mOut := mWrap.Channel
 	if mOut.Models == nil || len(mOut.Models.Items) != 2 || mOut.Models.Items[0].Status != "ok" || mOut.Models.Items[1].Status != "untested" {
 		t.Fatalf("unexpected merged models: %+v", mOut.Models)
 	}

@@ -388,7 +388,7 @@ func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.notifyEventSubscribers()
-	writeJSON(w, 200, channelToView(updated))
+	writeJSON(w, 200, map[string]any{"ok": true, "channel": channelToView(updated)})
 }
 
 func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
