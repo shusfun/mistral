@@ -326,9 +326,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
-				br.recordPermanent(rt.id, err.Error())
+				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
 			} else if isTransientRouteError(err) {
-				br.recordTransient(rt.id, err.Error(), routeErrorRetryAfter(err))
+				br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
@@ -610,14 +610,22 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		logStage("model.request", routing, i)
 
 		var firstFail string
-		var lastErr error
-		var lastCh, lastRouteID string
+		var bestErr error
+		var bestCh, bestRouteID string
 		var gotTr, gotCh, gotModel, gotScope string
 		needCloudConfirm := false
+		recordCandidate := func(ch, routeID string, err error) {
+			if err == nil {
+				return
+			}
+			if routeErrorPriority(err) > routeErrorPriority(bestErr) {
+				bestErr = err
+				bestCh = ch
+				bestRouteID = routeID
+			}
+		}
 		for rIdx, rt := range routes {
 			if rt.kind == "local" {
-				lastCh = "local"
-				lastRouteID = "local"
 				tr, mUsed, err := translateLocal(seg, i)
 				if err == nil {
 					gotTr = tr
@@ -630,20 +638,14 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				if firstFail == "" && rIdx == 0 {
 					firstFail = err.Error()
 				}
-				lastErr = err
+				recordCandidate("local", "local", err)
 				continue
 			}
 			if !canSendCloud() {
 				needCloudConfirm = true
-				if lastErr == nil {
-					lastErr = errors.New("cloud_image_confirmation_required")
-					lastCh = "cloud"
-					lastRouteID = rt.id
-				}
+				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
 				continue
 			}
-			lastCh = "cloud"
-			lastRouteID = rt.id
 			cTr, err := translateCloudRoute(rt, seg, tgtLang)
 			if err == nil {
 				gotTr = cTr
@@ -655,7 +657,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if firstFail == "" && rIdx == 0 {
 				firstFail = err.Error()
 			}
-			lastErr = err
+			recordCandidate("cloud", rt.id, err)
 		}
 
 		if gotTr != "" {
@@ -672,13 +674,13 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				cloudConfirmationRequired = true
 			}
 			errCode := "no_available_route"
-			if lastErr != nil {
-				errCode = lastErr.Error()
+			if bestErr != nil {
+				errCode = bestErr.Error()
 			}
-			if firstFailErrObj == nil {
-				firstFailChannel = lastCh
-				firstFailRouteID = lastRouteID
-				firstFailErrObj = lastErr
+			if firstFailErrObj == nil || routeErrorPriority(bestErr) > routeErrorPriority(firstFailErrObj) {
+				firstFailChannel = bestCh
+				firstFailRouteID = bestRouteID
+				firstFailErrObj = bestErr
 			}
 			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: errCode}
 		}
@@ -691,6 +693,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 	anySuccess := false
 	firstErr := ""
+	if firstFailErrObj != nil {
+		firstErr = firstFailErrObj.Error()
+	}
 	for _, rItem := range results {
 		if rItem.Translation != "" {
 			anySuccess = true

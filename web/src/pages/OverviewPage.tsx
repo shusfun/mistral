@@ -19,6 +19,14 @@ import {
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
+import {
+  computeRouteMetrics,
+  deriveChannelStatus,
+  deriveLocalStatus,
+  isRouteParticipating,
+  pickLastTest,
+  type RouteRowLike,
+} from "../channel-status";
 import { formatBackend, formatRuntimeState, formatStage, t, toUiLang, type ManagerLocale } from "../i18n";
 import { LOCAL_ROUTE_ID } from "../llm-types";
 import { countdown, formatCount, relativeTime } from "../llm-api";
@@ -119,62 +127,64 @@ export function OverviewPage({
     return () => window.clearInterval(timer);
   }, [active, hasCooldown]);
 
-  const rawRoutes = (data.route_order || [LOCAL_ROUTE_ID])
-    .map((id) => {
-      if (id === LOCAL_ROUTE_ID) {
-        return {
-          id,
-          name: en ? "Local model" : "本地模型",
-          model: data.settings.model,
-          tone: stateTone,
-          text: stateText,
-          enabled: ready,
-        };
-      }
+  const routeOrder = data.route_order || [LOCAL_ROUTE_ID];
+  const routeRows: RouteRowLike[] = routeOrder
+    .map((id): RouteRowLike | null => {
+      if (id === LOCAL_ROUTE_ID) return { id, inRoute: true };
       const ch = channels.find((c) => c.id === id);
-      if (!ch) return null;
-      const h = health[id];
-      const tone: Tone = !ch.enabled
-        ? "off"
-        : !ch.has_key
-          ? "warn"
-          : h?.state === "cooldown"
-            ? "warn"
-            : h?.state === "failed"
-              ? "error"
-              : "ok";
-      const text = !ch.enabled
-        ? en ? "Disabled" : "已停用"
-        : !ch.has_key
-          ? en ? "No key" : "缺少 Key"
-          : h?.state === "cooldown"
-            ? `${en ? "Cooling down" : "冷却中"} ${countdown(h.until, now)}`
-            : h?.state === "failed"
-              ? en ? "Failed" : "失败"
-              : en ? "Ready" : "正常";
-      return {
-        id,
-        name: ch.label,
-        model: ch.kind === "deepl" ? "DeepL" : ch.model || "",
-        tone,
-        text,
-        enabled: ch.enabled,
-      };
+      return ch ? { id, inRoute: true, channel: ch } : null;
     })
-    .filter(Boolean) as {
-    id: string;
-    name: string;
-    model: string;
-    tone: Tone;
-    text: string;
-    enabled: boolean;
-  }[];
+    .filter((r): r is RouteRowLike => r !== null);
+  const routeMetrics = computeRouteMetrics(routeRows, { localDeployed: ready });
 
-  let nextOrderNum = 0;
-  const routes = rawRoutes.map((r) => ({
-    ...r,
-    orderLabel: r.enabled ? String(++nextOrderNum) : "—",
-  }));
+  const routes = routeRows.map((row) => {
+    const participating = isRouteParticipating(row, ready);
+    if (row.id === LOCAL_ROUTE_ID) {
+      const local = deriveLocalStatus({
+        hasModel,
+        hasEngine,
+        autoStart: Boolean(data.settings.auto_start),
+        state: st.state,
+        stateLabel: isTransitioning
+          ? formatStage(locale, st.stage) || formatRuntimeState(locale, st.state)
+          : formatRuntimeState(locale, st.state),
+        error: st.error,
+        health: health[LOCAL_ROUTE_ID],
+        backend: st.backend || data.selected_backend,
+        now,
+        en,
+      });
+      return {
+        id: row.id,
+        name: en ? "Local model" : "本地模型",
+        model: data.settings.model,
+        tone: local.tone,
+        text: local.text,
+        detail: local.detail,
+        participating,
+        orderLabel: routeMetrics.orderLabels[row.id] ?? "–",
+      };
+    }
+    const ch = row.channel!;
+    const derived = deriveChannelStatus({
+      channel: ch,
+      inRoute: row.inRoute,
+      health: health[row.id],
+      lastTest: pickLastTest(ch),
+      now,
+      en,
+    });
+    return {
+      id: row.id,
+      name: ch.label,
+      model: ch.kind === "deepl" ? "DeepL" : ch.model || "",
+      tone: derived.tone,
+      text: derived.text,
+      detail: derived.detail,
+      participating,
+      orderLabel: routeMetrics.orderLabels[row.id] ?? "–",
+    };
+  });
 
   const grants = data.extension?.grants || [];
   const online = grants.filter((g) => g.connected_recent);
@@ -413,13 +423,13 @@ export function OverviewPage({
             <li
               key={r.id}
               class="rt-row"
-              data-disabled={!r.enabled ? "" : undefined}
+              data-disabled={!r.participating ? "" : undefined}
               style={{ gridTemplateColumns: "24px minmax(0, 1fr) minmax(0, 1fr) auto", minHeight: "48px", paddingInlineStart: "16px" }}
             >
-              <span class="rt-order" aria-hidden={!r.enabled ? "true" : undefined}>{r.orderLabel}</span>
+              <span class="rt-order" aria-hidden={!r.participating ? "true" : undefined}>{r.orderLabel}</span>
               <span class="rt-name">{r.name}</span>
               <span class="rt-model-name ui-muted">{r.model}</span>
-              <StatusDot tone={r.tone}>{r.text}</StatusDot>
+              <StatusDot tone={r.tone} title={r.detail}>{r.text}</StatusDot>
             </li>
           ))}
         </ol>

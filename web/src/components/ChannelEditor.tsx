@@ -130,6 +130,8 @@ export function ChannelEditor({
   const [draftDetected, setDraftDetected] = useState<Record<string, string>>({});
   const fetchedSig = useRef("");
   const modelsConnSig = useRef("");
+  const inFlightFetchSig = useRef("");
+  const autoAttemptedSig = useRef("");
   const autoTimer = useRef<number | undefined>(undefined);
   const fetchGate = useRef(createRequestGate());
   const testGate = useRef(createRequestGate());
@@ -144,6 +146,9 @@ export function ChannelEditor({
 
   useEffect(() => {
     window.clearTimeout(autoTimer.current);
+    autoTimer.current = undefined;
+    inFlightFetchSig.current = "";
+    autoAttemptedSig.current = "";
     fetchGate.current.abort();
     testGate.current.abort();
     setSaving(false);
@@ -182,11 +187,14 @@ export function ChannelEditor({
     // 已有渠道打开时不主动请求上游；改了地址、协议或 Key 后再自动拉取。
     fetchedSig.current = channel?.id ? initialSig : "";
     modelsConnSig.current = channel?.id ? initialSig : "";
+    autoAttemptedSig.current = channel?.id ? initialSig : "";
   }, [open, channel?.id]);
 
   useEffect(
     () => () => {
       window.clearTimeout(autoTimer.current);
+      autoTimer.current = undefined;
+      inFlightFetchSig.current = "";
       fetchGate.current.abort();
       testGate.current.abort();
     },
@@ -230,6 +238,10 @@ export function ChannelEditor({
     }
     if (prevProbeSig.current !== probeSig) {
       prevProbeSig.current = probeSig;
+      window.clearTimeout(autoTimer.current);
+      autoTimer.current = undefined;
+      inFlightFetchSig.current = "";
+      autoAttemptedSig.current = "";
       fetchGate.current.abort();
       setFetching(false);
       if (isNew) setDraftDetected({});
@@ -238,12 +250,26 @@ export function ChannelEditor({
 
   // 粘贴/输入地址、Key 或切换协议后防抖 300ms 自动拉取模型列表。
   useEffect(() => {
-    if (!open || !canFetch || fetching || fetchedSig.current === probeSig) return;
+    if (
+      !open ||
+      !canFetch ||
+      fetching ||
+      fetchedSig.current === probeSig ||
+      inFlightFetchSig.current === probeSig ||
+      autoAttemptedSig.current === probeSig
+    ) {
+      return;
+    }
     window.clearTimeout(autoTimer.current);
     autoTimer.current = window.setTimeout(() => {
-      void fetchModels();
+      autoTimer.current = undefined;
+      autoAttemptedSig.current = probeSig;
+      void fetchModels({ manual: false });
     }, AUTO_FETCH_DELAY);
-    return () => window.clearTimeout(autoTimer.current);
+    return () => {
+      window.clearTimeout(autoTimer.current);
+      autoTimer.current = undefined;
+    };
   }, [open, canFetch, probeSig, draft.kind]);
 
   const modelOptions = useMemo<ComboOption[]>(() => {
@@ -299,6 +325,9 @@ export function ChannelEditor({
   const handleKindChange = (kind: ChannelKind) => {
     if (kind === draft.kind) return;
     window.clearTimeout(autoTimer.current);
+    autoTimer.current = undefined;
+    inFlightFetchSig.current = "";
+    autoAttemptedSig.current = "";
     fetchGate.current.abort();
     testGate.current.abort();
     setFetching(false);
@@ -357,6 +386,8 @@ export function ChannelEditor({
   const runDraftTest = async () => {
     if (!validate(true)) return;
     const model = draft.kind === "llm" ? draft.model.trim() : "";
+    const sig = probeSig;
+    const hadFetchedList = Boolean(draftModels?.fetched_at);
     const snap = buildTestSnapshot(draft, keyInput, model);
     const ticket = testGate.current.next();
     setTesting(true);
@@ -402,6 +433,15 @@ export function ChannelEditor({
       setDraftModels((m) => markModelResult(m, model, outcome.ok, outcome.error, outcome.latency_ms));
       if (outcome.ok && outcome.protocol) {
         setDraftDetected((d) => ({ ...d, [model]: outcome.protocol! }));
+      }
+      if (outcome.ok) {
+        modelsConnSig.current = sig;
+        if (!hadFetchedList) {
+          fetchedSig.current = sig;
+          autoAttemptedSig.current = sig;
+        } else if (fetchedSig.current !== sig && canFetch && inFlightFetchSig.current !== sig) {
+          void fetchModels({ manual: false });
+        }
       }
     }
   };
@@ -471,11 +511,18 @@ export function ChannelEditor({
     }
   };
 
-  const fetchModels = async () => {
+  const fetchModels = async (opts?: { manual?: boolean }) => {
     if (!canFetch) return;
+    void opts?.manual;
     window.clearTimeout(autoTimer.current);
-    const ticket = fetchGate.current.next();
+    autoTimer.current = undefined;
     const sig = probeSig;
+    autoAttemptedSig.current = sig;
+    if (inFlightFetchSig.current === sig) {
+      return;
+    }
+    inFlightFetchSig.current = sig;
+    const ticket = fetchGate.current.next();
     const keepTested = modelsConnSig.current === sig;
     setFetching(true);
     setErrors((e) => ({ ...e, model: undefined, key: undefined, base_url: undefined }));
@@ -534,7 +581,10 @@ export function ChannelEditor({
       // 失败也记下这组配置，避免自动反复重试同一个错误；改了地址、协议或 Key 会重新拉取。
       fetchedSig.current = sig;
     } finally {
-      if (ticket.isCurrent()) setFetching(false);
+      if (ticket.isCurrent()) {
+        inFlightFetchSig.current = "";
+        setFetching(false);
+      }
     }
   };
 
@@ -546,7 +596,9 @@ export function ChannelEditor({
       ? effectiveProtocol({ ...current, model: draft.model, protocol: draft.protocol })
       : undefined;
   const modelCount = models?.items.length || 0;
-  const staleList = Boolean(models) && (isNew ? fetchedSig.current !== probeSig : Boolean(overrides) && fetchedSig.current !== probeSig);
+  const staleList =
+    Boolean(models?.fetched_at) &&
+    (isNew ? fetchedSig.current !== probeSig : Boolean(overrides) && fetchedSig.current !== probeSig);
 
   const currentSnap = buildTestSnapshot(draft, keyInput);
   const testMatchesConfig = Boolean(test) && isTestSnapshotEqual(testSnap, currentSnap);
@@ -792,7 +844,7 @@ export function ChannelEditor({
                     class="ui-field-action"
                     icon={<IconRefresh size={13} />}
                     busy={fetching}
-                    onClick={() => void fetchModels()}
+                    onClick={() => void fetchModels({ manual: true })}
                   >
                     {modelCount && !staleList ? (en ? "Refresh list" : "刷新列表") : en ? "Fetch models" : "拉取模型"}
                   </Button>

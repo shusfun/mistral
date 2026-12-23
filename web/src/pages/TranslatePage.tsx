@@ -208,6 +208,7 @@ export function TranslatePage({
   const [stageProgress, setStageProgress] = useState<StageProgress | null>(null);
   const [ocrMs, setOcrMs] = useState<number | undefined>(undefined);
   const [translating, setTranslating] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
   const [retryingSet, setRetryingSet] = useState<Set<number>>(() => new Set());
   const [history, setHistory] = useState<TranslationHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -270,6 +271,9 @@ export function TranslatePage({
 
   const isStale = useMemo(() => {
     if (segments.length === 0 || !translatedSnapshot) return false;
+    const hasCompleted =
+      segments.some((s) => s.status === "done" && Boolean(s.translation)) &&
+      !segments.some((s) => s.status === "pending" || s.status === "loading");
     return isTranslationStale(
       {
         text: sourceText,
@@ -279,10 +283,13 @@ export function TranslatePage({
         preserveLines,
       },
       translatedSnapshot,
+      { translating, cancelled, hasCompleted },
     );
   }, [
-    segments.length,
+    segments,
     translatedSnapshot,
+    translating,
+    cancelled,
     sourceText,
     targetLang,
     routing,
@@ -306,12 +313,13 @@ export function TranslatePage({
     setRetryingSet(new Set());
   };
 
-  const cancelTranslation = (clearBanner = false) => {
+  const cancelTranslation = (clearBanner = false, markCancelled = false) => {
     activeRequest.current?.controller.abort();
     activeRequest.current = undefined;
     confirmation.current = undefined;
     cancelRetries();
     setTranslating(false);
+    setCancelled(markCancelled);
     setStageProgress(null);
     setSegments((prev) => {
       let changed = false;
@@ -429,7 +437,7 @@ export function TranslatePage({
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape" && (translating || activeRequest.current)) {
         ev.preventDefault();
-        cancelTranslation(false);
+        cancelTranslation(false, true);
         feedbackStore.setBanner("translate", {
           tone: "info",
           message: en ? "Translation cancelled." : "已取消本次翻译。",
@@ -1910,7 +1918,7 @@ export function TranslatePage({
                     variant="secondary"
                     icon={<IconClose size={14} />}
                     onClick={() => {
-                      cancelTranslation(false);
+                      cancelTranslation(false, true);
                       feedbackStore.setBanner("translate", {
                         tone: "info",
                         message: en
