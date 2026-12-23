@@ -4,7 +4,10 @@ import {
   computeMaxBoxExpansion,
   contrastRatio,
   getLineAngleRad,
+  groupAdjacentEraseBlocks,
   inferParagraphAlignment,
+  isCenteredInContainer,
+  sampleEraseGradient,
   sampleLineColors,
   type OverlayLineGeom,
   type PixelBuffer,
@@ -227,5 +230,100 @@ describe("getLineAngleRad & computeMaxBoxExpansion", () => {
     const exp = computeMaxBoxExpansion(target, neighbors);
     assert.ok(exp.maxX1 > 0.4 && exp.maxX1 < 0.52);
     assert.ok(exp.maxY1 > 0.2 && exp.maxY1 < 0.31);
+  });
+});
+
+describe("sampleEraseGradient", () => {
+  it("produces linear-gradient with accurate endpoints when left and right differ", () => {
+    const width = 300;
+    const height = 80;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const t = x / (width - 1);
+        const i = (y * width + x) * 4;
+        data[i] = Math.round(20 + t * 180);
+        data[i + 1] = Math.round(60 + t * 20);
+        data[i + 2] = Math.round(220 - t * 120);
+        data[i + 3] = 255;
+      }
+    }
+    const buf: PixelBuffer = { data, width, height };
+    const line: OverlayLineGeom = { box: [0.1, 0.25, 0.9, 0.75] };
+    const res = sampleEraseGradient(buf, line);
+    assert.equal(res.isGradient, true);
+    assert.ok(res.backgroundCss.includes("linear-gradient("));
+    assert.ok(res.backgroundCss.includes("90deg"));
+    assert.ok(colorClose(res.startColor, { r: 38, g: 62, b: 208 }, 10));
+    assert.ok(colorClose(res.endColor, { r: 182, g: 78, b: 112 }, 10));
+  });
+
+  it("degenerates to solid rgb() on uniform background", () => {
+    const buf = makeSolidBuffer(200, 80, { r: 248, g: 250, b: 252 });
+    const res = sampleEraseGradient(buf, { box: [0.15, 0.25, 0.85, 0.75] });
+    assert.equal(res.isGradient, false);
+    assert.equal(res.backgroundCss, "rgb(248, 250, 252)");
+    assert.equal(res.complex, false);
+  });
+});
+
+describe("groupAdjacentEraseBlocks", () => {
+  it("merges vertically adjacent axis-aligned lines into one union block", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.1, 0.1, 0.6, 0.14] },
+      { box: [0.1, 0.15, 0.52, 0.19] },
+      { box: [0.1, 0.4, 0.55, 0.44] },
+    ];
+    const blocks = groupAdjacentEraseBlocks(lines, 1000, 600);
+    assert.equal(blocks.length, 2);
+    assert.deepEqual(blocks[0].box, [0.1, 0.1, 0.6, 0.19]);
+    assert.deepEqual(blocks[0].sourceIndices, [0, 1]);
+    assert.deepEqual(blocks[1].sourceIndices, [2]);
+  });
+
+  it("keeps tilted lines separate", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.1, 0.1, 0.5, 0.16], angle: 0.12 },
+      { box: [0.1, 0.17, 0.5, 0.23], angle: 0.12 },
+    ];
+    const blocks = groupAdjacentEraseBlocks(lines, 1000, 600);
+    assert.equal(blocks.length, 2);
+  });
+});
+
+describe("isCenteredInContainer", () => {
+  it("detects symmetric colored button label as centered", () => {
+    const buf = makeSolidBuffer(400, 100, { r: 255, g: 255, b: 255 });
+    fillRect(buf, 40, 20, 200, 80, { r: 37, g: 99, b: 235 });
+    const line: OverlayLineGeom = { box: [78 / 400, 38 / 100, 162 / 400, 62 / 100] };
+    assert.equal(isCenteredInContainer(buf, line, { r: 37, g: 99, b: 235 }), true);
+    assert.equal(inferParagraphAlignment([line], 400, 100, buf, { r: 37, g: 99, b: 235 }), "center");
+  });
+
+  it("keeps asymmetric left-aligned label inside wide card as left", () => {
+    const buf = makeSolidBuffer(400, 100, { r: 255, g: 255, b: 255 });
+    fillRect(buf, 20, 20, 380, 80, { r: 37, g: 99, b: 235 });
+    const line: OverlayLineGeom = { box: [40 / 400, 38 / 100, 120 / 400, 62 / 100] };
+    assert.equal(isCenteredInContainer(buf, line, { r: 37, g: 99, b: 235 }), false);
+    assert.equal(inferParagraphAlignment([line], 400, 100, buf, { r: 37, g: 99, b: 235 }), "left");
+  });
+
+  it("does not falsely center a headline over a smooth gradient background", () => {
+    const width = 400;
+    const height = 100;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const t = x / (width - 1);
+        const i = (y * width + x) * 4;
+        data[i] = Math.round(30 + t * 200);
+        data[i + 1] = Math.round(25 + t * 70);
+        data[i + 2] = Math.round(80 + t * 30);
+        data[i + 3] = 255;
+      }
+    }
+    const buf: PixelBuffer = { data, width, height };
+    const line: OverlayLineGeom = { box: [0.08, 0.25, 0.55, 0.7] };
+    assert.equal(isCenteredInContainer(buf, line, { r: 90, g: 45, b: 90 }), false);
   });
 });

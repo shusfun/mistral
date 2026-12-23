@@ -33,6 +33,22 @@ export interface BoxExpansion {
   maxY1: number;
 }
 
+export interface EraseGradientResult {
+  backgroundCss: string;
+  isGradient: boolean;
+  startColor: RGB;
+  endColor: RGB;
+  midColor: RGB;
+  complex: boolean;
+}
+
+export interface EraseBlock {
+  box: [number, number, number, number];
+  quad?: [[number, number], [number, number], [number, number], [number, number]];
+  angle: number;
+  sourceIndices: number[];
+}
+
 const WHITE: RGB = { r: 255, g: 255, b: 255 };
 const BLACK: RGB = { r: 0, g: 0, b: 0 };
 const NEAR_BLACK: RGB = { r: 17, g: 17, b: 17 };
@@ -173,6 +189,351 @@ function readPixel(buf: PixelBuffer, x: number, y: number): RGB | null {
     g: buf.data[idx + 1],
     b: buf.data[idx + 2],
   };
+}
+
+function rgbDist(a: RGB, b: RGB): number {
+  return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+}
+
+function medianColor(samples: RGB[]): RGB | null {
+  if (samples.length === 0) return null;
+  const rs = samples.map((p) => p.r);
+  const gs = samples.map((p) => p.g);
+  const bs = samples.map((p) => p.b);
+  return {
+    r: clampByte(median(rs)),
+    g: clampByte(median(gs)),
+    b: clampByte(median(bs)),
+  };
+}
+
+function sampleEdgeColorAt(
+  buf: PixelBuffer,
+  basePt: [number, number],
+  outwardNormal: [number, number],
+  distances: number[],
+): RGB | null {
+  const samples: RGB[] = [];
+  for (const d of distances) {
+    const px = readPixel(
+      buf,
+      basePt[0] + outwardNormal[0] * d,
+      basePt[1] + outwardNormal[1] * d,
+    );
+    if (px) samples.push(px);
+  }
+  return medianColor(samples);
+}
+
+/**
+ * Sample outer left/right (and top/bottom stations) around an axis-aligned box or rotated quad,
+ * returning a seamless opaque CSS linear-gradient along the line direction, or a solid rgb() when
+ * the background is uniform.
+ */
+export function sampleEraseGradient(
+  buf: PixelBuffer,
+  line: OverlayLineGeom,
+  stops = 5,
+): EraseGradientResult {
+  const fallback: EraseGradientResult = {
+    backgroundCss: toRgbCss(WHITE),
+    isGradient: false,
+    startColor: WHITE,
+    endColor: WHITE,
+    midColor: WHITE,
+    complex: false,
+  };
+  if (buf.width <= 0 || buf.height <= 0 || buf.data.length === 0) {
+    return fallback;
+  }
+
+  const quad = lineToPixelQuad(line, buf.width, buf.height);
+  const area = signedArea(quad);
+  const winding = area >= 0 ? 1 : -1;
+
+  // Compute outward unit normals for top (p0->p1), right (p1->p2), bottom (p2->p3), left (p3->p0).
+  const edgeNormal = (a: [number, number], b: [number, number]): [number, number] => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    return [(dy / len) * winding, (-dx / len) * winding];
+  };
+  const nTop = edgeNormal(quad[0], quad[1]);
+  const nRight = edgeNormal(quad[1], quad[2]);
+  const nBottom = edgeNormal(quad[2], quad[3]);
+  const nLeft = edgeNormal(quad[3], quad[0]);
+
+  const lerpPt = (
+    a: [number, number],
+    b: [number, number],
+    t: number,
+  ): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+  // Sample strictly outside the text box so glyph strokes never contaminate edge colors.
+  const dOut = [2, 3, 5];
+
+  // Left and right edge strips (multiple vertical points along the left/right edges).
+  const leftSamples: RGB[] = [];
+  const rightSamples: RGB[] = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = i / 4;
+    const lp = lerpPt(quad[0], quad[3], v);
+    const lc = sampleEdgeColorAt(buf, lp, nLeft, dOut);
+    if (lc) leftSamples.push(lc);
+    const rp = lerpPt(quad[1], quad[2], v);
+    const rc = sampleEdgeColorAt(buf, rp, nRight, dOut);
+    if (rc) rightSamples.push(rc);
+  }
+  const leftEdge = medianColor(leftSamples);
+  const rightEdge = medianColor(rightSamples);
+
+  // Horizontal stations across top and bottom edges (rejecting 1px borders via median).
+  const numStops = Math.max(2, stops);
+  const stationColors: RGB[] = [];
+  const topSamplesAll: RGB[] = [];
+  const bottomSamplesAll: RGB[] = [];
+
+  for (let s = 0; s < numStops; s++) {
+    const t = s / (numStops - 1);
+    const tp = lerpPt(quad[0], quad[1], t);
+    const bp = lerpPt(quad[3], quad[2], t);
+    const tc = sampleEdgeColorAt(buf, tp, nTop, dOut);
+    const bc = sampleEdgeColorAt(buf, bp, nBottom, dOut);
+    if (tc) topSamplesAll.push(tc);
+    if (bc) bottomSamplesAll.push(bc);
+
+    const localSamples: RGB[] = [];
+    if (tc) localSamples.push(tc);
+    if (bc) localSamples.push(bc);
+    if (s === 0 && leftEdge) localSamples.push(leftEdge);
+    if (s === numStops - 1 && rightEdge) localSamples.push(rightEdge);
+    const col = medianColor(localSamples);
+    if (col) stationColors.push(col);
+  }
+
+  if (stationColors.length === 0) {
+    return fallback;
+  }
+
+  // Smooth endpoint anchoring: trust leftEdge/rightEdge strongly if they sit cleanly near top/bottom edge.
+  if (leftEdge) {
+    const t0 = stationColors[0];
+    stationColors[0] = {
+      r: clampByte((leftEdge.r + t0.r) * 0.5),
+      g: clampByte((leftEdge.g + t0.g) * 0.5),
+      b: clampByte((leftEdge.b + t0.b) * 0.5),
+    };
+  }
+  if (rightEdge) {
+    const lastIdx = stationColors.length - 1;
+    const tLast = stationColors[lastIdx];
+    stationColors[lastIdx] = {
+      r: clampByte((rightEdge.r + tLast.r) * 0.5),
+      g: clampByte((rightEdge.g + tLast.g) * 0.5),
+      b: clampByte((rightEdge.b + tLast.b) * 0.5),
+    };
+  }
+
+  // Guard: when a line grazes a border/icon on one end (e.g. a sharp single-station outlier while
+  // the rest is solid), compute spread against overall median so solid backgrounds stay solid.
+  const allColors = [...stationColors];
+  if (leftEdge) allColors.push(leftEdge);
+  if (rightEdge) allColors.push(rightEdge);
+  const { rmsSpread } = computeSpread(allColors);
+
+  let maxPairDist = 0;
+  for (let i = 0; i < stationColors.length; i++) {
+    for (let j = i + 1; j < stationColors.length; j++) {
+      const d = rgbDist(stationColors[i], stationColors[j]);
+      if (d > maxPairDist) maxPairDist = d;
+    }
+  }
+  const topMed = medianColor(topSamplesAll);
+  const bottomMed = medianColor(bottomSamplesAll);
+  const vertDist = topMed && bottomMed ? rgbDist(topMed, bottomMed) : 0;
+
+  const startColor = stationColors[0];
+  const endColor = stationColors[stationColors.length - 1];
+  const midColor = medianColor(stationColors) || startColor;
+  const complex = rmsSpread > 18 || maxPairDist > 36 || vertDist > 28;
+
+  // Uniform background -> degenerate to solid rgb().
+  if (maxPairDist <= 6 && vertDist <= 6) {
+    return {
+      backgroundCss: toRgbCss(midColor),
+      isGradient: false,
+      startColor: midColor,
+      endColor: midColor,
+      midColor,
+      complex: false,
+    };
+  }
+
+  // Check if vertical gradient is significantly stronger than horizontal gradient.
+  const horizDist = rgbDist(startColor, endColor);
+  if (vertDist > horizDist * 1.4 && vertDist > 8 && topMed && bottomMed) {
+    const css = `linear-gradient(180deg, ${toRgbCss(topMed)} 0%, ${toRgbCss(bottomMed)} 100%)`;
+    return {
+      backgroundCss: css,
+      isGradient: true,
+      startColor: topMed,
+      endColor: bottomMed,
+      midColor,
+      complex,
+    };
+  }
+
+  // If both horizontal AND vertical gradients are strong (e.g. diagonal sky gradient like 04),
+  // layer a smooth vertical gradient tint using top/bottom medians over the horizontal stops?
+  // Note: keeping strictly opaque linear-gradient(90deg, ...) stops ensures zero ghost bleed-through!
+  const stopList = stationColors
+    .map((c, idx) => {
+      const pct = Math.round((idx / (stationColors.length - 1)) * 100);
+      return `${toRgbCss(c)} ${pct}%`;
+    })
+    .join(", ");
+
+  let backgroundCss = `linear-gradient(90deg, ${stopList})`;
+  if (vertDist > 12 && horizDist > 8 && topMed && bottomMed) {
+    // Diagonal 2D blend: top-half subtle top tint fading into bottom-half bottom tint over opaque horizontal base.
+    backgroundCss = `linear-gradient(180deg, ${toRgbaCss(topMed, 0.32)} 0%, rgba(0, 0, 0, 0) 50%, ${toRgbaCss(bottomMed, 0.32)} 100%), ${backgroundCss}`;
+  }
+
+  return {
+    backgroundCss,
+    isGradient: true,
+    startColor,
+    endColor,
+    midColor,
+    complex,
+  };
+}
+
+/**
+ * Group vertically adjacent axis-aligned lines inside the same paragraph into a single union erase
+ * block so inter-line seams disappear. Tilted lines and horizontally distant chunks remain separate.
+ */
+export function groupAdjacentEraseBlocks(
+  lines: OverlayLineGeom[],
+  imgWidth: number,
+  imgHeight: number,
+): EraseBlock[] {
+  if (lines.length === 0) return [];
+  const lineAngles = lines.map((ln) => getLineAngleRad(ln, imgWidth, imgHeight));
+  const hasAnyTilt = lineAngles.some((a) => a !== 0);
+  if (hasAnyTilt) {
+    return lines.map((ln, idx) => ({
+      box: ln.box,
+      quad: ln.quad,
+      angle: lineAngles[idx],
+      sourceIndices: [idx],
+    }));
+  }
+
+  const heightsPx = lines.map((ln) => Math.max(1, (ln.box[3] - ln.box[1]) * imgHeight));
+  const medH = median(heightsPx) || 16;
+  const maxGapPx = medH * 1.25;
+
+  const sortedIndices = lines
+    .map((_, idx) => idx)
+    .sort((a, b) => lines[a].box[1] - lines[b].box[1]);
+
+  const blocks: EraseBlock[] = [];
+  for (const idx of sortedIndices) {
+    const ln = lines[idx];
+    const last = blocks[blocks.length - 1];
+    if (last) {
+      const gapPx = (ln.box[1] - last.box[3]) * imgHeight;
+      const horizOverlap =
+        Math.min(ln.box[2], last.box[2]) - Math.max(ln.box[0], last.box[0]);
+      const minW = Math.min(ln.box[2] - ln.box[0], last.box[2] - last.box[0]);
+      const sameColumn = horizOverlap > minW * 0.25;
+      if (sameColumn && gapPx <= maxGapPx && gapPx >= -medH * 0.6) {
+        last.box = [
+          Math.min(last.box[0], ln.box[0]),
+          Math.min(last.box[1], ln.box[1]),
+          Math.max(last.box[2], ln.box[2]),
+          Math.max(last.box[3], ln.box[3]),
+        ];
+        last.sourceIndices.push(idx);
+        continue;
+      }
+    }
+    blocks.push({
+      box: [...ln.box] as [number, number, number, number],
+      angle: 0,
+      sourceIndices: [idx],
+    });
+  }
+  return blocks;
+}
+
+/**
+ * Detect whether a single-line text label sits symmetrically centered inside a bounded UI container
+ * (such as a colored button or pill) by scanning horizontally left and right until pixel color
+ * diverges sharply from the sampled background color.
+ */
+export function isCenteredInContainer(
+  buf: PixelBuffer,
+  line: OverlayLineGeom,
+  bgColor?: RGB,
+  colorThreshold = 28,
+): boolean {
+  if (buf.width <= 0 || buf.height <= 0 || buf.data.length === 0) return false;
+  const x0 = Math.round(clamp01(line.box[0]) * buf.width);
+  const y0 = Math.round(clamp01(line.box[1]) * buf.height);
+  const x1 = Math.round(clamp01(line.box[2]) * buf.width);
+  const y1 = Math.round(clamp01(line.box[3]) * buf.height);
+  const lineH = Math.max(1, y1 - y0);
+  if (x1 <= x0 || lineH < 4) return false;
+
+  const midY = (y0 + y1) * 0.5;
+  const probeYs = [
+    Math.round(midY - lineH * 0.22),
+    Math.round(midY),
+    Math.round(midY + lineH * 0.22),
+  ].filter((y) => y >= 0 && y < buf.height);
+  if (probeYs.length === 0) return false;
+
+  const refBg = bgColor || sampleLineColors(buf, line).background;
+  // Allow up to 2.5x line height so padded buttons (e.g. short labels like "Approve") are recognized,
+  // while still rejecting wide banners/page containers.
+  const maxScan = Math.max(4, Math.round(lineH * 2.5));
+
+  const scan = (startX: number, dir: -1 | 1): number => {
+    const stepBack = 3;
+    for (let d = 1; d <= maxScan; d++) {
+      const x = startX + dir * d;
+      if (x < 0 || x >= buf.width) return -1;
+      const prevX = Math.max(0, Math.min(buf.width - 1, x - dir * stepBack));
+      let hitCount = 0;
+      for (const y of probeYs) {
+        const px = readPixel(buf, x, y);
+        const prev = readPixel(buf, prevX, y);
+        if (
+          px &&
+          prev &&
+          // Require both deviation from background AND a real sharp edge step so smooth gradients
+          // don't falsely trigger container centering.
+          rgbDist(px, refBg) > colorThreshold &&
+          rgbDist(px, prev) > 20
+        ) {
+          hitCount++;
+        }
+      }
+      if (hitCount >= Math.ceil(probeYs.length * 0.67)) {
+        return d;
+      }
+    }
+    return -1;
+  };
+
+  const leftDist = scan(x0, -1);
+  const rightDist = scan(x1, 1);
+  if (leftDist < 0 || rightDist < 0) return false;
+  const maxSide = Math.max(leftDist, rightDist);
+  if (maxSide === 0) return false;
+  return Math.abs(leftDist - rightDist) / maxSide <= 0.3;
 }
 
 function lineToPixelQuad(
@@ -440,10 +801,15 @@ export function inferParagraphAlignment(
   lines: OverlayLineGeom[],
   imgWidth = 1,
   imgHeight = 1,
+  pixelBuffer?: PixelBuffer | null,
+  bgColor?: RGB,
 ): OverlayAlign {
   if (lines.length === 0) return "left";
 
   if (lines.length === 1) {
+    if (pixelBuffer && isCenteredInContainer(pixelBuffer, lines[0], bgColor)) {
+      return "center";
+    }
     const b = lines[0].box;
     const w = b[2] - b[0];
     const cx = (b[0] + b[2]) * 0.5;

@@ -8,10 +8,11 @@ import {
 import { normalizeUiLang, toast } from "@shared/design-system";
 import {
   computeMaxBoxExpansion,
-  getLineAngleRad,
   getParagraphAngleRad,
+  groupAdjacentEraseBlocks,
   inferParagraphAlignment,
   median,
+  sampleEraseGradient,
   sampleParagraphColors,
   type OverlayLineGeom,
   type PixelBuffer,
@@ -276,9 +277,24 @@ export function ImageTranslation({
   const stageH = stageSize.height || pixelBuffer?.height || 600;
   const padX = Math.max(1, Math.round(3 * referenceScale));
   const padY = Math.max(1, Math.round(2 * referenceScale));
-  const erasePad = Math.max(1, Math.round(1.5 * referenceScale));
-  const erasePadXPct = (erasePad / Math.max(1, stageW)) * 100;
-  const erasePadYPct = (erasePad / Math.max(1, stageH)) * 100;
+  const erasePad = Math.max(2, Math.round(3.5 * referenceScale));
+
+  const eraseBlocks = useMemo(() => {
+    const blocks = groupAdjacentEraseBlocks(effectiveLines, stageW, stageH);
+    return blocks.map((blk) => {
+      const lineObj: OverlayLineGeom = blk.quad
+        ? { box: blk.box, quad: blk.quad, angle: blk.angle }
+        : { box: blk.box };
+      const grad = pixelBuffer
+        ? sampleEraseGradient(pixelBuffer, lineObj)
+        : {
+            backgroundCss: sampled.paragraph.backgroundCss,
+            isGradient: false,
+            complex: false,
+          };
+      return { ...blk, lineObj, grad };
+    });
+  }, [effectiveLines, stageW, stageH, pixelBuffer, sampled.paragraph.backgroundCss]);
 
   const paraAngle = useMemo(
     () => getParagraphAngleRad(effectiveLines, stageW, stageH),
@@ -286,8 +302,15 @@ export function ImageTranslation({
   );
 
   const align = useMemo(
-    () => inferParagraphAlignment(effectiveLines, stageW, stageH),
-    [effectiveLines, stageW, stageH],
+    () =>
+      inferParagraphAlignment(
+        effectiveLines,
+        stageW,
+        stageH,
+        pixelBuffer,
+        sampled.paragraph.background,
+      ),
+    [effectiveLines, stageW, stageH, pixelBuffer, sampled.paragraph.background],
   );
 
   const paraOriented = useMemo(() => {
@@ -489,46 +512,64 @@ export function ImageTranslation({
     padY,
   ]);
 
-  const complexParagraph = sampled.paragraph.complex;
+  const overflowBgCss = useMemo(() => {
+    if (!eraseBlocks.length) return sampled.paragraph.backgroundCss;
+    return eraseBlocks[0].grad.backgroundCss;
+  }, [eraseBlocks, sampled.paragraph.backgroundCss]);
 
   return (
     <>
-      {effectiveLines.map((ln, lineIdx) => {
-        const lineColor = sampled.perLine[lineIdx] || sampled.paragraph;
-        const lineAngle = getLineAngleRad(ln, stageW, stageH);
-        const isComplex = lineColor.complex;
-        if (lineAngle !== 0 && ln.quad && ln.quad.length === 4) {
+      {eraseBlocks.map((blk, blkIdx) => {
+        const useFeather = blk.grad.isGradient || blk.grad.complex;
+        const featherPx = blk.grad.complex
+          ? Math.max(4, Math.round(7 * referenceScale))
+          : Math.max(2, Math.round(3.5 * referenceScale));
+        const pad = useFeather
+          ? blk.grad.complex
+            ? Math.max(5, Math.round(7 * referenceScale))
+            : erasePad
+          : Math.max(1, Math.round(1.5 * referenceScale));
+        const padXPct = (pad / Math.max(1, stageW)) * 100;
+        const padYPct = (pad / Math.max(1, stageH)) * 100;
+        const cls = useFeather
+          ? blk.grad.complex
+            ? "mg-image-erase-line is-feathered is-complex"
+            : "mg-image-erase-line is-feathered"
+          : "mg-image-erase-line";
+        if (blk.angle !== 0 && blk.lineObj.quad && blk.lineObj.quad.length === 4) {
           const rect = computeOrientedRect(
-            [lineToPixelQuad(ln, stageW, stageH)],
-            lineAngle,
+            [lineToPixelQuad(blk.lineObj, stageW, stageH)],
+            blk.angle,
             stageW,
             stageH,
           );
           return (
             <div
-              key={`erase-${index}-${lineIdx}`}
-              class={isComplex ? "mg-image-erase-line is-complex" : "mg-image-erase-line"}
+              key={`erase-${index}-${blkIdx}`}
+              class={cls}
               style={{
-                left: `${rect.cxPx}px`,
-                top: `${rect.cyPx}px`,
-                width: `${rect.wPx + erasePad * 2}px`,
-                height: `${rect.hPx + erasePad * 2}px`,
-                background: lineColor.backgroundCss,
+                left: `${rect.cx}%`,
+                top: `${rect.cy}%`,
+                width: `${rect.w + padXPct * 2}%`,
+                height: `${rect.h + padYPct * 2}%`,
+                background: blk.grad.backgroundCss,
                 transform: `translate(-50%, -50%) rotate(${rect.angle}rad)`,
+                "--mg-feather-px": `${featherPx}px`,
               }}
             />
           );
         }
         return (
           <div
-            key={`erase-${index}-${lineIdx}`}
-            class={isComplex ? "mg-image-erase-line is-complex" : "mg-image-erase-line"}
+            key={`erase-${index}-${blkIdx}`}
+            class={cls}
             style={{
-              left: `${ln.box[0] * 100 - erasePadXPct}%`,
-              top: `${ln.box[1] * 100 - erasePadYPct}%`,
-              width: `${(ln.box[2] - ln.box[0]) * 100 + erasePadXPct * 2}%`,
-              height: `${(ln.box[3] - ln.box[1]) * 100 + erasePadYPct * 2}%`,
-              background: lineColor.backgroundCss,
+              left: `${blk.box[0] * 100 - padXPct}%`,
+              top: `${blk.box[1] * 100 - padYPct}%`,
+              width: `${(blk.box[2] - blk.box[0]) * 100 + padXPct * 2}%`,
+              height: `${(blk.box[3] - blk.box[1]) * 100 + padYPct * 2}%`,
+              background: blk.grad.backgroundCss,
+              "--mg-feather-px": `${featherPx}px`,
             }}
           />
         );
@@ -536,7 +577,7 @@ export function ImageTranslation({
       <div
         ref={frameRef}
         class={
-          complexParagraph
+          eraseBlocks.some((b) => b.grad.complex || b.grad.isGradient)
             ? "mg-image-overlay-box is-complex"
             : "mg-image-overlay-box"
         }
@@ -545,14 +586,14 @@ export function ImageTranslation({
         style={
           paraOriented
             ? {
-                left: `${paraOriented.cxPx}px`,
-                top: `${paraOriented.cyPx}px`,
-                width: `${paraOriented.wPx}px`,
-                height: `${paraOriented.hPx}px`,
+                left: `${paraOriented.cx}%`,
+                top: `${paraOriented.cy}%`,
+                width: `${paraOriented.w}%`,
+                height: `${paraOriented.h}%`,
                 transform: `translate(-50%, -50%) rotate(${paraOriented.angle}rad)`,
                 color: sampled.paragraph.textCss,
                 textAlign: align,
-                "--mg-overlay-bg": sampled.paragraph.backgroundCss,
+                "--mg-overlay-bg": overflowBgCss,
               }
             : {
                 left: `${box[0] * 100}%`,
@@ -561,7 +602,7 @@ export function ImageTranslation({
                 height: `${(box[3] - box[1]) * 100}%`,
                 color: sampled.paragraph.textCss,
                 textAlign: align,
-                "--mg-overlay-bg": sampled.paragraph.backgroundCss,
+                "--mg-overlay-bg": overflowBgCss,
               }
         }
         onPointerDown={(event) => onPointerDownSegment?.(index, event)}

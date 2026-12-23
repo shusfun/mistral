@@ -2363,13 +2363,23 @@ section.mg-image-translate {
 .mg-image-erase-line {
   position: absolute;
   pointer-events: none;
-  border-radius: 1px;
+  border-radius: 0;
+  border: 0;
+}
+
+.mg-image-erase-line.is-feathered {
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, #000 var(--mg-feather-px, 3px), #000 calc(100% - var(--mg-feather-px, 3px)), transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 var(--mg-feather-px, 3px), #000 calc(100% - var(--mg-feather-px, 3px)), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, #000 var(--mg-feather-px, 3px), #000 calc(100% - var(--mg-feather-px, 3px)), transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 var(--mg-feather-px, 3px), #000 calc(100% - var(--mg-feather-px, 3px)), transparent 100%);
+  mask-composite: intersect;
 }
 
 .mg-image-erase-line.is-complex {
-  border-radius: 6px;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  filter: blur(0.4px);
 }
 
 .mg-image-overlay-box {
@@ -2400,8 +2410,6 @@ section.mg-image-translate {
 
 .mg-image-overlay-box.is-complex[data-overflowed="true"] {
   background: var(--mg-overlay-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .mg-image-overlay-label {
