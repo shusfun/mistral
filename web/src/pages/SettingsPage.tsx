@@ -36,6 +36,8 @@ const versionOf = (v?: string) => (v || "").replace(/^v/, "");
 export function SettingsPage({
   data,
   locale,
+  active = true,
+  themePreview,
   trayUpdateCheck,
   onRefresh,
   onLocaleSaved,
@@ -44,12 +46,15 @@ export function SettingsPage({
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
+  themePreview?: "system" | "light" | "dark" | null;
   trayUpdateCheck: { result?: UpdateCheckView; error?: string } | null;
   onRefresh: (trace?: string) => Promise<void>;
   onLocaleSaved: (loc: ManagerLocale) => void;
   onThemePreview: (theme: "system" | "light" | "dark") => void;
   onManagerQuit: () => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -100,7 +105,8 @@ export function SettingsPage({
   }, [trayUpdateCheck]);
 
   // 外观与运行
-  const [theme, setTheme] = useState<"system" | "light" | "dark">(cfg.theme || "system");
+  const [theme, setTheme] = useState<"system" | "light" | "dark">(themePreview ?? cfg.theme ?? "system");
+  const displayedTheme = themePreview ?? theme;
   const [langChoice, setLangChoice] = useState<ManagerLocale>(locale);
   const [autoStart, setAutoStart] = useState(cfg.auto_start);
   const [idleMinutes, setIdleMinutes] = useState(cfg.idle_minutes ?? 30);
@@ -170,12 +176,12 @@ export function SettingsPage({
   const handleSavePreferences = () =>
     runTracked({ key: "updates:save-prefs", scope: "updates-prefs", lang: uiLang }, () =>
       traceUiSave(async (trace) => {
-        onThemePreview(theme);
-        applyTheme(theme);
+        onThemePreview(displayedTheme);
+        applyTheme(displayedTheme);
         await api(
           "/api/v1/settings",
           {
-            theme,
+            theme: displayedTheme,
             language: langChoice,
             auto_start: autoStart,
             idle_minutes: Number(idleMinutes) || 0,
@@ -364,7 +370,7 @@ export function SettingsPage({
       >
         <SettingRow title={en ? "Theme" : "主题"}>
           <SegmentedControl
-            value={theme}
+            value={displayedTheme}
             ariaLabel={en ? "Theme" : "主题"}
             onChange={(next) => {
               setTheme(next);

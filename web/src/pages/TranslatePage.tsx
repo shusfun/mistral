@@ -9,8 +9,10 @@ import {
   CopyButton,
   FeedbackBanner,
   IconCamera,
+  IconClose,
   IconDownload,
   IconImage,
+  IconRefresh,
   IconTranslate,
   IconTrash,
   SegmentedControl,
@@ -28,6 +30,7 @@ import sharedRules from "@shared/translation-rules.json";
 import {
   ApiError,
   api,
+  childTrace,
   isDesktopMode,
   nativeCommand,
   newTrace,
@@ -39,6 +42,25 @@ import {
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
+import {
+  DEFAULT_TRANSLATE_LIMITS,
+  HISTORY_MAX_ENTRIES,
+  applyStreamEvent,
+  computeSegmentPlan,
+  createStreamId,
+  evaluateTranslateInput,
+  formatDetectedSourceLabel,
+  isTranslationStale,
+  normalizeLimits,
+  normalizeSwappableLang,
+  parseNdjsonChunk,
+  pushTranslationHistory,
+  type StreamEvent,
+  type StreamSegmentItem,
+  type TranslateLimits,
+  type TranslatedSnapshot,
+  type TranslationHistoryEntry,
+} from "../translate-input";
 import type {
   DesktopTranslateResponse,
   RouteId,
@@ -62,14 +84,20 @@ interface NormalizedCropRect {
 
 type ResultDisplayMode = "bilingual" | "translation";
 
-interface TranslateOptions {
+interface ImageTranslateOptions {
   useEditedTextOnly?: boolean;
   overridePreserveLines?: boolean;
   overrideText?: string;
-  automatic?: boolean;
   decoded?: HTMLImageElement;
   confirmCloudImage?: boolean;
   previousResult?: DesktopTranslateResponse;
+}
+
+interface StageProgress {
+  state: string;
+  stage?: string;
+  elapsed_ms?: number;
+  estimated_ms?: number;
 }
 
 const fullImage: NormalizedCropRect = { nx0: 0, ny0: 0, nx1: 1, ny1: 1 };
@@ -77,9 +105,50 @@ const maxImageBytes = 16 * 1024 * 1024;
 const maxImagePixels = 32 * 1024 * 1024;
 const maxOcrSide = 4096;
 
+function IconSwap({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      class="ds-icon"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 5.5h10L10.5 3" />
+      <path d="M13 10.5H3L5.5 13" />
+    </svg>
+  );
+}
+
+function IconClock({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      class="ds-icon"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 5v3l2 1.5" />
+    </svg>
+  );
+}
+
 export function TranslatePage({
   data,
   locale,
+  active = true,
   pendingScreenshot,
   onClearPendingScreenshot,
   onRefresh,
@@ -87,34 +156,61 @@ export function TranslatePage({
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   pendingScreenshot: { src: string; trace?: string } | null;
   onClearPendingScreenshot: () => void;
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId) => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const historyWrapRef = useRef<HTMLDivElement>(null);
   const imageLoad = useRef(0);
-  const activeTranslation = useRef<{
-    key: string;
+  const activeRequest = useRef<{
+    id: string;
     controller: AbortController;
-    requestedManually: boolean;
   }>(undefined);
-  const autoTimer = useRef<number>(undefined);
+  const retryingIndices = useRef<Set<number>>(new Set());
+  const retryControllers = useRef<Map<number, AbortController>>(new Map());
   const composing = useRef(false);
   const confirmation = useRef<(() => void) | undefined>(undefined);
+  // Strictly in-memory confirmation per page load (never persisted to storage/URL).
+  const cloudImageConfirmedRef = useRef(false);
   const renderTrace = useRef<string | undefined>(undefined);
   const cropPointer = useRef<number | undefined>(undefined);
 
-  // Source & translation strictly stay in component memory only (never in URL, history, or storage).
+  // Source, translation & recent 5 history strictly stay in component memory only.
   const [sourceText, setSourceText] = useState("");
   const [rawInputBackup, setRawInputBackup] = useState<string | null>(null);
   const [preserveLines, setPreserveLines] = useState(false);
   const [displayMode, setDisplayMode] =
     useState<ResultDisplayMode>("bilingual");
+
+  const [limits, setLimits] = useState<TranslateLimits>(DEFAULT_TRANSLATE_LIMITS);
+  const [targetLang, setTargetLang] = useState(
+    () => data.settings.default_target_lang || "zh-CN",
+  );
+  const [routing, setRouting] = useState<
+    "local-first" | "local-only" | "cloud-only"
+  >("local-first");
+  const [selectedDeployment, setSelectedDeployment] = useState("");
+
+  const [segments, setSegments] = useState<StreamSegmentItem[]>([]);
+  const [translatedSnapshot, setTranslatedSnapshot] =
+    useState<TranslatedSnapshot | null>(null);
+  const [detectedSourceLang, setDetectedSourceLang] = useState<string | undefined>(
+    undefined,
+  );
+  const [stageProgress, setStageProgress] = useState<StageProgress | null>(null);
+  const [ocrMs, setOcrMs] = useState<number | undefined>(undefined);
+  const [translating, setTranslating] = useState(false);
+  const [retryingSet, setRetryingSet] = useState<Set<number>>(() => new Set());
+  const [history, setHistory] = useState<TranslationHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [image, setImage] = useState<{
     src: string;
@@ -128,35 +224,119 @@ export function TranslatePage({
   const [lastTranslatedCrop, setLastTranslatedCrop] =
     useState<NormalizedCropRect>(fullImage);
 
-  const [routing, setRouting] = useState<
-    "local-first" | "local-only" | "cloud-only"
-  >("local-first");
   const hasCloudChannel = (data.channels || []).some(
     (c) => c.enabled && (c.has_key || c.kind === "llm"),
   );
-  const [targetLang, setTargetLang] = useState("zh-CN");
-  const [selectedDeployment, setSelectedDeployment] = useState("");
-  const [result, setResult] = useState<DesktopTranslateResponse | null>(null);
-  const [translating, setTranslating] = useState(false);
 
-  const clearAutoTimer = () => window.clearTimeout(autoTimer.current);
+  // Load C4 limits from /api/v1/capabilities once, falling back to 8000 / 256 / 64000.
+  useEffect(() => {
+    let cancelled = false;
+    api<{ limits?: Partial<TranslateLimits> }>("/api/v1/capabilities")
+      .then((res) => {
+        if (!cancelled && res?.limits) {
+          setLimits(normalizeLimits(res.limits));
+        }
+      })
+      .catch(() => {
+        // Keep contract defaults when capabilities cannot be reached.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const cancelTranslation = () => {
-    clearAutoTimer();
-    activeTranslation.current?.controller.abort();
-    activeTranslation.current = undefined;
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (!historyWrapRef.current?.contains(ev.target as Node)) {
+        setHistoryOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setHistoryOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [historyOpen]);
+
+  const inputStats = useMemo(
+    () => evaluateTranslateInput(sourceText, { preserveLines, limits }),
+    [sourceText, preserveLines, limits],
+  );
+
+  const isStale = useMemo(() => {
+    if (segments.length === 0 || !translatedSnapshot) return false;
+    return isTranslationStale(
+      {
+        text: sourceText,
+        targetLang,
+        routing,
+        model: selectedDeployment,
+        preserveLines,
+      },
+      translatedSnapshot,
+    );
+  }, [
+    segments.length,
+    translatedSnapshot,
+    sourceText,
+    targetLang,
+    routing,
+    selectedDeployment,
+    preserveLines,
+  ]);
+
+  const fullTranslatedText = useMemo(
+    () =>
+      segments
+        .map((segment) => segment.translation)
+        .filter((t): t is string => Boolean(t))
+        .join("\n\n"),
+    [segments],
+  );
+
+  const cancelRetries = () => {
+    for (const ctrl of retryControllers.current.values()) ctrl.abort();
+    retryControllers.current.clear();
+    retryingIndices.current.clear();
+    setRetryingSet(new Set());
+  };
+
+  const cancelTranslation = (clearBanner = false) => {
+    activeRequest.current?.controller.abort();
+    activeRequest.current = undefined;
     confirmation.current = undefined;
+    cancelRetries();
     setTranslating(false);
-    feedbackStore.clearBanner("translate");
+    setStageProgress(null);
+    setSegments((prev) => {
+      let changed = false;
+      const next = prev.map((seg) => {
+        if (seg.status === "loading") {
+          changed = true;
+          return { ...seg, status: "pending" as const };
+        }
+        return seg;
+      });
+      return changed ? next : prev;
+    });
+    if (clearBanner) feedbackStore.clearBanner("translate");
   };
 
   const resetImageResult = () => {
-    cancelTranslation();
+    cancelTranslation(true);
     composing.current = false;
     cropPointer.current = undefined;
     setCropBox(null);
     setLastTranslatedCrop(fullImage);
-    setResult(null);
+    setSegments([]);
+    setTranslatedSnapshot(null);
+    setDetectedSourceLang(undefined);
+    setOcrMs(undefined);
     setSourceText("");
     setRawInputBackup(null);
     setImageView("translated");
@@ -167,7 +347,7 @@ export function TranslatePage({
     trace = newTrace(),
   ) => {
     const loadID = ++imageLoad.current;
-    cancelTranslation();
+    cancelTranslation(true);
     const started = performance.now();
     recordUiTrace(trace, "image.load", "started");
     try {
@@ -236,20 +416,40 @@ export function TranslatePage({
   useEffect(
     () => () => {
       imageLoad.current++;
-      clearAutoTimer();
-      activeTranslation.current?.controller.abort();
+      activeRequest.current?.controller.abort();
+      cancelRetries();
       confirmation.current = undefined;
       feedbackStore.clearBanner("translate");
     },
     [],
   );
 
+  // Escape cancels an ongoing translation without clearing source text.
   useEffect(() => {
-    if (result && renderTrace.current) {
-      const translated = result.segments.some((segment) => segment.translation);
-      recordUiTrace(renderTrace.current, "translation.render", translated ? "success" : "failed");
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && (translating || activeRequest.current)) {
+        ev.preventDefault();
+        cancelTranslation(false);
+        feedbackStore.setBanner("translate", {
+          tone: "info",
+          message: en ? "Translation cancelled." : "已取消本次翻译。",
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [translating, en]);
+
+  useEffect(() => {
+    if (segments.length > 0 && renderTrace.current) {
+      const translated = segments.some((segment) => segment.translation);
+      recordUiTrace(
+        renderTrace.current,
+        "translation.render",
+        translated ? "success" : "failed",
+      );
     }
-  }, [result]);
+  }, [segments]);
 
   const readFileAsDataUrl = (file: File) =>
     void loadImage(() => {
@@ -282,7 +482,9 @@ export function TranslatePage({
     }
   };
 
-  const extractCroppedImage = (decoded?: HTMLImageElement): {
+  const extractCroppedImage = (
+    decoded?: HTMLImageElement,
+  ): {
     base64?: string;
     normRect: NormalizedCropRect;
   } => {
@@ -325,8 +527,9 @@ export function TranslatePage({
       canvas.height,
     );
     let base64 = canvas.toDataURL("image/png");
-    if (base64.length >= maxImageBytes)
+    if (base64.length >= maxImageBytes) {
       base64 = canvas.toDataURL("image/jpeg", 0.9);
+    }
     return { base64, normRect };
   };
 
@@ -371,30 +574,147 @@ export function TranslatePage({
       },
     );
 
-  const executeTranslate = async (opts?: TranslateOptions) => {
-    clearAutoTimer();
-    if (opts?.automatic && (routing === "cloud-only" || (image && !data.ocr.installed))) {
-      return;
+  const showOcrMissingBanner = () => {
+    feedbackStore.setBanner("translate", {
+      tone: "warning",
+      message: en
+        ? "Local OCR runtime is not installed. Install it to recognize and translate images or screenshots."
+        : "尚未安装本地 OCR 引擎，安装后才能识别并翻译图片或截图。",
+      actionLabel: en ? "Install OCR" : "安装 OCR",
+      onAction: () => void handleInstallOcr(),
+    });
+  };
+
+  const recordHistory = (
+    src: string,
+    items: StreamSegmentItem[],
+    tgt: string,
+    detected?: string,
+  ) => {
+    const joined = items
+      .map((s) => s.translation)
+      .filter((t): t is string => Boolean(t))
+      .join("\n\n");
+    if (!src.trim() || !joined.trim()) return;
+    setHistory((prev) =>
+      pushTranslationHistory(
+        prev,
+        {
+          id: createStreamId(),
+          source: src,
+          translation: joined,
+          targetLang: tgt,
+          detectedSourceLang: detected,
+          segmentCount: items.length,
+          timestamp: Date.now(),
+        },
+        HISTORY_MAX_ENTRIES,
+      ),
+    );
+  };
+
+  const readStreamResponse = async (
+    body: Record<string, unknown>,
+    trace: string,
+    signal: AbortSignal,
+    onEvent: (event: StreamEvent) => void,
+  ) => {
+    const span = childTrace(trace);
+    let response: Response;
+    try {
+      response = await fetch("/api/v1/translate/stream", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Mistral-UI": "1",
+          traceparent: span,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err: any) {
+      if (err?.name === "AbortError" || signal.aborted) {
+        throw new ApiError("cancelled", 0);
+      }
+      throw new ApiError("networkError", 0, err?.message);
     }
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      let code = response.status === 401 ? "invalid_token" : `HTTP_${response.status}`;
+      let detail: string | undefined;
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          code =
+            (typeof parsed?.error === "string"
+              ? parsed.error
+              : parsed?.error?.code) || code;
+          detail = parsed?.error?.detail;
+        } catch {
+          // keep fallback HTTP error code
+        }
+      }
+      if (response.status === 401) {
+        void onRefresh().catch(() => {});
+      }
+      throw new ApiError(code, response.status, detail);
+    }
+
+    if (!response.body) {
+      throw new ApiError("invalid_response", response.status);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const handleLine = (line: string) => {
+      let ev: StreamEvent;
+      try {
+        ev = JSON.parse(line) as StreamEvent;
+      } catch {
+        return;
+      }
+      if (ev && typeof ev === "object" && "type" in ev) {
+        onEvent(ev);
+      }
+    };
+
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const decoded = decoder.decode(value, { stream: true });
+        const parsed = parseNdjsonChunk(buffer, decoded);
+        buffer = parsed.rest;
+        for (const line of parsed.lines) handleLine(line);
+      }
+      const tail = buffer + decoder.decode();
+      if (tail.trim()) handleLine(tail.trim());
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // reader may already be released after abort
+      }
+    }
+  };
+
+  // Image/OCR translation continues to use POST /api/v1/translate (C5).
+  const executeImageTranslate = async (opts?: ImageTranslateOptions) => {
     const useEditedTextOnly = !!opts?.useEditedTextOnly;
     const nextPreserve = opts?.overridePreserveLines ?? preserveLines;
     const textCandidate = opts?.overrideText ?? sourceText;
-    const crop = opts?.decoded ? null : cropBox;
-    const key = JSON.stringify([
-      image?.trace, useEditedTextOnly ? null : crop,
-      !image || useEditedTextOnly ? textCandidate : null,
-      nextPreserve, targetLang, routing, selectedDeployment, !!opts?.confirmCloudImage,
-    ]);
-    if (activeTranslation.current?.key === key) {
-      if (!opts?.automatic) activeTranslation.current.requestedManually = true;
-      return;
-    }
-    cancelTranslation();
+
+    cancelTranslation(false);
+    const requestId = createStreamId();
     const controller = new AbortController();
-    const request = { key, controller, requestedManually: !opts?.automatic };
-    activeTranslation.current = request;
-    const obsolete = () => activeTranslation.current !== request;
+    const request = { id: requestId, controller };
+    activeRequest.current = request;
+    const obsolete = () => activeRequest.current !== request;
     const trace = opts?.decoded && image ? image.trace : newTrace();
+
     try {
       const cropped = useEditedTextOnly
         ? { base64: undefined, normRect: fullImage }
@@ -411,45 +731,57 @@ export function TranslatePage({
         return;
       }
       if (finalImg && !data.ocr.installed) {
-        await handleInstallOcr();
+        showOcrMissingBanner();
         return;
       }
+
+      const confirmCloud =
+        opts?.confirmCloudImage ?? cloudImageConfirmedRef.current;
+      feedbackStore.clearBanner("translate");
       setTranslating(true);
-      const submit = (readyOnly: boolean) =>
-        api<DesktopTranslateResponse>(
-          "/api/v1/translate",
-          {
-            text: finalImg ? "" : textCandidate,
-            image_base64: finalImg || "",
-            source_lang: "auto",
-            target_lang: targetLang,
-            routing,
-            model: selectedDeployment,
-            preserve_lines: nextPreserve,
-            ready_only: readyOnly,
-            ocr_derived: !!image && useEditedTextOnly,
-            confirm_cloud_image: !!opts?.confirmCloudImage,
-          },
-          { trace, signal: controller.signal },
-        );
-      recordUiTrace(trace, opts?.automatic ? "translation.automatic" : "translation.manual", "started");
-      const res = await submit(!!opts?.automatic).catch((error) => {
-        if (!opts?.automatic || !(error instanceof ApiError) ||
-            error.message !== "translation_model_not_ready") throw error;
-        return !obsolete() && request.requestedManually ? submit(false) : undefined;
-      });
-      if (!res || obsolete()) return;
+      recordUiTrace(trace, "translation.image", "started");
+
+      const res = await api<DesktopTranslateResponse>(
+        "/api/v1/translate",
+        {
+          text: finalImg ? "" : textCandidate,
+          image_base64: finalImg || "",
+          source_lang: "auto",
+          target_lang: targetLang,
+          routing,
+          model: selectedDeployment,
+          preserve_lines: nextPreserve,
+          ready_only: false,
+          ocr_derived: !!image && useEditedTextOnly,
+          confirm_cloud_image: confirmCloud,
+        },
+        { trace, signal: controller.signal },
+      );
+      if (obsolete()) return;
 
       renderTrace.current = trace;
       const previous = opts?.previousResult;
-      setResult(previous ? {
-        ...res,
-        segments: res.segments.map((segment, index) => {
-          const earlier = previous.segments[index];
-          return !segment.translation && earlier?.translation && earlier.source === segment.source
-            ? earlier : segment;
-        }),
-      } : res);
+      const mergedSegments = res.segments.map((segment, index) => {
+        const earlier = previous?.segments[index];
+        return !segment.translation &&
+          earlier?.translation &&
+          earlier.source === segment.source
+          ? earlier
+          : segment;
+      });
+      const nextItems: StreamSegmentItem[] = mergedSegments.map((seg, index) => ({
+        index,
+        source: seg.source,
+        raw_source: seg.raw_source,
+        box: seg.box,
+        translation: seg.translation,
+        channel: seg.channel,
+        error: seg.error,
+        status: seg.translation ? "done" : seg.error ? "error" : "pending",
+      }));
+
+      setSegments(nextItems);
+      setOcrMs(res.ocr_ms);
       if (finalImg) {
         setLastTranslatedCrop(cropped.normRect);
         const nextSrc = nextPreserve
@@ -458,18 +790,32 @@ export function TranslatePage({
         setSourceText(nextSrc);
         setRawInputBackup(res.ocr_raw_text || res.ocr_text || null);
         setImageView("translated");
-      } else if (image) {
-        setImageView("original");
+        setTranslatedSnapshot({
+          text: nextSrc,
+          targetLang,
+          routing,
+          model: selectedDeployment,
+          preserveLines: nextPreserve,
+        });
+      } else {
+        if (image) setImageView("original");
+        setTranslatedSnapshot({
+          text: textCandidate,
+          targetLang,
+          routing,
+          model: selectedDeployment,
+          preserveLines: nextPreserve,
+        });
       }
 
-      const firstFailure = res.segments.find((segment) => segment.error)?.error;
+      const firstFailure = mergedSegments.find((segment) => segment.error)?.error;
       if (res.cloud_confirmation_required) {
         const confirm = () => {
           if (confirmation.current !== confirm) return;
-          void executeTranslate({
+          cloudImageConfirmedRef.current = true;
+          void executeImageTranslate({
             ...opts,
             overrideText: textCandidate,
-            automatic: false,
             confirmCloudImage: true,
             previousResult: res,
           });
@@ -478,12 +824,15 @@ export function TranslatePage({
         feedbackStore.setBanner("translate", {
           tone: "warning",
           message: en
-            ? "Allow recognized text to be sent to your configured cloud service?"
-            : "允许将需要云端翻译的识别文字发给已配置的云端服务吗？",
+            ? "Allow recognized text to be sent to your configured cloud service? (Asked once per launch.)"
+            : "允许将需要云端翻译的识别文字发给已配置的云端服务吗？（本次运行仅询问一次）",
           actionLabel: en ? "Allow cloud translation" : "允许云端翻译",
           onAction: confirm,
         });
-      } else if (firstFailure && !res.segments.some((segment) => segment.translation)) {
+      } else if (
+        firstFailure &&
+        !mergedSegments.some((segment) => segment.translation)
+      ) {
         feedbackStore.reportError("translate", firstFailure, uiLang);
       } else if (res.fallback_reason) {
         const fb = resolveError(res.fallback_reason, uiLang);
@@ -496,69 +845,295 @@ export function TranslatePage({
       } else {
         feedbackStore.clearBanner("translate");
       }
-      if (request.requestedManually) void onRefresh().catch(() => {});
+      void onRefresh().catch(() => {});
     } catch (error) {
-      if (!obsolete()) feedbackStore.reportError("translate", error, uiLang);
+      if (!obsolete()) {
+        if (error instanceof ApiError && error.message === "ocr_not_installed") {
+          showOcrMissingBanner();
+        } else {
+          feedbackStore.reportError("translate", error, uiLang);
+        }
+      }
     } finally {
       if (!obsolete()) {
-        activeTranslation.current = undefined;
+        activeRequest.current = undefined;
         setTranslating(false);
       }
     }
   };
 
+  // Text translation uses POST /api/v1/translate/stream (C5).
+  const executeTextStream = async (opts?: {
+    overrideText?: string;
+    overridePreserveLines?: boolean;
+  }) => {
+    const nextPreserve = opts?.overridePreserveLines ?? preserveLines;
+    const textCandidate = opts?.overrideText ?? sourceText;
+    const stats = evaluateTranslateInput(textCandidate, {
+      preserveLines: nextPreserve,
+      limits,
+    });
+
+    if (stats.segmentCount === 0) {
+      feedbackStore.setBanner("translate", {
+        tone: "warning",
+        message: en
+          ? "Type or paste text before translating."
+          : "请先输入或粘贴需要翻译的文字。",
+      });
+      return;
+    }
+    if (stats.exceeded.any) {
+      return;
+    }
+
+    const canReuse =
+      translatedSnapshot !== null &&
+      translatedSnapshot.targetLang === targetLang &&
+      translatedSnapshot.routing === routing &&
+      translatedSnapshot.model === selectedDeployment;
+
+    const plan = computeSegmentPlan(stats.segments, segments, canReuse);
+
+    cancelTranslation(true);
+    setOcrMs(undefined);
+    setSegments(plan.items);
+
+    const nextSnapshot: TranslatedSnapshot = {
+      text: textCandidate,
+      targetLang,
+      routing,
+      model: selectedDeployment,
+      preserveLines: nextPreserve,
+    };
+
+    if (plan.toTranslate.length === 0) {
+      setTranslatedSnapshot(nextSnapshot);
+      recordHistory(textCandidate, plan.items, targetLang, detectedSourceLang);
+      return;
+    }
+
+    const streamId = createStreamId();
+    const controller = new AbortController();
+    const request = { id: streamId, controller };
+    activeRequest.current = request;
+    const obsolete = () => activeRequest.current !== request;
+    const trace = newTrace();
+    renderTrace.current = trace;
+
+    setTranslating(true);
+    setStageProgress(null);
+    let working = plan.items;
+    let latestDetected = canReuse ? detectedSourceLang : undefined;
+    if (!canReuse) setDetectedSourceLang(undefined);
+
+    try {
+      recordUiTrace(trace, "translation.stream", "started");
+      await readStreamResponse(
+        {
+          segments: plan.toTranslate,
+          source_lang: "auto",
+          target_lang: targetLang,
+          domain: "*",
+          routing,
+          model: selectedDeployment,
+          stream_id: streamId,
+        },
+        trace,
+        controller.signal,
+        (ev) => {
+          if (obsolete()) return;
+          if (ev.type === "stage") {
+            setStageProgress({
+              state: ev.state,
+              stage: ev.stage,
+              elapsed_ms: ev.elapsed_ms,
+              estimated_ms: ev.estimated_ms,
+            });
+          } else if (ev.type === "segment") {
+            working = applyStreamEvent(working, ev);
+            setSegments(working);
+          } else if (ev.type === "done") {
+            setStageProgress(null);
+            if (ev.detected_source_lang) {
+              latestDetected = ev.detected_source_lang;
+              setDetectedSourceLang(ev.detected_source_lang);
+            }
+          }
+        },
+      );
+      if (obsolete()) return;
+      setTranslatedSnapshot(nextSnapshot);
+      setStageProgress(null);
+      if (working.some((seg) => seg.translation)) {
+        recordHistory(textCandidate, working, targetLang, latestDetected);
+      }
+      void onRefresh().catch(() => {});
+    } catch (error) {
+      if (!obsolete()) {
+        if (!(error instanceof ApiError && error.message === "cancelled")) {
+          feedbackStore.reportError("translate", error, uiLang);
+        }
+        setSegments((prev) =>
+          prev.map((seg) =>
+            seg.status === "loading" ? { ...seg, status: "pending" } : seg,
+          ),
+        );
+      }
+    } finally {
+      if (!obsolete()) {
+        activeRequest.current = undefined;
+        setTranslating(false);
+        setStageProgress(null);
+      }
+    }
+  };
+
+  const retrySegment = async (seg: StreamSegmentItem) => {
+    if (retryingIndices.current.has(seg.index)) return;
+    retryingIndices.current.add(seg.index);
+    setRetryingSet(new Set(retryingIndices.current));
+
+    const controller = new AbortController();
+    retryControllers.current.set(seg.index, controller);
+    setSegments((prev) =>
+      prev.map((item) =>
+        item.index === seg.index
+          ? { ...item, status: "loading", error: undefined, retry_after_seconds: undefined }
+          : item,
+      ),
+    );
+
+    const streamId = createStreamId();
+    const trace = newTrace();
+    try {
+      await readStreamResponse(
+        {
+          segments: [{ index: seg.index, source: seg.source, priority: 0 }],
+          source_lang: "auto",
+          target_lang: targetLang,
+          domain: "*",
+          routing,
+          model: selectedDeployment,
+          stream_id: streamId,
+        },
+        trace,
+        controller.signal,
+        (ev) => {
+          if (ev.type === "segment") {
+            setSegments((prev) => applyStreamEvent(prev, ev));
+          } else if (ev.type === "done" && ev.detected_source_lang) {
+            setDetectedSourceLang((cur) => cur || ev.detected_source_lang);
+          }
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof ApiError && error.message === "cancelled")) {
+        setSegments((prev) =>
+          prev.map((item) =>
+            item.index === seg.index
+              ? {
+                  ...item,
+                  status: "error",
+                  error:
+                    error instanceof ApiError ? error.message : "translation_failed",
+                }
+              : item,
+          ),
+        );
+      }
+    } finally {
+      retryControllers.current.delete(seg.index);
+      retryingIndices.current.delete(seg.index);
+      setRetryingSet(new Set(retryingIndices.current));
+    }
+  };
+
+  // Auto-start image/screenshot translation in ALL routing modes (item 1).
   useEffect(() => {
-    if (image) void executeTranslate({ automatic: true, decoded: image.decoded });
+    if (!image) return;
+    if (!data.ocr.installed) {
+      showOcrMissingBanner();
+      return;
+    }
+    void executeImageTranslate({ decoded: image.decoded });
   }, [image]);
 
-  const updateText = (value: string, delay?: number) => {
-    cancelTranslation();
-    setResult(null);
+  const updateText = (value: string) => {
     setSourceText(value);
     setRawInputBackup(value);
-    if (!value.trim() || delay === undefined) return;
-    const translateInput = () => void executeTranslate({ automatic: true, overrideText: value });
-    if (delay === 0) translateInput();
-    else autoTimer.current = window.setTimeout(translateInput, delay);
+    if (!value.trim()) {
+      cancelTranslation(true);
+      setSegments([]);
+      setTranslatedSnapshot(null);
+      setDetectedSourceLang(undefined);
+      setOcrMs(undefined);
+    }
   };
 
   const handleTogglePreserveLines = (next: boolean) => {
-    cancelTranslation();
     setPreserveLines(next);
-    if (imageDataUrl && result) {
-      void executeTranslate({ overridePreserveLines: next });
+    if (imageDataUrl && segments.length > 0) {
+      void executeImageTranslate({ overridePreserveLines: next });
       return;
     }
     const baseRaw = rawInputBackup ?? sourceText;
     if (baseRaw.trim()) {
       const preview = rebuildParagraphs(baseRaw, { preserveLineBreaks: next });
       const sep = next ? "\n" : "\n\n";
-      const nextSrc = preview.map((p) => p.merged).join(sep);
-      setSourceText(nextSrc);
-      if (result) {
-        void executeTranslate({
-          useEditedTextOnly: true,
-          overridePreserveLines: next,
-          overrideText: baseRaw,
-        });
-      }
+      setSourceText(preview.map((p) => p.merged).join(sep));
     }
   };
 
-  const previewParagraphCount = useMemo(() => {
-    if (!sourceText.trim()) return 0;
-    return rebuildParagraphs(sourceText, { preserveLineBreaks: preserveLines })
-      .length;
-  }, [sourceText, preserveLines]);
+  const handleSwapLanguages = () => {
+    if (!fullTranslatedText) return;
+    cancelTranslation(true);
+    const nextSource = fullTranslatedText;
+    const mappedDetected = normalizeSwappableLang(detectedSourceLang);
+    const nextTarget =
+      mappedDetected ||
+      (targetLang.toLowerCase().startsWith("zh") ? "en" : "zh-CN");
+    setSourceText(nextSource);
+    setRawInputBackup(nextSource);
+    setTargetLang(nextTarget);
+    setDetectedSourceLang(undefined);
+    // Keep old right-hand result visible and dimmed (stale) until user clicks Translate.
+  };
 
-  const fullTranslatedText = (result?.segments || [])
-    .map((segment) => segment.translation)
-    .filter(Boolean)
-    .join("\n\n");
+  const restoreHistoryEntry = (entry: TranslationHistoryEntry) => {
+    cancelTranslation(true);
+    setHistoryOpen(false);
+    setSourceText(entry.source);
+    setRawInputBackup(entry.source);
+    setTargetLang(entry.targetLang);
+    setDetectedSourceLang(entry.detectedSourceLang);
+    const paras = entry.translation
+      .split(/\n{2,}/)
+      .filter(Boolean);
+    const srcParas = rebuildParagraphs(entry.source, {
+      preserveLineBreaks: preserveLines,
+    });
+    const nextItems: StreamSegmentItem[] = paras.map((trans, idx) => ({
+      index: idx,
+      source: srcParas[idx]?.merged || entry.source,
+      raw_source: srcParas[idx]?.raw || entry.source,
+      translation: trans,
+      channel: "cache",
+      status: "done",
+    }));
+    setSegments(nextItems);
+    setTranslatedSnapshot({
+      text: entry.source,
+      targetLang: entry.targetLang,
+      routing,
+      model: selectedDeployment,
+      preserveLines,
+    });
+  };
 
   const imageTranslations: ImageOverlay[] = [];
   const { nx0, ny0, nx1, ny1 } = lastTranslatedCrop;
-  for (const { box, source, raw_source, translation } of result?.segments ?? []) {
+  for (const { box, source, raw_source, translation } of segments) {
     if (
       !translation ||
       !box ||
@@ -566,7 +1141,9 @@ export function TranslatePage({
       !box.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) ||
       box[2] <= box[0] ||
       box[3] <= box[1]
-    ) continue;
+    ) {
+      continue;
+    }
     imageTranslations.push({
       box: [
         nx0 + box[0] * (nx1 - nx0),
@@ -575,7 +1152,11 @@ export function TranslatePage({
         ny0 + box[3] * (ny1 - ny0),
       ],
       text: translation,
-      sourceLines: Math.max(1, (raw_source || source).split(/\r\n?|\n/).filter((line) => line.trim()).length),
+      sourceLines: Math.max(
+        1,
+        (raw_source || source).split(/\r\n?|\n/).filter((line) => line.trim())
+          .length,
+      ),
     });
   }
 
@@ -584,13 +1165,17 @@ export function TranslatePage({
     if (!image) return;
     const trace = newTrace();
     try {
-      await nativeCommand("open-image-preview", JSON.stringify({
-        src: image.src,
-        overlays: imageTranslations,
-        view: imageView,
-        theme: document.documentElement.dataset.theme || "system",
-        lang: uiLang,
-      }), trace);
+      await nativeCommand(
+        "open-image-preview",
+        JSON.stringify({
+          src: image.src,
+          overlays: imageTranslations,
+          view: imageView,
+          theme: document.documentElement.dataset.theme || "system",
+          lang: uiLang,
+        }),
+        trace,
+      );
     } catch {
       feedbackStore.setBanner("translate", {
         tone: "error",
@@ -608,12 +1193,17 @@ export function TranslatePage({
     };
   };
 
-  const channelLabel = (ch?: string) => {
-    switch (ch) {
-      case "revision":
-        return en ? "Revision" : "修订";
-      case "dictionary":
-        return en ? "Dict" : "词库";
+  const channelLabel = (seg: StreamSegmentItem) => {
+    if (seg.source_kind === "user" || seg.channel === "revision") {
+      return en ? "Revision" : "修订";
+    }
+    if (seg.source_kind?.startsWith("pack:") || seg.channel === "dictionary") {
+      return en ? "Dict" : "词库";
+    }
+    if (seg.source_kind === "term") {
+      return en ? "Term" : "术语";
+    }
+    switch (seg.channel) {
       case "local":
         return en ? "Local" : "本地";
       case "cloud":
@@ -621,8 +1211,79 @@ export function TranslatePage({
       case "cache":
         return en ? "Cache" : "缓存";
       default:
-        return ch || "—";
+        return seg.channel || "—";
     }
+  };
+
+  const formatLimitSummary = () => {
+    if (inputStats.segmentCount === 0) {
+      return en
+        ? `Store: ${data.translation_store?.pack_entries ?? 0} dict · ${data.translation_store?.revisions ?? 0} rev · ${data.translation_store?.model_entries ?? 0} cache`
+        : `词库 ${data.translation_store?.pack_entries ?? 0} 条 · 修订 ${data.translation_store?.revisions ?? 0} 条 · 缓存 ${data.translation_store?.model_entries ?? 0} 条`;
+    }
+    const segPart =
+      inputStats.nearLimit.segments || inputStats.exceeded.segments
+        ? en
+          ? `${inputStats.segmentCount}/${inputStats.limits.max_segments} seg`
+          : `${inputStats.segmentCount}/${inputStats.limits.max_segments} 段`
+        : en
+          ? `${inputStats.segmentCount} seg`
+          : `${inputStats.segmentCount} 段`;
+    const charPart =
+      inputStats.nearLimit.totalChars || inputStats.exceeded.totalChars
+        ? en
+          ? `${inputStats.totalChars}/${inputStats.limits.max_total_chars} chars`
+          : `${inputStats.totalChars}/${inputStats.limits.max_total_chars} 字`
+        : en
+          ? `${inputStats.totalChars} chars`
+          : `${inputStats.totalChars} 字`;
+    const singlePart =
+      inputStats.nearLimit.segmentChars || inputStats.exceeded.segmentChars
+        ? en
+          ? ` · max seg ${inputStats.maxSegmentChars}/${inputStats.limits.max_segment_chars}`
+          : ` · 单段 ${inputStats.maxSegmentChars}/${inputStats.limits.max_segment_chars} 字`
+        : "";
+    return `${segPart} · ${charPart}${singlePart}`;
+  };
+
+  const limitErrorText = () => {
+    if (!inputStats.exceeded.any) return "";
+    const reasons: string[] = [];
+    if (inputStats.exceeded.segments) {
+      reasons.push(
+        en
+          ? `too many segments (limit ${inputStats.limits.max_segments})`
+          : `超过段数上限（最多 ${inputStats.limits.max_segments} 段）`,
+      );
+    }
+    if (inputStats.exceeded.segmentChars) {
+      const idx = inputStats.exceededSegmentIndex + 1;
+      reasons.push(
+        en
+          ? `segment #${idx} exceeds ${inputStats.limits.max_segment_chars} chars`
+          : `第 ${idx} 段超过单段字数上限（最多 ${inputStats.limits.max_segment_chars} 字）`,
+      );
+    }
+    if (inputStats.exceeded.totalChars) {
+      reasons.push(
+        en
+          ? `exceeds total limit (${inputStats.limits.max_total_chars} chars)`
+          : `超过总字数上限（最多 ${inputStats.limits.max_total_chars} 字）`,
+      );
+    }
+    return reasons.join(en ? "; " : "；");
+  };
+
+  const fontSizeMode =
+    inputStats.segmentCount === 0 || inputStats.isShortText ? "short" : "normal";
+
+  const stageLabel = () => {
+    if (!stageProgress) return "";
+    const sec =
+      typeof stageProgress.elapsed_ms === "number"
+        ? ` ${(stageProgress.elapsed_ms / 1000).toFixed(1)}s`
+        : "";
+    return en ? `Starting local model…${sec}` : `正在启动本地模型…${sec}`;
   };
 
   const renderModeSwitcherAndCopy = () => {
@@ -638,10 +1299,16 @@ export function TranslatePage({
           options={viewOpts}
           ariaLabel={en ? "Display mode" : "展示模式"}
         />
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          {result?.ocr_ms ? (
-            <span class="hint">OCR {result.ocr_ms}ms</span>
+        <div class="mg-studio-head-right">
+          {stageProgress ? (
+            <span class="hint mg-stage-hint">{stageLabel()}</span>
           ) : null}
+          {isStale ? (
+            <span class="mg-stale-badge">
+              {en ? "Source changed — click Translate" : "原文已改，点翻译更新"}
+            </span>
+          ) : null}
+          {ocrMs ? <span class="hint">OCR {ocrMs}ms</span> : null}
           <CopyButton
             text={fullTranslatedText}
             label={en ? "Copy" : "复制译文"}
@@ -654,48 +1321,81 @@ export function TranslatePage({
   };
 
   const renderParagraphStream = () => {
-    if (!result || result.segments.length === 0) return null;
+    if (segments.length === 0) return null;
     return (
-      <div class="mg-float-body">
-        {result.segments.map((seg, idx) => (
-          <div key={idx} class="mg-para-item">
-            {displayMode === "bilingual" ? (
-              <p class="mg-para-raw">{seg.raw_source || seg.source}</p>
-            ) : null}
-            {seg.translation ? (
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "flex-start",
-                  gap: "10px",
-                }}
-              >
-                <p class="mg-para-trans">{seg.translation}</p>
-                <Tag
-                  tone={
-                    seg.channel === "revision" || seg.channel === "dictionary"
-                      ? "accent"
-                      : undefined
-                  }
-                >
-                  {channelLabel(seg.channel)}
-                </Tag>
-              </div>
-            ) : (
-              <span class="field-error">
-                {resolveError(seg.error || "operation_failed", uiLang).message}
-              </span>
-            )}
-          </div>
-        ))}
+      <div
+        class="mg-float-body"
+        data-mode={displayMode}
+        data-size={fontSizeMode}
+      >
+        {segments.map((seg) => {
+          const isRetrying = retryingSet.has(seg.index);
+          const isBusy = seg.status === "loading" || isRetrying;
+          return (
+            <div key={seg.index} class="mg-para-item">
+              {displayMode === "bilingual" ? (
+                <p class="mg-para-raw">{seg.raw_source || seg.source}</p>
+              ) : null}
+              {seg.translation ? (
+                <div class="mg-para-trans-row">
+                  <p class="mg-para-trans">{seg.translation}</p>
+                  <span class="mg-para-tag-wrap">
+                    <Tag
+                      tone={
+                        seg.source_kind === "user" ||
+                        seg.source_kind?.startsWith("pack:") ||
+                        seg.channel === "revision" ||
+                        seg.channel === "dictionary"
+                          ? "accent"
+                          : undefined
+                      }
+                    >
+                      {channelLabel(seg)}
+                    </Tag>
+                  </span>
+                </div>
+              ) : isBusy ? (
+                <div class="mg-para-loading" aria-live="polite">
+                  <span class="mg-para-dot" aria-hidden="true" />
+                  <span>{en ? "Translating…" : "翻译中…"}</span>
+                </div>
+              ) : seg.error ? (
+                <div class="mg-para-error-row">
+                  <span class="field-error">
+                    {resolveError(seg.error, uiLang).message}
+                    {seg.retry_after_seconds
+                      ? en
+                        ? ` (retry in ~${seg.retry_after_seconds}s)`
+                        : `（建议 ${seg.retry_after_seconds} 秒后重试）`
+                      : ""}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<IconRefresh size={13} />}
+                    busy={isRetrying}
+                    onClick={() => void retrySegment(seg)}
+                  >
+                    {en ? "Retry" : "重试这段"}
+                  </Button>
+                </div>
+              ) : (
+                <span class="hint">{en ? "Cancelled" : "未完成"}</span>
+              )}
+            </div>
+          );
+        })}
       </div>
     );
   };
 
   return (
     <section
-      class={image ? "panel mg-section mg-image-translate" : "panel mg-section"}
+      class={
+        image
+          ? "panel mg-section mg-translate-section mg-image-translate"
+          : "panel mg-section mg-translate-section"
+      }
       onPaste={handlePaste}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -706,12 +1406,23 @@ export function TranslatePage({
         }
       }}
     >
-      {/* Sleek Unified Translator Control Bar */}
+      {/* Unified Translator Control Bar */}
       <div class="mg-translator-bar">
         <div class="mg-translator-bar-left">
           <div class="mg-lang-pill">
-            <span>{en ? "Auto" : "自动检测"}</span>
-            <span>→</span>
+            <span class="mg-source-lang-label">
+              {formatDetectedSourceLabel(detectedSourceLang, uiLang)}
+            </span>
+            <button
+              type="button"
+              class="mg-swap-btn"
+              disabled={!fullTranslatedText}
+              aria-label={en ? "Swap languages" : "互换语言"}
+              title={en ? "Swap languages" : "互换语言"}
+              onClick={handleSwapLanguages}
+            >
+              <IconSwap size={14} />
+            </button>
             <div style={{ width: "136px" }}>
               <Select
                 value={targetLang}
@@ -721,8 +1432,7 @@ export function TranslatePage({
                 }))}
                 onValueChange={(value) => {
                   if (value === targetLang) return;
-                  cancelTranslation();
-                  setResult(null);
+                  cancelTranslation(false);
                   setTargetLang(value);
                 }}
               />
@@ -733,7 +1443,7 @@ export function TranslatePage({
             value={routing}
             onChange={(value) => {
               if (value === routing) return;
-              cancelTranslation();
+              cancelTranslation(false);
               setRouting(value);
             }}
             options={[
@@ -751,7 +1461,7 @@ export function TranslatePage({
                 options={[
                   {
                     value: "",
-                    label: en ? `Default (${data.settings.model})` : `默认实例`,
+                    label: en ? `Default (${data.settings.model})` : "默认实例",
                   },
                   ...data.deployments
                     .filter((d) => !d.default)
@@ -762,7 +1472,7 @@ export function TranslatePage({
                 ]}
                 onValueChange={(value) => {
                   if (value === selectedDeployment) return;
-                  cancelTranslation();
+                  cancelTranslation(false);
                   setSelectedDeployment(value);
                 }}
               />
@@ -831,7 +1541,10 @@ export function TranslatePage({
         </div>
       </div>
 
-      {!image && <FeedbackBanner scope="translate" lang={uiLang} />}
+      {/* Single inline banner below toolbar so it never covers toolbar buttons (item 10) */}
+      <div class="mg-translate-banner-slot">
+        <FeedbackBanner scope="translate" lang={uiLang} inline />
+      </div>
 
       {image ? (
         <div class="mg-image-workbench">
@@ -861,7 +1574,7 @@ export function TranslatePage({
                   variant="ghost"
                   disabled={!cropBox}
                   onClick={() => {
-                    cancelTranslation();
+                    cancelTranslation(false);
                     setCropBox(null);
                   }}
                 >
@@ -871,8 +1584,8 @@ export function TranslatePage({
                   size="sm"
                   variant="primary"
                   icon={<IconTranslate size={14} />}
-                  busy={translating && activeTranslation.current?.requestedManually}
-                  onClick={() => void executeTranslate()}
+                  busy={translating}
+                  onClick={() => void executeImageTranslate()}
                 >
                   {en ? "OCR & Translate" : "识别并翻译"}
                 </Button>
@@ -896,7 +1609,7 @@ export function TranslatePage({
                 style={{ "--mg-image-ratio": image.aspect }}
                 onPointerDown={(event) => {
                   if (event.button !== 0 || !event.isPrimary) return;
-                  cancelTranslation();
+                  cancelTranslation(false);
                   const point = cropPoint(event, event.currentTarget);
                   event.currentTarget.setPointerCapture(event.pointerId);
                   cropPointer.current = event.pointerId;
@@ -925,8 +1638,9 @@ export function TranslatePage({
                       !previous ||
                       Math.abs(point.x - previous.x0) * rect.width < 8 ||
                       Math.abs(point.y - previous.y0) * rect.height < 8
-                    )
+                    ) {
                       return null;
+                    }
                     return { ...previous, x1: point.x, y1: point.y };
                   });
                 }}
@@ -983,21 +1697,25 @@ export function TranslatePage({
               aria-labelledby="mg-image-translation-title"
               aria-busy={translating}
             >
-              <FeedbackBanner scope="translate" lang={uiLang} inline />
-              {fullTranslatedText || (!store.getBanner("translate") && (
+              {fullTranslatedText || (
                 <span class="hint">
-                  {translating ? (en ? "Translating…" : "正在翻译…") : en
-                    ? "Translation appears here."
-                    : "识别并翻译后，译文显示在这里。"}
+                  {translating
+                    ? en
+                      ? "Translating…"
+                      : "正在翻译…"
+                    : en
+                      ? "Translation appears here."
+                      : "识别并翻译后，译文显示在这里。"}
                 </span>
-              ))}
-              {fullTranslatedText && result?.segments.some((segment) => segment.error) && (
-                <div class="hint">
-                  {en
-                    ? "Some paragraphs could not be translated."
-                    : "部分段落翻译失败。"}
-                </div>
               )}
+              {fullTranslatedText &&
+                segments.some((segment) => segment.error) && (
+                  <div class="hint">
+                    {en
+                      ? "Some paragraphs could not be translated."
+                      : "部分段落翻译失败。"}
+                  </div>
+                )}
             </div>
           </section>
 
@@ -1012,9 +1730,9 @@ export function TranslatePage({
               <Button
                 size="sm"
                 disabled={!sourceText.trim()}
-                busy={translating && activeTranslation.current?.requestedManually}
+                busy={translating}
                 onClick={() =>
-                  void executeTranslate({ useEditedTextOnly: true })
+                  void executeImageTranslate({ useEditedTextOnly: true })
                 }
               >
                 {en ? "Re-translate" : "按修改后原文重译"}
@@ -1030,7 +1748,7 @@ export function TranslatePage({
               }
               value={sourceText}
               onValueInput={(value) => {
-                cancelTranslation();
+                cancelTranslation(false);
                 setSourceText(value);
                 setRawInputBackup(value);
               }}
@@ -1040,48 +1758,107 @@ export function TranslatePage({
       ) : (
         /* Seamless Dual-Pane Text Translator Studio */
         <div class="mg-studio-card">
-          <div class="mg-studio-pane">
+          <div class="mg-studio-pane mg-studio-source">
             <textarea
               class="mg-studio-textarea"
+              data-size={fontSizeMode}
               placeholder={
                 en
-                  ? "Type or paste text to translate when the local model is ready. Press Ctrl+Enter to translate now."
-                  : "输入或粘贴文字，本地模型就绪时会自动翻译。按 Ctrl+Enter 可立即翻译。"
+                  ? "Type or paste text, then click Translate or press Ctrl+Enter"
+                  : "输入或粘贴文字，点翻译或按 Ctrl+Enter"
               }
               value={sourceText}
               onCompositionStart={() => {
                 composing.current = true;
-                cancelTranslation();
-                setResult(null);
               }}
               onCompositionEnd={(event) => {
                 composing.current = false;
-                updateText(event.currentTarget.value, 350);
+                updateText(event.currentTarget.value);
               }}
               onInput={(event) => {
-                const delay = composing.current || event.isComposing
-                  ? undefined
-                  : event.inputType === "insertFromPaste" ? 0 : 350;
-                updateText(event.currentTarget.value, delay);
+                updateText(event.currentTarget.value);
               }}
               onKeyDown={(event) => {
-                if (!composing.current && !event.isComposing &&
-                    (event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                if (
+                  !composing.current &&
+                  !event.isComposing &&
+                  (event.ctrlKey || event.metaKey) &&
+                  event.key === "Enter"
+                ) {
                   event.preventDefault();
-                  void executeTranslate({ overrideText: event.currentTarget.value });
+                  void executeTextStream({
+                    overrideText: event.currentTarget.value,
+                  });
                 }
               }}
             />
+            {inputStats.exceeded.any ? (
+              <div class="mg-limit-error" role="alert">
+                {limitErrorText()}
+              </div>
+            ) : null}
             <div class="mg-studio-foot">
-              <span class="hint">
-                {sourceText.trim()
-                  ? en
-                    ? `${previewParagraphCount} paragraph(s) · ${sourceText.length} chars`
-                    : `将按 ${previewParagraphCount} 段处理 · ${sourceText.length} 字符`
-                  : en
-                    ? `Store: ${data.translation_store?.pack_entries ?? 0} dict · ${data.translation_store?.revisions ?? 0} rev · ${data.translation_store?.model_entries ?? 0} cache`
-                    : `词库 ${data.translation_store?.pack_entries ?? 0} 条 · 修订 ${data.translation_store?.revisions ?? 0} 条 · 缓存 ${data.translation_store?.model_entries ?? 0} 条`}
-              </span>
+              <div class="mg-studio-foot-meta">
+                <span
+                  class="mg-char-counter"
+                  data-state={
+                    inputStats.exceeded.any
+                      ? "error"
+                      : inputStats.nearLimit.any
+                        ? "near"
+                        : "ok"
+                  }
+                >
+                  {formatLimitSummary()}
+                </span>
+                {history.length > 0 ? (
+                  <div class="mg-history-wrap" ref={historyWrapRef}>
+                    <button
+                      type="button"
+                      class="mg-history-trigger"
+                      aria-expanded={historyOpen}
+                      aria-haspopup="menu"
+                      onClick={() => setHistoryOpen((open) => !open)}
+                    >
+                      <IconClock size={13} />
+                      <span>{en ? "Recent" : "最近"}</span>
+                    </button>
+                    {historyOpen ? (
+                      <div class="mg-history-popover" role="menu">
+                        <div class="mg-history-head">
+                          <span>
+                            {en ? "Recent (in memory)" : "最近翻译（仅内存）"}
+                          </span>
+                          <button
+                            type="button"
+                            class="mg-history-clear"
+                            onClick={() => {
+                              setHistory([]);
+                              setHistoryOpen(false);
+                            }}
+                          >
+                            {en ? "Clear" : "清空"}
+                          </button>
+                        </div>
+                        {history.map((entry) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            role="menuitem"
+                            class="mg-history-item"
+                            onClick={() => restoreHistoryEntry(entry)}
+                          >
+                            <span class="mg-history-src">{entry.source}</span>
+                            <span class="mg-history-trans">
+                              {entry.translation}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
               <div class="actions" style={{ margin: 0 }}>
                 {sourceText ? (
                   <Button
@@ -1092,10 +1869,29 @@ export function TranslatePage({
                     {en ? "Clear" : "清空"}
                   </Button>
                 ) : null}
+                {translating ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<IconClose size={14} />}
+                    onClick={() => {
+                      cancelTranslation(false);
+                      feedbackStore.setBanner("translate", {
+                        tone: "info",
+                        message: en
+                          ? "Translation cancelled."
+                          : "已取消本次翻译。",
+                      });
+                    }}
+                  >
+                    {en ? "Cancel" : "取消"}
+                  </Button>
+                ) : null}
                 <Button
                   variant="primary"
-                  busy={translating && activeTranslation.current?.requestedManually}
-                  onClick={() => void executeTranslate()}
+                  disabled={!inputStats.canSubmit}
+                  busy={translating}
+                  onClick={() => void executeTextStream()}
                 >
                   {en ? "Translate" : "翻译"}
                 </Button>
@@ -1103,17 +1899,27 @@ export function TranslatePage({
             </div>
           </div>
 
-          <div class="mg-studio-pane" aria-busy={translating}>
+          <div
+            class="mg-studio-pane mg-studio-result"
+            data-stale={isStale ? "true" : undefined}
+            aria-busy={translating}
+          >
             <div class="mg-studio-head">{renderModeSwitcherAndCopy()}</div>
-            {result && result.segments.length > 0 ? (
+            {segments.length > 0 ? (
               renderParagraphStream()
             ) : (
               <div class="mg-studio-empty">
                 <IconTranslate size={24} />
                 <span>
-                  {translating ? (en ? "Translating…" : "正在翻译…") : en
-                    ? "Paragraph-by-paragraph bilingual comparison will appear here"
-                    : "译文将在此按段落对照显示，支持切换「只看译文」一键复制"}
+                  {translating
+                    ? stageProgress
+                      ? stageLabel()
+                      : en
+                        ? "Translating…"
+                        : "正在翻译…"
+                    : en
+                      ? "Translation will appear here"
+                      : "译文将在此按段落显示"}
                 </span>
               </div>
             )}

@@ -86,6 +86,45 @@ function randomId() {
 
 export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let state: MockState = createState("mixed");
+  const streamFailedOnce = new Set<string>();
+  let mockOcrMode: "real" | "installed" | "missing" = "real";
+  let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string }[] = [];
+
+  const mockLimits = {
+    max_segments: 256,
+    max_segment_chars: 8000,
+    max_total_chars: 64000,
+  };
+
+  const countCodePoints = (text: string) => {
+    let n = 0;
+    for (const _ of text) n++;
+    return n;
+  };
+
+  const detectMockLang = (text: string): string | undefined => {
+    if (/[\u3040-\u30ff]/.test(text)) return "ja";
+    if (/[\uac00-\ud7af]/.test(text)) return "ko";
+    if (/[\u4e00-\u9fff]/.test(text)) return "zh-CN";
+    if (/[A-Za-z]/.test(text)) return "en";
+    return undefined;
+  };
+
+  const mockTranslateText = (source: string, targetLang: string): string => {
+    const clean = source.replace(/\[(CACHE|DICT|FAIL|COLD)\]\s*/g, "").trim();
+    if (!clean) return source;
+    if (targetLang.toLowerCase().startsWith("en")) {
+      return `[EN] ${clean}`;
+    }
+    const dict: Record<string, string> = {
+      "Hello world": "你好，世界",
+      "Good morning": "早上好",
+      "Cached paragraph": "这是一段命中缓存的译文。",
+    };
+    if (dict[clean]) return dict[clean];
+    if (/^[\u4e00-\u9fff]/.test(clean)) return `（译至 ${targetLang}）${clean}`;
+    return `译文：${clean}`;
+  };
 
   const overrides = () => ({
     channels: state.channels.map(channelView),
@@ -131,6 +170,213 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return true;
     }
 
+    if (path === "/__mock/ocr") {
+      const installed = url.searchParams.get("installed");
+      if (installed === "1") {
+        mockOcrMode = "installed";
+        mockOcrCalls = [];
+      } else if (installed === "0") {
+        mockOcrMode = "missing";
+        mockOcrCalls = [];
+      } else if (installed === "real") {
+        mockOcrMode = "real";
+        mockOcrCalls = [];
+      }
+      send(res, 200, { mode: mockOcrMode, calls: mockOcrCalls });
+      return true;
+    }
+
+    if (path === "/api/v1/capabilities" && method === "GET") {
+      const upstream = await forwardJSON(backend, req).catch(() => null);
+      if (upstream?.resp.ok && upstream.json) {
+        send(res, 200, { ...upstream.json, limits: mockLimits });
+      } else {
+        send(res, 200, { engine: "mock", features: {}, limits: mockLimits });
+      }
+      return true;
+    }
+
+    if (path === "/api/v1/translate/stream" && method === "POST") {
+      const body = parseJSON<{
+        segments?: { index?: number; source?: string; priority?: number }[];
+        target_lang?: string;
+        stream_id?: string;
+      }>(await readBody(req));
+      if (!body) return fail(res, 400, "invalid_json"), true;
+      const segs = body.segments;
+      if (!Array.isArray(segs) || segs.length === 0) {
+        return fail(res, 400, "translation_input_empty"), true;
+      }
+      if (body.stream_id && !/^[a-zA-Z0-9-]{1,64}$/.test(body.stream_id)) {
+        return fail(res, 400, "invalid_stream_id"), true;
+      }
+      if (segs.length > mockLimits.max_segments) {
+        return fail(res, 400, "translation_too_many_segments"), true;
+      }
+      const seenIndices = new Set<number>();
+      let totalChars = 0;
+      for (const seg of segs) {
+        if (typeof seg?.index !== "number" || !Number.isInteger(seg.index) || seg.index < 0 || seenIndices.has(seg.index)) {
+          return fail(res, 400, "invalid_params"), true;
+        }
+        seenIndices.add(seg.index);
+        const src = typeof seg.source === "string" ? seg.source : "";
+        if (!src.trim()) return fail(res, 400, "translation_input_empty"), true;
+        const len = countCodePoints(src);
+        if (len > mockLimits.max_segment_chars) {
+          return fail(res, 400, "translation_segment_too_long"), true;
+        }
+        totalChars += len;
+      }
+      if (totalChars > mockLimits.max_total_chars) {
+        return fail(res, 400, "translation_total_too_long"), true;
+      }
+
+      let aborted = false;
+      res.on("close", () => {
+        aborted = true;
+      });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.flushHeaders?.();
+      const writeEvent = (ev: Record<string, unknown>) => {
+        if (aborted || res.writableEnded || res.destroyed) return;
+        res.write(JSON.stringify(ev) + "\n");
+      };
+
+      const targetLang = body.target_lang || "zh-CN";
+      const allSource = segs.map((s) => String(s.source || "")).join(" ");
+      let completed = 0;
+      let failed = 0;
+      const pending: { index: number; source: string }[] = [];
+
+      for (const seg of segs) {
+        const src = String(seg.source || "");
+        const idx = seg.index!;
+        if (src.includes("[CACHE]") || src === "Hello world" || src === "Cached paragraph") {
+          completed++;
+          writeEvent({
+            type: "segment",
+            index: idx,
+            translation: mockTranslateText(src, targetLang),
+            channel: "cache",
+            source_kind: "local-cache",
+          });
+        } else if (src.includes("[DICT]")) {
+          completed++;
+          writeEvent({
+            type: "segment",
+            index: idx,
+            translation: mockTranslateText(src, targetLang),
+            channel: "cache",
+            source_kind: "pack:core",
+          });
+        } else {
+          pending.push({ index: idx, source: src });
+        }
+      }
+
+      if (pending.some((p) => p.source.includes("[COLD]"))) {
+        writeEvent({
+          type: "stage",
+          state: "loading",
+          stage: "loading_model",
+          elapsed_ms: 150,
+          estimated_ms: 1800,
+        });
+      }
+
+      for (const seg of pending) {
+        if (aborted) break;
+        await sleep(360);
+        if (aborted) break;
+        if (seg.source.includes("[FAIL]") && !streamFailedOnce.has(seg.source)) {
+          if (streamFailedOnce.size >= 50) streamFailedOnce.clear();
+          streamFailedOnce.add(seg.source);
+          failed++;
+          writeEvent({
+            type: "segment",
+            index: seg.index,
+            error: "cloud_rate_limited",
+            route_id: "ch_mock",
+            retry_after_seconds: 5,
+          });
+          continue;
+        }
+        completed++;
+        writeEvent({
+          type: "segment",
+          index: seg.index,
+          translation: mockTranslateText(seg.source, targetLang),
+          channel: seg.source.includes("[COLD]") ? "cloud" : "local",
+          route_id: seg.source.includes("[COLD]") ? "ch_mock" : "local",
+        });
+      }
+
+      if (!aborted) {
+        const doneEvent: Record<string, unknown> = { type: "done", completed, failed };
+        const detected = detectMockLang(allSource);
+        if (detected) doneEvent.detected_source_lang = detected;
+        writeEvent(doneEvent);
+        res.end();
+      }
+      return true;
+    }
+
+    if (path === "/api/v1/translate" && method === "POST" && mockOcrMode === "installed") {
+      const raw = await readBody(req);
+      const body = parseJSON<{
+        image_base64?: string;
+        confirm_cloud_image?: boolean;
+        routing?: string;
+      }>(raw);
+      if (body?.image_base64) {
+        mockOcrCalls.push({
+          confirm_cloud_image: !!body.confirm_cloud_image,
+          routing: body.routing,
+        });
+        await sleep(220);
+        if (!body.confirm_cloud_image) {
+          send(res, 200, {
+            segments: [
+              {
+                source: "Sample screenshot headline",
+                raw_source: "Sample screenshot headline",
+                box: [0.08, 0.25, 0.92, 0.55],
+                error: "cloud_image_confirmation_required",
+              },
+            ],
+            ocr_text: "Sample screenshot headline",
+            ocr_raw_text: "Sample screenshot headline",
+            ocr_ms: 82,
+            cloud_confirmation_required: true,
+          });
+          return true;
+        }
+        send(res, 200, {
+          segments: [
+            {
+              source: "Sample screenshot headline",
+              raw_source: "Sample screenshot headline",
+              box: [0.08, 0.25, 0.92, 0.55],
+              translation: "示例截图标题",
+              channel: "cloud",
+            },
+          ],
+          ocr_text: "Sample screenshot headline",
+          ocr_raw_text: "Sample screenshot headline",
+          ocr_ms: 82,
+        });
+        return true;
+      }
+      const { resp, text } = await forwardJSON(backend, req, raw);
+      res.statusCode = resp.status;
+      res.setHeader("Content-Type", "application/json");
+      res.end(text);
+      return true;
+    }
+
     if (path === "/api/v1/status" && method === "GET") {
       const { resp, json, text } = await forwardJSON(backend, req);
       if (!resp.ok || !json) {
@@ -139,7 +385,13 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         res.end(text);
         return true;
       }
-      send(res, 200, { ...json, ...overrides(), extension: extensionOverride(json.extension) });
+      const ocrOverride =
+        mockOcrMode === "installed"
+          ? { ocr: { ...(json.ocr || {}), installed: true } }
+          : mockOcrMode === "missing"
+            ? { ocr: { ...(json.ocr || {}), installed: false } }
+            : {};
+      send(res, 200, { ...json, ...overrides(), ...ocrOverride, extension: extensionOverride(json.extension) });
       return true;
     }
 
