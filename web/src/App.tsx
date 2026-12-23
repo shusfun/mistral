@@ -113,8 +113,12 @@ export function App() {
     null,
   );
 
-  // M-39: Keep user's optimistic theme preview until settings reload confirms it
+  // M-39: Keep user's optimistic theme preview in App state until settings reload confirms it
+  const [themePreview, setThemePreview] = useState<"system" | "light" | "dark" | null>(null);
   const themeOverrideRef = useRef<"system" | "light" | "dark" | null>(null);
+  const [visitedRoutes, setVisitedRoutes] = useState<Set<RouteId>>(
+    () => new Set([routeState.route]),
+  );
   const sseRef = useRef<EventSource | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
 
@@ -134,6 +138,15 @@ export function App() {
   useEffect(() => {
     if (authPrompt === "dismissed") reopenLoginRef.current?.focus();
   }, [authPrompt]);
+
+  useEffect(() => {
+    setVisitedRoutes((prev) => {
+      if (prev.has(routeState.route)) return prev;
+      const next = new Set(prev);
+      next.add(routeState.route);
+      return next;
+    });
+  }, [routeState.route]);
 
   const navigateHash = (hash: string) => {
     window.location.hash = hash;
@@ -494,7 +507,7 @@ export function App() {
           </nav>
 
           <div class="mg-sidebar-foot">
-            <span>{data?.version || ""}</span>
+            <span>{data?.version ? `v${data.version.replace(/^v/, "")}` : ""}</span>
             {data ? <span>{data.selected_backend.toUpperCase()}</span> : null}
           </div>
         </aside>
@@ -542,112 +555,164 @@ export function App() {
                 lang={uiLang}
               />
             ) : data ? (
-              <div
-                key={`${routeState.route}:${routeState.subPath}`}
-                class="page-enter"
-              >
-                {routeState.route === "overview" ? (
-                  <OverviewPage
-                    data={data}
-                    locale={locale}
-                    onRefresh={async () => {
-                      await loadStatus();
-                      await loadModelsList();
-                    }}
-                    onNavigate={navigateRoute}
-                  />
-                ) : routeState.route === "translate" ? (
-                  <TranslatePage
-                    data={data}
-                    locale={locale}
-                    pendingScreenshot={pendingScreenshot}
-                    onClearPendingScreenshot={() => setPendingScreenshot(null)}
-                    onRefresh={async () => {
-                      await loadStatus();
-                    }}
-                    onNavigate={navigateRoute}
-                  />
-                ) : routeState.route === "instances" ? (
-                  <DeploymentsPage
-                    data={data}
-                    subPath={routeState.subPath}
-                    installedModels={installedModels}
-                    locale={locale}
-                    onRefresh={async trace => {
-                      await loadStatus(trace);
-                      await loadModelsList(trace);
-                    }}
-                    onNavigateHash={navigateHash}
-                  />
-                ) : routeState.route === "models" ? (
-                  <ModelsPage
-                    data={data}
-                    installedModels={installedModels}
-                    deviceInfo={deviceInfo}
-                    locale={locale}
-                    onRefresh={async () => {
-                      await loadStatus();
-                      await loadModelsList();
-                    }}
-                  />
-                ) : routeState.route === "channels" ? (
-                  <ChannelsPage data={data} locale={locale} onNavigate={navigateRoute} />
-                ) : routeState.route === "cache" ? (
-                  <CachePage
-                    data={data}
-                    locale={locale}
-                    onNavigate={navigateRoute}
-                    onRefresh={async () => {
-                      await loadStatus();
-                    }}
-                  />
-                ) : routeState.route === "device" ? (
-                  <DevicePage
-                    deviceInfo={deviceInfo}
-                    locale={locale}
-                    onDetect={detectDevice}
-                  />
-                ) : routeState.route === "connection" ? (
-                  <ConnectionPage
-                    data={data}
-                    locale={locale}
-                    onRefresh={async () => {
-                      await loadStatus();
-                    }}
-                  />
-                ) : routeState.route === "activity" ? (
-                  <ActivityPage
-                    operations={data.operations || []}
-                    locale={locale}
-                    onRefresh={async () => {
-                      await loadStatus();
-                      await loadModelsList();
-                    }}
-                  />
-                ) : (
-                  <SettingsPage
-                    data={data}
-                    locale={locale}
-                    trayUpdateCheck={trayUpdateCheck}
-                    onRefresh={async trace => {
-                      themeOverrideRef.current = null;
-                      await loadStatus(trace);
-                    }}
-                    onLocaleSaved={(loc) => {
-                      setLocale(loc);
-                      document.documentElement.lang = loc;
-                    }}
-                    onThemePreview={(th) => {
-                      themeOverrideRef.current = th;
-                    }}
-                    onManagerQuit={() => {
-                      sseRef.current?.close();
-                      sseRef.current = null;
-                      setManagerStopped(true);
-                    }}
-                  />
-                )}
-              </div>
+              (() => {
+                // Keep-alive (C6): other routes' pages will accept active?: boolean after merge.
+                const activeProps = (active: boolean) => ({ active }) as unknown as Record<string, never>;
+                const renderPage = (route: RouteId, active: boolean) => {
+                  switch (route) {
+                    case "overview":
+                      return (
+                        <OverviewPage
+                          data={data}
+                          locale={locale}
+                          onRefresh={async () => {
+                            await loadStatus();
+                            await loadModelsList();
+                          }}
+                          onNavigate={navigateRoute}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "translate":
+                      return (
+                        <TranslatePage
+                          data={data}
+                          locale={locale}
+                          active={active}
+                          pendingScreenshot={pendingScreenshot}
+                          onClearPendingScreenshot={() => setPendingScreenshot(null)}
+                          onRefresh={async () => {
+                            await loadStatus();
+                          }}
+                          onNavigate={navigateRoute}
+                        />
+                      );
+                    case "instances":
+                      return (
+                        <DeploymentsPage
+                          data={data}
+                          subPath={routeState.route === "instances" ? routeState.subPath : ""}
+                          installedModels={installedModels}
+                          locale={locale}
+                          onRefresh={async (trace) => {
+                            await loadStatus(trace);
+                            await loadModelsList(trace);
+                          }}
+                          onNavigateHash={navigateHash}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "models":
+                      return (
+                        <ModelsPage
+                          data={data}
+                          installedModels={installedModels}
+                          deviceInfo={deviceInfo}
+                          locale={locale}
+                          onRefresh={async () => {
+                            await loadStatus();
+                            await loadModelsList();
+                          }}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "channels":
+                      return (
+                        <ChannelsPage
+                          data={data}
+                          locale={locale}
+                          onNavigate={navigateRoute}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "cache":
+                      return (
+                        <CachePage
+                          data={data}
+                          locale={locale}
+                          onNavigate={navigateRoute}
+                          onRefresh={async () => {
+                            await loadStatus();
+                          }}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "device":
+                      return (
+                        <DevicePage
+                          deviceInfo={deviceInfo}
+                          locale={locale}
+                          onDetect={detectDevice}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "connection":
+                      return (
+                        <ConnectionPage
+                          data={data}
+                          locale={locale}
+                          onRefresh={async () => {
+                            await loadStatus();
+                          }}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "activity":
+                      return (
+                        <ActivityPage
+                          operations={data.operations || []}
+                          locale={locale}
+                          onRefresh={async () => {
+                            await loadStatus();
+                            await loadModelsList();
+                          }}
+                          {...activeProps(active)}
+                        />
+                      );
+                    case "updates":
+                      return (
+                        <SettingsPage
+                          data={data}
+                          locale={locale}
+                          active={active}
+                          themePreview={themePreview}
+                          trayUpdateCheck={trayUpdateCheck}
+                          onRefresh={async (trace) => {
+                            themeOverrideRef.current = null;
+                            setThemePreview(null);
+                            await loadStatus(trace);
+                          }}
+                          onLocaleSaved={(loc) => {
+                            setLocale(loc);
+                            document.documentElement.lang = loc;
+                          }}
+                          onThemePreview={(th) => {
+                            themeOverrideRef.current = th;
+                            setThemePreview(th);
+                          }}
+                          onManagerQuit={() => {
+                            sseRef.current?.close();
+                            sseRef.current = null;
+                            setManagerStopped(true);
+                          }}
+                        />
+                      );
+                  }
+                };
+                return Array.from(visitedRoutes).map((route) => {
+                  const isActive = routeState.route === route;
+                  return (
+                    <div
+                      key={route}
+                      class={isActive ? "mg-page-slot page-enter" : "mg-page-slot"}
+                      hidden={!isActive}
+                      aria-hidden={!isActive}
+                    >
+                      {renderPage(route, isActive)}
+                    </div>
+                  );
+                });
+              })()
             ) : null}
           </main>
         </div>
