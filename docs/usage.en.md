@@ -8,23 +8,30 @@ Download the installer for your platform from the [latest release](https://githu
 | Intel Mac | `mistral-macos-x64.dmg` |
 | Apple Silicon Mac | `mistral-macos-arm64.dmg` |
 
-Closing the window hides `mistral` to the system tray; choosing **Quit** stops all running engines and exits the manager.
+Closing the window hides `mistral` to the system tray; clicking **Quit** in **Updates & Settings** (or quitting from the tray) stops all running engines and exits the manager.
 
-## 1. Configure Local Model or Cloud Service
+## 1. Configure Local Models & Cloud Channels
 
 1. Launch `mistral` (browser console also available at `http://127.0.0.1:19820/manage`).
-2. **Local inference**: In **Models** or **Deployments**, select `HY-MT1.5-1.8B-Q4_K_M.gguf` and click **Deploy and start**. `mistral` downloads the matching CUDA 12.x, Metal, or CPU runtime and recommends `Sequences` concurrency based on VRAM headroom.
-3. **Cloud fallback (optional)**: In **Settings**, configure an OpenAI-compatible Chat endpoint or DeepL API key (encrypted via OS DPAPI / Keychain) and choose **Local First**, **Local Only**, or **Cloud Only**.
+2. **Local inference**: In **Models & Runtime** or **Deployments**, select `HY-MT1.5-1.8B-Q4_K_M.gguf` (about 1.1 GiB) and click **Deploy & Start** (**Deploy & Restart** when running). `mistral` downloads the matching CUDA 12.x, Metal, or CPU runtime and recommends `Sequences` concurrency based on VRAM headroom.
+3. **Cloud channels (optional)**: Open **Channels** in the sidebar and click **Add channel**:
+   - Enter a **Name**, choose **Type** (**LLM** or **DeepL**), enter the **Service address** (for example `https://api.example.com` or `https://api-free.deepl.com`; only `https://` is accepted except `http://` on loopback hosts, and `/v1` or endpoint suffixes are optional), and provide an **API Key** (encrypted via OS DPAPI / Keychain and never returned in plaintext).
+   - For LLM channels, select a **Protocol** (**Auto-detect**, `OpenAI Chat`, `OpenAI Responses`, `Anthropic`, or `Gemini`). Type a model ID directly, or click **Save** first and then **Fetch models** (**Refresh list** once fetched) to pick from the server's list.
+   - Under **Advanced**, toggle **Turn off thinking** (enabled by default; automatically retries without it if rejected) and set **Max output tokens** (`0` sizes it from the paragraph length).
+   - Click **Test** to run a live translation check (`Hello, world.`) and view latency, effective protocol, and output.
+4. **Route order**: Back in **Channels**, drag rows or use the up/down arrow buttons in **Route order** to prioritize the local model and cloud channels. Use the switches to enable or disable routes (disabled channels keep their position and are skipped). When the local model is first, toggle **Cold-start fast lane** as needed. Each cloud channel runs with concurrency **4**; `429`, `5xx`, timeouts, and network errors trigger cooldown (5 seconds doubling up to 5 minutes), while `401`, `403`, or config errors mark the channel failed until fixed and re-tested.
 
-## 2. Load & Pair the Bundled Qingyi Extension
+## 2. Pair the Bundled Qingyi Extension & T3 PowerTools
 
 On startup, `mistral` writes the bundled Qingyi extension into a stable user folder (`%LOCALAPPDATA%\mistral\extension` on Windows, `~/Library/Application Support/mistral/extension` on macOS):
 
-1. Click **Open Extension Folder** in `mistral` Overview or Connection page.
-2. Enable **Developer mode** on `chrome://extensions` (Chrome, Edge, or ego) and click **Load unpacked** once on that folder.
-3. Open Qingyi Settings, click **Pair with mistral**, and click **Allow Connection** in the `mistral` window. Future `mistral` updates automatically refresh the unpacked folder and trigger `chrome.runtime.reload()`.
+1. **Browser extension**: Click **Open extension folder** (**Open folder** once clients exist) in **API & Diagnostics**. Enable **Developer mode** on `chrome://extensions` (Chrome, Edge, or ego) and click **Load unpacked** once on that folder. In Qingyi Settings, click **Pair with mistral**, verify the 6-digit code in the `mistral` window, and click **Allow**. Future `mistral` updates refresh the unpacked folder and trigger `chrome.runtime.reload()`.
+2. **T3 PowerTools**: Start pairing from T3 PowerTools (direct loopback HTTP without an `Origin` header), verify the 6-digit code in the `mistral` window, and click **Allow**.
+3. **Manage clients**: View each client's online status and version under **Connected clients** in **API & Diagnostics**, and revoke individual clients anytime.
 
-## 3. Translation Pipeline, Packs & Data
+## 3. Translation Pipeline, Cache, Packs & Data
 
-- **Batch lookup + streaming**: Pages run a single batch lookup against SQLite (User Revisions → Dictionary Packs → Cross-Site Model Cache). Misses wake the local model immediately; in **Local First**, viewport paragraphs use cloud during cold start while remaining paragraphs stream from the local model once ready. Background tabs continue at lower priority without cancelling.
-- **Idle unload & storage**: Models stop after **30 idle minutes** by default, returning all GPU memory. Persistent data lives in `%APPDATA%\mistral` or `~/Library/Application Support/mistral`. Legacy browser OPFS caches and old `mistral-gui` folders can be cleaned in one click from Settings. The Windows installer removes a legacy `mistral-gui` program and takes over its shortcuts; its data folder is kept.
+- **Batch lookup + streaming**: Pages run a single batch lookup against SQLite (User Revisions → Dictionary Packs → Cross-Site Model Cache in `route_order`). Misses follow your route order; when the local model is first with **Cold-start fast lane** enabled, viewport paragraphs use the next available cloud route during cold start while remaining paragraphs stream from the local model once ready. Background tabs continue at lower priority without cancelling.
+- **Cache management**: In **Cache**, inspect total size, entries, and hit rates per route/model (hit counts reset when `mistral` restarts). Clear individual scopes or use **Clear all** (which also compacts the database). Toggle **Reuse translations from other models** (default on) and set **Cache limit** (default **512 MiB**, `32–16384 MiB`; least recently used model translations are evicted first while dictionaries and revisions are never evicted).
+- **Dictionary packs & revisions**: In **API & Diagnostics**, click **Import Pack (.jsonl / .gz)** to load `qingyi-pack-v1` packs (with incremental updates and rollback to the previous snapshot), and manage the last 20 revisions per key.
+- **Idle unload, usage & storage**: Models stop after **30 idle minutes** by default, returning GPU memory. Persistent data lives in `%APPDATA%\mistral` or `~/Library/Application Support/mistral`. **Updates & Settings** shows **Cloud usage today** (kept for 60 days) with **Reset counters**—there is no daily request or token cap. Legacy browser OPFS caches can be cleared in extension Diagnostics, and old `mistral-gui` folders can be removed from **Updates & Settings**. The Windows installer removes a legacy `mistral-gui` program and takes over its shortcuts while keeping its data folder.
