@@ -2348,22 +2348,79 @@ section.mg-image-translate {
   pointer-events: none;
 }
 
-.mg-image-overlay-box {
+.mg-image-overlay-layer {
   position: absolute;
-  display: grid;
-  align-content: center;
-  background: var(--color-panel);
-  color: var(--color-text);
-  font-size: calc(var(--font-xs) * var(--mg-overlay-reference-scale, 1));
-  line-height: 1.1;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 90ms var(--ease-out);
+}
+
+.mg-image-overlay-layer[data-peeking="true"] {
+  opacity: 0;
+}
+
+.mg-image-inpaint-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
 
-.mg-image-overlay-box span {
+.mg-image-overlay-box {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  background: transparent;
+  line-height: 1.25;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: outline-color var(--motion-fast) var(--ease-out);
+  outline: 1px solid transparent;
+  outline-offset: 0;
+}
+
+.mg-image-overlay-layer[data-peeking="true"] .mg-image-overlay-box {
+  pointer-events: none;
+}
+
+.mg-image-overlay-box:hover {
+  outline-color: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.mg-image-overlay-label {
+  display: block;
   min-inline-size: 0;
+  line-height: 1.25;
+}
+
+.mg-overlay-copied-badge {
+  position: absolute;
+  z-index: 4;
+  padding: calc(2px * var(--mg-overlay-reference-scale, 1)) calc(7px * var(--mg-overlay-reference-scale, 1));
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  color: var(--color-text);
+  font-size: calc(var(--font-xs) * var(--mg-overlay-reference-scale, 1));
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mg-image-overlay-layer,
+  .mg-image-overlay-box {
+    transition: none;
+  }
 }
 
 .mg-viewer {

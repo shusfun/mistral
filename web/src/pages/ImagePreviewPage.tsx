@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { flushUiTraces, getWailsRuntime, nativeCommand, recordUiTrace } from "../api";
 import {
-  ImageTranslation,
+  ImageOverlayLayer,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
@@ -11,6 +11,7 @@ import {
   IconMinus,
   IconPlus,
   SegmentedControl,
+  ToastViewport,
 } from "@shared/design-system";
 
 interface PreviewSnapshot {
@@ -51,7 +52,58 @@ export function ImagePreviewPage() {
       const request = ++requested;
       let snapshot: PreviewSnapshot | undefined;
       try {
-        snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
+        const params = new URLSearchParams(window.location.search);
+        const isDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+        const mockSampleId = isDev ? params.get("mock-preview") : null;
+        if (mockSampleId) {
+          const listRes = await fetch("/__mock/ocr-samples");
+          if (!listRes.ok) throw new Error();
+          const { samples } = (await listRes.json()) as {
+            samples: {
+              id: string;
+              file: string;
+              segments: {
+                source: string;
+                raw_source: string;
+                box: [number, number, number, number];
+                lines?: ImageOverlay["lines"];
+                translation: string;
+              }[];
+            }[];
+          };
+          const found = samples.find((s) => s.id === mockSampleId) || samples[0];
+          if (!found) throw new Error();
+          const imgRes = await fetch(`/__mock/ocr-samples/${found.file}`);
+          if (!imgRes.ok) throw new Error();
+          const blob = await imgRes.blob();
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          });
+          snapshot = {
+            src: dataUrl,
+            overlays: found.segments.map((seg) => ({
+              box: seg.box,
+              lines: seg.lines,
+              text: seg.translation,
+              sourceLines: Math.max(
+                1,
+                (seg.raw_source || seg.source)
+                  .split(/\r\n?|\n/)
+                  .filter((l) => l.trim()).length,
+              ),
+            })),
+            view: params.get("mode") === "original" ? "original" : "translated",
+            theme: params.get("theme") || "light",
+            lang: params.get("lang") || "zh-CN",
+            revision: 1,
+            trace: "mock-preview",
+          };
+        } else {
+          snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
+        }
         if (disposed || request !== requested || snapshot.revision <= revision) return;
         const decoded = new Image();
         decoded.src = snapshot.src;
@@ -246,12 +298,17 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             transform: `translate(${offset.x}px, ${offset.y}px) translate(-50%, -50%) scale(${zoom / artworkScale})`,
           }}>
             <img src={image.src} alt={en ? "Previewed image" : "预览图片"} draggable={false} />
-            {view === "translated" && image.overlays.map((overlay, index) => (
-              <ImageTranslation key={index} {...overlay} referenceScale={artworkScale / fit} />
-            ))}
+            <ImageOverlayLayer
+              src={image.src}
+              overlays={image.overlays}
+              active={view === "translated"}
+              referenceScale={artworkScale / fit}
+              lang={image.lang}
+            />
           </div>
         )}
       </div>
+      <ToastViewport />
     </main>
   );
 }
