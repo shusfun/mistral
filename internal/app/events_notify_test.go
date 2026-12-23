@@ -159,6 +159,12 @@ func TestEventsNotifyOnOpProgressThrottled(t *testing.T) {
 	if notified > 1 {
 		t.Fatalf("expected rapid progress updates to be throttled to <=1 notification, got %d", notified)
 	}
+	// Progress then stalls: the throttled final value must still be pushed once (trailing edge).
+	select {
+	case <-sub:
+	case <-time.After(time.Second):
+		t.Fatal("throttled progress update was never pushed after progress stalled")
+	}
 }
 
 func TestEventsNotifyOnRuntimeStateChange(t *testing.T) {

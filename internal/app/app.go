@@ -173,6 +173,7 @@ type App struct {
 	eventsMu                 sync.Mutex
 	eventSubs                map[chan struct{}]struct{}
 	lastOpNotify             time.Time
+	opNotifyPending          bool
 	extensionBundleVer       string
 	extensionInstallDir      string
 }
@@ -692,6 +693,16 @@ func (a *App) changeOp(id string, f func(*Operation)) {
 	shouldNotify := root.lastOpNotify.IsZero() || now.Sub(root.lastOpNotify) >= opProgressNotifyInterval
 	if shouldNotify {
 		root.lastOpNotify = now
+	} else if !root.opNotifyPending {
+		// Trailing edge: a throttled progress update must still reach the UI if progress then stalls.
+		root.opNotifyPending = true
+		time.AfterFunc(opProgressNotifyInterval-now.Sub(root.lastOpNotify), func() {
+			root.eventsMu.Lock()
+			root.opNotifyPending = false
+			root.lastOpNotify = time.Now()
+			root.eventsMu.Unlock()
+			root.notifyEventSubscribers()
+		})
 	}
 	root.eventsMu.Unlock()
 	if shouldNotify {
