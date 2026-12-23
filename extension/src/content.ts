@@ -1,6 +1,6 @@
 import { newTrace, childTrace, validTrace } from "./trace";
 import {
-  mapTranslationByTokens,
+  extractTokenSlices,
   MiB,
   normalizeLang,
   normalizeSource,
@@ -836,8 +836,8 @@ async function launch() {
     }
 
     const tokens = unit.parts.map((p) => p.token);
-    const slicesByToken = mapTranslationByTokens(tokens, value);
-    if (!slicesByToken) {
+    const slices = extractTokenSlices(tokens, value);
+    if (!slices) {
       markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
@@ -855,8 +855,10 @@ async function launch() {
     unit.showingOriginal = false;
 
     if (mode === "chinese") {
-      unit.parts.forEach((p) => {
-        const text = slicesByToken.get(p.token) ?? "";
+      // 按译文里的出现顺序依次填回各文本节点：语序调换时保证读起来的顺序正确，
+      // 代价是行内样式可能落到相邻词上；按占位符名回填会把语义读反。
+      unit.parts.forEach((p, i) => {
+        const text = slices[i]?.text ?? "";
         p.current = text;
         p.node.data = text;
       });

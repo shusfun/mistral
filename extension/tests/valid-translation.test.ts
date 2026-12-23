@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   extractTokenSlices,
-  mapTranslationByTokens,
   validTranslation,
 } from "../src/types";
 
@@ -51,7 +50,7 @@ test("validTranslation rejects missing, extra, renamed, or invalid translations"
   assert.equal(validTranslation("hello", "a".repeat(4000)), false);
 });
 
-test("mapTranslationByTokens and extractTokenSlices map reordered __QY tokens by name", () => {
+test("extractTokenSlices keeps translated order of reordered __QY tokens", () => {
   const tokens = ["__QY0__", "__QY1__", "__QY2__"];
   const value = "__QY0__请点击__QY2__查看文档，入口在__QY1__这里";
 
@@ -62,29 +61,23 @@ test("mapTranslationByTokens and extractTokenSlices map reordered __QY tokens by
     { token: "__QY1__", text: "这里" },
   ]);
 
-  const byToken = mapTranslationByTokens(tokens, value);
-  assert.ok(byToken);
-  assert.equal(byToken.get("__QY0__"), "请点击");
-  assert.equal(byToken.get("__QY1__"), "这里");
-  assert.equal(byToken.get("__QY2__"), "查看文档，入口在");
-
   // Single non-tokenized text node
-  const single = mapTranslationByTokens([""], "{second}の{first}");
-  assert.ok(single);
-  assert.equal(single.get(""), "{second}の{first}");
+  assert.deepEqual(extractTokenSlices([""], "{second}の{first}"), [
+    { token: "", text: "{second}の{first}" },
+  ]);
 
   // Missing, extra, duplicate, or renamed __QY tokens are rejected
-  assert.equal(mapTranslationByTokens(tokens, "__QY0__a__QY1__b"), null);
+  assert.equal(extractTokenSlices(tokens, "__QY0__a__QY1__b"), null);
   assert.equal(
-    mapTranslationByTokens(tokens, "__QY0__a__QY1__b__QY2__c__QY3__d"),
+    extractTokenSlices(tokens, "__QY0__a__QY1__b__QY2__c__QY3__d"),
     null,
   );
   assert.equal(
-    mapTranslationByTokens(tokens, "__QY0__a__QY0__b__QY2__c"),
+    extractTokenSlices(tokens, "__QY0__a__QY0__b__QY2__c"),
     null,
   );
   assert.equal(
-    mapTranslationByTokens(tokens, "__QY0__a__QY1__b__QY9__c"),
+    extractTokenSlices(tokens, "__QY0__a__QY1__b__QY9__c"),
     null,
   );
 });

@@ -206,19 +206,6 @@ export function extractTokenSlices(
   });
 }
 
-export function mapTranslationByTokens(
-  tokens: string[],
-  value: string,
-): Map<string, string> | null {
-  const entries = extractTokenSlices(tokens, value);
-  if (!entries) return null;
-  const out = new Map<string, string>();
-  for (const entry of entries) {
-    out.set(entry.token, entry.text);
-  }
-  return out;
-}
-
 export function validTranslation(
   source: string,
   value: unknown,
