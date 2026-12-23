@@ -15,6 +15,7 @@ import {
   inferParagraphAlignment,
   median,
   sampleParagraphColors,
+  smoothColumnWeights,
   type OverlayLineGeom,
   type PixelBuffer,
   type SampledColors,
@@ -247,7 +248,8 @@ interface OverlaySegmentProps extends ImageOverlay {
   stageSize: { width: number; height: number };
   referenceScale: number;
   groupFontSize?: number;
-  groupFontWeight?: 400 | 600 | 700;
+  groupCenterYPx?: number;
+  columnFontWeight?: 400 | 600 | 700;
   onReportMetrics?: (
     index: number,
     metrics: { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean },
@@ -266,7 +268,8 @@ export function ImageTranslation({
   stageSize,
   referenceScale = 1,
   groupFontSize,
-  groupFontWeight,
+  groupCenterYPx,
+  columnFontWeight,
   onReportMetrics,
   onPointerDownSegment,
 }: OverlaySegmentProps) {
@@ -327,7 +330,7 @@ export function ImageTranslation({
     ).weight;
   }, [pixelBuffer, effectiveLines, sampled.paragraph.background, sampled.paragraph.text]);
 
-  const appliedFontWeight = groupFontWeight ?? estimatedWeight;
+  const appliedFontWeight = columnFontWeight ?? estimatedWeight;
 
   useLayoutEffect(() => {
     const frame = frameRef.current;
@@ -544,6 +547,16 @@ export function ImageTranslation({
     const centeredSingleLine = singleLine && (renderNowrap || finalH <= origH + 4);
     frame.style.width = `${finalW}px`;
     frame.style.height = `${finalH}px`;
+    if (
+      paraAngle === 0 &&
+      centeredSingleLine &&
+      typeof groupCenterYPx === "number" &&
+      Number.isFinite(groupCenterYPx)
+    ) {
+      frame.style.top = `${groupCenterYPx - finalH * 0.5}px`;
+    } else if (paraAngle === 0) {
+      frame.style.top = `${box[1] * 100}%`;
+    }
     frame.style.padding = centeredSingleLine ? `0 ${padX}px` : `${padY}px ${padX}px`;
     frame.style.display = "flex";
     frame.style.alignItems = centeredSingleLine ? "center" : "flex-start";
@@ -603,6 +616,7 @@ export function ImageTranslation({
     estimatedWeight,
     appliedFontWeight,
     groupFontSize,
+    groupCenterYPx,
     onReportMetrics,
   ]);
 
@@ -768,35 +782,46 @@ export function ImageOverlayLayer({
   const inpaintUrl = useInpaintOverlayUrl(pixelBuffer, overlays, active);
   const peeking = useHoldAltPeek(active && overlays.length > 0);
 
-  // Sibling single-line label group unification (font size + font weight)
+  // Row-group uniform font size + vertical center baseline; column-group majority-vote font weight.
   const metricsRef = useRef(
     new Map<number, { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean }>(),
   );
   const [groupOverrides, setGroupOverrides] = useState<
-    Record<number, { fontSize: number; fontWeight: 400 | 600 | 700 }>
+    Record<number, { fontSize?: number; centerYPx?: number; fontWeight?: 400 | 600 | 700 }>
   >({});
 
-  const siblingGroups = useMemo(() => {
-    if (stageSize.width <= 0 || stageSize.height <= 0 || overlays.length < 2) {
-      return [] as number[][];
+  const labelItems = useMemo(() => {
+    if (stageSize.width <= 0 || stageSize.height <= 0 || overlays.length === 0) {
+      return [];
     }
-    const items = overlays.map((ov, idx) => {
+    return overlays.map((ov, idx) => {
       const lns = ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
       const hPx =
         lns.length === 1
           ? estimateLineHeightPx(lns[0], stageSize.width, stageSize.height)
           : (ov.box[3] - ov.box[1]) * stageSize.height;
-      const cyPx = ((ov.box[1] + ov.box[3]) * 0.5) * stageSize.height;
+      const leftXPx = ov.box[0] * stageSize.width;
+      const centerXPx = ((ov.box[0] + ov.box[2]) * 0.5) * stageSize.width;
+      const centerYPx = ((ov.box[1] + ov.box[3]) * 0.5) * stageSize.height;
       return {
         index: idx,
         box: ov.box,
         lineCount: lns.length,
         lineHeightPx: hPx,
-        centerYPx: cyPx,
+        leftXPx,
+        centerXPx,
+        centerYPx,
       };
     });
-    return groupSiblingLabelIndices(items).filter((g) => g.length >= 2);
   }, [overlays, stageSize.width, stageSize.height]);
+
+  const siblingGroups = useMemo(
+    () =>
+      labelItems.length >= 2
+        ? groupSiblingLabelIndices(labelItems).filter((g) => g.length >= 2)
+        : ([] as number[][]),
+    [labelItems],
+  );
 
   useEffect(() => {
     metricsRef.current.clear();
@@ -810,25 +835,50 @@ export function ImageOverlayLayer({
         metrics: { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean },
       ) => {
         metricsRef.current.set(idx, metrics);
-        if (siblingGroups.length === 0) return;
+        if (labelItems.length === 0) return;
 
-        const next: Record<number, { fontSize: number; fontWeight: 400 | 600 | 700 }> = {};
-        let ready = false;
+        const next: Record<
+          number,
+          { fontSize?: number; centerYPx?: number; fontWeight?: 400 | 600 | 700 }
+        > = {};
+
+        // 1. Row groups: unify font size AND vertical center baseline median (do NOT unify weight by row!).
+        const byIndex = new Map(labelItems.map((it) => [it.index, it]));
         for (const group of siblingGroups) {
           const collected = group
             .map((i) => metricsRef.current.get(i))
             .filter((m): m is NonNullable<typeof m> => Boolean(m));
           if (collected.length < group.length) continue;
-          ready = true;
           const groupMin = Math.max(...collected.map((m) => m.minFont));
-          const unifiedSize = Math.max(groupMin, Math.min(...collected.map((m) => m.fitFont)));
-          const sortedWeights = [...collected.map((m) => m.weight)].sort((a, b) => a - b);
-          const unifiedWeight = sortedWeights[Math.floor(sortedWeights.length / 2)];
+          const unifiedSize = Number(
+            Math.max(groupMin, Math.min(...collected.map((m) => m.fitFont))).toFixed(2),
+          );
+          const baselineY = Number(
+            median(group.map((i) => byIndex.get(i)!.centerYPx)).toFixed(2),
+          );
           for (const i of group) {
-            next[i] = { fontSize: Number(unifiedSize.toFixed(2)), fontWeight: unifiedWeight };
+            next[i] = { ...(next[i] || {}), fontSize: unifiedSize, centerYPx: baselineY };
           }
         }
-        if (!ready) return;
+
+        // 2. Column groups: smooth font weight by column majority vote once single-line metrics arrive.
+        const singleItems = labelItems.filter((it) => it.lineCount <= 1);
+        const allSinglesReady = singleItems.every((it) => metricsRef.current.has(it.index));
+        if (allSinglesReady && singleItems.length >= 2) {
+          const colInputs = singleItems.map((it) => ({
+            ...it,
+            weight: metricsRef.current.get(it.index)!.weight,
+          }));
+          const smoothed = smoothColumnWeights(colInputs);
+          for (const it of singleItems) {
+            next[it.index] = {
+              ...(next[it.index] || {}),
+              fontWeight: smoothed[it.index],
+            };
+          }
+        }
+
+        if (Object.keys(next).length === 0) return;
         setGroupOverrides((prev) => {
           const prevKeys = Object.keys(prev);
           const nextKeys = Object.keys(next);
@@ -837,7 +887,12 @@ export function ImageOverlayLayer({
             for (const k of nextKeys) {
               const p = prev[Number(k)];
               const n = next[Number(k)];
-              if (!p || Math.abs(p.fontSize - n.fontSize) > 0.15 || p.fontWeight !== n.fontWeight) {
+              if (
+                !p ||
+                Math.abs((p.fontSize ?? -1) - (n.fontSize ?? -1)) > 0.15 ||
+                Math.abs((p.centerYPx ?? -1) - (n.centerYPx ?? -1)) > 0.25 ||
+                p.fontWeight !== n.fontWeight
+              ) {
                 same = false;
                 break;
               }
@@ -847,7 +902,7 @@ export function ImageOverlayLayer({
           return next;
         });
       },
-    [siblingGroups],
+    [labelItems, siblingGroups],
   );
 
   const hasOverlays = overlays.length > 0;
@@ -957,7 +1012,8 @@ export function ImageOverlayLayer({
             stageSize={stageSize}
             referenceScale={referenceScale}
             groupFontSize={groupOverrides[index]?.fontSize}
-            groupFontWeight={groupOverrides[index]?.fontWeight}
+            groupCenterYPx={groupOverrides[index]?.centerYPx}
+            columnFontWeight={groupOverrides[index]?.fontWeight}
             onReportMetrics={handleReportMetrics}
             onPointerDownSegment={handleSegmentPointerDown}
           />

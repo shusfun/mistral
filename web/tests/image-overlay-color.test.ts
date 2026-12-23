@@ -6,11 +6,13 @@ import {
   estimateFontWeight,
   getLineAngleRad,
   groupAdjacentEraseBlocks,
+  groupColumnLabelIndices,
   groupSiblingLabelIndices,
   inferParagraphAlignment,
   isCenteredInContainer,
   sampleEraseGradient,
   sampleLineColors,
+  smoothColumnWeights,
   type OverlayLineGeom,
   type PixelBuffer,
   type RGB,
@@ -378,5 +380,57 @@ describe("estimateFontWeight", () => {
     }
     const bold = estimateFontWeight(boldBuf, line, { r: 37, g: 99, b: 235 }, { r: 255, g: 255, b: 255 });
     assert.ok(bold.weight === 600 || bold.weight === 700, `expected 600/700, got ${bold.weight}`);
+  });
+
+  it("detects medium-bold colored strokes on light background with adaptive FWHM threshold", () => {
+    const w = 160;
+    const h = 48;
+    const buf = makeSolidBuffer(w, h, { r: 248, g: 250, b: 252 });
+    // Red medium-bold stems (4px core + 1px anti-aliased edge)
+    for (let x = 20; x < 140; x += 14) {
+      fillRect(buf, x - 1, 10, x + 5, 38, { r: 224, g: 158, b: 158 });
+      fillRect(buf, x, 10, x + 4, 38, { r: 185, g: 28, b: 28 });
+    }
+    const line: OverlayLineGeom = { box: [16 / w, 8 / h, 144 / w, 40 / h] };
+    const res = estimateFontWeight(buf, line, { r: 248, g: 250, b: 252 }, { r: 185, g: 28, b: 28 });
+    assert.ok(res.weight === 600 || res.weight === 700, `expected bold, got ${res.weight}`);
+  });
+});
+
+describe("smoothColumnWeights (2 cols x 4 rows)", () => {
+  it("smooths left column to 700 and right column to 400 independently of rows", () => {
+    const items = [];
+    for (let r = 0; r < 4; r++) {
+      const cy = 120 + r * 68;
+      // Left column: 3 bold (700) + 1 misclassified regular (400) -> all 700
+      items.push({
+        index: r * 2,
+        box: [0.08, (cy - 10) / 600, 0.25, (cy + 10) / 600] as [number, number, number, number],
+        lineCount: 1,
+        lineHeightPx: 20,
+        leftXPx: 80,
+        centerXPx: 165,
+        centerYPx: cy,
+        weight: (r === 2 ? 400 : 700) as 400 | 600 | 700,
+      });
+      // Right column: 3 regular (400) + 1 misclassified bold (700) -> all 400
+      items.push({
+        index: r * 2 + 1,
+        box: [0.35, (cy - 10) / 600, 0.5, (cy + 10) / 600] as [number, number, number, number],
+        lineCount: 1,
+        lineHeightPx: 20,
+        leftXPx: 350,
+        centerXPx: 425,
+        centerYPx: cy,
+        weight: (r === 1 ? 700 : 400) as 400 | 600 | 700,
+      });
+    }
+    const groups = groupColumnLabelIndices(items);
+    assert.equal(groups.length, 2);
+    const smoothed = smoothColumnWeights(items);
+    for (let r = 0; r < 4; r++) {
+      assert.equal(smoothed[r * 2], 700);
+      assert.equal(smoothed[r * 2 + 1], 400);
+    }
   });
 });
