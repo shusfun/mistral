@@ -269,6 +269,11 @@ export function TranslatePage({
     [sourceText, preserveLines, limits],
   );
 
+  // 取消后一旦改了原文或翻译设置，就恢复「原文已改」提示，旧译文照常变淡。
+  useEffect(() => {
+    setCancelled(false);
+  }, [sourceText, targetLang, routing, selectedDeployment, preserveLines]);
+
   const isStale = useMemo(() => {
     if (segments.length === 0 || !translatedSnapshot) return false;
     const hasCompleted =

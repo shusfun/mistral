@@ -1231,17 +1231,19 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					cancelledByPreempt.Store(true)
 				default:
 				}
+				// Same lock order as the join path (table -> call): once the last waiter leaves,
+				// the call is unlinked before cancel so no new waiter can attach to a cancelled flight.
+				inflightTbl.mu.Lock()
 				call.mu.Lock()
 				call.waiters--
 				lastWaiter := call.waiters == 0
 				call.mu.Unlock()
+				if lastWaiter && inflightTbl.calls[flightKey] == call {
+					delete(inflightTbl.calls, flightKey)
+				}
+				inflightTbl.mu.Unlock()
 				if lastWaiter {
 					call.cancel()
-					inflightTbl.mu.Lock()
-					if inflightTbl.calls[flightKey] == call {
-						delete(inflightTbl.calls, flightKey)
-					}
-					inflightTbl.mu.Unlock()
 				}
 				return
 			}
