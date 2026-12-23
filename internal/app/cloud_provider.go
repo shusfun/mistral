@@ -111,12 +111,16 @@ func SplitLongSegment(source string, limit int) []string {
 }
 
 func (a *App) translateWithSplit(ctx context.Context, channel, promptModel, source, targetLang, trace string, invoke chunkInvoker) (string, string, error) {
+	return a.translateWithSplitOpts(ctx, channel, promptModel, source, targetLang, trace, true, invoke)
+}
+
+func (a *App) translateWithSplitOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
 	custom := a.customProtectedTerms()
 	if keepsOriginal(source, custom) {
 		return source, "", nil
 	}
 	if shielded, terms := shieldTerms(source, custom); terms != nil {
-		out, proto, err := a.translateWhole(ctx, channel, promptModel, shielded, targetLang, trace, invoke)
+		out, proto, err := a.translateWholeOpts(ctx, channel, promptModel, shielded, targetLang, trace, recordUsage, invoke)
 		if err == nil {
 			return unshieldTerms(out, terms), proto, nil
 		}
@@ -126,11 +130,15 @@ func (a *App) translateWithSplit(ctx context.Context, channel, promptModel, sour
 		// The model lost a term placeholder: a coherent sentence matters more than the term, so translate it unshielded.
 		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.term_fallback", "outcome", "success", "channel", channel, "terms", len(terms), "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateWithSplit")
 	}
-	return a.translateShielded(ctx, channel, promptModel, source, targetLang, trace, invoke)
+	return a.translateShieldedOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, invoke)
 }
 
 func (a *App) translateShielded(ctx context.Context, channel, promptModel, source, targetLang, trace string, invoke chunkInvoker) (string, string, error) {
-	out, proto, err := a.translateWhole(ctx, channel, promptModel, source, targetLang, trace, invoke)
+	return a.translateShieldedOpts(ctx, channel, promptModel, source, targetLang, trace, true, invoke)
+}
+
+func (a *App) translateShieldedOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
+	out, proto, err := a.translateWholeOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, invoke)
 	if err == nil || err.Error() != "invalid_response" || ctx.Err() != nil {
 		return out, proto, err
 	}
@@ -151,7 +159,7 @@ func (a *App) translateShielded(ctx context.Context, channel, promptModel, sourc
 			return nil
 		}
 		start := strings.Index(text, trimmed)
-		translated, p, e := a.translateWhole(ctx, channel, promptModel, trimmed, targetLang, trace, invoke)
+		translated, p, e := a.translateWholeOpts(ctx, channel, promptModel, trimmed, targetLang, trace, recordUsage, invoke)
 		if e != nil {
 			return e
 		}
@@ -180,6 +188,10 @@ func (a *App) translateShielded(ctx context.Context, channel, promptModel, sourc
 }
 
 func (a *App) translateWhole(ctx context.Context, channel, promptModel, source, targetLang, trace string, invoke chunkInvoker) (string, string, error) {
+	return a.translateWholeOpts(ctx, channel, promptModel, source, targetLang, trace, true, invoke)
+}
+
+func (a *App) translateWholeOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
 	splitLimit := 900
 	if r, err := LoadTranslationRules(); err == nil && r.SplitLimit > 0 {
 		splitLimit = r.SplitLimit
@@ -188,7 +200,10 @@ func (a *App) translateWhole(ctx context.Context, channel, promptModel, source, 
 	if SingleTextModel(promptModel) {
 		chunks = SplitLongSegment(source, splitLimit)
 	}
-	st := a.root().ensureTranslationStore()
+	var st *store.Store
+	if recordUsage {
+		st = a.root().ensureTranslationStore()
+	}
 	var outParts []string
 	var lastProto string
 	for _, chunk := range chunks {
@@ -272,8 +287,19 @@ func localCacheScope(target *App) string {
 }
 
 func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
+	return a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+}
+
+func (a *App) probeChannelTranslation(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
+	return a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
+}
+
+func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, error) {
 	root := a.root()
-	st := root.ensureTranslationStore()
+	var st *store.Store
+	if recordUsage {
+		st = root.ensureTranslationStore()
+	}
 
 	if ch.Kind == "deepl" {
 		chars := utf8.RuneCountInString(source)
@@ -307,7 +333,7 @@ func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride
 	if modelID == "" {
 		return "", "", &protocolHTTPError{Code: "model_required", Permanent: true}
 	}
-	return root.translateWithSplit(ctx, "cloud", modelID, source, targetLang, trace, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
-		return root.callLLMChannelWithProbe(callCtx, ch, modelID, chunk, targetLang, trace)
+	return root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
+		return root.callLLMChannelWithProbeOpts(callCtx, ch, modelID, chunk, targetLang, trace, persistDetected)
 	})
 }

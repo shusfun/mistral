@@ -165,8 +165,8 @@ func TestDraftChannelErrorsNeverEchoKey(t *testing.T) {
 		wantCode int
 		wantErr  string
 	}{
-		{"上游拒绝 Key 拉取", "/api/v1/channels/models", map[string]any{"kind": "llm", "protocol": "openai_chat", "base_url": srv.URL, "api_key": wrongKey}, 502, "cloud_key_required"},
-		{"上游拒绝 Key 测试", "/api/v1/channels/test", map[string]any{"kind": "llm", "protocol": "openai_chat", "base_url": srv.URL, "api_key": wrongKey, "model": "draft-a"}, 200, "cloud_key_required"},
+		{"上游拒绝 Key 拉取", "/api/v1/channels/models", map[string]any{"kind": "llm", "protocol": "openai_chat", "base_url": srv.URL, "api_key": wrongKey}, 502, "cloud_auth_rejected"},
+		{"上游拒绝 Key 测试", "/api/v1/channels/test", map[string]any{"kind": "llm", "protocol": "openai_chat", "base_url": srv.URL, "api_key": wrongKey, "model": "draft-a"}, 200, "cloud_auth_rejected"},
 		{"非回环 http 地址", "/api/v1/channels/models", map[string]any{"kind": "llm", "protocol": "auto", "base_url": "http://example.com", "api_key": wrongKey}, 400, "invalid_endpoint"},
 		{"缺 Key", "/api/v1/channels/models", map[string]any{"kind": "llm", "protocol": "auto", "base_url": srv.URL, "api_key": " "}, 400, "cloud_key_required"},
 		{"测试缺模型", "/api/v1/channels/test", map[string]any{"kind": "llm", "protocol": "auto", "base_url": srv.URL, "api_key": wrongKey}, 400, "model_required"},

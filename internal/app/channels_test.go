@@ -300,19 +300,19 @@ func TestAutoProbeFallback404AndNoFallback401(t *testing.T) {
 		t.Fatalf("expected detected protocol openai_responses to be saved, got %q", det)
 	}
 
-	// 401 on claude-* (prefers anthropic) must NOT fallback to another protocol.
+	// 401 on claude-* (prefers anthropic) in auto mode continues probing remaining protocols (task R2 #3).
 	hits.Store(0)
 	chAuth := Channel{
 		ID: "ch_auth1", Label: "AuthFail", Kind: "llm", Protocol: "auto",
 		BaseURL: srv.URL, APIKey: "sk-bad", Model: "claude-test", Enabled: true,
 		Params: defaultChannelParams(),
 	}
-	_, _, err = a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), chAuth, "claude-test", "Hello", "zh-CN", "")
-	if err == nil || !isPermanentRouteError(err) {
-		t.Fatalf("expected permanent auth error, got %v", err)
+	gotAuth, protoAuth, err := a.translateViaChannel(httptest.NewRequest("GET", "/", nil).Context(), chAuth, "claude-test", "Hello", "zh-CN", "")
+	if err != nil || protoAuth != "openai_responses" || gotAuth != "探测成功" {
+		t.Fatalf("auto mode must continue after 401 and fallback to openai_responses, got (%q, %q, %v)", gotAuth, protoAuth, err)
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("401 must NOT switch protocol, expected 1 request, got %d", hits.Load())
+	if hits.Load() < 2 {
+		t.Fatalf("auto mode must try subsequent protocols after 401, expected >=2 requests, got %d", hits.Load())
 	}
 }
 

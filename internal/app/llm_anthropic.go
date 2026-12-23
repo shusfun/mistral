@@ -35,7 +35,7 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, promp
 		return chatUsageResult{}, err
 	}
 	if status != http.StatusOK {
-		return chatUsageResult{}, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	out, err := extractAnthropicMessagesWithUsage(respBytes, utf8.RuneCountInString(source))
 	if err != nil {
@@ -92,7 +92,7 @@ func fetchAnthropicModels(ctx context.Context, endpoint, apiKey string) ([]Chann
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, classifyHTTPFailure(status, retryAfter, respBytes, false)
+		return nil, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)
 	}
 	var parsed struct {
 		Data []struct {
