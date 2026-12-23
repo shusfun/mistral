@@ -316,6 +316,12 @@ export async function initDesktopBridge(
       error: typeof error === "string" ? error : undefined,
     });
   };
+  // 桌面端按指定页面唤起窗口（POST /api/v1/manager/show 的 route），只改 hash，不整页重载，保住各页状态。
+  rt.Events?.On?.("desktop:navigate", (event: any) => {
+    const route = (event?.data || event)?.route;
+    if (typeof route === "string" && /^[a-z]+$/.test(route)) window.location.hash = route;
+  });
+
   rt.Events?.On?.("desktop:screenshot-captured", (event: any) => {
     handleScreenshot(event?.data || event);
   });

@@ -55,7 +55,13 @@ func (s *Service) text(zh, en string) string {
 	}
 	return zh
 }
-func (s *Service) Show()       { s.window.Show(); s.window.Restore(); s.window.Focus() }
+func (s *Service) Show() { s.window.Show(); s.window.Restore(); s.window.Focus() }
+
+// ShowRoute 唤起窗口并让管理台切到指定页面；route 已由 /api/v1/manager/show 按白名单校验。
+func (s *Service) ShowRoute(route string) {
+	s.Show()
+	s.host.Event.Emit("desktop:navigate", map[string]string{"route": route})
+}
 func (s *Service) Ready() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ready }
 
 func desktopTrace() string {

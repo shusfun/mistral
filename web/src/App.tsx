@@ -556,8 +556,6 @@ export function App() {
               />
             ) : data ? (
               (() => {
-                // Keep-alive (C6): other routes' pages will accept active?: boolean after merge.
-                const activeProps = (active: boolean) => ({ active }) as unknown as Record<string, never>;
                 const renderPage = (route: RouteId, active: boolean) => {
                   switch (route) {
                     case "overview":
@@ -570,7 +568,7 @@ export function App() {
                             await loadModelsList();
                           }}
                           onNavigate={navigateRoute}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "translate":
@@ -599,7 +597,7 @@ export function App() {
                             await loadModelsList(trace);
                           }}
                           onNavigateHash={navigateHash}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "models":
@@ -613,7 +611,7 @@ export function App() {
                             await loadStatus();
                             await loadModelsList();
                           }}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "channels":
@@ -622,7 +620,7 @@ export function App() {
                           data={data}
                           locale={locale}
                           onNavigate={navigateRoute}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "cache":
@@ -634,16 +632,17 @@ export function App() {
                           onRefresh={async () => {
                             await loadStatus();
                           }}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "device":
                       return (
                         <DevicePage
                           deviceInfo={deviceInfo}
+                          data={data}
                           locale={locale}
                           onDetect={detectDevice}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "connection":
@@ -654,19 +653,20 @@ export function App() {
                           onRefresh={async () => {
                             await loadStatus();
                           }}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "activity":
                       return (
                         <ActivityPage
                           operations={data.operations || []}
+                          onNavigate={navigateRoute}
                           locale={locale}
                           onRefresh={async () => {
                             await loadStatus();
                             await loadModelsList();
                           }}
-                          {...activeProps(active)}
+                          active={active}
                         />
                       );
                     case "updates":

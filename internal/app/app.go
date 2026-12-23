@@ -70,7 +70,7 @@ type Config struct {
 	ClientTokens          []ClientGrant `json:"client_tokens,omitempty"`
 	ScreenshotHotkey      string        `json:"screenshot_hotkey,omitempty"`
 	LaunchAtLogin         bool          `json:"launch_at_login,omitempty"`
-	CloudImageConfirmed   bool          `json:"cloud_image_confirmed,omitempty"`
+	CloudImageConfirmed   bool          `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
 }
 
 type State struct {

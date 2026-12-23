@@ -602,7 +602,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       }
       if (effectiveKind !== "llm") return fail(res, 400, "models_not_supported"), true;
       if (!hasOverride && state.modelFetchFails.has(ch.id)) {
-        return fail(res, 502, "models_fetch_failed", "GET https://openrouter.ai/api/v1/models → 502 Bad Gateway"), true;
+        return fail(res, 502, "models_fetch_failed", "GET https://gateway.example.com/v1/models → 502 Bad Gateway"), true;
       }
       const fetched = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "gpt-5.4-mini", "gpt-5.4", "gemini-3-flash", "deepseek-v4"];
       if (hasOverride) {
