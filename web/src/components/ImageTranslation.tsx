@@ -8,8 +8,10 @@ import {
 import { normalizeUiLang, toast } from "@shared/design-system";
 import {
   computeMaxBoxExpansion,
+  estimateFontWeight,
   getParagraphAngleRad,
   groupAdjacentEraseBlocks,
+  groupSiblingLabelIndices,
   inferParagraphAlignment,
   median,
   sampleParagraphColors,
@@ -244,6 +246,12 @@ interface OverlaySegmentProps extends ImageOverlay {
   pixelBuffer: PixelBuffer | null;
   stageSize: { width: number; height: number };
   referenceScale: number;
+  groupFontSize?: number;
+  groupFontWeight?: 400 | 600 | 700;
+  onReportMetrics?: (
+    index: number,
+    metrics: { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean },
+  ) => void;
   onPointerDownSegment?: (index: number, event: PointerEvent) => void;
 }
 
@@ -257,6 +265,9 @@ export function ImageTranslation({
   pixelBuffer,
   stageSize,
   referenceScale = 1,
+  groupFontSize,
+  groupFontWeight,
+  onReportMetrics,
   onPointerDownSegment,
 }: OverlaySegmentProps) {
   const frameRef = useRef<HTMLDivElement>(null);
@@ -306,6 +317,18 @@ export function ImageTranslation({
 
   const singleLine = effectiveLines.length <= 1;
 
+  const estimatedWeight = useMemo<400 | 600 | 700>(() => {
+    if (!pixelBuffer) return 400;
+    return estimateFontWeight(
+      pixelBuffer,
+      effectiveLines[0],
+      sampled.paragraph.background,
+      sampled.paragraph.text,
+    ).weight;
+  }, [pixelBuffer, effectiveLines, sampled.paragraph.background, sampled.paragraph.text]);
+
+  const appliedFontWeight = groupFontWeight ?? estimatedWeight;
+
   useLayoutEffect(() => {
     const frame = frameRef.current;
     const label = labelRef.current;
@@ -324,31 +347,105 @@ export function ImageTranslation({
     const minFont = Math.max(estimatedSource * MIN_FONT_RATIO, MIN_FONT_PX * referenceScale);
     const startFont = Math.max(minFont, estimatedSource);
 
-    const applySize = (widthPx: number, heightPx: number, fontPx: number) => {
+    label.style.fontWeight = String(appliedFontWeight);
+
+    const applySize = (widthPx: number, heightPx: number, fontPx: number, nowrap = false) => {
       frame.style.width = `${widthPx}px`;
       frame.style.height = `${heightPx}px`;
       label.style.fontSize = `${fontPx}px`;
       label.style.display = "block";
-      label.style.whiteSpace = "pre-wrap";
+      label.style.whiteSpace = nowrap ? "nowrap" : "pre-wrap";
       label.style.webkitLineClamp = "";
       label.style.webkitBoxOrient = "";
       label.style.overflow = "visible";
       label.style.textOverflow = "clip";
     };
 
-    const fitsIn = (widthPx: number, heightPx: number, fontPx: number) => {
-      applySize(widthPx, heightPx, fontPx);
+    const fitsIn = (widthPx: number, heightPx: number, fontPx: number, nowrap = false) => {
+      applySize(widthPx, heightPx, fontPx, nowrap);
+      const vPad = nowrap ? 0 : padY * 2;
       const availW = Math.max(1, widthPx - padX * 2);
-      const availH = Math.max(1, heightPx - padY * 2);
+      const availH = Math.max(1, heightPx - vPad);
       return label.offsetHeight <= availH + 1 && label.scrollWidth <= availW + 1;
     };
+
+    // Measure natural single-line fitting font size (for sibling group unification).
+    // For left-aligned single-line cells (e.g. table cells where CJK/English expands slightly),
+    // allow up to 1.5x original width within safe neighbor bounds so one narrow cell like "18 ms"
+    // doesn't shrink the entire row down to 10px.
+    let naturalFitFont = startFont;
+    if (singleLine) {
+      const measureW =
+        align === "center" || paraAngle !== 0
+          ? origW
+          : (() => {
+              const exp = computeMaxBoxExpansion(box, siblingBoxes);
+              const maxRightW = (exp.maxX1 - box[0]) * w;
+              return Math.max(origW, Math.min(maxRightW, origW * 1.5));
+            })();
+      if (fitsIn(measureW, origH, startFont, true)) {
+        naturalFitFont = startFont;
+      } else if (fitsIn(measureW, origH, minFont, true)) {
+        let lo = minFont;
+        let hi = startFont;
+        for (let i = 0; i < 10 && hi - lo > 0.2; i++) {
+          const mid = (lo + hi) * 0.5;
+          if (fitsIn(measureW, origH, mid, true)) lo = mid;
+          else hi = mid;
+        }
+        naturalFitFont = lo;
+      } else {
+        naturalFitFont = minFont;
+      }
+      onReportMetrics?.(index, {
+        fitFont: Number(naturalFitFont.toFixed(2)),
+        minFont: Number(minFont.toFixed(2)),
+        weight: estimatedWeight,
+        singleLine: true,
+      });
+    }
 
     let finalW = origW;
     let finalH = origH;
     let finalFont = startFont;
     let didTruncate = false;
+    let renderNowrap = false;
 
-    if (fitsIn(origW, origH, startFont)) {
+    if (singleLine && typeof groupFontSize === "number" && Number.isFinite(groupFontSize)) {
+      const targetFont = Math.max(minFont, groupFontSize);
+      finalFont = targetFont;
+      if (fitsIn(origW, origH, targetFont, true)) {
+        renderNowrap = true;
+      } else if (paraAngle === 0) {
+        // Expand horizontally within safe sibling bounds while keeping single-line vertical centering.
+        const expRight = computeMaxBoxExpansion(box, siblingBoxes);
+        const maxRightW = (expRight.maxX1 - box[0]) * w;
+        if (maxRightW > origW + 1 && fitsIn(maxRightW, origH, targetFont, true)) {
+          let lo = origW;
+          let hi = maxRightW;
+          for (let i = 0; i < 8 && hi - lo > 2; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (fitsIn(mid, origH, targetFont, true)) hi = mid;
+            else lo = mid;
+          }
+          finalW = hi;
+          renderNowrap = true;
+        } else {
+          finalW = maxRightW > origW + 1 ? maxRightW : origW;
+          didTruncate = !fitsIn(finalW, origH, targetFont, true);
+          renderNowrap = true;
+        }
+      } else {
+        renderNowrap = true;
+        didTruncate = true;
+      }
+    } else if (singleLine && fitsIn(origW, origH, startFont, true)) {
+      finalFont = startFont;
+      renderNowrap = true;
+    } else if (singleLine && fitsIn(origW, origH, minFont, true)) {
+      finalFont = naturalFitFont;
+      renderNowrap = true;
+    } else if (fitsIn(origW, origH, startFont)) {
       finalFont = startFont;
     } else if (fitsIn(origW, origH, minFont)) {
       let lo = minFont;
@@ -399,16 +496,16 @@ export function ImageTranslation({
         let found = false;
         for (const cand of candidates) {
           if (cand.w <= origW + 1 && cand.h <= origH + 1) continue;
-          if (fitsIn(cand.w, cand.h, minFont)) {
+          const tryNowrap = singleLine && cand.h <= origH + 1;
+          if (fitsIn(cand.w, cand.h, minFont, tryNowrap)) {
             let bestW = cand.w;
             let bestH = cand.h;
-            // Tighten expanded width or height so the box stays close to actual text bounds.
             if (cand.w > origW + 1 && cand.h <= origH + 1) {
               let lo = origW;
               let hi = cand.w;
               for (let i = 0; i < 8 && hi - lo > 2; i++) {
                 const mid = (lo + hi) * 0.5;
-                if (fitsIn(mid, origH, minFont)) hi = mid;
+                if (fitsIn(mid, origH, minFont, tryNowrap)) hi = mid;
                 else lo = mid;
               }
               bestW = hi;
@@ -424,13 +521,13 @@ export function ImageTranslation({
             }
             finalW = bestW;
             finalH = bestH;
+            renderNowrap = tryNowrap;
             found = true;
             break;
           }
         }
 
         if (!found) {
-          // Use the largest safe area (prefer downward expansion to avoid encroaching on neighbor columns).
           finalW = Math.max(origW, Math.min(maxRightW, singleLine ? maxRightW : origW));
           finalH = Math.max(origH, maxBottomFor(finalW));
           if (!fitsIn(finalW, finalH, minFont) && maxRightW > finalW + 1) {
@@ -444,19 +541,25 @@ export function ImageTranslation({
       }
     }
 
+    const centeredSingleLine = singleLine && (renderNowrap || finalH <= origH + 4);
     frame.style.width = `${finalW}px`;
     frame.style.height = `${finalH}px`;
-    frame.style.padding = `${padY}px ${padX}px`;
-    frame.style.alignContent =
-      singleLine && finalH <= origH + 4 ? "center" : "start";
+    frame.style.padding = centeredSingleLine ? `0 ${padX}px` : `${padY}px ${padX}px`;
+    frame.style.display = "flex";
+    frame.style.alignItems = centeredSingleLine ? "center" : "flex-start";
+    frame.style.justifyContent =
+      align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start";
     frame.dataset.overflowed =
       finalW > origW + 2 || finalH > origH + 2 ? "true" : "false";
     label.style.fontSize = `${finalFont}px`;
-    label.style.lineHeight = String(LINE_HEIGHT_RATIO);
+    label.style.fontWeight = String(appliedFontWeight);
+    label.style.lineHeight = centeredSingleLine ? "1.1" : String(LINE_HEIGHT_RATIO);
 
     if (didTruncate) {
-      const availH = Math.max(1, finalH - padY * 2);
-      const maxLines = Math.max(1, Math.floor(availH / (finalFont * LINE_HEIGHT_RATIO)));
+      const availH = Math.max(1, finalH - (centeredSingleLine ? 0 : padY * 2));
+      const maxLines = renderNowrap
+        ? 1
+        : Math.max(1, Math.floor(availH / (finalFont * LINE_HEIGHT_RATIO)));
       if (maxLines <= 1) {
         label.style.display = "block";
         label.style.whiteSpace = "nowrap";
@@ -474,7 +577,7 @@ export function ImageTranslation({
       }
     } else {
       label.style.display = "block";
-      label.style.whiteSpace = "pre-wrap";
+      label.style.whiteSpace = renderNowrap ? "nowrap" : "pre-wrap";
       label.style.overflow = "visible";
       label.style.textOverflow = "clip";
       label.style.webkitLineClamp = "";
@@ -495,6 +598,12 @@ export function ImageTranslation({
     singleLine,
     padX,
     padY,
+    align,
+    index,
+    estimatedWeight,
+    appliedFontWeight,
+    groupFontSize,
+    onReportMetrics,
   ]);
 
   return (
@@ -659,6 +768,88 @@ export function ImageOverlayLayer({
   const inpaintUrl = useInpaintOverlayUrl(pixelBuffer, overlays, active);
   const peeking = useHoldAltPeek(active && overlays.length > 0);
 
+  // Sibling single-line label group unification (font size + font weight)
+  const metricsRef = useRef(
+    new Map<number, { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean }>(),
+  );
+  const [groupOverrides, setGroupOverrides] = useState<
+    Record<number, { fontSize: number; fontWeight: 400 | 600 | 700 }>
+  >({});
+
+  const siblingGroups = useMemo(() => {
+    if (stageSize.width <= 0 || stageSize.height <= 0 || overlays.length < 2) {
+      return [] as number[][];
+    }
+    const items = overlays.map((ov, idx) => {
+      const lns = ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
+      const hPx =
+        lns.length === 1
+          ? estimateLineHeightPx(lns[0], stageSize.width, stageSize.height)
+          : (ov.box[3] - ov.box[1]) * stageSize.height;
+      const cyPx = ((ov.box[1] + ov.box[3]) * 0.5) * stageSize.height;
+      return {
+        index: idx,
+        box: ov.box,
+        lineCount: lns.length,
+        lineHeightPx: hPx,
+        centerYPx: cyPx,
+      };
+    });
+    return groupSiblingLabelIndices(items).filter((g) => g.length >= 2);
+  }, [overlays, stageSize.width, stageSize.height]);
+
+  useEffect(() => {
+    metricsRef.current.clear();
+    setGroupOverrides({});
+  }, [overlays, src]);
+
+  const handleReportMetrics = useMemo(
+    () =>
+      (
+        idx: number,
+        metrics: { fitFont: number; minFont: number; weight: 400 | 600 | 700; singleLine: boolean },
+      ) => {
+        metricsRef.current.set(idx, metrics);
+        if (siblingGroups.length === 0) return;
+
+        const next: Record<number, { fontSize: number; fontWeight: 400 | 600 | 700 }> = {};
+        let ready = false;
+        for (const group of siblingGroups) {
+          const collected = group
+            .map((i) => metricsRef.current.get(i))
+            .filter((m): m is NonNullable<typeof m> => Boolean(m));
+          if (collected.length < group.length) continue;
+          ready = true;
+          const groupMin = Math.max(...collected.map((m) => m.minFont));
+          const unifiedSize = Math.max(groupMin, Math.min(...collected.map((m) => m.fitFont)));
+          const sortedWeights = [...collected.map((m) => m.weight)].sort((a, b) => a - b);
+          const unifiedWeight = sortedWeights[Math.floor(sortedWeights.length / 2)];
+          for (const i of group) {
+            next[i] = { fontSize: Number(unifiedSize.toFixed(2)), fontWeight: unifiedWeight };
+          }
+        }
+        if (!ready) return;
+        setGroupOverrides((prev) => {
+          const prevKeys = Object.keys(prev);
+          const nextKeys = Object.keys(next);
+          if (prevKeys.length === nextKeys.length) {
+            let same = true;
+            for (const k of nextKeys) {
+              const p = prev[Number(k)];
+              const n = next[Number(k)];
+              if (!p || Math.abs(p.fontSize - n.fontSize) > 0.15 || p.fontWeight !== n.fontWeight) {
+                same = false;
+                break;
+              }
+            }
+            if (same) return prev;
+          }
+          return next;
+        });
+      },
+    [siblingGroups],
+  );
+
   const hasOverlays = overlays.length > 0;
   useLayoutEffect(() => {
     const el = layerRef.current;
@@ -765,6 +956,9 @@ export function ImageOverlayLayer({
             pixelBuffer={pixelBuffer}
             stageSize={stageSize}
             referenceScale={referenceScale}
+            groupFontSize={groupOverrides[index]?.fontSize}
+            groupFontWeight={groupOverrides[index]?.fontWeight}
+            onReportMetrics={handleReportMetrics}
             onPointerDownSegment={handleSegmentPointerDown}
           />
         ))}

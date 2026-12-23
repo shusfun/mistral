@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import {
   computeMaxBoxExpansion,
   contrastRatio,
+  estimateFontWeight,
   getLineAngleRad,
   groupAdjacentEraseBlocks,
+  groupSiblingLabelIndices,
   inferParagraphAlignment,
   isCenteredInContainer,
   sampleEraseGradient,
@@ -336,5 +338,45 @@ describe("isCenteredInContainer", () => {
     const buf: PixelBuffer = { data, width, height };
     const line: OverlayLineGeom = { box: [0.08, 0.25, 0.55, 0.7] };
     assert.equal(isCenteredInContainer(buf, line, { r: 90, g: 45, b: 90 }), false);
+  });
+});
+
+describe("groupSiblingLabelIndices", () => {
+  it("groups same-row single-line labels with similar height and separates different rows/heights", () => {
+    const groups = groupSiblingLabelIndices([
+      { index: 0, box: [0.1, 0.7, 0.22, 0.74], lineCount: 1, lineHeightPx: 24, centerYPx: 432 },
+      { index: 1, box: [0.3, 0.7, 0.42, 0.74], lineCount: 1, lineHeightPx: 25, centerYPx: 434 },
+      { index: 2, box: [0.5, 0.7, 0.62, 0.74], lineCount: 1, lineHeightPx: 23, centerYPx: 431 },
+      // Much taller heading on same band -> separate group
+      { index: 3, box: [0.7, 0.68, 0.9, 0.76], lineCount: 1, lineHeightPx: 42, centerYPx: 432 },
+      // Same height on a different vertical band -> separate group
+      { index: 4, box: [0.1, 0.2, 0.25, 0.24], lineCount: 1, lineHeightPx: 24, centerYPx: 132 },
+      // Multi-line paragraph -> excluded from single-line groups
+      { index: 5, box: [0.1, 0.7, 0.4, 0.8], lineCount: 2, lineHeightPx: 24, centerYPx: 432 },
+    ]);
+    assert.deepEqual(groups, [[0, 1, 2], [3], [4]]);
+  });
+});
+
+describe("estimateFontWeight", () => {
+  it("distinguishes regular thin strokes (400) from bold thick strokes (600/700)", () => {
+    const w = 160;
+    const h = 48;
+    // Thin vertical stems (1px wide spaced every 12px) on white background
+    const thinBuf = makeSolidBuffer(w, h, { r: 255, g: 255, b: 255 });
+    for (let x = 20; x < 140; x += 12) {
+      fillRect(thinBuf, x, 10, x + 1, 38, { r: 20, g: 20, b: 20 });
+    }
+    const line: OverlayLineGeom = { box: [16 / w, 8 / h, 144 / w, 40 / h] };
+    const thin = estimateFontWeight(thinBuf, line, { r: 255, g: 255, b: 255 }, { r: 20, g: 20, b: 20 });
+    assert.equal(thin.weight, 400);
+
+    // Bold thick vertical stems (5px wide spaced every 12px) on blue background
+    const boldBuf = makeSolidBuffer(w, h, { r: 37, g: 99, b: 235 });
+    for (let x = 20; x < 140; x += 12) {
+      fillRect(boldBuf, x, 10, x + 5, 38, { r: 255, g: 255, b: 255 });
+    }
+    const bold = estimateFontWeight(boldBuf, line, { r: 37, g: 99, b: 235 }, { r: 255, g: 255, b: 255 });
+    assert.ok(bold.weight === 600 || bold.weight === 700, `expected 600/700, got ${bold.weight}`);
   });
 });

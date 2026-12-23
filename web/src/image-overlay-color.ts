@@ -28,9 +28,18 @@ export interface SampledColors {
 
 export type OverlayAlign = "left" | "center" | "right";
 
-export interface BoxExpansion {
-  maxX1: number;
-  maxY1: number;
+export interface LabelGroupItem {
+  index: number;
+  box: [number, number, number, number];
+  lineCount: number;
+  lineHeightPx: number;
+  centerYPx: number;
+}
+
+export interface FontWeightEstimate {
+  weight: 400 | 600 | 700;
+  medianRunRatio: number;
+  fgDensity: number;
 }
 
 export interface EraseGradientResult {
@@ -904,6 +913,147 @@ export function inferParagraphAlignment(
     return "right";
   }
   return "left";
+}
+
+export interface BoxExpansion {
+  maxX1: number;
+  maxY1: number;
+}
+
+/**
+ * Group single-line sibling labels that have similar line height (<= 15% difference) and sit in
+ * the same horizontal band (vertical center difference <= 0.5 * min line height).
+ * Returns groups of original overlay indices.
+ */
+export function groupSiblingLabelIndices(
+  items: LabelGroupItem[],
+): number[][] {
+  const singles = items.filter((it) => it.lineCount <= 1 && it.lineHeightPx > 0);
+  if (singles.length === 0) return [];
+
+  const parent = singles.map((_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < singles.length; i++) {
+    for (let j = i + 1; j < singles.length; j++) {
+      const a = singles[i];
+      const b = singles[j];
+      const maxH = Math.max(a.lineHeightPx, b.lineHeightPx);
+      const minH = Math.min(a.lineHeightPx, b.lineHeightPx);
+      // Allow up to 30% height variance so Latin words without descenders (e.g. "Approve", "Healthy")
+      // still group with same-row siblings containing descenders ("Publish", "Gateway").
+      const heightSimilar = (maxH - minH) / maxH <= 0.30;
+      const sameBand = Math.abs(a.centerYPx - b.centerYPx) <= 0.5 * minH;
+      if (heightSimilar && sameBand) {
+        union(i, j);
+      }
+    }
+  }
+
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < singles.length; i++) {
+    const r = find(i);
+    let arr = buckets.get(r);
+    if (!arr) {
+      arr = [];
+      buckets.set(r, arr);
+    }
+    arr.push(singles[i].index);
+  }
+  return Array.from(buckets.values());
+}
+
+/**
+ * Estimate font weight (400 / 600 / 700) from horizontal stroke run lengths and active-box
+ * foreground density inside a line's pixel region.
+ */
+export function estimateFontWeight(
+  buf: PixelBuffer,
+  line: OverlayLineGeom,
+  bgColor: RGB,
+  fgColor: RGB,
+): FontWeightEstimate {
+  const regular: FontWeightEstimate = {
+    weight: 400,
+    medianRunRatio: 0,
+    fgDensity: 0,
+  };
+  if (buf.width <= 0 || buf.height <= 0 || buf.data.length === 0) {
+    return regular;
+  }
+
+  const x0 = Math.max(0, Math.floor(clamp01(line.box[0]) * buf.width));
+  const y0 = Math.max(0, Math.floor(clamp01(line.box[1]) * buf.height));
+  const x1 = Math.min(buf.width - 1, Math.ceil(clamp01(line.box[2]) * buf.width));
+  const y1 = Math.min(buf.height - 1, Math.ceil(clamp01(line.box[3]) * buf.height));
+  const lineH = Math.max(1, y1 - y0 + 1);
+  const lineW = Math.max(1, x1 - x0 + 1);
+  if (lineH < 6 || lineW < 6) return regular;
+
+  // Scan middle band vertically to avoid top/bottom empty padding and edge borders.
+  const scanTop = Math.min(y1, y0 + Math.floor(lineH * 0.16));
+  const scanBot = Math.max(scanTop, y1 - Math.floor(lineH * 0.16));
+  const maxRun = Math.max(3, Math.floor(lineH * 0.45));
+
+  const runs: number[] = [];
+  let fgTotal = 0;
+  let sampleTotal = 0;
+  let minFgX = Infinity;
+  let maxFgX = -1;
+
+  for (let y = scanTop; y <= scanBot; y++) {
+    let run = 0;
+    for (let x = x0; x <= x1; x++) {
+      const px = readPixel(buf, x, y);
+      sampleTotal++;
+      const isFg =
+        px !== null &&
+        rgbDist(px, bgColor) > 42 &&
+        rgbDist(px, fgColor) < rgbDist(px, bgColor);
+      if (isFg) {
+        fgTotal++;
+        if (x < minFgX) minFgX = x;
+        if (x > maxFgX) maxFgX = x;
+        run++;
+      } else if (run > 0) {
+        if (run >= 1 && run <= maxRun) runs.push(run);
+        run = 0;
+      }
+    }
+    if (run >= 1 && run <= maxRun) runs.push(run);
+  }
+
+  if (fgTotal < 8 || runs.length < 4 || sampleTotal === 0) {
+    return regular;
+  }
+
+  const scanRows = scanBot - scanTop + 1;
+  const activeSpan = maxFgX >= minFgX ? maxFgX - minFgX + 1 : lineW;
+  const fgDensity = fgTotal / Math.max(1, activeSpan * scanRows);
+  const medianRunRatio = median(runs) / lineH;
+
+  let weight: 400 | 600 | 700 = 400;
+  if (medianRunRatio >= 0.135 || fgDensity >= 0.30) {
+    weight = 700;
+  } else if (medianRunRatio >= 0.105 || fgDensity >= 0.225) {
+    weight = 600;
+  }
+  return {
+    weight,
+    medianRunRatio: Number(medianRunRatio.toFixed(4)),
+    fgDensity: Number(fgDensity.toFixed(4)),
+  };
 }
 
 export function computeMaxBoxExpansion(
