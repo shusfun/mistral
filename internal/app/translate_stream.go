@@ -502,14 +502,15 @@ func (a *App) registerTabStreamOwned(ctx context.Context, owner string, tabID in
 }
 
 type streamTranslateResult struct {
-	tr             string
-	channel        string
-	routeID        string
-	modelName      string
-	scopeUsed      string
-	fallbackReason string
-	retryAfterSecs int
-	err            error
+	tr                 string
+	channel            string
+	routeID            string
+	modelName          string
+	scopeUsed          string
+	detectedSourceLang string
+	fallbackReason     string
+	retryAfterSecs     int
+	err                error
 }
 
 type inflightTranslation struct {
@@ -559,11 +560,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "translation_input_empty")
 		return
 	}
-	if len(req.Segments) > maxTranslationSegments {
-		fail(w, 400, "translation_too_many_segments")
-		return
-	}
 	seenIdx := make(map[int]bool, len(req.Segments))
+	verbatimIdx := make(map[int]bool)
+	translatableCount := 0
 	totalRunes := 0
 	for i := range req.Segments {
 		seg := &req.Segments[i]
@@ -580,13 +579,23 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "translation_input_empty")
 			return
 		}
+		seg.Priority = clampPriority(seg.Priority)
+		// ADR 0013: verbatim fenced code blocks are never routed, billed, or cached, so exclude them from C4 limits.
+		if isVerbatimFencedCode(seg.Source) {
+			verbatimIdx[seg.Index] = true
+			continue
+		}
+		translatableCount++
 		segRunes := utf8.RuneCountInString(seg.Source)
 		if segRunes > maxTranslationSegmentChars {
 			fail(w, 400, "translation_segment_too_long")
 			return
 		}
 		totalRunes += segRunes
-		seg.Priority = clampPriority(seg.Priority)
+	}
+	if translatableCount > maxTranslationSegments {
+		fail(w, 400, "translation_too_many_segments")
+		return
 	}
 	if totalRunes > maxTranslationTotalChars {
 		fail(w, 400, "translation_total_too_long")
@@ -694,15 +703,41 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
-	// Fast check cache first in case another tab/stream just populated any segment
+	// Emit verbatim fenced code blocks immediately before cache lookup, term checks, or local warmup (ADR 0013).
 	pendingSegs := make([]StreamSegmentInput, 0, len(req.Segments))
 	completedCount := 0
 	failedCount := 0
+	detectedSourceLang := ""
 	var countMu sync.Mutex
 
+	nonVerbatimSegs := make([]StreamSegmentInput, 0, len(req.Segments))
+	for _, seg := range req.Segments {
+		if verbatimIdx[seg.Index] {
+			completedCount++
+			_ = sendEvent(map[string]any{
+				"type":        "segment",
+				"index":       seg.Index,
+				"translation": seg.Source,
+				"channel":     "verbatim",
+				"source_kind": "verbatim",
+			})
+			continue
+		}
+		nonVerbatimSegs = append(nonVerbatimSegs, seg)
+	}
+	if len(nonVerbatimSegs) == 0 {
+		_ = sendEvent(map[string]any{
+			"type":      "done",
+			"completed": completedCount,
+			"failed":    0,
+		})
+		return
+	}
+
+	// Fast check cache first in case another tab/stream just populated any segment
 	if st != nil {
-		lookupItems := make([]store.LookupItem, len(req.Segments))
-		for i, seg := range req.Segments {
+		lookupItems := make([]store.LookupItem, len(nonVerbatimSegs))
+		for i, seg := range nonVerbatimSegs {
 			lookupItems[i] = store.LookupItem{
 				Source:     seg.Source,
 				SourceLang: srcLang,
@@ -714,7 +749,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			Scopes:      scopes,
 			FallbackAny: cfg.CacheFallbackAny,
 		}); err == nil {
-			for i, seg := range req.Segments {
+			for i, seg := range nonVerbatimSegs {
 				if cached.Translations[i] != nil {
 					completedCount++
 					_ = sendEvent(map[string]any{
@@ -729,10 +764,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
-			pendingSegs = append(pendingSegs, req.Segments...)
+			pendingSegs = append(pendingSegs, nonVerbatimSegs...)
 		}
 	} else {
-		pendingSegs = append(pendingSegs, req.Segments...)
+		pendingSegs = append(pendingSegs, nonVerbatimSegs...)
 	}
 
 	customTerms := root.customProtectedTerms()
@@ -868,10 +903,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := root.ensureBreakers()
-	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, error) {
+	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, string, error) {
 		ok, isProbe := br.allow(rt.id)
 		if !ok {
-			return "", errors.New("route_unavailable")
+			return "", "", errors.New("route_unavailable")
 		}
 		chSem := root.ensureChannelSemaphore(rt.id)
 		w := chSem.reserve(cloudChannelConcurrency, seg.Priority)
@@ -885,7 +920,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
-			return "", errors.New("cancelled")
+			return "", "", errors.New("cancelled")
 		}
 		defer func() {
 			if rw != nil {
@@ -893,7 +928,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release(cloudChannelConcurrency)
 		}()
-		tr, _, err := root.translateViaChannel(ctx, rt.channel, "", seg.Source, tgtLang, trace)
+		tr, _, detectedLang, err := root.translateViaChannelWithMeta(ctx, rt.channel, "", seg.Source, tgtLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -902,10 +937,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
-			return "", err
+			return "", "", err
 		}
 		br.recordSuccess(rt.id)
-		return tr, nil
+		return tr, detectedLang, nil
 	}
 
 	// Build route plan fingerprint for deduplication (item 7).
@@ -1080,15 +1115,16 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					if rt.kind == "local" {
 						continue
 					}
-					cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
+					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
 					if cErr == nil {
 						res = streamTranslateResult{
-							tr:             cTr,
-							channel:        "cloud",
-							routeID:        rt.id,
-							modelName:      rt.model,
-							scopeUsed:      rt.scope,
-							fallbackReason: "cold_start_viewport",
+							tr:                 cTr,
+							channel:            "cloud",
+							routeID:            rt.id,
+							modelName:          rt.model,
+							scopeUsed:          rt.scope,
+							detectedSourceLang: cDetected,
+							fallbackReason:     "cold_start_viewport",
 						}
 						return res
 					}
@@ -1130,15 +1166,16 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("local", "local", lErr)
 				continue
 			}
-			cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
+			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
 			if cErr == nil {
 				res = streamTranslateResult{
-					tr:             cTr,
-					channel:        "cloud",
-					routeID:        rt.id,
-					modelName:      rt.model,
-					scopeUsed:      rt.scope,
-					fallbackReason: res.fallbackReason,
+					tr:                 cTr,
+					channel:            "cloud",
+					routeID:            rt.id,
+					modelName:          rt.model,
+					scopeUsed:          rt.scope,
+					detectedSourceLang: cDetected,
+					fallbackReason:     res.fallbackReason,
 				}
 				return res
 			}
@@ -1265,6 +1302,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				}
 				countMu.Lock()
 				completedCount += len(g.members)
+				if detectedSourceLang == "" && res.detectedSourceLang != "" {
+					detectedSourceLang = res.detectedSourceLang
+				}
 				countMu.Unlock()
 				for _, m := range g.members {
 					ev := map[string]any{
@@ -1274,6 +1314,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 						"channel":     res.channel,
 						"route_id":    res.routeID,
 						"model":       res.modelName,
+					}
+					if res.detectedSourceLang != "" {
+						ev["detected_source_lang"] = res.detectedSourceLang
 					}
 					if res.fallbackReason != "" {
 						ev["fallback_reason"] = res.fallbackReason
@@ -1335,9 +1378,13 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		"code.file.path", "internal/app/translate_stream.go",
 		"code.function.name", "translateStream",
 	)
-	_ = sendEvent(map[string]any{
+	doneEv := map[string]any{
 		"type":      "done",
 		"completed": completedCount,
 		"failed":    failedCount,
-	})
+	}
+	if detectedSourceLang != "" {
+		doneEv["detected_source_lang"] = detectedSourceLang
+	}
+	_ = sendEvent(doneEv)
 }

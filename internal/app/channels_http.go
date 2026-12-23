@@ -120,8 +120,8 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Channel channelSavePayload `json:"channel"`
 	}
-	if err := decode(r, &req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	in := req.Channel
@@ -323,7 +323,11 @@ func (a *App) channelsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := decode(r, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -391,8 +395,8 @@ func (a *App) channelsOrderHandler(w http.ResponseWriter, r *http.Request) {
 		RouteOrder        []string `json:"route_order"`
 		ColdStartFastlane *bool    `json:"cold_start_fastlane"`
 	}
-	if err := decode(r, &req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 
@@ -642,8 +646,8 @@ func writeChannelTestFailure(w http.ResponseWriter, latencyMs int64, err error, 
 func (a *App) channelsModelsHandler(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
 	var req channelProbeRequest
-	if err := decode(r, &req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if req.isDraft() {
@@ -817,8 +821,8 @@ func (a *App) draftTestHandler(w http.ResponseWriter, r *http.Request, req chann
 func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
 	var req channelProbeRequest
-	if err := decode(r, &req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if req.isDraft() {

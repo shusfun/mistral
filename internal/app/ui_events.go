@@ -17,8 +17,7 @@ func (a *App) uiEvents(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Events []UIEvent `json:"events"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32768)
-	if decode(r, &body) != nil || len(body.Events) > 100 {
+	if status, _ := decodeStrict(w, r, 32768, &body); status != 0 || len(body.Events) > 100 {
 		fail(w, 400, "invalid_ui_events")
 		return
 	}

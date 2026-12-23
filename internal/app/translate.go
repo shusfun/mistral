@@ -79,18 +79,8 @@ type TranslateResponse struct {
 	OCRMs                     int64                    `json:"ocr_ms,omitempty"`
 	FallbackReason            string                   `json:"fallback_reason,omitempty"`
 	ModelUsed                 string                   `json:"model_used,omitempty"`
+	DetectedSourceLang        string                   `json:"detected_source_lang,omitempty"`
 	CloudConfirmationRequired bool                     `json:"cloud_confirmation_required,omitempty"`
-}
-
-func splitDesktopParagraphs(text string) []string {
-	rebuilt := RebuildParagraphs(text, false)
-	out := make([]string, 0, len(rebuilt))
-	for _, p := range rebuilt {
-		if p.Merged != "" {
-			out = append(out, p.Merged)
-		}
-	}
-	return out
 }
 
 func extractChatCompletionText(body []byte) (string, error) {
@@ -297,7 +287,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			_ = root.save()
 		}
 	}()
-	translateCloudRoute := func(rt routeEntry, source, targetLang string) (string, error) {
+	translateCloudRoute := func(rt routeEntry, source, targetLang string) (string, string, error) {
 		if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
 			root.mu.Lock()
 			if !root.config.CloudImageConfirmed {
@@ -312,7 +302,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		br := root.ensureBreakers()
 		ok, isProbe := br.allow(rt.id)
 		if !ok {
-			return "", errors.New("route_unavailable")
+			return "", "", errors.New("route_unavailable")
 		}
 		chSem := root.ensureChannelSemaphore(rt.id)
 		waiter := chSem.reserve(cloudChannelConcurrency, 0)
@@ -320,10 +310,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if isProbe {
 				br.releaseProbe(rt.id)
 			}
-			return "", errors.New("cancelled")
+			return "", "", errors.New("cancelled")
 		}
 		defer chSem.release(cloudChannelConcurrency)
-		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace)
+		tr, _, detectedLang, err := root.translateViaChannelWithMeta(r.Context(), rt.channel, "", source, targetLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -332,10 +322,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
-			return "", err
+			return "", "", err
 		}
 		br.recordSuccess(rt.id)
-		return tr, nil
+		return tr, detectedLang, nil
 	}
 
 	srcLang := NormalizeRuleLang(req.SourceLang)
@@ -556,6 +546,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
 	var fallbackReason string
 	var modelUsed string
+	var detectedSourceLang string
 	var firstFailChannel, firstFailRouteID string
 	var firstFailErrObj error
 
@@ -612,7 +603,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		var firstFail string
 		var bestErr error
 		var bestCh, bestRouteID string
-		var gotTr, gotCh, gotModel, gotScope string
+		var gotTr, gotCh, gotModel, gotScope, gotDetectedLang string
 		needCloudConfirm := false
 		recordCandidate := func(ch, routeID string, err error) {
 			if err == nil {
@@ -646,12 +637,13 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
 				continue
 			}
-			cTr, err := translateCloudRoute(rt, seg, tgtLang)
+			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang)
 			if err == nil {
 				gotTr = cTr
 				gotCh = "cloud"
 				gotModel = rt.model
 				gotScope = rt.scope
+				gotDetectedLang = cDetected
 				break
 			}
 			if firstFail == "" && rIdx == 0 {
@@ -662,6 +654,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 		if gotTr != "" {
 			modelUsed = gotModel
+			if detectedSourceLang == "" && gotDetectedLang != "" {
+				detectedSourceLang = gotDetectedLang
+			}
 			if firstFail != "" && fallbackReason == "" {
 				fallbackReason = firstFail
 			}
@@ -727,6 +722,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		OCRMs:                     ocrMs,
 		FallbackReason:            fallbackReason,
 		ModelUsed:                 modelUsed,
+		DetectedSourceLang:        detectedSourceLang,
 		CloudConfirmationRequired: cloudConfirmationRequired,
 	})
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -165,11 +166,13 @@ type App struct {
 	tabMu                    sync.Mutex
 	tabSessions              map[int]*tabSessionEntry
 	pairingMu                sync.Mutex
+	pairRate                 *pairRateState
 	pendingPairings          map[string]*PairingTicket
 	clientPresence           map[string]*clientPresenceEntry
 	pendingScopeMigrations   []store.LegacyScopeMapping
 	eventsMu                 sync.Mutex
 	eventSubs                map[chan struct{}]struct{}
+	lastOpNotify             time.Time
 	extensionBundleVer       string
 	extensionInstallDir      string
 }
@@ -595,11 +598,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code}})
 }
 
-func decode(r *http.Request, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	d.DisallowUnknownFields()
-	return d.Decode(v)
-}
+const opProgressNotifyInterval = 100 * time.Millisecond
 
 func (a *App) operation(kind, trace string, run func(context.Context, string) error) Operation {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -611,6 +610,7 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.operations = a.operations[len(a.operations)-50:]
 	}
 	a.mu.Unlock()
+	a.root().notifyEventSubscribers()
 	_ = a.save()
 	go func() {
 		started := time.Now()
@@ -650,12 +650,52 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 
 func (a *App) changeOp(id string, f func(*Operation)) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	changed := false
+	urgent := false
 	for i := range a.operations {
 		if a.operations[i].ID == id {
+			before := a.operations[i]
+			beforeJSON, errBefore := json.Marshal(before)
 			f(&a.operations[i])
-			a.operations[i].UpdatedAt = time.Now().UTC()
+			after := a.operations[i]
+			afterJSON, errAfter := json.Marshal(after)
+			if errBefore != nil || errAfter != nil || !bytes.Equal(beforeJSON, afterJSON) {
+				a.operations[i].UpdatedAt = time.Now().UTC()
+				changed = true
+				if before.State != after.State ||
+					before.Step != after.Step ||
+					before.Error != after.Error ||
+					before.Detail != after.Detail ||
+					before.DeploymentID != after.DeploymentID ||
+					before.Source != after.Source ||
+					before.AssetKind != after.AssetKind ||
+					before.AssetID != after.AssetID ||
+					before.SpanTrace != after.SpanTrace ||
+					before.PrepareKey != after.PrepareKey ||
+					(after.Total > 0 && after.Progress >= after.Total) {
+					urgent = true
+				}
+			}
 		}
+	}
+	a.mu.Unlock()
+	if !changed {
+		return
+	}
+	root := a.root()
+	if urgent {
+		root.notifyEventSubscribers()
+		return
+	}
+	root.eventsMu.Lock()
+	now := time.Now()
+	shouldNotify := root.lastOpNotify.IsZero() || now.Sub(root.lastOpNotify) >= opProgressNotifyInterval
+	if shouldNotify {
+		root.lastOpNotify = now
+	}
+	root.eventsMu.Unlock()
+	if shouldNotify {
+		root.notifyEventSubscribers()
 	}
 }
 

@@ -287,14 +287,20 @@ func localCacheScope(target *App) string {
 }
 
 func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
+	tr, proto, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+	return tr, proto, err
+}
+
+func (a *App) translateViaChannelWithMeta(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, string, error) {
 	return a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
 }
 
 func (a *App) probeChannelTranslation(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
-	return a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
+	tr, proto, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
+	return tr, proto, err
 }
 
-func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, error) {
+func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, string, error) {
 	root := a.root()
 	var st *store.Store
 	if recordUsage {
@@ -303,10 +309,10 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 
 	if ch.Kind == "deepl" {
 		chars := utf8.RuneCountInString(source)
-		tr, err := callDeepLSingle(ctx, ch.BaseURL, ch.APIKey, source, targetLang, trace)
+		res, err := callDeepLSingleWithMeta(ctx, ch.BaseURL, ch.APIKey, source, targetLang, trace)
 		if st != nil {
 			if err == nil {
-				outChars := utf8.RuneCountInString(tr)
+				outChars := utf8.RuneCountInString(res.text)
 				_ = st.RecordUsage(store.UsageAttempt{
 					Channel:          "cloud",
 					ModelKey:         "deepl",
@@ -323,7 +329,7 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 				})
 			}
 		}
-		return tr, "deepl", err
+		return res.text, "deepl", res.detectedSourceLang, err
 	}
 
 	modelID := strings.TrimSpace(modelOverride)
@@ -331,9 +337,10 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 		modelID = strings.TrimSpace(ch.Model)
 	}
 	if modelID == "" {
-		return "", "", &protocolHTTPError{Code: "model_required", Permanent: true}
+		return "", "", "", &protocolHTTPError{Code: "model_required", Permanent: true}
 	}
-	return root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
+	tr, proto, err := root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
 		return root.callLLMChannelWithProbeOpts(callCtx, ch, modelID, chunk, targetLang, trace, persistDetected)
 	})
+	return tr, proto, "", err
 }

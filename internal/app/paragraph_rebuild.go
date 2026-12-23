@@ -14,18 +14,18 @@ type RebuiltParagraph struct {
 }
 
 var (
-	rebuildOnce          sync.Once
-	rebuildErr           error
-	listMarkerRe         *regexp.Regexp
-	headingSectionRe     *regexp.Regexp
-	headingBlockedEndRe  *regexp.Regexp
-	hyphenLineEndRe      *regexp.Regexp
-	hyphenNextStartRe    *regexp.Regexp
-	codeFenceRe          *regexp.Regexp
-	codeLineRe           *regexp.Regexp
-	cjkCharRe            *regexp.Regexp
-	trailingAsciiHyphen  = regexp.MustCompile(`[A-Za-z]-$`)
-	startsLowerAscii     = regexp.MustCompile(`^[a-z]`)
+	rebuildOnce         sync.Once
+	rebuildErr          error
+	listMarkerRe        *regexp.Regexp
+	headingSectionRe    *regexp.Regexp
+	headingBlockedEndRe *regexp.Regexp
+	hyphenLineEndRe     *regexp.Regexp
+	hyphenNextStartRe   *regexp.Regexp
+	codeFenceRe         *regexp.Regexp
+	codeLineRe          *regexp.Regexp
+	cjkCharRe           *regexp.Regexp
+	trailingAsciiHyphen = regexp.MustCompile(`[A-Za-z]-$`)
+	startsLowerAscii    = regexp.MustCompile(`^[a-z]`)
 )
 
 func ensureRebuildMatchers() (*ParagraphRebuildRule, error) {
@@ -179,6 +179,35 @@ func parseFenceMarkerGo(line string) (fenceMarker, bool) {
 func isClosingFenceGo(line string, openChar rune, openLen int) bool {
 	m, ok := parseFenceMarkerGo(line)
 	return ok && m.char == openChar && m.length >= openLen && !m.hasRest
+}
+
+// isVerbatimFencedCode reports whether source is a single fenced code block
+// (optionally indented, closed or unclosed, with no trailing non-blank prose)
+// using the same fence recognition rules as RebuildParagraphs (ADR 0013).
+func isVerbatimFencedCode(source string) bool {
+	if source == "" {
+		return false
+	}
+	if _, err := ensureRebuildMatchers(); err != nil {
+		return false
+	}
+	norm := strings.ReplaceAll(strings.ReplaceAll(source, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(norm, "\n")
+	open, ok := parseFenceMarkerGo(lines[0])
+	if !ok {
+		return false
+	}
+	for i := 1; i < len(lines); i++ {
+		if isClosingFenceGo(lines[i], open.char, open.length) {
+			for j := i + 1; j < len(lines); j++ {
+				if strings.TrimSpace(lines[j]) != "" {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return true
 }
 
 func RebuildParagraphs(input string, preserveLineBreaks bool) []RebuiltParagraph {

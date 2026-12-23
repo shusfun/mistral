@@ -10,9 +10,11 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if r.ContentLength > 0 && decode(r, &req) != nil {
-		fail(w, 400, "invalid_json")
-		return
+	if r.ContentLength > 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+			fail(w, status, code)
+			return
+		}
 	}
 	target, err := a.resolveDeployment(req.ID)
 	if err != nil {

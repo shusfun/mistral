@@ -10,25 +10,24 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	clientAPIVersion             = 1
-	minClientAPIVersion          = 1
-	clientTypeBrowserExtension   = "browser_extension"
-	clientTypeT3PowerTools       = "t3_powertools"
-	maxClientLabelRunes          = 120
-	maxClientVersionRunes        = 64
-	maxPendingPairings           = 32
-	maxClientPresenceEntries     = 128
-	clientPresenceTTL            = 24 * time.Hour
-	pairPopupCooldown            = 30 * time.Second
-	pairRateWindow               = time.Minute
-	maxPairRequestsPerClient     = 6
-	maxPairRequestsGlobal        = 30
+	clientAPIVersion           = 1
+	minClientAPIVersion        = 1
+	clientTypeBrowserExtension = "browser_extension"
+	clientTypeT3PowerTools     = "t3_powertools"
+	maxClientLabelRunes        = 120
+	maxClientVersionRunes      = 64
+	maxPendingPairings         = 32
+	maxClientPresenceEntries   = 128
+	clientPresenceTTL          = 24 * time.Hour
+	pairPopupCooldown          = 30 * time.Second
+	pairRateWindow             = time.Minute
+	maxPairRequestsPerClient   = 6
+	maxPairRequestsGlobal      = 30
 )
 
 type pairRateState struct {
@@ -37,18 +36,15 @@ type pairRateState struct {
 	lastNotified map[string]time.Time
 }
 
-var pairRateRegistry sync.Map // map[*App]*pairRateState
-
-func getPairRateState(root *App) *pairRateState {
-	if v, ok := pairRateRegistry.Load(root); ok {
-		return v.(*pairRateState)
+// Caller holds pairingMu on the root App.
+func (a *App) ensurePairRateLocked() *pairRateState {
+	if a.pairRate == nil {
+		a.pairRate = &pairRateState{
+			clientTimes:  make(map[string][]time.Time),
+			lastNotified: make(map[string]time.Time),
+		}
 	}
-	st := &pairRateState{
-		clientTimes:  make(map[string][]time.Time),
-		lastNotified: make(map[string]time.Time),
-	}
-	actual, _ := pairRateRegistry.LoadOrStore(root, st)
-	return actual.(*pairRateState)
+	return a.pairRate
 }
 
 func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
@@ -314,7 +310,7 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	clientKey := clientPresenceKey(clientType, clientID)
 
 	root.pairingMu.Lock()
-	rate := getPairRateState(root)
+	rate := root.ensurePairRateLocked()
 	rate.globalTimes = pruneTimes(rate.globalTimes, cutoff)
 	for k, ts := range rate.clientTimes {
 		pruned := pruneTimes(ts, cutoff)

@@ -108,7 +108,7 @@ func cooldownDurationForFailures(failures int) time.Duration {
 
 func (a *App) resetCooldown() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	changed := a.state.State == "cooldown" || a.state.FailureCount != 0 || a.state.CooldownUntil != nil
 	a.state.FailureCount = 0
 	a.state.CooldownUntil = nil
 	if a.state.State == "cooldown" {
@@ -116,6 +116,10 @@ func (a *App) resetCooldown() {
 		a.state.Error = ""
 		a.state.Detail = ""
 		a.state.UpdatedAt = time.Now().UTC()
+	}
+	a.mu.Unlock()
+	if changed {
+		a.root().notifyEventSubscribers()
 	}
 }
 
@@ -330,9 +334,13 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 	a.warmupPending = false
 	if a.engine == nil && a.state.CooldownUntil != nil {
 		if time.Now().UTC().Before(*a.state.CooldownUntil) {
+			notify := a.state.State != "cooldown"
 			a.state.State = "cooldown"
 			a.mu.Unlock()
 			a.lifecycle.Unlock()
+			if notify {
+				a.root().notifyEventSubscribers()
+			}
 			return errors.New("runtime_cooldown")
 		}
 		a.state.CooldownUntil = nil
@@ -376,18 +384,21 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			a.recordEngineFailureLocked("install_engine_and_model_first", "", 0, "", false)
 			a.mu.Unlock()
 			a.lifecycle.Unlock()
+			a.root().notifyEventSubscribers()
 			return errors.New("install_engine_and_model_first")
 		}
 		if _, err := os.Stat(path); err != nil {
 			a.recordEngineFailureLocked("engine_missing", err.Error(), 0, "", false)
 			a.mu.Unlock()
 			a.lifecycle.Unlock()
+			a.root().notifyEventSubscribers()
 			return errors.New("engine_missing")
 		}
 		if _, err := os.Stat(modelPath); err != nil {
 			a.recordEngineFailureLocked("model_not_installed", err.Error(), 0, "", false)
 			a.mu.Unlock()
 			a.lifecycle.Unlock()
+			a.root().notifyEventSubscribers()
 			return errors.New("model_not_installed")
 		}
 		tuning := a.config.Tuning
@@ -480,6 +491,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			a.recordEngineFailureLocked("engine_start_failed", err.Error(), -1, rlog.Tail(8192), true)
 			a.mu.Unlock()
 			a.lifecycle.Unlock()
+			a.root().notifyEventSubscribers()
 			return err
 		}
 		release, err := ownProcess(cmd)
@@ -505,6 +517,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		a.state.Detail = ""
 		a.state.UpdatedAt = now
 		a.mu.Unlock()
+		a.root().notifyEventSubscribers()
 		slog.Info("runtime.start", "traceId", traceRoot(trace), "generation", p.generation, "backend", backend, "model", model, "durationMs", time.Since(launchStarted).Milliseconds())
 		go func() {
 			defer release()
@@ -519,6 +532,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			unexpected := a.engine == p && a.state.State != "stopping"
 			retryMemory := unexpected && useMemoryOptions &&
 				strings.Contains(p.startupLog, "an explicit memory goal requires supported paged attention")
+			notifyExit := false
 			if a.engine == p {
 				a.engine = nil
 				if retryMemory {
@@ -540,14 +554,19 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 						detail = "engine exited before being stopped"
 					}
 					a.recordEngineFailureLocked(code, detail, exitCode, logTail, true)
+					notifyExit = true
 				} else {
 					a.state.Stage = ""
 					a.state.StartedAt = nil
 					a.state.UpdatedAt = time.Now().UTC()
+					notifyExit = true
 				}
 			}
 			close(p.done)
 			a.mu.Unlock()
+			if notifyExit {
+				a.root().notifyEventSubscribers()
+			}
 			slog.Info("runtime.exit", "traceId", traceRoot(trace), "generation", p.generation, "failed", unexpected, "exitCode", exitCode)
 		}()
 		go a.readiness(p, trace)
@@ -602,11 +621,16 @@ func (a *App) readiness(p *engineProcess, trace string) {
 			polls++
 			if polls == 1 {
 				a.mu.Lock()
+				stageChanged := false
 				if a.engine == p && a.state.State == "loading" && a.state.Stage == "starting_process" {
 					a.state.Stage = "loading_weights"
 					a.state.UpdatedAt = time.Now().UTC()
+					stageChanged = true
 				}
 				a.mu.Unlock()
+				if stageChanged {
+					a.root().notifyEventSubscribers()
+				}
 			}
 			// Guard against port takeover if our child already exited before readiness completed (M-S29).
 			select {
@@ -634,6 +658,7 @@ func (a *App) readiness(p *engineProcess, trace string) {
 				default:
 				}
 				a.mu.Lock()
+				becameReady := false
 				if a.engine == p && a.state.State == "loading" {
 					p.modelID = models.Data[0].ID
 					p.startupLog = ""
@@ -645,6 +670,7 @@ func (a *App) readiness(p *engineProcess, trace string) {
 					a.state.CooldownUntil = nil
 					a.state.UpdatedAt = time.Now().UTC()
 					a.lastUse = time.Now()
+					becameReady = true
 					close(p.ready)
 					// Reset consecutive crash counter once the deployment stays up for 15s of stable operation.
 					gen := p.generation
@@ -653,15 +679,23 @@ func (a *App) readiness(p *engineProcess, trace string) {
 						case <-p.done:
 						case <-time.After(15 * time.Second):
 							a.mu.Lock()
-							if a.engine != nil && a.engine.generation == gen && a.state.State == "running" {
+							resetCount := false
+							if a.engine != nil && a.engine.generation == gen && a.state.State == "running" && a.state.FailureCount != 0 {
 								a.state.FailureCount = 0
+								resetCount = true
 							}
 							a.mu.Unlock()
+							if resetCount {
+								a.root().notifyEventSubscribers()
+							}
 						}
 					}()
 					slog.Info("runtime.ready", "traceId", traceRoot(trace), "generation", p.generation, "durationMs", time.Since(started).Milliseconds(), "polls", polls)
 				}
 				a.mu.Unlock()
+				if becameReady {
+					a.root().notifyEventSubscribers()
+				}
 				return
 			}
 		}
@@ -690,6 +724,7 @@ func (a *App) stopIfInactive() bool {
 	p := a.engine
 	a.state.State = "stopping"
 	a.mu.Unlock()
+	a.root().notifyEventSubscribers()
 	terminateProcess(p.cmd)
 	select {
 	case <-p.done:
@@ -706,6 +741,7 @@ func (a *App) stopIfInactive() bool {
 	a.state.Detail = ""
 	a.state.UpdatedAt = time.Now().UTC()
 	a.mu.Unlock()
+	a.root().notifyEventSubscribers()
 	return true
 }
 
@@ -719,10 +755,15 @@ func (a *App) stop(onlyIdle bool) {
 		return
 	}
 	p := a.engine
-	if p != nil {
+	stoppingChanged := false
+	if p != nil && a.state.State != "stopping" {
 		a.state.State = "stopping"
+		stoppingChanged = true
 	}
 	a.mu.Unlock()
+	if stoppingChanged {
+		a.root().notifyEventSubscribers()
+	}
 	if p != nil {
 		terminateProcess(p.cmd)
 		select {
@@ -733,14 +774,25 @@ func (a *App) stop(onlyIdle bool) {
 		}
 	}
 	a.mu.Lock()
+	changed := a.engine != nil ||
+		a.state.State != "stopped" ||
+		a.state.Stage != "" ||
+		a.state.StartedAt != nil ||
+		a.state.Error != "" ||
+		a.state.Detail != ""
 	a.engine = nil
-	a.state.State = "stopped"
-	a.state.Stage = ""
-	a.state.StartedAt = nil
-	a.state.Error = ""
-	a.state.Detail = ""
-	a.state.UpdatedAt = time.Now().UTC()
+	if changed {
+		a.state.State = "stopped"
+		a.state.Stage = ""
+		a.state.StartedAt = nil
+		a.state.Error = ""
+		a.state.Detail = ""
+		a.state.UpdatedAt = time.Now().UTC()
+	}
 	a.mu.Unlock()
+	if changed {
+		a.root().notifyEventSubscribers()
+	}
 }
 
 func (a *App) idleLoop() {
@@ -805,8 +857,12 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 	}
 	if a.state.CooldownUntil != nil {
 		if time.Now().UTC().Before(*a.state.CooldownUntil) {
+			notify := a.state.State != "cooldown"
 			a.state.State = "cooldown"
 			a.mu.Unlock()
+			if notify {
+				a.root().notifyEventSubscribers()
+			}
 			return "cooldown"
 		}
 		a.state.CooldownUntil = nil
@@ -855,6 +911,7 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 	a.state.Detail = ""
 	a.state.UpdatedAt = now
 	a.mu.Unlock()
+	a.root().notifyEventSubscribers()
 
 	go func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -863,12 +920,17 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 		if err != nil {
 			a.mu.Lock()
 			a.warmupPending = false
+			failed := false
 			if a.engine == nil && a.state.State == "loading" {
 				a.state.State = "failed"
 				a.state.Error = err.Error()
 				a.state.UpdatedAt = time.Now().UTC()
+				failed = true
 			}
 			a.mu.Unlock()
+			if failed {
+				a.root().notifyEventSubscribers()
+			}
 		}
 	}()
 	return "loading"
@@ -886,8 +948,12 @@ func (a *App) writeCooldownError(w http.ResponseWriter) bool {
 	if rem < 1 {
 		rem = 1
 	}
+	notify := a.state.State != "cooldown"
 	a.state.State = "cooldown"
 	a.mu.Unlock()
+	if notify {
+		a.root().notifyEventSubscribers()
+	}
 	payload := map[string]any{
 		"code":                "runtime_cooldown",
 		"retry_after_seconds": rem,

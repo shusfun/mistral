@@ -126,9 +126,11 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
 		Force bool `json:"force"`
 	}
-	if r.ContentLength > 0 && decode(r, &reqBody) != nil {
-		fail(w, 400, "invalid_json")
-		return
+	if r.ContentLength > 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &reqBody); status != 0 {
+			fail(w, status, code)
+			return
+		}
 	}
 	a.taskStart.Lock()
 	defer a.taskStart.Unlock()

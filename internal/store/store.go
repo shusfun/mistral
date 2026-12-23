@@ -685,7 +685,7 @@ func (s *Store) RevisionHistory(source, sourceLang, targetLang, domain string) (
 func (s *Store) DeleteRevision(keyHex string) error {
 	key, err := hex.DecodeString(strings.TrimSpace(keyHex))
 	if err != nil || len(key) != 32 {
-		return errors.New("INVALID_REVISION_KEY")
+		return errors.New("invalid_revision_key")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
