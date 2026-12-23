@@ -1,12 +1,77 @@
 import { traceparent } from "./trace";
 import { decoder, type Trace } from "./types";
 
+// Client API this extension speaks; the manager advertises its own range (contract v1 §2).
+export const CLIENT_API_VERSION = 1;
+export const MIN_MANAGER_API_VERSION = 1;
+
 export interface ManagerHealth {
   reachable: boolean;
   ok: boolean;
   version?: string;
   extensionVersion?: string;
   instance?: string;
+  apiVersion?: number;
+  minClientApiVersion?: number;
+}
+
+export type ManagerRouteState = "ok" | "cooldown" | "failed" | "disabled";
+
+export interface ManagerRoute {
+  id: string;
+  label: string;
+  kind: "local" | "llm" | "deepl" | string;
+  model: string;
+  state: ManagerRouteState | string;
+}
+
+export interface ManagerHeartbeat {
+  ok: boolean;
+  manager_version: string;
+  extension_version: string;
+  api_version?: number;
+  min_client_api_version?: number;
+  routing: string;
+  default_target_lang: string;
+  cloud_configured: boolean;
+  routes?: ManagerRoute[];
+}
+
+export type ApiCompatibility =
+  | { compatible: true }
+  | { compatible: false; reason: "manager_too_old" | "extension_too_old" };
+
+export function checkApiCompatibility(
+  apiVersion: unknown,
+  minClientApiVersion: unknown,
+): ApiCompatibility {
+  const api = Number.isInteger(apiVersion) ? (apiVersion as number) : 0;
+  if (api < MIN_MANAGER_API_VERSION) {
+    return { compatible: false, reason: "manager_too_old" };
+  }
+  const minClient = Number.isInteger(minClientApiVersion)
+    ? (minClientApiVersion as number)
+    : 0;
+  if (CLIENT_API_VERSION < minClient) {
+    return { compatible: false, reason: "extension_too_old" };
+  }
+  return { compatible: true };
+}
+
+export function normalizeRoutes(raw: unknown): ManagerRoute[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (r): r is Record<string, unknown> =>
+        !!r && typeof r === "object" && typeof (r as any).id === "string",
+    )
+    .map((r) => ({
+      id: String(r.id),
+      label: typeof r.label === "string" && r.label ? r.label : String(r.id),
+      kind: typeof r.kind === "string" ? r.kind : "llm",
+      model: typeof r.model === "string" ? r.model : "",
+      state: typeof r.state === "string" ? r.state : "ok",
+    }));
 }
 
 export interface PairingStartResult {
@@ -32,6 +97,7 @@ export interface ManagerLookupItem {
 
 export interface ManagerLookupResponse {
   translations: (string | null)[];
+  // Per item: "local-cache" | "cloud-cache" | "cache_fallback" | "user" | "pack:<id>" | "term" | "miss".
   sources: string[];
   hits: number;
   runtime_state: string;
@@ -57,6 +123,13 @@ export type StreamEvent =
       index: number;
       translation?: string;
       channel?: "local" | "cloud" | "cache";
+      // "local" or a channel id (contract v1 §1.2).
+      route_id?: string;
+      model?: string;
+      // Cache provenance: "local-cache" | "cloud-cache" | "cache_fallback" | "user" | "pack:<id>" | "term".
+      source_kind?: string;
+      // Filled in by the background from the last heartbeat; not sent by the manager.
+      route_label?: string;
       error?: string;
       fallback_reason?: string;
     }
@@ -87,13 +160,19 @@ function mapManagerErrorCode(status: number, bodyCode?: string): string {
   }
   if (bodyCode === "manager_updating") return "MANAGER_UPDATING";
   if (bodyCode === "DAILY_QUOTA_REACHED") return "DAILY_QUOTA_REACHED";
-  if (bodyCode === "cloud_not_configured" || bodyCode === "cloud_key_required") {
+  if (
+    bodyCode === "cloud_not_configured" ||
+    bodyCode === "cloud_key_required"
+  ) {
     return "KEY_REQUIRED";
   }
   if (bodyCode === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
   if (bodyCode === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
   if (bodyCode === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
-  if (bodyCode === "install_engine_and_model_first" || bodyCode === "model_not_installed") {
+  if (
+    bodyCode === "install_engine_and_model_first" ||
+    bodyCode === "model_not_installed"
+  ) {
     return "LOCAL_MODEL_NOT_INSTALLED";
   }
   if (bodyCode) return bodyCode;
@@ -122,12 +201,30 @@ export async function probeManagerHealth(
       version: data.version,
       extensionVersion: data.extension_version,
       instance: data.instance,
+      apiVersion: Number.isInteger(data.api_version)
+        ? data.api_version
+        : undefined,
+      minClientApiVersion: Number.isInteger(data.min_client_api_version)
+        ? data.min_client_api_version
+        : undefined,
     };
   } catch {
     return { reachable: false, ok: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export const EXTENSION_CLIENT_LABEL = "轻译浏览器扩展";
+
+export function pairingRequestBody(extensionId: string, version: string) {
+  return {
+    client_type: "browser_extension" as const,
+    client_id: extensionId,
+    client_label: EXTENSION_CLIENT_LABEL,
+    extension_id: extensionId,
+    version,
+  };
 }
 
 export async function requestManagerPairing(
@@ -141,7 +238,7 @@ export async function requestManagerPairing(
     resp = await fetchImpl(`${localUrl}/api/v1/extension/pair/request`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ extension_id: extensionId, version }),
+      body: JSON.stringify(pairingRequestBody(extensionId, version)),
     });
   } catch {
     throw new Error("MANAGER_OFFLINE");
@@ -189,7 +286,7 @@ export async function sendManagerHeartbeat(
   token: string,
   version: string,
   fetchImpl: typeof fetch = fetch,
-) {
+): Promise<ManagerHeartbeat> {
   let resp: Response;
   try {
     resp = await fetchImpl(`${localUrl}/api/v1/extension/heartbeat`, {
@@ -207,13 +304,9 @@ export async function sendManagerHeartbeat(
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
   }
-  return data as {
-    ok: boolean;
-    manager_version: string;
-    extension_version: string;
-    routing: string;
-    default_target_lang: string;
-    cloud_configured: boolean;
+  return {
+    ...(data as ManagerHeartbeat),
+    routes: normalizeRoutes(data?.routes),
   };
 }
 

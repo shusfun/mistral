@@ -31,6 +31,9 @@ import {
   showManagerDesktopOrWeb,
   streamManagerTranslate,
   updateManagerStreamPriority,
+  checkApiCompatibility,
+  type ManagerRoute,
+  type StreamEvent,
   type StreamSegmentInput,
 } from "./manager-client";
 
@@ -136,6 +139,24 @@ async function clearManagerToken() {
 
 // Auto-reload tracking when manager updates the unpacked extension directory (ADR 0005 / Stage 3).
 let baselineBundleVersion: string | null = null;
+
+// Route labels from the last heartbeat, so pages can name the route a segment took.
+// In memory only; refreshed whenever the settings page or startup sends a heartbeat.
+const routeLabels = new Map<string, ManagerRoute>();
+
+function rememberRoutes(routes: ManagerRoute[] | undefined) {
+  if (!routes) return;
+  routeLabels.clear();
+  for (const r of routes) routeLabels.set(r.id, r);
+}
+
+function withRouteLabel(event: StreamEvent): StreamEvent {
+  if (event.type !== "segment" || !event.route_id || event.route_label) {
+    return event;
+  }
+  const label = routeLabels.get(event.route_id)?.label;
+  return label ? { ...event, route_label: label } : event;
+}
 let reloadPending = false;
 let activeStreams = 0;
 
@@ -449,7 +470,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
           void chrome.tabs
             .sendMessage(
               tabId,
-              { type: "STREAM_EVENT", streamId, event },
+              { type: "STREAM_EVENT", streamId, event: withRouteLabel(event) },
               { frameId },
             )
             .catch(() => {});
@@ -517,9 +538,7 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
   requireValue((dom && s.tab?.id !== undefined) || own(s), "WEB_PAGE_REQUIRED");
   requireValue(validTrace(m.trace), "INVALID_TRACE");
   requireValue(
-    Array.isArray(m.sources) &&
-      m.sources.length > 0 &&
-      m.sources.length <= 64,
+    Array.isArray(m.sources) && m.sources.length > 0 && m.sources.length <= 64,
     "BATCH_LIMIT",
   );
 
@@ -539,6 +558,8 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
     sources.length,
   ).fill("cache");
   const errors: (string | undefined)[] = new Array(sources.length);
+  const routes: ({ id: string; label?: string; model?: string } | null)[] =
+    new Array(sources.length).fill(null);
   const prio = Number.isInteger(m.priority) ? m.priority : 0;
 
   activeStreams++;
@@ -565,6 +586,13 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
           if (ev.translation) {
             translations[ev.index] = ev.translation;
             channels[ev.index] = ev.channel || "local";
+            if (ev.route_id) {
+              routes[ev.index] = {
+                id: ev.route_id,
+                label: routeLabels.get(ev.route_id)?.label,
+                model: ev.model,
+              };
+            }
           } else {
             errors[ev.index] = ev.error || "TRANSLATION_FAILED";
           }
@@ -574,7 +602,7 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
     if (!translations.some((v) => v !== null)) {
       throw new Error(errors.find(Boolean) || "TRANSLATION_FAILED");
     }
-    return { translations, channels, errors, trace: t };
+    return { translations, channels, routes, errors, trace: t };
   } catch (err) {
     if (err instanceof Error && err.message === "MANAGER_UNPAIRED") {
       await clearManagerToken();
@@ -664,7 +692,9 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           translation: String(m.translation || ""),
           domain: String(m.domain ?? dom ?? "*"),
           source_lang: normalizeLang(m.sourceLang || "auto"),
-          target_lang: normalizeLang(m.targetLang || base.targetLang || "zh-CN"),
+          target_lang: normalizeLang(
+            m.targetLang || base.targetLang || "zh-CN",
+          ),
         },
         t,
       );
@@ -783,12 +813,30 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           };
           break;
         }
+        const healthCompat = checkApiCompatibility(
+          health.apiVersion,
+          health.minClientApiVersion,
+        );
+        if (!healthCompat.compatible) {
+          result = {
+            reachable: true,
+            updating: false,
+            paired: Boolean(token),
+            managerVersion: health.version,
+            apiVersion: health.apiVersion,
+            compatible: false,
+            incompatibleReason: healthCompat.reason,
+          };
+          break;
+        }
         if (!token) {
           result = {
             reachable: true,
             updating: false,
             paired: false,
             managerVersion: health.version,
+            apiVersion: health.apiVersion,
+            compatible: true,
           };
           break;
         }
@@ -799,12 +847,23 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
             chrome.runtime.getManifest().version,
           );
           void observeManagerBundleVersion(hb.extension_version);
+          rememberRoutes(hb.routes);
+          const hbCompat = checkApiCompatibility(
+            hb.api_version ?? health.apiVersion,
+            hb.min_client_api_version ?? health.minClientApiVersion,
+          );
           result = {
             reachable: true,
             updating: false,
             paired: true,
             managerVersion: hb.manager_version,
+            apiVersion: hb.api_version ?? health.apiVersion,
+            compatible: hbCompat.compatible,
+            incompatibleReason: hbCompat.compatible
+              ? undefined
+              : hbCompat.reason,
             routing: hb.routing,
+            routes: hb.routes,
             defaultTargetLang: hb.default_target_lang,
             cloudConfigured: hb.cloud_configured,
           };
@@ -839,7 +898,8 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
         );
         if (poll.status === "approved" && poll.token) {
           await saveManagerToken(poll.token, poll.extensionVersion);
-          baselineBundleVersion = poll.extensionVersion || baselineBundleVersion;
+          baselineBundleVersion =
+            poll.extensionVersion || baselineBundleVersion;
         }
         result = poll;
         break;
@@ -984,11 +1044,13 @@ chrome.webNavigation?.onCommitted.addListener(({ tabId, frameId }) => {
   if (frameId === 0) cancelTabJobs(tabId, undefined, "navigation");
 });
 
-chrome.webNavigation?.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
-  void chrome.tabs
-    .sendMessage(tabId, { type: "CONTROL", command: "route" }, { frameId })
-    .catch(() => {});
-});
+chrome.webNavigation?.onHistoryStateUpdated.addListener(
+  ({ tabId, frameId }) => {
+    void chrome.tabs
+      .sendMessage(tabId, { type: "CONTROL", command: "route" }, { frameId })
+      .catch(() => {});
+  },
+);
 
 chrome.commands.onCommand.addListener((command) => {
   void chrome.tabs
@@ -1196,7 +1258,9 @@ chrome.runtime.onStartup.addListener(() => {
         c.localUrl,
         tok,
         chrome.runtime.getManifest().version,
-      ).catch(() => {});
+      )
+        .then((hb) => rememberRoutes(hb.routes))
+        .catch(() => {});
     }
   });
   void chrome.storage.local.get(["sites", "site.rules"]).then((d) => {
@@ -1271,7 +1335,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
         }
         await chrome.storage.local.set({ sites, "site.rules": rules });
         await registerSite(o, nextAuto ? "auto" : "default");
-        if (nextAuto) await activate(tab!.id!, "translate", (await config()).mode);
+        if (nextAuto)
+          await activate(tab!.id!, "translate", (await config()).mode);
       } else if (action === "site-never") {
         delete sites[o];
         rules[o] = { ...rules[o], mode: "never" };

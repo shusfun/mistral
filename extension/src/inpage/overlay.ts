@@ -1,6 +1,31 @@
 import themeTokens from "@shared/design-system/tokens.css";
+import ladderTokens from "../ui/tokens-ladder.css";
 import progressStyles from "../ui/progress.css";
 import { normalizePageLang as normalizeUiLang } from "./errors-lite";
+import type { OriginText } from "./origin";
+
+const ICON_CLOSE =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
+const ICON_RETRY =
+  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.8v2.7h-2.7"/></svg>';
+const ICON_PEN =
+  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5l2 2L6 12l-2.6.6L4 10z"/></svg>';
+
+// Pick the card palette from the page itself when the user left the theme on "system".
+function hostPrefersDark(): boolean {
+  const pick = (el: Element | null) => {
+    if (!el) return null;
+    const m = getComputedStyle(el).backgroundColor.match(
+      /rgba?\(([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?/,
+    );
+    if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) return null;
+    const [r, g, b] = [m[1], m[2], m[3]].map((v) => Number(v) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
+  };
+  const fromPage = pick(document.body) ?? pick(document.documentElement);
+  if (fromPage !== null) return fromPage;
+  return matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
 
 // Strict host-level style isolation so page div/html rules cannot distort or hide overlay (Q-V1, Q-V2).
 const HOST_ISOLATION_CSS =
@@ -59,7 +84,14 @@ export function createInPageOverlay(
   const host = document.createElement("qingyi-overlay");
   host.dataset.qingyi = "ui";
   host.style.cssText = HOST_ISOLATION_CSS;
-  host.dataset.theme = initial.theme || "system";
+  let themePreference = initial.theme || "system";
+  const resolveTheme = () =>
+    themePreference === "light" || themePreference === "dark"
+      ? themePreference
+      : hostPrefersDark()
+        ? "dark"
+        : "light";
+  host.dataset.theme = resolveTheme();
 
   // Promote host to browser top layer where supported so modal <dialog> cannot cover it (Q-V2).
   try {
@@ -74,23 +106,26 @@ export function createInPageOverlay(
   const en = () => lang === "en";
 
   shadow.innerHTML = `
-    <style>${themeTokens}${progressStyles}</style>
-    <section class="box" hidden aria-label="轻译统计">
+    <style>${themeTokens}${ladderTokens}${progressStyles}</style>
+    <section class="box" hidden aria-label="轻译统计" data-tone="running">
       <div class="top">
-        <button type="button" class="settings">轻译</button>
-        <div class="state-wrap">
-          <span class="state" role="status"></span>
-          <span class="hint-line" hidden></span>
-          <button type="button" class="state-action" hidden></button>
+        <button type="button" class="settings"><span class="brand-mark" aria-hidden="true"></span><span class="brand-label">轻译</span></button>
+        <span class="state-dot" aria-hidden="true"></span>
+        <span class="state" role="status"></span>
+        <button type="button" class="close icon-btn" aria-label="关闭本页进度条">${ICON_CLOSE}</button>
+      </div>
+      <span class="hint-line" hidden></span>
+      <div class="meter">
+        <div class="track" role="progressbar" aria-label="翻译进度" aria-valuemin="0" aria-valuemax="100">
+          <div class="fill"></div>
         </div>
-        <button type="button" class="close" aria-label="关闭本页进度条">×</button>
+        <span class="pct"></span>
       </div>
       <div class="counts"></div>
-      <div class="track" role="progressbar" aria-label="翻译进度" aria-valuemin="0" aria-valuemax="100">
-        <div class="fill"></div>
-      </div>
+      <button type="button" class="state-action btn" hidden></button>
     </section>
     <section class="popover" hidden role="dialog"></section>
+    <section class="hovercard" hidden role="tooltip"></section>
     <div class="area-banner" hidden></div>
     <div class="area-rect" hidden></div>
   `;
@@ -104,13 +139,16 @@ export function createInPageOverlay(
   const countsEl = shadow.querySelector(".counts") as HTMLElement;
   const trackEl = shadow.querySelector(".track") as HTMLElement;
   const fillEl = shadow.querySelector(".fill") as HTMLElement;
+  const pctEl = shadow.querySelector(".pct") as HTMLElement;
+  const brandLabel = shadow.querySelector(".brand-label") as HTMLElement;
+  const hoverEl = shadow.querySelector(".hovercard") as HTMLElement;
   const popoverEl = shadow.querySelector(".popover") as HTMLElement;
   const areaBannerEl = shadow.querySelector(".area-banner") as HTMLElement;
   const areaRectEl = shadow.querySelector(".area-rect") as HTMLElement;
 
   function syncLabels() {
     const isEn = en();
-    settingsBtn.textContent = isEn ? "Qingyi" : "轻译";
+    brandLabel.textContent = isEn ? "Qingyi" : "轻译";
     settingsBtn.title = isEn
       ? "Click to open Settings; drag to reposition"
       : "点击打开设置；拖动记住位置";
@@ -179,6 +217,7 @@ export function createInPageOverlay(
     if (
       box.hidden &&
       popoverEl.hidden &&
+      hoverEl.hidden &&
       areaBannerEl.hidden &&
       host.isConnected
     ) {
@@ -321,18 +360,42 @@ export function createInPageOverlay(
       actionBtn.onclick = null;
       actionBtn.hidden = true;
     }
-    box.classList.toggle("error", snap.tone === "error");
-    box.classList.toggle("warning", snap.tone === "warning");
+    const settled =
+      snap.discovered > 0 &&
+      snap.queued === 0 &&
+      snap.rendered + snap.failed >= snap.discovered;
+    box.dataset.tone =
+      snap.tone === "error"
+        ? "error"
+        : snap.tone === "warning"
+          ? "warning"
+          : settled
+            ? "done"
+            : "running";
 
     const isEn = en();
-    countsEl.textContent = isEn
-      ? `Translated ${snap.rendered} / Found ${snap.discovered} · Cache ${snap.hits} · Queue ${snap.queued} · Req ${snap.requests}${snap.failed ? ` · Failed ${snap.failed}` : ""}${snap.capped ? " · 10k limit" : ""}`
-      : `已译 ${snap.rendered} / 已发现 ${snap.discovered} · 缓存 ${snap.hits} · 排队 ${snap.queued} · 请求 ${snap.requests}${snap.failed ? ` · 失败 ${snap.failed}` : ""}${snap.capped ? " · 已达万段上限" : ""}`;
+    const parts = [
+      isEn
+        ? `${snap.rendered} / ${snap.discovered} segments`
+        : `已译 ${snap.rendered} / ${snap.discovered} 段`,
+    ];
+    if (snap.hits)
+      parts.push(isEn ? `cache ${snap.hits}` : `缓存 ${snap.hits}`);
+    if (snap.queued)
+      parts.push(isEn ? `queued ${snap.queued}` : `排队 ${snap.queued}`);
+    if (snap.failed)
+      parts.push(isEn ? `failed ${snap.failed}` : `未译出 ${snap.failed}`);
+    if (snap.capped) parts.push(isEn ? "10k cap" : "已达万段上限");
+    countsEl.textContent = parts.join(" · ");
+    countsEl.title = isEn
+      ? `Requests sent to mistral: ${snap.requests}`
+      : `发往 mistral 的段落：${snap.requests}`;
 
     const pct = snap.discovered
       ? Math.min(100, Math.round((snap.rendered / snap.discovered) * 100))
       : 0;
     fillEl.style.transform = `scaleX(${pct / 100})`;
+    pctEl.textContent = snap.discovered ? `${pct}%` : "";
     trackEl.setAttribute("aria-valuenow", String(pct));
     updateVisibility();
   }
@@ -371,6 +434,7 @@ export function createInPageOverlay(
   }
 
   function closePopover() {
+    popoverEl.classList.remove("narrow");
     popoverEl.hidden = true;
     popoverEl.replaceChildren();
     maybeUnmountIfIdle();
@@ -384,7 +448,7 @@ export function createInPageOverlay(
     canSaveRevision?: boolean;
     loading?: boolean;
     translation?: string;
-    channel?: "local" | "cloud" | "cache";
+    origin?: OriginText;
     error?: string;
     onTogglePreserveLines?: (next: boolean) => void;
     onRetranslateSource?: (editedSource: string) => void;
@@ -399,24 +463,6 @@ export function createInPageOverlay(
     const titleText = document.createElement("span");
     titleText.textContent = isEn ? "Selection" : "划词翻译";
     titleWrap.append(titleText);
-
-    if (params.channel) {
-      const pill = document.createElement("span");
-      pill.className = `pill ${params.channel}`;
-      pill.textContent =
-        params.channel === "local"
-          ? isEn
-            ? "Local"
-            : "本地"
-          : params.channel === "cache"
-            ? isEn
-              ? "Cache"
-              : "缓存"
-            : isEn
-              ? "Cloud"
-              : "云端";
-      titleWrap.append(pill);
-    }
 
     if (params.hasLineBreaks && params.onTogglePreserveLines) {
       const modeBtn = document.createElement("button");
@@ -441,19 +487,23 @@ export function createInPageOverlay(
       titleWrap.append(modeBtn);
     }
 
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "close";
-    close.textContent = "×";
-    close.setAttribute("aria-label", isEn ? "Close" : "关闭");
-    close.onclick = closePopover;
-    head.append(titleWrap, close);
+    head.append(titleWrap, closeButton(isEn));
     popoverEl.append(head);
 
     const body = document.createElement("div");
     body.className = params.error ? "popover-body error" : "popover-body";
     if (params.loading) {
-      body.textContent = isEn ? "Translating…" : "正在翻译选中内容…";
+      body.className = "popover-body loading";
+      body.setAttribute(
+        "aria-label",
+        isEn ? "Translating…" : "正在翻译选中内容…",
+      );
+      for (const w of [92, 78, 54]) {
+        const line = document.createElement("span");
+        line.className = "skeleton-line";
+        line.style.width = `${w}%`;
+        body.append(line);
+      }
     } else if (params.error) {
       body.setAttribute("role", "alert");
       body.textContent = params.error;
@@ -461,6 +511,10 @@ export function createInPageOverlay(
       body.textContent = params.translation || "";
     }
     popoverEl.append(body);
+
+    if (params.origin && !params.loading && !params.error) {
+      popoverEl.append(originLine(params.origin));
+    }
 
     if (!params.loading) {
       const actions = document.createElement("div");
@@ -564,12 +618,7 @@ export function createInPageOverlay(
     title.textContent = isEn
       ? "Edit & Save Revision"
       : "修正译文并存为用户修订";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "close";
-    close.textContent = "×";
-    close.onclick = closePopover;
-    head.append(title, close);
+    head.append(title, closeButton(isEn));
 
     const srcBox = document.createElement("div");
     srcBox.className = "popover-source";
@@ -621,6 +670,176 @@ export function createInPageOverlay(
     popoverEl.append(head, srcBox, editor, actions, statusMsg);
     positionPopoverNear(params.rect);
     editor.focus();
+  }
+
+  function closeButton(isEn: boolean) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "close icon-btn";
+    close.innerHTML = ICON_CLOSE;
+    close.setAttribute("aria-label", isEn ? "Close" : "关闭");
+    close.title = isEn ? "Close" : "关闭";
+    close.onclick = closePopover;
+    return close;
+  }
+
+  function originLine(origin: OriginText) {
+    const line = document.createElement("div");
+    line.className = "origin";
+    line.dataset.tone = origin.tone;
+    const dot = document.createElement("span");
+    dot.className = "origin-dot";
+    const title = document.createElement("span");
+    title.className = "origin-title";
+    title.textContent = origin.title;
+    line.append(dot, title);
+    if (origin.detail) {
+      const detail = document.createElement("span");
+      detail.className = "origin-detail";
+      detail.textContent = origin.detail;
+      detail.title = origin.detail;
+      line.append(detail);
+    }
+    return line;
+  }
+
+  function placeFloating(
+    el: HTMLElement,
+    rect: DOMRect,
+    pointerY?: number,
+    preferSide = false,
+  ) {
+    ensureMounted();
+    el.hidden = false;
+    const r = el.getBoundingClientRect();
+    const w = r.width || 320;
+    const h = r.height || 120;
+    const gap = 8;
+    // Small chips sit in the margin beside the line so neither text is covered.
+    if (preferSide && rect.right + gap + w <= innerWidth - gap) {
+      el.style.left = `${rect.right + gap}px`;
+      el.style.top = `${Math.max(gap, Math.min(innerHeight - h - gap, rect.top))}px`;
+      return;
+    }
+    if (preferSide) {
+      el.style.left = `${Math.max(gap, Math.min(innerWidth - w - gap, rect.left))}px`;
+      el.style.top = `${Math.min(innerHeight - h - gap, rect.bottom + gap)}px`;
+      return;
+    }
+    // Tall paragraphs: anchor to the line under the pointer instead of the whole block.
+    const top0 =
+      pointerY !== undefined && rect.height > 160 ? pointerY - 12 : rect.top;
+    const bottom0 =
+      pointerY !== undefined && rect.height > 160 ? pointerY + 12 : rect.bottom;
+    const left = Math.max(gap, Math.min(innerWidth - w - gap, rect.left));
+    const top =
+      top0 >= h + gap * 2
+        ? top0 - h - gap
+        : Math.min(innerHeight - h - gap, bottom0 + gap);
+    el.style.left = `${left}px`;
+    el.style.top = `${Math.max(gap, top)}px`;
+  }
+
+  // --- Hover details: source text and where the translation came from ---
+  let hoverPinned = false;
+  hoverEl.addEventListener("pointerenter", () => {
+    hoverPinned = true;
+  });
+  hoverEl.addEventListener("pointerleave", () => {
+    hoverPinned = false;
+    hideHoverCard();
+  });
+
+  function showHoverCard(params: {
+    rect: DOMRect;
+    pointerY?: number;
+    source?: string;
+    origin?: OriginText;
+    onRevise?: () => void;
+  }) {
+    if (!initial.isTopFrame && !params.source) return;
+    if (!popoverEl.hidden || areaModeActive) return;
+    const isEn = en();
+    hoverEl.replaceChildren();
+    hoverEl.classList.toggle("compact", !params.source);
+    if (params.source) {
+      const label = document.createElement("div");
+      label.className = "hover-label";
+      label.textContent = isEn ? "Original" : "原文";
+      const src = document.createElement("div");
+      src.className = "hover-source";
+      src.textContent = params.source;
+      src.setAttribute("lang", document.documentElement.lang || "");
+      hoverEl.append(label, src);
+    }
+    const foot = document.createElement("div");
+    foot.className = "hover-foot";
+    if (params.origin) foot.append(originLine(params.origin));
+    if (params.onRevise) {
+      const revise = document.createElement("button");
+      revise.type = "button";
+      revise.className = "icon-btn ghost";
+      revise.innerHTML = ICON_PEN;
+      const tip = isEn ? "Fix this translation" : "修正这段译文";
+      revise.title = tip;
+      revise.setAttribute("aria-label", tip);
+      revise.onclick = () => {
+        hideHoverCard(true);
+        params.onRevise!();
+      };
+      foot.append(revise);
+    }
+    if (foot.childElementCount) hoverEl.append(foot);
+    placeFloating(hoverEl, params.rect, params.pointerY, !params.source);
+  }
+
+  function hideHoverCard(force = false) {
+    if (hoverEl.hidden || (hoverPinned && !force)) return;
+    hoverPinned = false;
+    hoverEl.hidden = true;
+    hoverEl.replaceChildren();
+    maybeUnmountIfIdle();
+  }
+
+  // --- Error details for a segment that did not come back ---
+  function showErrorDetails(params: {
+    rect: DOMRect;
+    message: string;
+    code: string;
+    onRetry: () => void;
+  }) {
+    const isEn = en();
+    hideHoverCard(true);
+    popoverEl.replaceChildren();
+    popoverEl.classList.add("narrow");
+    const head = document.createElement("div");
+    head.className = "popover-head";
+    const title = document.createElement("div");
+    title.className = "popover-title strong";
+    title.textContent = isEn
+      ? "This paragraph wasn't translated"
+      : "这段没有译出来";
+    head.append(title, closeButton(isEn));
+    const body = document.createElement("p");
+    body.className = "popover-reason";
+    body.textContent = params.message;
+    const code = document.createElement("code");
+    code.className = "popover-code";
+    code.textContent = params.code;
+    const actions = document.createElement("div");
+    actions.className = "popover-actions";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn primary";
+    retry.innerHTML = `${ICON_RETRY}<span>${isEn ? "Try again" : "重试这段"}</span>`;
+    retry.onclick = () => {
+      closePopover();
+      params.onRetry();
+    };
+    actions.append(retry);
+    popoverEl.append(head, body, code, actions);
+    positionPopoverNear(params.rect);
+    retry.focus();
   }
 
   // --- Area Selection Mode ("框选区域翻译") ---
@@ -749,7 +968,8 @@ export function createInPageOverlay(
   return {
     host,
     setTheme(theme: string) {
-      host.dataset.theme = theme || "system";
+      themePreference = theme || "system";
+      host.dataset.theme = resolveTheme();
     },
     setLocale(nextLocale?: string) {
       lang = normalizeUiLang(nextLocale || navigator.language);
@@ -779,6 +999,9 @@ export function createInPageOverlay(
     showSelectionPopover,
     showRevisionEditor,
     closePopover,
+    showHoverCard,
+    hideHoverCard,
+    showErrorDetails,
     startAreaSelection,
     getLang: () => lang,
   };

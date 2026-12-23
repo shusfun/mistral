@@ -19,6 +19,21 @@ import {
   type TextPart,
 } from "./dom-collect";
 import { createInPageOverlay } from "./inpage/overlay";
+import {
+  ANNOTATION_BLOCK_CSS,
+  ANNOTATION_INLINE_CSS,
+  ANNOTATION_RUN_CSS,
+  createErrorMark,
+  createPendingMark,
+  placeMark,
+} from "./inpage/marks";
+import {
+  describeOrigin,
+  displaySource,
+  originFromLookupSource,
+  originFromSegment,
+  type TranslationOrigin,
+} from "./inpage/origin";
 import { rebuildParagraphs } from "@shared/paragraph-rebuild";
 import type { StreamEvent } from "./manager-client";
 
@@ -118,6 +133,8 @@ async function launch() {
 
   // In-memory translation reuse on current page for instant mode toggling & re-translate (ADR 0006).
   const pageMemory = new ByteLRU<string>(4 * MiB);
+  // Where each remembered translation came from, so mode toggles keep the hover details.
+  const originMemory = new ByteLRU<TranslationOrigin>(256 * 1024);
 
   type Unit = {
     kind: "element" | "inline-run" | "attribute";
@@ -131,6 +148,10 @@ async function launch() {
     translation?: string;
     showingOriginal?: boolean;
     annotation?: HTMLElement;
+    // Presentation only: pending placeholder or error dot at the end of the paragraph.
+    mark?: HTMLElement;
+    origin?: TranslationOrigin;
+    errorCode?: string;
     priority: 0 | 1 | 2;
     dispatched: boolean;
     queued?: { streamId: string; index: number; priority: number };
@@ -202,19 +223,19 @@ async function launch() {
     if (styleCfg.gapPx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-gap",
-        `${Number(styleCfg.gapPx) || 3}px`,
+        `${Number(styleCfg.gapPx) || 4}px`,
       );
     }
     if (styleCfg.strokePx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-stroke",
-        `${Number(styleCfg.strokePx) ?? 3}px`,
+        `${Number(styleCfg.strokePx) || 0}px`,
       );
     }
     if (styleCfg.insetPx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-inset",
-        `${Number(styleCfg.insetPx) || 7}px`,
+        `${Number(styleCfg.insetPx) || 8}px`,
       );
     }
     if (styleCfg.opacity !== undefined) {
@@ -354,6 +375,7 @@ async function launch() {
   }
 
   function removeUnitAccounting(unit: Unit) {
+    clearMark(unit);
     if (!allUnits.has(unit)) return;
     allUnits.delete(unit);
     pendingUnits.delete(unit);
@@ -367,6 +389,7 @@ async function launch() {
   }
 
   function restoreUnit(unit: Unit) {
+    clearMark(unit);
     unit.annotation?.remove();
     unit.annotation = undefined;
     if (
@@ -645,11 +668,94 @@ async function launch() {
     }, 200);
   }
 
-  function markUnitFailed(unit: Unit) {
+  // --- Presentation hooks: quiet inline marks (no effect on queueing or extraction) ---
+  const markedUnits = new Set<Unit>();
+
+  function wantsInlineMark(unit: Unit, minChars: number) {
+    if (unit.kind === "attribute" || !(unit.el instanceof HTMLElement)) {
+      return false;
+    }
+    const text = unit.source.replace(/__QY\d+__/g, "").trim();
+    if (INLINE_INTERACTIVE_TAGS.has(unit.el.tagName) && text.length <= 42) {
+      return false;
+    }
+    return text.length >= minChars;
+  }
+
+  function clearMark(unit: Unit) {
+    if (!unit.mark) return;
+    unit.mark.remove();
+    unit.mark = undefined;
+    markedUnits.delete(unit);
+  }
+
+  function clearAllMarks() {
+    for (const u of markedUnits) {
+      u.mark?.remove();
+      u.mark = undefined;
+    }
+    markedUnits.clear();
+  }
+
+  function showPendingMark(unit: Unit) {
+    if (unit.mark || !wantsInlineMark(unit, 12)) return;
+    const mark = createPendingMark();
+    placeMark(mark, unit.el, unit.anchorNode, unit.kind === "inline-run");
+    unit.mark = mark;
+    markedUnits.add(unit);
+  }
+
+  function showErrorMark(unit: Unit) {
+    clearMark(unit);
+    if (!unit.isConnected() || !wantsInlineMark(unit, 2)) return;
+    const isEn = overlay.getLang() === "en";
+    const mark = createErrorMark(
+      isEn ? "Not translated — show why" : "这段未译出，点开查看原因",
+      (anchor) => {
+        const resolved = resolveError(
+          unit.errorCode || "TRANSLATION_FAILED",
+          overlay.getLang(),
+        );
+        overlay.showErrorDetails({
+          rect: anchor.getBoundingClientRect(),
+          message: resolved.message,
+          code: unit.errorCode || "TRANSLATION_FAILED",
+          onRetry: () => retryUnit(unit),
+        });
+      },
+    );
+    placeMark(mark, unit.el, unit.anchorNode, unit.kind === "inline-run");
+    unit.mark = mark;
+    markedUnits.add(unit);
+  }
+
+  function retryUnit(unit: Unit) {
+    if (!unit.failed) return;
+    clearMark(unit);
+    unit.failed = false;
+    unit.errorCode = undefined;
+    unit.dispatched = false;
+    failedCount = Math.max(0, failedCount - 1);
+    if (!active) {
+      void start(mode, undefined, true);
+      return;
+    }
+    enqueueUnit(unit, true);
+    updateProgress(
+      overlay.getLang() === "en" ? "Retrying paragraph…" : "正在重试这段…",
+      "",
+      "neutral",
+    );
+    scheduleDispatch();
+  }
+
+  function markUnitFailed(unit: Unit, code = "TRANSLATION_FAILED") {
+    unit.errorCode = code;
     if (!unit.failed) {
       unit.failed = true;
       failedCount++;
     }
+    showErrorMark(unit);
   }
 
   function renderUnit(
@@ -657,6 +763,7 @@ async function launch() {
     value: string | null | undefined,
     version: number,
     t: Trace,
+    origin?: TranslationOrigin,
   ): boolean {
     const start = performance.now();
     if (
@@ -671,17 +778,23 @@ async function launch() {
     }
 
     if (!validTranslation(unit.source, value)) {
-      markUnitFailed(unit);
+      markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
 
     const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
     const memKey = `${targetLangAttr}\x00${normalizeSource(unit.source)}`;
     pageMemory.set(memKey, value, unit.source.length + value.length + 64);
+    if (origin && origin.kind !== "memory") {
+      originMemory.set(memKey, origin, 128);
+    }
+    unit.origin =
+      origin?.kind === "memory" ? originMemory.get(memKey) || origin : origin;
 
     if (unit.kind === "attribute" && unit.attrName) {
       const cleanVal = value.replace(/__QY\d+__/g, "").trim();
       unit.el.setAttribute(unit.attrName, cleanVal);
+      clearMark(unit);
       if (unit.translation === undefined) renderedCount++;
       unit.translation = value;
       unit.failed = false;
@@ -697,10 +810,12 @@ async function launch() {
       matches.length !== tokens.length ||
       matches.some((m, i) => m[0] !== tokens[i])
     ) {
-      markUnitFailed(unit);
+      markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
 
+    clearMark(unit);
+    unit.errorCode = undefined;
     unit.annotation?.remove();
     unit.annotation = undefined;
     if (unit.translation === undefined) renderedCount++;
@@ -754,16 +869,13 @@ async function launch() {
           (tag === "BUTTON" || tag === "A") &&
           unit.source.length <= 28
         ) {
-          annotation.style.cssText =
-            "display:inline;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.88);margin-inline-start:var(--qingyi-translation-inset, 5px);";
+          annotation.style.cssText = ANNOTATION_INLINE_CSS;
           annotation.textContent = `· ${cleanText}`;
         } else if (unit.kind === "inline-run") {
-          annotation.style.cssText =
-            "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
+          annotation.style.cssText = ANNOTATION_RUN_CSS;
           annotation.textContent = cleanText;
         } else {
-          annotation.style.cssText =
-            "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block-start:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
+          annotation.style.cssText = ANNOTATION_BLOCK_CSS;
           annotation.textContent = cleanText;
         }
 
@@ -804,8 +916,8 @@ async function launch() {
           ? `Finished · ${failedCount} segment(s) incomplete`
           : `已完成 · ${failedCount} 段未译出`,
         isEn
-          ? "Right-click and translate again to retry remaining segments"
-          : "右键再次翻译将直接复用缓存并重试未完成段落",
+          ? "Click the red dot after a paragraph to see why and retry"
+          : "点段落末尾的红点可查看原因并重试",
         "warning",
       );
     } else if (unitLimitReached) {
@@ -853,11 +965,15 @@ async function launch() {
       u.priority = computeViewportPriority(u.el);
       const memKey = `${targetLangAttr}\x00${normalizeSource(u.source)}`;
       const memHit = pageMemory.get(memKey);
-      if (memHit && renderUnit(u, memHit, u.version, trace)) {
+      if (
+        memHit &&
+        renderUnit(u, memHit, u.version, trace, { kind: "memory" })
+      ) {
         hits++;
         continue;
       }
       u.dispatched = true;
+      showPendingMark(u);
       readyForRpc.push(u);
     }
 
@@ -891,7 +1007,16 @@ async function launch() {
         const misses: { unitIdx: number }[] = [];
         batch.forEach((u, idx) => {
           const val = cached.translations?.[idx];
-          if (val && renderUnit(u, val, versions[idx], batchTrace)) {
+          if (
+            val &&
+            renderUnit(
+              u,
+              val,
+              versions[idx],
+              batchTrace,
+              originFromLookupSource(cached.sources?.[idx]),
+            )
+          ) {
             hits++;
           } else {
             misses.push({ unitIdx: idx });
@@ -1010,7 +1135,13 @@ async function launch() {
         runtimeLoading = false;
         leaveManagerQueue(u);
         if (ev.translation) {
-          renderUnit(u, ev.translation, versions[ev.index], streamTrace);
+          renderUnit(
+            u,
+            ev.translation,
+            versions[ev.index],
+            streamTrace,
+            originFromSegment(ev),
+          );
           updateProgress(
             isEn ? "Translating…" : "正在逐段回填…",
             "",
@@ -1021,7 +1152,7 @@ async function launch() {
           if (FATAL_PAGE_ERRORS.has(code)) {
             fatalError = code;
           } else {
-            markUnitFailed(u);
+            markUnitFailed(u, code);
           }
           updateProgress();
         }
@@ -1169,6 +1300,11 @@ async function launch() {
     }
     active = false;
     generation++;
+    // Pending placeholders belong to this run; failed dots stay so the reason remains reachable.
+    for (const u of Array.from(markedUnits)) {
+      if (!u.failed) clearMark(u);
+    }
+    overlay.hideHoverCard(true);
     pendingUnits.clear();
     modelQueue.clear();
     queuedUnits.clear();
@@ -1278,6 +1414,7 @@ async function launch() {
   }
 
   function restoreAll() {
+    clearAllMarks();
     for (const u of allUnits) {
       restoreUnit(u);
       if (
@@ -1422,7 +1559,9 @@ async function launch() {
       });
       const outTexts: string[] = new Array(sources.length).fill("");
       const missingIdx: number[] = [];
-      let usedChannel: "local" | "cloud" | "cache" = "cache";
+      let usedOrigin: TranslationOrigin = originFromLookupSource(
+        cached.sources?.find((x: string) => x && x !== "miss"),
+      );
 
       sources.forEach((_, idx) => {
         const hit = cached.translations?.[idx];
@@ -1446,9 +1585,12 @@ async function launch() {
             throw new Error(res.errors?.[j] || "TRANSLATION_FAILED");
           }
           outTexts[origIdx] = tr;
-          const ch = res.channels?.[j];
-          if (ch === "local") usedChannel = "local";
-          else if (usedChannel !== "local") usedChannel = "cloud";
+          usedOrigin = originFromSegment({
+            channel: res.channels?.[j],
+            route_id: res.routes?.[j]?.id,
+            route_label: res.routes?.[j]?.label,
+            model: res.routes?.[j]?.model,
+          });
         });
       }
 
@@ -1456,7 +1598,7 @@ async function launch() {
         rect: sessionState.rect,
         source: joinedSource,
         translation: outTexts.join("\n\n"),
-        channel: usedChannel,
+        origin: describeOrigin(usedOrigin, overlay.getLang()),
         ...commonCallbacks,
       });
     } catch (err) {
@@ -1518,6 +1660,74 @@ async function launch() {
     true,
   );
 
+  // Hover details: original text (translated-only mode) and where the translation came from.
+  let hoverUnit: Unit | undefined;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function originalText(unit: Unit) {
+    const joined = unit.parts.map((p) => p.original).join("");
+    return displaySource(joined || unit.source);
+  }
+
+  function showHoverFor(unit: Unit, pointerY: number) {
+    if (!unit.translation || !unit.isConnected()) return;
+    const anchor = unit.annotation || unit.el;
+    overlay.showHoverCard({
+      rect: anchor.getBoundingClientRect(),
+      pointerY,
+      source: unit.annotation ? undefined : originalText(unit),
+      origin: describeOrigin(unit.origin, overlay.getLang()),
+      onRevise: () =>
+        overlay.showRevisionEditor({
+          rect: unit.el.getBoundingClientRect(),
+          source: unit.source,
+          initialTranslation: unit.translation!,
+          onSaved: (newVal) => {
+            renderUnit(unit, newVal, unit.version, trace || newTrace(), {
+              kind: "revision",
+            });
+          },
+        }),
+    });
+  }
+
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      if (e.pointerType !== "mouse" || e.buttons !== 0 || !allUnits.size) {
+        return;
+      }
+      const target = e.target as Element | null;
+      // Bilingual: only the translation line opens details, so reading the original stays quiet.
+      const inAnnotation = target?.closest?.('[data-qingyi="translation"]');
+      const found = findTranslatedUnitAt(target);
+      const unit =
+        found && (found.annotation ? inAnnotation === found.annotation : true)
+          ? found
+          : undefined;
+      if (unit === hoverUnit) return;
+      hoverUnit = unit;
+      clearTimeout(hoverTimer);
+      if (!unit) {
+        hoverTimer = setTimeout(() => overlay.hideHoverCard(), 220);
+        return;
+      }
+      const y = e.clientY;
+      hoverTimer = setTimeout(() => showHoverFor(unit, y), 480);
+    },
+    { capture: true, passive: true },
+  );
+
+  addEventListener(
+    "scroll",
+    () => {
+      clearTimeout(hoverTimer);
+      hoverUnit = undefined;
+      overlay.hideHoverCard(true);
+    },
+    { capture: true, passive: true },
+  );
+
   function openInlineRevisionForLastTarget() {
     const unit = lastContextUnit;
     if (!unit || !unit.translation) {
@@ -1538,7 +1748,9 @@ async function launch() {
       source: unit.source,
       initialTranslation: unit.translation,
       onSaved: (newVal) => {
-        renderUnit(unit, newVal, unit.version, trace || newTrace());
+        renderUnit(unit, newVal, unit.version, trace || newTrace(), {
+          kind: "revision",
+        });
       },
     });
   }

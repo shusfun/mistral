@@ -14,6 +14,7 @@ import { DiagnosticSection } from "./DiagnosticSection";
 import { ManagerSection } from "./ManagerSection";
 import { ReadingSection } from "./ReadingSection";
 import { applyThemeDom, runTracedUiOp, scopedRpc } from "./rpc";
+import { SkeletonLines } from "../ui/status";
 import type { SectionId, SettingsView } from "./types";
 
 const SECTIONS: {
@@ -27,32 +28,42 @@ const SECTIONS: {
     id: "manager",
     zhTitle: "管理器连接",
     enTitle: "Manager",
-    zhSummary: "配对 mistral 桌面管理器，前往配置翻译服务与词库。",
-    enSummary: "Pair with mistral desktop manager and open service settings.",
+    zhSummary: "轻译把网页交给本机的 mistral 翻译，并共用它的缓存与词库。",
+    enSummary:
+      "Qingyi hands pages to mistral on this computer and shares its cache and dictionaries.",
   },
   {
     id: "reading",
     zhTitle: "阅读与网站",
     enTitle: "Reading & Sites",
-    zhSummary: "定制目标语言、双语排版、站点规则与 PDF 阅读。",
-    enSummary: "Customize target language, bilingual layout, site rules, and PDF reader.",
+    zhSummary: "目标语言、双语排版、站点规则与 PDF 阅读。",
+    enSummary:
+      "Target language, bilingual layout, site rules and the PDF reader.",
   },
   {
     id: "diagnostic",
     zhTitle: "诊断与清理",
     enTitle: "Diagnostics",
-    zhSummary: "查看脱敏链路记录，或清理旧版浏览器残留缓存。",
-    enSummary: "Inspect redacted W3C traces or clean legacy browser cache.",
+    zhSummary: "查看脱敏的链路记录，清理旧版留下的浏览器缓存。",
+    enSummary:
+      "Inspect redacted traces and clean cache left by older versions.",
   },
 ];
 
 function parseHashRoute(): SectionId {
   const rawId = location.hash.replace(/^#/, "").split("?", 2)[0];
   if (rawId === "reading-file-access") return "reading";
-  if (rawId === "service" || rawId === "packs" || rawId === "storage" || rawId === "update") {
+  if (
+    rawId === "service" ||
+    rawId === "packs" ||
+    rawId === "storage" ||
+    rawId === "update"
+  ) {
     return "manager";
   }
-  return SECTIONS.some((s) => s.id === rawId) ? (rawId as SectionId) : "manager";
+  return SECTIONS.some((s) => s.id === rawId)
+    ? (rawId as SectionId)
+    : "manager";
 }
 
 export function App() {
@@ -107,118 +118,86 @@ export function App() {
   };
 
   const navIcon = (id: SectionId) => {
-    if (id === "manager") return <IconServer size={15} />;
-    if (id === "reading") return <IconBookOpen size={15} />;
-    return <IconActivity size={15} />;
+    if (id === "manager") return <IconServer size={16} />;
+    if (id === "reading") return <IconBookOpen size={16} />;
+    return <IconActivity size={16} />;
   };
-
-  if (loading) {
-    return (
-      <main class="ds-shell" style={{ maxWidth: "961px", margin: "0 auto", padding: "var(--space-5)" }}>
-        <StateBlock
-          kind="loading"
-          message={en ? "Loading Qingyi Settings…" : "正在读取轻译设置…"}
-        />
-      </main>
-    );
-  }
-
-  if (loadError || !config) {
-    return (
-      <main class="ds-shell" style={{ maxWidth: "961px", margin: "0 auto", padding: "var(--space-5)" }}>
-        <StateBlock
-          kind="failed"
-          message={loadError?.message || (en ? "Failed to load settings" : "读取设置失败")}
-          detail={loadError?.detail}
-        />
-      </main>
-    );
-  }
 
   const activeMeta = SECTIONS.find((s) => s.id === section) || SECTIONS[0];
 
   return (
-    <div class="ds-app-layout" style={{ minHeight: "100vh", display: "grid", gridTemplateColumns: "235px minmax(0, 1fr)" }}>
-      <aside
-        style={{
-          borderInlineEnd: "1px solid var(--color-border)",
-          background: "var(--color-surface)",
-          padding: "var(--space-4)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "var(--space-3)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", padding: "var(--space-1)" }}>
-          <img src="./icons/logo.svg" alt="" width={23} height={23} />
+    <div class="qy-shell">
+      <aside class="qy-side">
+        <div class="qy-brand">
+          <img src="./icons/logo.svg" alt="" />
           <div>
-            <strong style={{ fontSize: "var(--font-md)" }}>
-              {en ? "Qingyi" : "轻译"}
-            </strong>
-            <div style={{ fontSize: "var(--font-xs)", color: "var(--color-muted)" }}>
-              v{version} · mistral
-            </div>
+            <div class="qy-brand-name">{en ? "Qingyi" : "轻译"}</div>
+            <div class="qy-brand-meta">v{version}</div>
           </div>
         </div>
 
-        <nav style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-          {SECTIONS.map((item) => {
-            const active = item.id === section;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectSection(item.id)}
-                aria-current={active ? "page" : undefined}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "var(--space-2)",
-                  padding: "9px 11px",
-                  borderRadius: "var(--radius-sm)",
-                  border: active
-                    ? "1px solid var(--color-border-strong, var(--color-border))"
-                    : "1px solid transparent",
-                  background: active ? "var(--color-raised)" : "transparent",
-                  color: "var(--color-text)",
-                  fontWeight: active ? 600 : 400,
-                  cursor: "pointer",
-                  textAlign: "left",
-                }}
-              >
-                {navIcon(item.id)}
-                <span>{en ? item.enTitle : item.zhTitle}</span>
-              </button>
-            );
-          })}
+        <nav class="qy-nav" aria-label={en ? "Settings sections" : "设置分区"}>
+          {SECTIONS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              class="qy-nav-item"
+              onClick={() => selectSection(item.id)}
+              aria-current={item.id === section ? "page" : undefined}
+            >
+              {navIcon(item.id)}
+              <span>{en ? item.enTitle : item.zhTitle}</span>
+            </button>
+          ))}
         </nav>
+
+        <div class="qy-side-foot">
+          {en
+            ? "Translation runs in mistral on this computer."
+            : "翻译由本机 mistral 完成"}
+        </div>
       </aside>
 
-      <main style={{ padding: "var(--space-5)", maxWidth: "881px" }}>
-        <header style={{ marginBottom: "var(--space-4)" }}>
-          <h1 style={{ margin: 0, fontSize: "var(--font-xl)" }}>
-            {en ? activeMeta.enTitle : activeMeta.zhTitle}
-          </h1>
-          <div style={{ marginTop: "5px", color: "var(--color-muted)", fontSize: "var(--font-sm)" }}>
-            {en ? activeMeta.enSummary : activeMeta.zhSummary}
-          </div>
-        </header>
+      <main class="qy-main">
+        <div class="qy-main-inner">
+          <header class="qy-page-head">
+            <h1 class="qy-page-title">
+              {en ? activeMeta.enTitle : activeMeta.zhTitle}
+            </h1>
+            <p class="qy-page-desc">
+              {en ? activeMeta.enSummary : activeMeta.zhSummary}
+            </p>
+          </header>
 
-        {section === "manager" ? (
-          <ManagerSection
-            config={config}
-            onSavedConfig={syncConfig}
-            lang={lang}
-          />
-        ) : section === "reading" ? (
-          <ReadingSection
-            config={config}
-            onSavedConfig={syncConfig}
-            lang={lang}
-          />
-        ) : (
-          <DiagnosticSection lang={lang} />
-        )}
+          {loading ? (
+            <SkeletonLines widths={[100, 100, 64]} />
+          ) : loadError || !config ? (
+            <StateBlock
+              kind="failed"
+              message={
+                loadError?.message ||
+                (en ? "Failed to load settings" : "读取设置失败")
+              }
+              detail={loadError?.detail}
+              onRetry={() => void loadInitial()}
+              lang={lang}
+            />
+          ) : section === "manager" ? (
+            <ManagerSection
+              config={config}
+              onSavedConfig={syncConfig}
+              lang={lang}
+            />
+          ) : section === "reading" ? (
+            <ReadingSection
+              config={config}
+              onSavedConfig={syncConfig}
+              lang={lang}
+            />
+          ) : (
+            <DiagnosticSection lang={lang} />
+          )}
+        </div>
       </main>
 
       <ConfirmHost />

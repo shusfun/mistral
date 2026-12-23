@@ -1,0 +1,30 @@
+/* Extension-wide token values on the shared 4/8 ladder (spacing), the
+   12/13/14/16/20/24 type scale and two radius tiers. Loaded right after
+   @shared/design-system/tokens.css so shared components pick them up too. */
+:root,
+:host {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-display: 24px;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 10px;
+
+  --control-height: 32px;
+  --progress-width: 280px;
+  --dialog-width: 400px;
+  --hover-width: 360px;
+}
