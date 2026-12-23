@@ -259,6 +259,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       const body = parseJSON<{
         segments?: { index?: number; source?: string; priority?: number }[];
         target_lang?: string;
+        routing?: string;
         stream_id?: string;
       }>(await readBody(req));
       if (!body) return fail(res, 400, "invalid_json"), true;
@@ -306,6 +307,17 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
 
       const targetLang = body.target_lang || "zh-CN";
       const allSource = segs.map((s) => String(s.source || "")).join(" ");
+      const deeplChannel = state.channels.find(
+        (c) => c.kind === "deepl" && c.enabled && state.routeOrder.includes(c.id),
+      );
+      const isDeeplSegment = (src: string) =>
+        Boolean(deeplChannel) &&
+        (src.includes("[DEEPL]") ||
+          (body.routing === "cloud-only" && state.health[deeplChannel!.id]?.state === "ok"));
+      const deeplDetectedLang = (src: string): string | undefined => {
+        const lang = detectMockLang(src);
+        return lang ? lang.toLowerCase().split("-")[0] : undefined;
+      };
       let completed = 0;
       let failed = 0;
       const pending: { index: number; source: string }[] = [];
@@ -364,13 +376,19 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
           continue;
         }
         completed++;
-        writeEvent({
+        const useDeepl = isDeeplSegment(seg.source);
+        const segEvent: Record<string, unknown> = {
           type: "segment",
           index: seg.index,
-          translation: mockTranslateText(seg.source, targetLang),
-          channel: seg.source.includes("[COLD]") ? "cloud" : "local",
-          route_id: seg.source.includes("[COLD]") ? "ch_mock" : "local",
-        });
+          translation: mockTranslateText(seg.source.replace(/\[DEEPL\]\s*/g, ""), targetLang),
+          channel: useDeepl || seg.source.includes("[COLD]") ? "cloud" : "local",
+          route_id: useDeepl ? deeplChannel!.id : seg.source.includes("[COLD]") ? "ch_mock" : "local",
+        };
+        if (useDeepl) {
+          const detected = deeplDetectedLang(seg.source);
+          if (detected) segEvent.detected_source_lang = detected;
+        }
+        writeEvent(segEvent);
       }
 
       if (!aborted) {
@@ -426,6 +444,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
           ocr_text: "Sample screenshot headline",
           ocr_raw_text: "Sample screenshot headline",
           ocr_ms: 82,
+          detected_source_lang: "en",
         });
         return true;
       }

@@ -9,10 +9,12 @@ import {
   evaluateTranslateInput,
   formatDetectedSourceLabel,
   isTranslationStale,
+  normalizeDetectedSourceLang,
   normalizeLimits,
   normalizeSwappableLang,
   parseNdjsonChunk,
   pushTranslationHistory,
+  resolveDetectedSourceLang,
   type StreamSegmentItem,
   type TranslatedSnapshot,
   type TranslationHistoryEntry,
@@ -251,6 +253,48 @@ test("formatDetectedSourceLabel 与 normalizeSwappableLang 映射语言代码", 
   assert.equal(normalizeSwappableLang("ko"), "ko");
   assert.equal(normalizeSwappableLang("auto"), null);
   assert.equal(normalizeSwappableLang(undefined), null);
+});
+
+test("normalizeDetectedSourceLang 与 resolveDetectedSourceLang 优先采用后端检测语言", () => {
+  assert.equal(normalizeDetectedSourceLang("EN"), "en");
+  assert.equal(normalizeDetectedSourceLang("  ja "), "ja");
+  assert.equal(normalizeDetectedSourceLang("auto"), undefined);
+  assert.equal(normalizeDetectedSourceLang("*"), undefined);
+  assert.equal(normalizeDetectedSourceLang(""), undefined);
+  assert.equal(normalizeDetectedSourceLang(null), undefined);
+
+  // 自动检测模式：后端值优先于前端兜底值
+  assert.equal(resolveDetectedSourceLang("auto", "ja", "en"), "ja");
+  assert.equal(resolveDetectedSourceLang(undefined, "ZH", "en"), "zh");
+  // 后端未给或无效时回退到前端检测
+  assert.equal(resolveDetectedSourceLang("auto", undefined, "en"), "en");
+  assert.equal(resolveDetectedSourceLang("auto", "auto", "fr"), "fr");
+  assert.equal(resolveDetectedSourceLang("auto", "", undefined), undefined);
+  // 非自动检测源语言时不展示检测结果
+  assert.equal(resolveDetectedSourceLang("en", "ja", "fr"), undefined);
+});
+
+test("applyStreamEvent 写入并保留段落级 detected_source_lang", () => {
+  const base: StreamSegmentItem[] = [{ index: 0, source: "こんにちは", status: "loading" }];
+  const withLang = applyStreamEvent(base, {
+    type: "segment",
+    index: 0,
+    translation: "你好",
+    channel: "cloud",
+    route_id: "ch_deepl003",
+    detected_source_lang: "JA",
+  });
+  assert.equal(withLang[0].detected_source_lang, "ja");
+
+  // 后续省略该字段的段落更新不清空已有检测结果
+  const kept = applyStreamEvent(withLang, {
+    type: "segment",
+    index: 0,
+    translation: "你好！",
+    channel: "cloud",
+    route_id: "ch_deepl003",
+  });
+  assert.equal(kept[0].detected_source_lang, "ja");
 });
 
 test("createStreamId 每次生成唯一且符合后端校验格式的标识", () => {

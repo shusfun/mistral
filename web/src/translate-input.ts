@@ -62,6 +62,7 @@ export interface StreamSegmentItem {
   source_kind?: string;
   model?: string;
   fallback_reason?: string;
+  detected_source_lang?: string;
   error?: string;
   retry_after_seconds?: number;
   status: SegmentStatus;
@@ -86,6 +87,7 @@ export type StreamEvent =
       error?: string;
       retry_after_seconds?: number;
       fallback_reason?: string;
+      detected_source_lang?: string;
     }
   | {
       type: "done";
@@ -319,6 +321,7 @@ export function applyStreamEvent(
     return next;
   }
   if (typeof event.translation === "string") {
+    const detected = normalizeDetectedSourceLang(event.detected_source_lang);
     next[event.index] = {
       ...current,
       translation: event.translation,
@@ -327,6 +330,7 @@ export function applyStreamEvent(
       source_kind: event.source_kind,
       model: event.model,
       fallback_reason: event.fallback_reason,
+      detected_source_lang: detected ?? current.detected_source_lang,
       error: undefined,
       retry_after_seconds: undefined,
       status: "done",
@@ -400,6 +404,26 @@ function langLabelFor(code: string, uiLang: "zh-CN" | "en"): string | null {
   );
   if (fromRules) return uiLang === "en" ? fromRules.enLabel : fromRules.zhLabel;
   return code.trim();
+}
+
+export function normalizeDetectedSourceLang(code?: string | null): string | undefined {
+  if (typeof code !== "string") return undefined;
+  const normalized = code.trim().toLowerCase();
+  if (!normalized || normalized === "auto" || normalized === "*") return undefined;
+  return normalized;
+}
+
+export function resolveDetectedSourceLang(
+  sourceLang: string | undefined,
+  backendDetected?: string | null,
+  fallbackDetected?: string | null,
+): string | undefined {
+  const src = (sourceLang || "auto").trim().toLowerCase();
+  if (src && src !== "auto") return undefined;
+  return (
+    normalizeDetectedSourceLang(backendDetected) ??
+    normalizeDetectedSourceLang(fallbackDetected)
+  );
 }
 
 export function formatDetectedSourceLabel(

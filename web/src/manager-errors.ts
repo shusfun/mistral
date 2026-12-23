@@ -43,8 +43,12 @@ Object.assign(ERROR_DICTIONARY, {
     en: "This service does not list its models. Type a model ID instead.",
   },
 
-  // 缓存
+  // 缓存与修订
   invalid_clear_target: { zh: "要清理的范围不明确，请重试。", en: "Nothing to clear was specified. Try again." },
+  invalid_revision_key: {
+    zh: "修订标识无效或已过期，请刷新列表后重试。",
+    en: "The revision key is invalid or expired. Refresh the list and try again.",
+  },
   storage_unavailable: {
     zh: "翻译缓存暂时打不开，稍后再试。",
     en: "The translation cache is unavailable right now. Try again shortly.",

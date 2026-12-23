@@ -26,6 +26,7 @@ import {
   type TestSnapshot,
 } from "../channel-status";
 import { effectiveProtocol, llmApi, protocolLabel, relativeTime } from "../llm-api";
+import { createModelFetchScheduler } from "../model-fetch-scheduler";
 import type {
   ChannelDraft,
   ChannelKind,
@@ -93,8 +94,6 @@ function markModelResult(
   return { fetched_at: models?.fetched_at, items };
 }
 
-const AUTO_FETCH_DELAY = 300;
-
 export function ChannelEditor({
   open,
   channel,
@@ -128,12 +127,7 @@ export function ChannelEditor({
   const [draftModels, setDraftModels] = useState<ChannelModels | undefined>();
   const [overrideModels, setOverrideModels] = useState<ChannelModels | undefined>();
   const [draftDetected, setDraftDetected] = useState<Record<string, string>>({});
-  const fetchedSig = useRef("");
-  const modelsConnSig = useRef("");
-  const inFlightFetchSig = useRef("");
-  const autoAttemptedSig = useRef("");
-  const autoTimer = useRef<number | undefined>(undefined);
-  const fetchGate = useRef(createRequestGate());
+  const fetchScheduler = useRef(createModelFetchScheduler());
   const testGate = useRef(createRequestGate());
   const ids = {
     url: useId(),
@@ -145,25 +139,19 @@ export function ChannelEditor({
   };
 
   useEffect(() => {
-    window.clearTimeout(autoTimer.current);
-    autoTimer.current = undefined;
-    inFlightFetchSig.current = "";
-    autoAttemptedSig.current = "";
-    fetchGate.current.abort();
     testGate.current.abort();
     setSaving(false);
     setTesting(false);
     setFetching(false);
 
     if (!open) {
+      fetchScheduler.current.reset();
       setErrors({});
       setDraftModels(undefined);
       setOverrideModels(undefined);
       setDraftDetected({});
       setTest(undefined);
       setTestSnap(undefined);
-      fetchedSig.current = "";
-      modelsConnSig.current = "";
       return;
     }
 
@@ -173,6 +161,8 @@ export function ChannelEditor({
       protocol: nextDraft.protocol,
       key: "",
     });
+    // 已有渠道打开时不主动请求上游；改了地址、协议或 Key 后再自动拉取。
+    fetchScheduler.current.reset({ initialSig: channel?.id ? initialSig : undefined });
     setDraft(nextDraft);
     setCurrent(channel);
     setKeyInput("");
@@ -184,18 +174,11 @@ export function ChannelEditor({
     setDraftModels(undefined);
     setOverrideModels(undefined);
     setDraftDetected({});
-    // 已有渠道打开时不主动请求上游；改了地址、协议或 Key 后再自动拉取。
-    fetchedSig.current = channel?.id ? initialSig : "";
-    modelsConnSig.current = channel?.id ? initialSig : "";
-    autoAttemptedSig.current = channel?.id ? initialSig : "";
   }, [open, channel?.id]);
 
   useEffect(
     () => () => {
-      window.clearTimeout(autoTimer.current);
-      autoTimer.current = undefined;
-      inFlightFetchSig.current = "";
-      fetchGate.current.abort();
+      fetchScheduler.current.dispose();
       testGate.current.abort();
     },
     [],
@@ -238,11 +221,7 @@ export function ChannelEditor({
     }
     if (prevProbeSig.current !== probeSig) {
       prevProbeSig.current = probeSig;
-      window.clearTimeout(autoTimer.current);
-      autoTimer.current = undefined;
-      inFlightFetchSig.current = "";
-      autoAttemptedSig.current = "";
-      fetchGate.current.abort();
+      fetchScheduler.current.onSignatureChanged();
       setFetching(false);
       if (isNew) setDraftDetected({});
     }
@@ -250,25 +229,15 @@ export function ChannelEditor({
 
   // 粘贴/输入地址、Key 或切换协议后防抖 300ms 自动拉取模型列表。
   useEffect(() => {
-    if (
-      !open ||
-      !canFetch ||
-      fetching ||
-      fetchedSig.current === probeSig ||
-      inFlightFetchSig.current === probeSig ||
-      autoAttemptedSig.current === probeSig
-    ) {
-      return;
-    }
-    window.clearTimeout(autoTimer.current);
-    autoTimer.current = window.setTimeout(() => {
-      autoTimer.current = undefined;
-      autoAttemptedSig.current = probeSig;
-      void fetchModels({ manual: false });
-    }, AUTO_FETCH_DELAY);
+    const scheduled = fetchScheduler.current.scheduleAuto(
+      { open, canFetch, fetching, sig: probeSig },
+      () => {
+        void fetchModels({ manual: false });
+      },
+    );
+    if (!scheduled) return;
     return () => {
-      window.clearTimeout(autoTimer.current);
-      autoTimer.current = undefined;
+      fetchScheduler.current.cancelTimer();
     };
   }, [open, canFetch, probeSig, draft.kind]);
 
@@ -324,11 +293,7 @@ export function ChannelEditor({
 
   const handleKindChange = (kind: ChannelKind) => {
     if (kind === draft.kind) return;
-    window.clearTimeout(autoTimer.current);
-    autoTimer.current = undefined;
-    inFlightFetchSig.current = "";
-    autoAttemptedSig.current = "";
-    fetchGate.current.abort();
+    fetchScheduler.current.reset();
     testGate.current.abort();
     setFetching(false);
     setTesting(false);
@@ -339,8 +304,6 @@ export function ChannelEditor({
     setDraftDetected({});
     setTest(undefined);
     setTestSnap(undefined);
-    fetchedSig.current = "";
-    modelsConnSig.current = "";
   };
 
   const save = async (): Promise<ChannelView | null> => {
@@ -435,11 +398,8 @@ export function ChannelEditor({
         setDraftDetected((d) => ({ ...d, [model]: outcome.protocol! }));
       }
       if (outcome.ok) {
-        modelsConnSig.current = sig;
-        if (!hadFetchedList) {
-          fetchedSig.current = sig;
-          autoAttemptedSig.current = sig;
-        } else if (fetchedSig.current !== sig && canFetch && inFlightFetchSig.current !== sig) {
+        const { shouldAutoFetch } = fetchScheduler.current.markTestedSuccess(sig, hadFetchedList);
+        if (shouldAutoFetch && canFetch) {
           void fetchModels({ manual: false });
         }
       }
@@ -514,16 +474,10 @@ export function ChannelEditor({
   const fetchModels = async (opts?: { manual?: boolean }) => {
     if (!canFetch) return;
     void opts?.manual;
-    window.clearTimeout(autoTimer.current);
-    autoTimer.current = undefined;
     const sig = probeSig;
-    autoAttemptedSig.current = sig;
-    if (inFlightFetchSig.current === sig) {
-      return;
-    }
-    inFlightFetchSig.current = sig;
-    const ticket = fetchGate.current.next();
-    const keepTested = modelsConnSig.current === sig;
+    const started = fetchScheduler.current.beginFetch(sig);
+    if (!started) return;
+    const { ticket, keepTested } = started;
     setFetching(true);
     setErrors((e) => ({ ...e, model: undefined, key: undefined, base_url: undefined }));
     try {
@@ -543,8 +497,7 @@ export function ChannelEditor({
           const tested = new Map((prev?.items || []).filter((m) => m.tested_at).map((m) => [m.id, m]));
           return { ...res.models, items: res.models.items.map((m) => tested.get(m.id) || m) };
         });
-        fetchedSig.current = sig;
-        modelsConnSig.current = sig;
+        fetchScheduler.current.markFetched(sig, { updateModelsConn: true });
       } else if (current?.id) {
         const res = await llmApi.fetchModels(current.id, overrides, { signal: ticket.signal });
         if (!ticket.isCurrent()) return;
@@ -565,8 +518,7 @@ export function ChannelEditor({
         } else if (res.models) {
           setCurrent((prev) => (prev && prev.id === current.id ? { ...prev, models: res.models } : prev));
         }
-        fetchedSig.current = sig;
-        modelsConnSig.current = sig;
+        fetchScheduler.current.markFetched(sig, { updateModelsConn: true });
       }
     } catch (err) {
       if (!ticket.isCurrent()) return;
@@ -579,10 +531,10 @@ export function ChannelEditor({
         [field]: field === "model" ? `${en ? "Could not fetch models" : "拉取失败"}：${msg}` : msg,
       }));
       // 失败也记下这组配置，避免自动反复重试同一个错误；改了地址、协议或 Key 会重新拉取。
-      fetchedSig.current = sig;
+      fetchScheduler.current.markFetched(sig, { updateModelsConn: false });
     } finally {
+      fetchScheduler.current.finishFetch(ticket);
       if (ticket.isCurrent()) {
-        inFlightFetchSig.current = "";
         setFetching(false);
       }
     }
@@ -596,9 +548,12 @@ export function ChannelEditor({
       ? effectiveProtocol({ ...current, model: draft.model, protocol: draft.protocol })
       : undefined;
   const modelCount = models?.items.length || 0;
-  const staleList =
-    Boolean(models?.fetched_at) &&
-    (isNew ? fetchedSig.current !== probeSig : Boolean(overrides) && fetchedSig.current !== probeSig);
+  const staleList = fetchScheduler.current.isStaleList({
+    hasFetchedAt: Boolean(models?.fetched_at),
+    isNew,
+    hasOverrides: Boolean(overrides),
+    sig: probeSig,
+  });
 
   const currentSnap = buildTestSnapshot(draft, keyInput);
   const testMatchesConfig = Boolean(test) && isTestSnapshotEqual(testSnap, currentSnap);

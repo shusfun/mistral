@@ -309,4 +309,5 @@ export interface DesktopTranslateResponse {
   ocr_ms?: number;
   fallback_reason?: string;
   model_used?: string;
+  detected_source_lang?: string;
 }
