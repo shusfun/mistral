@@ -776,6 +776,7 @@ export function TranslatePage({
         box: seg.box,
         translation: seg.translation,
         channel: seg.channel,
+        source_kind: seg.source_kind,
         error: seg.error,
         status: seg.translation ? "done" : seg.error ? "error" : "pending",
       }));
@@ -874,7 +875,7 @@ export function TranslatePage({
       limits,
     });
 
-    if (stats.segmentCount === 0) {
+    if (stats.segments.length === 0) {
       feedbackStore.setBanner("translate", {
         tone: "warning",
         message: en
@@ -1133,8 +1134,10 @@ export function TranslatePage({
 
   const imageTranslations: ImageOverlay[] = [];
   const { nx0, ny0, nx1, ny1 } = lastTranslatedCrop;
-  for (const { box, source, raw_source, translation } of segments) {
+  for (const { box, source, raw_source, translation, source_kind, channel } of segments) {
     if (
+      source_kind === "verbatim" ||
+      channel === "verbatim" ||
       !translation ||
       !box ||
       box.length !== 4 ||
@@ -1194,6 +1197,9 @@ export function TranslatePage({
   };
 
   const channelLabel = (seg: StreamSegmentItem) => {
+    if (seg.source_kind === "verbatim" || seg.channel === "verbatim") {
+      return en ? "Code" : "代码";
+    }
     if (seg.source_kind === "user" || seg.channel === "revision") {
       return en ? "Revision" : "修订";
     }
@@ -1216,7 +1222,7 @@ export function TranslatePage({
   };
 
   const formatLimitSummary = () => {
-    if (inputStats.segmentCount === 0) {
+    if (inputStats.segments.length === 0) {
       return en
         ? `Store: ${data.translation_store?.pack_entries ?? 0} dict · ${data.translation_store?.revisions ?? 0} rev · ${data.translation_store?.model_entries ?? 0} cache`
         : `词库 ${data.translation_store?.pack_entries ?? 0} 条 · 修订 ${data.translation_store?.revisions ?? 0} 条 · 缓存 ${data.translation_store?.model_entries ?? 0} 条`;
@@ -1243,7 +1249,13 @@ export function TranslatePage({
           ? ` · max seg ${inputStats.maxSegmentChars}/${inputStats.limits.max_segment_chars}`
           : ` · 单段 ${inputStats.maxSegmentChars}/${inputStats.limits.max_segment_chars} 字`
         : "";
-    return `${segPart} · ${charPart}${singlePart}`;
+    const codePart =
+      inputStats.verbatimCount > 0
+        ? en
+          ? ` · ${inputStats.verbatimCount} code`
+          : ` · ${inputStats.verbatimCount} 段代码`
+        : "";
+    return `${segPart} · ${charPart}${singlePart}${codePart}`;
   };
 
   const limitErrorText = () => {
@@ -1331,14 +1343,24 @@ export function TranslatePage({
         {segments.map((seg) => {
           const isRetrying = retryingSet.has(seg.index);
           const isBusy = seg.status === "loading" || isRetrying;
+          const isVerbatim =
+            seg.source_kind === "verbatim" || seg.channel === "verbatim";
           return (
-            <div key={seg.index} class="mg-para-item">
-              {displayMode === "bilingual" ? (
+            <div
+              key={seg.index}
+              class="mg-para-item"
+              data-verbatim={isVerbatim ? "true" : undefined}
+            >
+              {displayMode === "bilingual" && !isVerbatim ? (
                 <p class="mg-para-raw">{seg.raw_source || seg.source}</p>
               ) : null}
               {seg.translation ? (
                 <div class="mg-para-trans-row">
-                  <p class="mg-para-trans">{seg.translation}</p>
+                  {isVerbatim ? (
+                    <pre class="mg-para-code"><code>{seg.translation}</code></pre>
+                  ) : (
+                    <p class="mg-para-trans">{seg.translation}</p>
+                  )}
                   <span class="mg-para-tag-wrap">
                     <Tag
                       tone={

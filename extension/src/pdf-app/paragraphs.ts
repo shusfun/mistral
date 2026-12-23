@@ -1,4 +1,7 @@
-import { rebuildParagraphs } from "@shared/paragraph-rebuild";
+import {
+  rebuildParagraphs,
+  type RebuiltParagraph,
+} from "@shared/paragraph-rebuild";
 import type {
   TextItem,
   TextMarkedContent,
@@ -14,9 +17,9 @@ type PdfLine = {
   trailingSpace: boolean;
 };
 
-export function rebuildPdfParagraphs(
+export function rebuildPdfParagraphEntries(
   items: (TextItem | TextMarkedContent)[],
-): string[] {
+): RebuiltParagraph[] {
   const lines: PdfLine[] = [];
   for (const item of items) {
     if (!("str" in item)) continue;
@@ -81,5 +84,11 @@ export function rebuildPdfParagraphs(
     }
     input.push(line.text);
   }
-  return rebuildParagraphs(input.join("\n")).map(({ merged }) => merged);
+  return rebuildParagraphs(input.join("\n"));
+}
+
+export function rebuildPdfParagraphs(
+  items: (TextItem | TextMarkedContent)[],
+): string[] {
+  return rebuildPdfParagraphEntries(items).map(({ merged }) => merged);
 }

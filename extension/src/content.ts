@@ -1030,6 +1030,12 @@ async function launch() {
         removeUnitAccounting(u);
         continue;
       }
+      // ADR 0013: skip elements whose entire content is verbatim fenced code block(s).
+      const rebuiltUnit = rebuildParagraphs(u.source);
+      if (rebuiltUnit.length > 0 && rebuiltUnit.every((p) => p.verbatim)) {
+        u.dispatched = true;
+        continue;
+      }
       u.priority = computeViewportPriority(u.el);
       const memKey = `${targetLangAttr}\x00${normalizeSource(u.source)}`;
       const memHit = pageMemory.get(memKey);
@@ -1614,18 +1620,30 @@ async function launch() {
     const rebuilt = rebuildParagraphs(baseInput, {
       preserveLineBreaks: sessionState.preserveLineBreaks,
     });
-    const sources = rebuilt.map((p) => p.merged).filter(Boolean);
-    if (!sources.length) return;
+    const items = rebuilt.filter((p) => p.merged.length > 0);
+    if (!items.length) return;
+
+    const sources = items.map((p) => p.merged);
+    const lookupIndices: number[] = [];
+    const outTexts: string[] = new Array(items.length).fill("");
+    items.forEach((p, idx) => {
+      if (p.verbatim) {
+        outTexts[idx] = p.merged;
+      } else {
+        lookupIndices.push(idx);
+      }
+    });
 
     const joinedSource = sources.join(
       sessionState.preserveLineBreaks ? "\n" : "\n\n",
     );
+    const joiner = sessionState.preserveLineBreaks ? "\n" : "\n\n";
     const hasLineBreaks = /\r|\n/.test(sessionState.rawText);
 
     const commonCallbacks = {
       hasLineBreaks,
       preserveLineBreaks: sessionState.preserveLineBreaks,
-      canSaveRevision: sources.length === 1,
+      canSaveRevision: items.length === 1 && lookupIndices.length === 1,
       onTogglePreserveLines: (next: boolean) => {
         void runSelectionSession({
           ...sessionState,
@@ -1641,6 +1659,17 @@ async function launch() {
       },
     };
 
+    if (lookupIndices.length === 0) {
+      overlay.showSelectionPopover({
+        rect: sessionState.rect,
+        source: joinedSource,
+        translation: outTexts.join(joiner),
+        origin: describeOrigin({ kind: "verbatim" }, overlay.getLang()),
+        ...commonCallbacks,
+      });
+      return;
+    }
+
     overlay.showSelectionPopover({
       rect: sessionState.rect,
       source: joinedSource,
@@ -1651,30 +1680,30 @@ async function launch() {
     const t = newTrace();
     try {
       const srcLang = document.documentElement.lang || "auto";
+      const lookupSources = lookupIndices.map((idx) => items[idx].merged);
       const cached = await send("LOOKUP", {
-        sources,
+        sources: lookupSources,
         sourceLang: srcLang,
         trace: t,
       });
-      const outTexts: string[] = new Array(sources.length).fill("");
       const missingIdx: number[] = [];
       let usedOrigin: TranslationOrigin = originFromLookupSource(
         cached.sources?.find((x: string) => x && x !== "miss"),
       );
 
-      sources.forEach((_, idx) => {
-        const hit = cached.translations?.[idx];
+      lookupIndices.forEach((origIdx, k) => {
+        const hit = cached.translations?.[k];
         if (hit) {
-          outTexts[idx] = hit;
+          outTexts[origIdx] = hit;
         } else {
-          missingIdx.push(idx);
+          missingIdx.push(origIdx);
         }
       });
 
       let partialFailed = 0;
       if (missingIdx.length > 0) {
         const res = await send("TRANSLATE", {
-          sources: missingIdx.map((i) => sources[i]),
+          sources: missingIdx.map((i) => items[i].merged),
           sourceLang: srcLang,
           priority: 0,
           trace: t,
@@ -1702,12 +1731,11 @@ async function launch() {
             model: res.routes?.[j]?.model,
           });
         });
-        if (partialFailed === sources.length) {
+        if (partialFailed === lookupIndices.length) {
           throw new Error(res.errors?.find(Boolean) || "translation_failed");
         }
       }
 
-      const joiner = sessionState.preserveLineBreaks ? "\n" : "\n\n";
       overlay.showSelectionPopover({
         rect: sessionState.rect,
         source: joinedSource,

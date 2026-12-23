@@ -297,6 +297,7 @@ export interface TranslateSegment {
   box?: [number, number, number, number];
   translation?: string;
   channel?: string;
+  source_kind?: string;
   error?: string;
 }
 
