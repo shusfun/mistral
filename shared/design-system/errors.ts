@@ -853,12 +853,12 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "The data directory is locked by another running mistral instance.",
   },
   operation_failed: {
-    zh: "操作执行失败，可展开查看详细技术原因。",
-    en: "Operation failed. Expand technical details for the underlying cause.",
+    zh: "操作未能完成，请重试。",
+    en: "Operation failed. Please retry.",
   },
   install_engine_and_model_first: {
-    zh: "尚未安装所需的推理运行时或模型权重，请点击“部署并启动”自动准备，或前往“模型”页下载。",
-    en: "Required runtime engine or model weights are not installed yet. Use Deploy & Start or download them on the Models page.",
+    zh: "尚未安装所需的推理运行时或模型权重，请点击「保存并立即启动」自动准备，或前往「模型与运行时」页下载。",
+    en: "Required runtime engine or model weights are not installed yet. Click Deploy & Start or download them on the Models & Runtime page.",
   },
   engine_missing: {
     zh: "未找到匹配的 mistral.rs 运行时文件，请重新下载对应后端的运行时。",
@@ -1217,14 +1217,68 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "WebView2 runtime was still not detected after installation.",
   },
   cloud_key_required: {
-    zh: "请先在设置中填写并保存云端服务的 API Key。",
-    en: "Configure and save the cloud service API key in Settings first.",
+    zh: "还没填 API Key。请在「渠道」页填写并保存。",
+    en: "No API key is configured. Enter and save one in Channels.",
     auth: true,
     field: "cloudKey",
   },
+  cloud_auth_rejected: {
+    zh: "服务拒绝了这个 API Key（HTTP 401/403），请检查 Key 或访问权限。",
+    en: "The service rejected this API key (HTTP 401/403). Check the key and its permissions.",
+    auth: true,
+    field: "cloudKey",
+  },
+  deepl_key_required: {
+    zh: "还没填 DeepL API Key。请在「渠道」页填写并保存。",
+    en: "No DeepL API key is configured. Enter and save one in Channels.",
+    auth: true,
+    field: "deeplKey",
+  },
+  deepl_auth_rejected: {
+    zh: "DeepL 拒绝了这个 API Key（HTTP 401/403），请检查 Key 是否有效。",
+    en: "DeepL rejected this API key (HTTP 401/403). Check that the key is valid.",
+    auth: true,
+    field: "deeplKey",
+  },
   cloud_not_configured: {
-    zh: "尚未完成云端服务配置（API 地址、模型与 Key），请前往“设置”填写。",
-    en: "Cloud translation API is not configured yet. Configure URL, model, and API key in Settings.",
+    zh: "尚未完成云端渠道配置（服务地址、模型与 Key），请前往「渠道」页填写。",
+    en: "Cloud channel is not configured yet. Configure address, model, and API key in Channels.",
+  },
+  route_unavailable: {
+    zh: "所选路由当前不可用，请检查渠道状态或稍后重试。",
+    en: "The selected route is currently unavailable. Check channel status or try again later.",
+  },
+  no_available_route: {
+    zh: "当前没有可用的翻译路由，请先在「渠道」页启用并配置至少一个渠道或本地模型。",
+    en: "No translation route is currently available. Enable and configure at least one channel or local model in Channels.",
+  },
+  translation_failed: {
+    zh: "翻译失败，请稍后重试。",
+    en: "Translation failed. Please try again.",
+  },
+  local_route_disabled: {
+    zh: "当前请求仅使用本地模型，但本地模型未加入路由或已停用。请前往「渠道」页启用本地模型。",
+    en: "This request requires the local model, but it is not enabled in the route. Enable it in Channels.",
+  },
+  deepl_unsupported_lang: {
+    zh: "DeepL 不支持当前语言组合，请换用大模型渠道或本地模型。",
+    en: "DeepL does not support this language pair. Use an LLM channel or the local model.",
+  },
+  channel_not_found: {
+    zh: "这个渠道已经被删除，请刷新页面。",
+    en: "This channel no longer exists. Refresh the page.",
+  },
+  pairing_not_found: {
+    zh: "这个配对请求已经过期，请在客户端里重新发起。",
+    en: "This pairing request has expired. Start again from the client.",
+  },
+  invalid_params: {
+    zh: "渠道参数超出允许范围，请检查后重试。",
+    en: "Channel parameters are out of range. Check them and try again.",
+  },
+  invalid_translation: {
+    zh: "译文格式无效或打乱了占位符，请重新编辑。",
+    en: "Invalid translation or altered placeholders. Please edit again.",
   },
   ocr_not_installed: {
     zh: "尚未下载本地 OCR 识别运行时，请确认下载后再使用图片/截图翻译。",
@@ -1235,8 +1289,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "OCR runtime is currently installing or starting.",
   },
   ocr_failed: {
-    zh: "图片文字识别（OCR）失败，请重试或在设置中检查 OCR 运行时状态。",
-    en: "Optical character recognition (OCR) failed. Retry or check OCR runtime status in Settings.",
+    zh: "图片文字识别（OCR）失败，请重试或在「更新与设置」中检查 OCR 运行时状态。",
+    en: "Optical character recognition (OCR) failed. Retry or check OCR runtime status in Updates & Settings.",
   },
   ocr_image_too_large: {
     zh: "图片超过 16 MiB 或约 3200 万像素，请缩小后重试。",
@@ -1262,9 +1316,25 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "词库或修订超过单次同步上限，本次未同步；原有副本保持不变。",
     en: "Dictionary or revisions exceed the sync limit. Existing copies were retained.",
   },
-  translation_input_limit: {
-    zh: "一次最多翻译 128 段，请分批提交；本次没有发送翻译请求。",
-    en: "Translate up to 128 paragraphs at a time. Split the input into smaller batches.",
+  translation_input_empty: {
+    zh: "没有可翻译的内容。",
+    en: "There is no text to translate.",
+  },
+  translation_too_many_segments: {
+    zh: "一次最多翻译 256 段，请分批提交。",
+    en: "Translate up to 256 paragraphs at a time. Split the input into smaller batches.",
+  },
+  translation_segment_too_long: {
+    zh: "单段内容超过 8000 个字符上限，请拆分后再试。",
+    en: "A single paragraph exceeds the 8,000-character limit. Split it and try again.",
+  },
+  translation_total_too_long: {
+    zh: "单次请求总长度超过 64000 个字符上限，请分批提交。",
+    en: "Total text exceeds the 64,000-character limit per request. Split it into smaller batches.",
+  },
+  invalid_stream_id: {
+    zh: "翻译会话标识无效，请重试。",
+    en: "Invalid translation stream ID. Please retry.",
   },
   credential_store_failed: {
     zh: "无法保存到系统钥匙串，请检查钥匙串访问权限。",
@@ -1293,7 +1363,7 @@ function matchDynamicHttpCode(
 ): { message: string; auth?: boolean } | null {
   const en = lang === "en";
   let m =
-    /^(LOCAL_HTTP_|HTTP_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
+    /^(LOCAL_HTTP_|HTTP_|http_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
       code,
     );
   if (m) {
@@ -1529,8 +1599,8 @@ export function resolveError(
   return {
     code: candidate || "UNKNOWN_ERROR",
     message: en
-      ? "Operation could not be completed. Expand technical details for the raw cause."
-      : "操作未能完成，可展开下方详情查看具体原因。",
+      ? "Operation could not be completed. Please retry."
+      : "操作未能完成，请重试。",
     raw,
     isCancelled: false,
     isAuthError: false,

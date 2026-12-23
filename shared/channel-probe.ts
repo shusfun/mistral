@@ -24,11 +24,12 @@ export interface ChannelProbeInput {
   hasSavedKey: boolean;
 }
 
-/** 新增时地址和 Key 都填好就能拉取；已保存的渠道沿用已存 Key。 */
+/** 新增时地址和 Key 都填好就能拉取；编辑时也需地址合法且有可用 Key（已存或新填）。 */
 export function canFetchChannelModels(input: ChannelProbeInput): boolean {
   if (input.kind !== "llm") return false;
-  if (!input.isNew) return true;
-  return validChannelBaseUrl(input.baseUrl) && input.key.trim() !== "";
+  if (!validChannelBaseUrl(input.baseUrl)) return false;
+  if (input.isNew) return input.key.trim() !== "";
+  return input.hasSavedKey || input.key.trim() !== "";
 }
 
 /** 同一组地址、协议、Key 只自动拉取一次。 */

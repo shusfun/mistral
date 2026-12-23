@@ -44,12 +44,13 @@ export interface ChannelView {
   params: ChannelParams;
 }
 
-export type RouteState = "ok" | "cooldown" | "failed" | "disabled";
+export type RouteState = "ok" | "cooldown" | "half_open" | "failed" | "disabled";
 
 export interface RouteHealth {
   state: RouteState;
   until?: string;
   last_error?: string;
+  last_error_detail?: string;
 }
 
 export interface ChannelsResponse {
@@ -87,12 +88,34 @@ export interface ChannelProbeDraft {
   params?: ChannelParams;
 }
 
+/** C2 探测覆盖字段：传给已有渠道时一律不落盘、不改熔断。 */
+export interface ChannelProbeOverrides {
+  kind?: ChannelKind;
+  protocol?: ChannelProtocol;
+  base_url?: string;
+  api_key?: string;
+}
+
+export interface ChannelTestAttempt {
+  protocol: ResolvedProtocol;
+  error: string;
+}
+
 export interface ChannelTestResult {
   ok: boolean;
   protocol?: ResolvedProtocol;
   latency_ms: number;
   sample?: string;
   error?: string;
+  detail?: string;
+  attempts?: ChannelTestAttempt[];
+  channel?: ChannelView;
+}
+
+export interface ChannelModelsResponse {
+  ok: boolean;
+  models?: ChannelModels;
+  channel?: ChannelView;
 }
 
 export interface CacheScopeStat {

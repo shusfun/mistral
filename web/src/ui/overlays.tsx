@@ -7,7 +7,7 @@ import { IconChevronDown, IconClose, IconCheck, useOverlayClose } from "@shared/
 import { IconMore } from "./icons";
 
 const FOCUSABLE =
-  'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  'a[href], summary, input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /**
  * 右侧抽屉。关闭规则走共享的 useOverlayClose：点遮罩不关，只能用 X、取消或 Esc；
@@ -130,9 +130,15 @@ function usePopoverPosition(
     update();
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    if (ro) {
+      ro.observe(anchor);
+      if (popover) ro.observe(popover);
+    }
     return () => {
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
+      ro?.disconnect();
     };
   }, [open, anchor, popover, align, matchWidth]);
   return pos;
@@ -242,6 +248,7 @@ export interface ComboOption {
   label?: string;
   group: string;
   hint?: ComponentChildren;
+  hintTone?: "warn" | "error" | "ok";
 }
 
 /** 可搜索组合框：选项按 group 分组，允许输入列表外的值。 */
@@ -255,6 +262,7 @@ export function Combobox({
   invalid,
   id,
   describedBy,
+  lang,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -265,10 +273,12 @@ export function Combobox({
   invalid?: boolean;
   id?: string;
   describedBy?: string;
+  lang?: string;
 }) {
+  const en = lang === "en";
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(allowCustom ? -1 : 0);
   const wrap = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [popEl, setPopEl] = useState<HTMLDivElement | null>(null);
@@ -292,20 +302,8 @@ export function Combobox({
     return out;
   }, [filtered]);
   const flat = groups.flatMap((g) => g.items);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!popEl?.contains(t) && !wrap.current?.contains(t)) commit();
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  });
-
-  useEffect(() => {
-    popEl?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active, popEl]);
+  const safeActive =
+    flat.length === 0 ? -1 : active >= flat.length ? flat.length - 1 : active < (allowCustom ? -1 : 0) ? (allowCustom ? -1 : 0) : active;
 
   const commit = (picked?: string) => {
     const next = picked ?? (allowCustom && query !== null ? query.trim() : value);
@@ -313,6 +311,26 @@ export function Combobox({
     setQuery(null);
     setOpen(false);
   };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!popEl?.contains(t) && !wrap.current?.contains(t)) commitRef.current();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open, popEl]);
+
+  useEffect(() => {
+    if (active !== safeActive) setActive(safeActive);
+  }, [active, safeActive]);
+
+  useEffect(() => {
+    if (safeActive >= 0) popEl?.querySelector(`[data-index="${safeActive}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [safeActive, popEl]);
 
   return (
     <div ref={wrap} class="ui-combobox" data-open={open ? "" : undefined}>
@@ -323,7 +341,7 @@ export function Combobox({
         aria-expanded={open ? "true" : "false"}
         aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={open && flat[active] ? `${listId}-${active}` : undefined}
+        aria-activedescendant={open && safeActive >= 0 && flat[safeActive] ? `${listId}-${safeActive}` : undefined}
         aria-invalid={invalid ? "true" : undefined}
         aria-describedby={describedBy}
         autocomplete="off"
@@ -334,21 +352,24 @@ export function Combobox({
         onClick={() => setOpen(true)}
         onInput={(e) => {
           setQuery(e.currentTarget.value);
-          setActive(0);
+          setActive(allowCustom ? -1 : 0);
           setOpen(true);
         }}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") {
             e.preventDefault();
             setOpen(true);
-            setActive((a) => Math.min(a + 1, Math.max(flat.length - 1, 0)));
+            setActive((a) => (flat.length ? Math.min(a + 1, flat.length - 1) : -1));
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
-            setActive((a) => Math.max(a - 1, 0));
+            setActive((a) => Math.max(a - 1, allowCustom ? -1 : 0));
           } else if (e.key === "Enter") {
             if (!open) return;
             e.preventDefault();
-            commit(query !== null && flat[active] === undefined ? undefined : flat[active]?.value);
+            if (safeActive >= 0 && flat[safeActive]) commit(flat[safeActive].value);
+            else if (allowCustom && query !== null) commit(undefined);
+            else if (flat[0]) commit(flat[0].value);
+            else commit(undefined);
           } else if (e.key === "Escape" && open) {
             e.preventDefault();
             e.stopPropagation();
@@ -363,7 +384,7 @@ export function Combobox({
         type="button"
         class="ui-combobox-toggle"
         tabIndex={-1}
-        aria-label="展开列表"
+        aria-label={en ? "Open list" : "展开列表"}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           setOpen((v) => !v);
@@ -397,17 +418,27 @@ export function Combobox({
                           data-index={index}
                           role="option"
                           aria-selected={o.value === value ? "true" : "false"}
-                          class={index === active ? "ui-option active" : "ui-option"}
+                          class={index === safeActive ? "ui-option active" : "ui-option"}
                           onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setActive(index)}
                           onClick={() => commit(o.value)}
                         >
                           <span class="ui-option-check">{o.value === value ? <IconCheck size={13} /> : null}</span>
                           <span class="ui-option-label">
-                            <span class="ui-option-value">{o.label || o.value}</span>
-                            {o.label && o.label !== o.value ? <span class="ui-option-sub">{o.value}</span> : null}
+                            <span class="ui-option-value" title={o.label ? `${o.label} (${o.value})` : o.value}>
+                              {o.label || o.value}
+                            </span>
+                            {o.label && o.label !== o.value ? (
+                              <span class="ui-option-sub" title={o.value}>
+                                {o.value}
+                              </span>
+                            ) : null}
                           </span>
-                          {o.hint ? <span class="ui-option-hint">{o.hint}</span> : null}
+                          {o.hint ? (
+                            <span class="ui-option-hint" data-tone={o.hintTone}>
+                              {o.hint}
+                            </span>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -415,7 +446,11 @@ export function Combobox({
                 ))}
                 {!flat.length ? (
                   <div class="ui-listbox-empty">
-                    {allowCustom && query?.trim() ? `回车使用「${query.trim()}」` : emptyText}
+                    {allowCustom && query?.trim()
+                      ? en
+                        ? `Press Enter to use "${query.trim()}"`
+                        : `回车使用「${query.trim()}」`
+                      : emptyText}
                   </div>
                 ) : null}
               </div>

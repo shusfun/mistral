@@ -87,12 +87,61 @@ function randomId() {
 export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let state: MockState = createState("mixed");
 
+  const c3HealthView = () => {
+    // 按 C3 契约归一化健康视图：冷却到期转 half_open，无 Key 云端渠道标 failed + cloud_key_required，
+    // 渠道不在 route_order 或停用标 disabled。
+    const raw = healthView(state);
+    const now = Date.now();
+    const health: Record<string, any> = { ...raw };
+    for (const ch of state.channels) {
+      if (!ch.enabled || !state.routeOrder.includes(ch.id)) {
+        health[ch.id] = { state: "disabled" };
+        continue;
+      }
+      if (!ch.has_key) {
+        health[ch.id] = {
+          state: "failed",
+          last_error: ch.kind === "deepl" ? "deepl_key_required" : "cloud_key_required",
+        };
+        continue;
+      }
+      const prev = state.health[ch.id];
+      if (prev?.state === "cooldown" && prev.until && Date.parse(prev.until) <= now) {
+        health[ch.id] = {
+          state: "half_open",
+          last_error: "cloud_rate_limited",
+          last_error_detail: prev.last_error_detail || "429 Too Many Requests",
+        };
+      } else if (prev?.state === "cooldown" && prev.until) {
+        health[ch.id] = {
+          state: "cooldown",
+          until: prev.until,
+          last_error: "cloud_rate_limited",
+          last_error_detail: prev.last_error_detail || "429 Too Many Requests",
+        };
+      } else if (prev?.state === "failed") {
+        health[ch.id] = {
+          state: "failed",
+          last_error: ch.kind === "deepl" ? "deepl_auth_rejected" : "cloud_auth_rejected",
+          last_error_detail: prev.last_error_detail || "HTTP 403 Invalid API key",
+        };
+      } else if (prev?.state === "half_open") {
+        health[ch.id] = {
+          state: "half_open",
+          last_error: prev.last_error || "cloud_rate_limited",
+          last_error_detail: prev.last_error_detail,
+        };
+      }
+    }
+    return health;
+  };
+
   const overrides = () => ({
     channels: state.channels.map(channelView),
     route_order: [...state.routeOrder],
     cold_start_fastlane: state.coldStartFastlane,
     cache_fallback_any: state.cacheFallbackAny,
-    route_health: healthView(state),
+    route_health: c3HealthView(),
   });
 
   const extensionOverride = (real: any) => ({
@@ -108,7 +157,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     route_order: [...state.routeOrder],
     cold_start_fastlane: state.coldStartFastlane,
     cache_fallback_any: state.cacheFallbackAny,
-    health: healthView(state),
+    health: c3HealthView(),
   });
 
   async function handle(req: Req, res: ServerResponse): Promise<boolean> {
@@ -121,12 +170,22 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return true;
     }
     if (path === "/__mock/scenario") {
-      const name = url.searchParams.get("name") as ScenarioName | null;
+      const name = url.searchParams.get("name") as string | null;
+      if (name === "halfopen") {
+        state = createState("mixed");
+        state.health.ch_openrtr2 = {
+          state: "half_open",
+          last_error: "cloud_rate_limited",
+          last_error_detail: "429 Too Many Requests (cooldown elapsed)",
+        };
+        send(res, 200, { ok: true, current: "halfopen" });
+        return true;
+      }
       if (!name || !(name in SCENARIOS)) {
         fail(res, 400, "unknown_scenario");
         return true;
       }
-      state = createState(name);
+      state = createState(name as ScenarioName);
       send(res, 200, { ok: true, current: name });
       return true;
     }
@@ -260,52 +319,123 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/channels/models" && method === "POST") {
-      const body = parseJSON<{ id?: string; kind?: string; base_url?: string; api_key?: string }>(await readBody(req));
+      const body = parseJSON<{ id?: string; kind?: string; protocol?: string; base_url?: string; api_key?: string }>(await readBody(req));
       if (!body?.id && body?.kind) {
-        // 新增抽屉的草稿拉取：不建渠道，只回模型列表。
+        // C2 ① 草稿拉取：不带 id，不建渠道，只回模型列表。
         await sleep(700);
         if (!body.api_key?.trim()) return fail(res, 400, "cloud_key_required"), true;
         if (body.kind !== "llm") return fail(res, 400, "models_not_supported"), true;
+        if (body.base_url?.includes("fail-models")) {
+          return fail(res, 502, "http_502", "GET https://fail-models.example.com/v1/models -> 502 Bad Gateway"), true;
+        }
+        if (body.api_key?.includes("bad-key")) {
+          return fail(res, 502, "cloud_auth_rejected", "HTTP 401 Invalid API key"), true;
+        }
         const ids = ["claude-haiku-5-5", "claude-sonnet-5-5", "gpt-5.4-mini", "gemini-3-flash"];
         send(res, 200, { ok: true, models: { fetched_at: new Date().toISOString(), items: ids.map((id) => ({ id, status: "untested" })) } });
         return true;
       }
       const ch = state.channels.find((c) => c.id === body?.id);
       if (!ch) return fail(res, 404, "channel_not_found"), true;
+      const hasOverride =
+        body?.base_url !== undefined ||
+        body?.protocol !== undefined ||
+        body?.api_key !== undefined ||
+        body?.kind !== undefined;
       await sleep(700);
-      if (!ch.has_key) return fail(res, 400, "cloud_key_required"), true;
-      if (state.modelFetchFails.has(ch.id)) {
+      const effectiveKind = body?.kind || ch.kind;
+      const effectiveHasKey = Boolean(body?.api_key?.trim()) || ch.has_key;
+      if (!effectiveHasKey) {
+        return fail(res, 400, effectiveKind === "deepl" ? "deepl_key_required" : "cloud_key_required"), true;
+      }
+      if (effectiveKind !== "llm") return fail(res, 400, "models_not_supported"), true;
+      if (!hasOverride && state.modelFetchFails.has(ch.id)) {
         return fail(res, 502, "models_fetch_failed", "GET https://openrouter.ai/api/v1/models → 502 Bad Gateway"), true;
       }
+      const fetched = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "gpt-5.4-mini", "gpt-5.4", "gemini-3-flash", "deepseek-v4"];
+      if (hasOverride) {
+        // C2 ③ 带覆盖字段：一律不落盘，不带 channel 视图。
+        send(res, 200, {
+          ok: true,
+          models: { fetched_at: new Date().toISOString(), items: fetched.map((id) => ({ id, status: "untested" as const })) },
+        });
+        return true;
+      }
+      // C2 ② 无覆盖字段：写回渠道并返回 channel。
       const known = new Map((ch.models?.items || []).map((m) => [m.id, m]));
-      const fetched = ch.kind === "deepl" ? [] : ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "gpt-5.4-mini", "gpt-5.4", "gemini-3-flash", "deepseek-v4"];
       ch.models = {
         fetched_at: new Date().toISOString(),
         items: fetched.map((id) => known.get(id) || { id, status: "untested" as const }),
       };
-      send(res, 200, { ok: true, channel: channelView(ch) });
+      send(res, 200, { ok: true, models: ch.models, channel: channelView(ch) });
       return true;
     }
 
     if (path === "/api/v1/channels/test" && method === "POST") {
-      const body = parseJSON<{ id?: string; model?: string; kind?: string; protocol?: string; api_key?: string }>(await readBody(req));
+      const body = parseJSON<{ id?: string; model?: string; kind?: string; protocol?: string; base_url?: string; api_key?: string }>(await readBody(req));
       if (!body?.id && body?.kind) {
-        // 新增抽屉的草稿测试：不落盘，只回结果。
+        // C2 ① 草稿测试：不落盘，只回结果。
         await sleep(600);
-        if (!body.api_key?.trim()) return fail(res, 400, "cloud_key_required"), true;
+        if (!body.api_key?.trim()) {
+          return fail(res, 400, body.kind === "deepl" ? "deepl_key_required" : "cloud_key_required"), true;
+        }
+        if (body.api_key?.includes("bad-key")) {
+          send(res, 200, {
+            ok: false,
+            latency_ms: 210,
+            error: body.kind === "deepl" ? "deepl_auth_rejected" : "cloud_auth_rejected",
+            detail: "HTTP 401 Invalid API key",
+          });
+          return true;
+        }
         const protocol = body.kind === "deepl" ? undefined : body.protocol && body.protocol !== "auto" ? body.protocol : guessProtocol(body.model || "");
         send(res, 200, { ok: true, protocol, latency_ms: 612, sample: "你好，世界。" });
         return true;
       }
       const ch = state.channels.find((c) => c.id === body?.id);
       if (!ch) return fail(res, 404, "channel_not_found"), true;
+      const hasOverride =
+        body?.base_url !== undefined ||
+        body?.protocol !== undefined ||
+        body?.api_key !== undefined ||
+        body?.kind !== undefined;
+      const effectiveKind = body?.kind || ch.kind;
+      const effectiveProtocol = body?.protocol || ch.protocol;
+      const effectiveHasKey = Boolean(body?.api_key?.trim()) || ch.has_key;
       const model = body?.model || ch.model || "";
-      const latency = 380 + Math.round(Math.random() * 900);
-      await sleep(Math.min(latency, 1200));
+      const latency = 380 + Math.round(Math.random() * 600);
+      await sleep(Math.min(latency, 900));
+      if (hasOverride) {
+        // C2 ③ 带覆盖字段：一律不落盘、不改熔断、不写探测结果。
+        if (!effectiveHasKey) {
+          send(res, 200, { ok: false, latency_ms: latency, error: effectiveKind === "deepl" ? "deepl_key_required" : "cloud_key_required" });
+          return true;
+        }
+        const protocol =
+          effectiveKind === "deepl"
+            ? undefined
+            : effectiveProtocol && effectiveProtocol !== "auto"
+              ? effectiveProtocol
+              : guessProtocol(model);
+        send(res, 200, { ok: true, protocol, latency_ms: latency, sample: "你好，世界。" });
+        return true;
+      }
+      // C2 ② 无覆盖字段：写回测试结果与探测协议。
       const items = ch.models?.items || [];
       const item = items.find((m) => m.id === model);
-      const failed = !ch.has_key || state.health[ch.id]?.state === "failed" || item?.status === "failed";
-      const error = failed ? "cloud_key_required" : undefined;
+      const authFailed = state.health[ch.id]?.state === "failed" && ch.has_key;
+      const keyMissing = !ch.has_key;
+      const failed = keyMissing || authFailed || item?.status === "failed";
+      const error = keyMissing
+        ? ch.kind === "deepl"
+          ? "deepl_key_required"
+          : "cloud_key_required"
+        : authFailed
+          ? ch.kind === "deepl"
+            ? "deepl_auth_rejected"
+            : "cloud_auth_rejected"
+          : item?.error || "http_404";
+      const detail = failed && !keyMissing ? (authFailed ? "HTTP 403 Invalid API key" : "model_not_found") : undefined;
       const protocol = ch.kind === "deepl" ? undefined : ch.protocol && ch.protocol !== "auto" ? ch.protocol : guessProtocol(model);
       if (!failed && protocol && model) ch.detected = { ...(ch.detected || {}), [model]: protocol };
       if (item) {
@@ -314,9 +444,16 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         item.tested_at = new Date().toISOString();
         item.latency_ms = failed ? undefined : latency;
       }
-      send(res, 200, failed
-        ? { ok: false, protocol, latency_ms: latency, error }
-        : { ok: true, protocol, latency_ms: latency, sample: "你好，世界。" });
+      if (!failed && model === ch.model && state.health[ch.id]?.state === "half_open") {
+        state.health[ch.id] = { state: "ok" };
+      }
+      send(
+        res,
+        200,
+        failed
+          ? { ok: false, latency_ms: latency, error, detail, channel: channelView(ch) }
+          : { ok: true, protocol, latency_ms: latency, sample: "你好，世界。", channel: channelView(ch) },
+      );
       return true;
     }
 
