@@ -434,7 +434,7 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	latencyMs := time.Since(started).Milliseconds()
 
 	if err != nil {
-		root.updateChannelModelTestResult(id, testModel, proto, false, err.Error())
+		root.updateChannelModelTestResult(id, testModel, proto, false, err.Error(), latencyMs)
 		if isPermanentRouteError(err) {
 			root.ensureBreakers().recordPermanent(id, err.Error())
 		} else if isTransientRouteError(err) {
@@ -451,7 +451,7 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root.updateChannelModelTestResult(id, testModel, proto, true, "")
+	root.updateChannelModelTestResult(id, testModel, proto, true, "", latencyMs)
 	root.ensureBreakers().recordSuccess(id)
 	_ = root.save()
 	root.notifyEventSubscribers()

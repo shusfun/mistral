@@ -1493,13 +1493,14 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 }
 
 .rt-move {
-  display: none;
+  display: inline-flex;
+  visibility: hidden;
   gap: 2px;
 }
 
 .rt-row:focus-within .rt-move,
 .rt-row:hover .rt-move {
-  display: inline-flex;
+  visibility: visible;
 }
 
 .rt-switch {

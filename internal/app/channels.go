@@ -14,6 +14,8 @@ type ChannelModelItem struct {
 	Status   string `json:"status"` // "untested" | "ok" | "failed"
 	Error    string `json:"error,omitempty"`
 	TestedAt string `json:"tested_at,omitempty"`
+	// LatencyMs 是最近一次成功测试的耗时；失败或未测时为 0（不输出）。
+	LatencyMs int64 `json:"latency_ms,omitempty"`
 }
 
 type ChannelModels struct {
@@ -395,11 +397,12 @@ func mergeChannelModels(existing *ChannelModels, fetched []ChannelModelItem, fet
 				status = "untested"
 			}
 			merged = append(merged, ChannelModelItem{
-				ID:       id,
-				Label:    label,
-				Status:   status,
-				Error:    prev.Error,
-				TestedAt: prev.TestedAt,
+				ID:        id,
+				Label:     label,
+				Status:    status,
+				Error:     prev.Error,
+				TestedAt:  prev.TestedAt,
+				LatencyMs: prev.LatencyMs,
 			})
 		} else {
 			merged = append(merged, ChannelModelItem{
@@ -446,12 +449,14 @@ func (a *App) recordDetectedProtocol(channelID, model, proto string) {
 	}
 }
 
-func (a *App) updateChannelModelTestResult(channelID, model, detectedProto string, ok bool, errMsg string) {
+func (a *App) updateChannelModelTestResult(channelID, model, detectedProto string, ok bool, errMsg string, latencyMs int64) {
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	status := "failed"
 	if ok {
 		status = "ok"
 		errMsg = ""
+	} else {
+		latencyMs = 0
 	}
 	root := a.root()
 	root.mu.Lock()
@@ -476,17 +481,19 @@ func (a *App) updateChannelModelTestResult(channelID, model, detectedProto strin
 					ch.Models.Items[j].Status = status
 					ch.Models.Items[j].Error = errMsg
 					ch.Models.Items[j].TestedAt = nowStr
+					ch.Models.Items[j].LatencyMs = latencyMs
 					found = true
 					break
 				}
 			}
 			if !found {
 				ch.Models.Items = append(ch.Models.Items, ChannelModelItem{
-					ID:       model,
-					Label:    model,
-					Status:   status,
-					Error:    errMsg,
-					TestedAt: nowStr,
+					ID:        model,
+					Label:     model,
+					Status:    status,
+					Error:     errMsg,
+					TestedAt:  nowStr,
+					LatencyMs: latencyMs,
 				})
 			}
 		}
