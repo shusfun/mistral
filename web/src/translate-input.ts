@@ -101,6 +101,8 @@ export interface TranslationHistoryEntry {
   targetLang: string;
   detectedSourceLang?: string;
   segmentCount: number;
+  /** 每段译文，按段落下标对齐；用来恢复时不靠空行拆分（围栏代码里本身就有空行） */
+  segmentTranslations?: string[];
   timestamp: number;
 }
 

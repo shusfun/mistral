@@ -606,6 +606,7 @@ export function TranslatePage({
           targetLang: tgt,
           detectedSourceLang: detected,
           segmentCount: items.length,
+          segmentTranslations: items.map((s) => s.translation ?? ""),
           timestamp: Date.now(),
         },
         HISTORY_MAX_ENTRIES,
@@ -1108,20 +1109,32 @@ export function TranslatePage({
     setRawInputBackup(entry.source);
     setTargetLang(entry.targetLang);
     setDetectedSourceLang(entry.detectedSourceLang);
-    const paras = entry.translation
-      .split(/\n{2,}/)
-      .filter(Boolean);
     const srcParas = rebuildParagraphs(entry.source, {
       preserveLineBreaks: preserveLines,
     });
-    const nextItems: StreamSegmentItem[] = paras.map((trans, idx) => ({
-      index: idx,
-      source: srcParas[idx]?.merged || entry.source,
-      raw_source: srcParas[idx]?.raw || entry.source,
-      translation: trans,
-      channel: "cache",
-      status: "done",
-    }));
+    const aligned = entry.segmentTranslations;
+    const nextItems: StreamSegmentItem[] =
+      aligned && aligned.length === srcParas.length
+        ? srcParas.map((p, idx) => ({
+            index: idx,
+            source: p.merged,
+            raw_source: p.raw,
+            translation: p.verbatim ? p.raw : aligned[idx],
+            channel: p.verbatim ? "verbatim" : "cache",
+            source_kind: p.verbatim ? "verbatim" : undefined,
+            status: "done",
+          }))
+        : entry.translation
+            .split(/\n{2,}/)
+            .filter(Boolean)
+            .map((trans, idx) => ({
+              index: idx,
+              source: srcParas[idx]?.merged || entry.source,
+              raw_source: srcParas[idx]?.raw || entry.source,
+              translation: trans,
+              channel: "cache",
+              status: "done",
+            }));
     setSegments(nextItems);
     setTranslatedSnapshot({
       text: entry.source,
