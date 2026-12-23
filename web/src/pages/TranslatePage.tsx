@@ -51,10 +51,12 @@ import {
   evaluateTranslateInput,
   formatDetectedSourceLabel,
   isTranslationStale,
+  normalizeDetectedSourceLang,
   normalizeLimits,
   normalizeSwappableLang,
   parseNdjsonChunk,
   pushTranslationHistory,
+  resolveDetectedSourceLang,
   type StreamEvent,
   type StreamSegmentItem,
   type TranslateLimits,
@@ -797,6 +799,9 @@ export function TranslatePage({
 
       setSegments(nextItems);
       setOcrMs(res.ocr_ms);
+      setDetectedSourceLang(
+        resolveDetectedSourceLang("auto", res.detected_source_lang, previous?.detected_source_lang),
+      );
       if (finalImg) {
         setLastTranslatedCrop(cropped.normRect);
         const nextSrc = nextPreserve
@@ -939,6 +944,7 @@ export function TranslatePage({
     setTranslating(true);
     setStageProgress(null);
     let working = plan.items;
+    let backendDetected: string | undefined;
     let latestDetected = canReuse ? detectedSourceLang : undefined;
     if (!canReuse) setDetectedSourceLang(undefined);
 
@@ -968,11 +974,22 @@ export function TranslatePage({
           } else if (ev.type === "segment") {
             working = applyStreamEvent(working, ev);
             setSegments(working);
+            const segDetected = normalizeDetectedSourceLang(ev.detected_source_lang);
+            if (segDetected) {
+              backendDetected = segDetected;
+              latestDetected = resolveDetectedSourceLang("auto", backendDetected, latestDetected);
+              setDetectedSourceLang(latestDetected);
+            }
           } else if (ev.type === "done") {
             setStageProgress(null);
-            if (ev.detected_source_lang) {
-              latestDetected = ev.detected_source_lang;
-              setDetectedSourceLang(ev.detected_source_lang);
+            const resolved = resolveDetectedSourceLang(
+              "auto",
+              backendDetected,
+              ev.detected_source_lang ?? latestDetected,
+            );
+            if (resolved) {
+              latestDetected = resolved;
+              setDetectedSourceLang(resolved);
             }
           }
         },
@@ -1021,6 +1038,7 @@ export function TranslatePage({
 
     const streamId = createStreamId();
     const trace = newTrace();
+    let backendDetected: string | undefined;
     try {
       await readStreamResponse(
         {
@@ -1037,8 +1055,18 @@ export function TranslatePage({
         (ev) => {
           if (ev.type === "segment") {
             setSegments((prev) => applyStreamEvent(prev, ev));
-          } else if (ev.type === "done" && ev.detected_source_lang) {
-            setDetectedSourceLang((cur) => cur || ev.detected_source_lang);
+            const segDetected = normalizeDetectedSourceLang(ev.detected_source_lang);
+            if (segDetected) {
+              backendDetected = segDetected;
+              setDetectedSourceLang((cur) => resolveDetectedSourceLang("auto", segDetected, cur));
+            }
+          } else if (ev.type === "done") {
+            const resolved = resolveDetectedSourceLang("auto", backendDetected, ev.detected_source_lang);
+            if (resolved) {
+              setDetectedSourceLang((cur) =>
+                resolveDetectedSourceLang("auto", backendDetected, cur || resolved),
+              );
+            }
           }
         },
       );
