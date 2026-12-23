@@ -38,5 +38,13 @@ func (a *App) capabilities(w http.ResponseWriter, r *http.Request) {
 			features[key] = false
 		}
 	}
-	writeJSON(w, 200, map[string]any{"features": features, "engine": engine})
+	writeJSON(w, 200, map[string]any{
+		"features": features,
+		"engine":   engine,
+		"limits": map[string]int{
+			"max_segments":      maxTranslationSegments,
+			"max_segment_chars": maxTranslationSegmentChars,
+			"max_total_chars":   maxTranslationTotalChars,
+		},
+	})
 }

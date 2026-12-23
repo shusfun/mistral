@@ -8,12 +8,46 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
+
+const (
+	maxTranslationSegments     = 256
+	maxTranslationSegmentChars = 8000
+	maxTranslationTotalChars   = 64000
+)
+
+func isLocalRouteEnabled(cfg Config) bool {
+	for _, id := range cfg.RouteOrder {
+		if strings.TrimSpace(id) == "local" {
+			return true
+		}
+	}
+	return false
+}
+
+func routeRetryAfterSeconds(root *App, routeID string, err error) int {
+	if d := routeErrorRetryAfter(err); d > 0 {
+		return int(math.Ceil(d.Seconds()))
+	}
+	if routeID != "" {
+		br := root.ensureBreakers()
+		h := br.snapshot(routeID, true)
+		if h.State == "cooldown" && h.Until != nil {
+			if rem := h.Until.Sub(br.nowTime()); rem > 0 {
+				return int(math.Ceil(rem.Seconds()))
+			}
+		}
+	}
+	return 0
+}
 
 type TranslateSegmentResult struct {
 	Source      string      `json:"source"`
@@ -210,9 +244,8 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	logStage("translate.start", "started", -1)
 	var req TranslateRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<20))
-	if err := dec.Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeCompat(w, r, 24<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 
@@ -220,17 +253,25 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	cfg := root.config
 	root.mu.Unlock()
 
+	explicitModel := strings.TrimSpace(req.Model)
+	if explicitModel != "" {
+		if _, err := root.resolveDeployment(explicitModel); err != nil {
+			fail(w, 404, "deployment_unknown")
+			return
+		}
+	}
+
 	routing := strings.TrimSpace(req.Routing)
 	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
 		return
 	}
-	if req.ReadyOnly {
-		if routing == "cloud-only" {
-			logStage("model.ready_only", "skipped", -1)
-			fail(w, 409, "translation_model_not_ready")
-			return
-		}
+	explicitLocalOnly := routing == "local-only"
+	if explicitLocalOnly && !isLocalRouteEnabled(cfg) {
+		fail(w, 503, "local_route_disabled")
+		return
+	}
+	if req.ReadyOnly && routing != "cloud-only" {
 		routing = "local-only"
 	}
 	scopes, routes, _ := root.resolveRoutePlan(routing, req.Model)
@@ -272,6 +313,15 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return "", errors.New("route_unavailable")
 		}
+		chSem := root.ensureChannelSemaphore(rt.id)
+		waiter := chSem.reserve(cloudChannelConcurrency, 0)
+		if err := chSem.wait(r.Context(), waiter, cloudChannelConcurrency); err != nil {
+			if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			return "", errors.New("cancelled")
+		}
+		defer chSem.release(cloudChannelConcurrency)
 		tr, _, err := root.translateViaChannel(r.Context(), rt.channel, "", source, targetLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
@@ -290,7 +340,11 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	srcLang := NormalizeRuleLang(req.SourceLang)
 	tgtLang := NormalizeRuleLang(req.TargetLang)
 	if tgtLang == "auto" || tgtLang == "*" {
-		tgtLang = "zh-CN"
+		if strings.TrimSpace(cfg.DefaultTargetLang) != "" {
+			tgtLang = NormalizeRuleLang(cfg.DefaultTargetLang)
+		} else {
+			tgtLang = "zh-CN"
+		}
 	}
 	var target *App
 	var process *engineProcess
@@ -326,15 +380,6 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			startDone = make(chan error, 1)
 			go func() { startDone <- target.ensureEngine(startCtx, trace) }()
 		}
-	}
-	if req.ReadyOnly {
-		prepareLocal()
-		if localErr != nil {
-			logStage("model.ready_only", "skipped", -1)
-			fail(w, 409, "translation_model_not_ready")
-			return
-		}
-		logStage("model.ready_only", "hit", -1)
 	}
 	firstInference := true
 	translateLocal := func(source string, index int) (string, string, error) {
@@ -456,25 +501,41 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if len(builtParagraphs) > 128 {
+	if len(builtParagraphs) > maxTranslationSegments {
 		logStage("translate.end", "input_limit", -1)
-		fail(w, 400, "translation_input_limit")
+		fail(w, 400, "translation_too_many_segments")
 		return
 	}
 	totalRunes := 0
 	for _, bp := range builtParagraphs {
-		segRunes := len([]rune(bp.Merged))
-		if segRunes > 8000 {
+		segRunes := utf8.RuneCountInString(bp.Merged)
+		if segRunes > maxTranslationSegmentChars {
 			logStage("translate.end", "input_limit", -1)
-			fail(w, 400, "translation_input_limit")
+			fail(w, 400, "translation_segment_too_long")
 			return
 		}
 		totalRunes += segRunes
 	}
-	if totalRunes > 32000 {
+	if totalRunes > maxTranslationTotalChars {
 		logStage("translate.end", "input_limit", -1)
-		fail(w, 400, "translation_input_limit")
+		fail(w, 400, "translation_total_too_long")
 		return
+	}
+
+	// Validate ready_only strictly after input validation (item 9).
+	if req.ReadyOnly {
+		if strings.TrimSpace(req.Routing) == "cloud-only" {
+			logStage("model.ready_only", "skipped", -1)
+			fail(w, 409, "translation_model_not_ready")
+			return
+		}
+		prepareLocal()
+		if localErr != nil {
+			logStage("model.ready_only", "skipped", -1)
+			fail(w, 409, "translation_model_not_ready")
+			return
+		}
+		logStage("model.ready_only", "hit", -1)
 	}
 
 	st := root.ensureTranslationStore()
@@ -486,6 +547,8 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
 	var fallbackReason string
 	var modelUsed string
+	var firstFailChannel, firstFailRouteID string
+	var firstFailErrObj error
 
 	for i, item := range builtParagraphs {
 		seg := item.Merged
@@ -527,10 +590,13 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 		var firstFail string
 		var lastErr error
+		var lastCh, lastRouteID string
 		var gotTr, gotCh, gotModel, gotScope string
 		needCloudConfirm := false
 		for rIdx, rt := range routes {
 			if rt.kind == "local" {
+				lastCh = "local"
+				lastRouteID = "local"
 				tr, mUsed, err := translateLocal(seg, i)
 				if err == nil {
 					gotTr = tr
@@ -550,9 +616,13 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				needCloudConfirm = true
 				if lastErr == nil {
 					lastErr = errors.New("cloud_image_confirmation_required")
+					lastCh = "cloud"
+					lastRouteID = rt.id
 				}
 				continue
 			}
+			lastCh = "cloud"
+			lastRouteID = rt.id
 			cTr, err := translateCloudRoute(rt, seg, tgtLang)
 			if err == nil {
 				gotTr = cTr
@@ -584,6 +654,11 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if lastErr != nil {
 				errCode = lastErr.Error()
 			}
+			if firstFailErrObj == nil {
+				firstFailChannel = lastCh
+				firstFailRouteID = lastRouteID
+				firstFailErrObj = lastErr
+			}
 			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: errCode}
 		}
 		outcome := results[i].Channel
@@ -607,7 +682,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		logStage("translate.end", "cloud_confirmation_required", -1)
 	} else if !anySuccess && firstErr != "" {
 		if ocrText == "" {
-			logStage("translate.end", "failed", -1)
+			slog.Warn("translation.stage", "traceId", traceID, "phase", "translate.end", "outcome", "failed", "channel", firstFailChannel, "route_id", firstFailRouteID, "error", firstErr, "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate.go", "code.function.name", "translateDesktop")
+			if ra := routeRetryAfterSeconds(root, firstFailRouteID, firstFailErrObj); ra > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(ra))
+			}
 			fail(w, 503, firstErr)
 			return
 		}

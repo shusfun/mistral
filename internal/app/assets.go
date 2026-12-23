@@ -202,29 +202,61 @@ func (a *App) deleteModel(id, version string) error {
 	}
 	return errors.New("model_not_installed")
 }
-func (a *App) exportDiagnostics() any {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	logs := ""
-	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
-		defer f.Close()
-		info, _ := f.Stat()
-		if info != nil && info.Size() > 64<<10 {
-			_, _ = f.Seek(-(64 << 10), 2)
+func readLogTailRedacted(path string, maxBytes int64, secrets []string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, _ := f.Stat()
+	sought := false
+	if info != nil && info.Size() > maxBytes {
+		if _, err := f.Seek(-maxBytes, 2); err == nil {
+			sought = true
 		}
-		b := make([]byte, 64<<10)
-		n, _ := f.Read(b)
-		logs = strings.ReplaceAll(string(b[:n]), a.config.Token, "[redacted]")
-		for _, ch := range a.config.Channels {
-			if ch.APIKey != "" {
-				logs = strings.ReplaceAll(logs, ch.APIKey, "[redacted]")
-			}
-		}
-		for _, g := range a.config.ClientTokens {
-			if g.Token != "" {
-				logs = strings.ReplaceAll(logs, g.Token, "[redacted]")
+	}
+	b := make([]byte, maxBytes)
+	n, _ := f.Read(b)
+	raw := b[:n]
+	if sought {
+		if idx := strings.IndexByte(string(raw), '\n'); idx >= 0 {
+			raw = raw[idx+1:]
+		} else {
+			for len(raw) > 0 && raw[0]&0xC0 == 0x80 {
+				raw = raw[1:]
 			}
 		}
 	}
-	return map[string]any{"version": Version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "status": a.state, "operations": a.operations, "logs": logs}
+	logs := string(raw)
+	for _, s := range secrets {
+		if s != "" {
+			logs = strings.ReplaceAll(logs, s, "[redacted]")
+		}
+	}
+	return logs
+}
+
+func (a *App) exportDiagnostics() any {
+	a.mu.Lock()
+	dataDir := a.dataDir
+	state := a.state
+	ops := append([]Operation(nil), a.operations...)
+	secrets := make([]string, 0, len(a.config.Channels)+len(a.config.ClientTokens)+1)
+	if a.config.Token != "" {
+		secrets = append(secrets, a.config.Token)
+	}
+	for _, ch := range a.config.Channels {
+		if ch.APIKey != "" {
+			secrets = append(secrets, ch.APIKey)
+		}
+	}
+	for _, g := range a.config.ClientTokens {
+		if g.Token != "" {
+			secrets = append(secrets, g.Token)
+		}
+	}
+	a.mu.Unlock()
+
+	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
+	return map[string]any{"version": Version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "status": state, "operations": ops, "logs": logs}
 }

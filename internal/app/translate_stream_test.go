@@ -263,7 +263,7 @@ func TestStreamPriorityUpdateMovesQueuedSegmentsAhead(t *testing.T) {
 	first := sem.reserve(1, 2)
 	later := []*priorityWaiter{sem.reserve(1, 2), sem.reserve(1, 2), sem.reserve(1, 2)}
 	a := fixtureApp(t)
-	a.streamQueues = map[string]*streamPlaces{"scroll-1": {places: map[int]*routeWaiter{7: {sem: sem, waiter: later[2]}}}}
+	a.streamQueues = map[string]*streamPlaces{"scroll-1": {owner: "admin", places: map[int]*routeWaiter{7: {sem: sem, waiter: later[2]}}}}
 	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/priority", strings.NewReader(`{"stream_id":"scroll-1","updates":[{"index":7,"priority":0},{"index":99,"priority":0}]}`))
 	req.Host = "127.0.0.1:19820"
 	req.Header.Set("Authorization", "Bearer "+a.token())

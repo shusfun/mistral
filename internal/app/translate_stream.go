@@ -10,7 +10,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -177,20 +179,31 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 
 	var req BatchLookupRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if err := dec.Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
-	if len(req.Items) == 0 || len(req.Items) > 512 {
-		fail(w, 400, "translation_input_limit")
+	if len(req.Items) == 0 {
+		fail(w, 400, "translation_input_empty")
 		return
 	}
+	if len(req.Items) > maxTranslationSegments {
+		fail(w, 400, "translation_too_many_segments")
+		return
+	}
+	totalRunes := 0
 	for i := range req.Items {
-		if strings.TrimSpace(req.Items[i].Source) == "" || len(req.Items[i].Source) > 24000 {
-			fail(w, 400, "translation_input_limit")
+		trimmed := strings.TrimSpace(req.Items[i].Source)
+		if trimmed == "" {
+			fail(w, 400, "translation_input_empty")
 			return
 		}
+		segRunes := utf8.RuneCountInString(req.Items[i].Source)
+		if segRunes > maxTranslationSegmentChars {
+			fail(w, 400, "translation_segment_too_long")
+			return
+		}
+		totalRunes += segRunes
 		if strings.TrimSpace(req.Items[i].TargetLang) == "" {
 			root.mu.Lock()
 			defTgt := root.config.DefaultTargetLang
@@ -199,6 +212,17 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 				defTgt = "zh-CN"
 			}
 			req.Items[i].TargetLang = defTgt
+		}
+	}
+	if totalRunes > maxTranslationTotalChars {
+		fail(w, 400, "translation_total_too_long")
+		return
+	}
+
+	if explicitModel := strings.TrimSpace(req.Model); explicitModel != "" {
+		if _, err := root.resolveDeployment(explicitModel); err != nil {
+			fail(w, 404, "deployment_unknown")
+			return
 		}
 	}
 
@@ -318,6 +342,8 @@ func (rw *routeWaiter) reprioritize(priority int) bool {
 }
 
 type streamPlaces struct {
+	mu     sync.Mutex
+	owner  string
 	places map[int]*routeWaiter
 }
 
@@ -355,73 +381,164 @@ func clampPriority(p int) int {
 func (a *App) translatePriority(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
 	var req StreamPriorityRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeCompat(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
-	if !validStreamID(req.StreamID) || len(req.Updates) == 0 || len(req.Updates) > 256 {
-		fail(w, 400, "translation_input_limit")
+	if !validStreamID(req.StreamID) {
+		fail(w, 400, "invalid_stream_id")
 		return
 	}
+	if len(req.Updates) == 0 {
+		fail(w, 400, "translation_input_empty")
+		return
+	}
+	if len(req.Updates) > maxTranslationSegments {
+		fail(w, 400, "translation_too_many_segments")
+		return
+	}
+	callerID := root.callerIdentity(r)
 	root.streamMu.Lock()
 	entry := root.streamQueues[req.StreamID]
 	root.streamMu.Unlock()
 	updated := 0
 	if entry != nil {
+		if entry.owner != callerID {
+			fail(w, 403, "forbidden")
+			return
+		}
+		entry.mu.Lock()
 		for _, u := range req.Updates {
 			if place := entry.places[u.Index]; place != nil && place.reprioritize(clampPriority(u.Priority)) {
 				updated++
 			}
 		}
+		entry.mu.Unlock()
 	}
 	slog.Info("translation.stage", "traceId", traceRoot(r.Header.Get("traceparent")), "phase", "translate.priority", "outcome", "success", "items", len(req.Updates), "updated", updated, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translatePriority")
 	writeJSON(w, 200, map[string]any{"updated": updated})
 }
 
-type tabSessionEntry struct {
-	sessionID string
-	cancels   map[string]context.CancelFunc
+type tabSessionKey struct {
+	owner string
+	tabID int
 }
 
-func (a *App) registerTabStream(ctx context.Context, tabID int, sessionID string) (context.Context, func()) {
+type tabStreamHandle struct {
+	cancel    context.CancelFunc
+	preemptCh chan struct{}
+	once      sync.Once
+}
+
+func (h *tabStreamHandle) preempt() {
+	h.once.Do(func() {
+		close(h.preemptCh)
+	})
+	h.cancel()
+}
+
+type tabSessionEntry struct {
+	sessionID string
+	cancels   map[string]*tabStreamHandle
+}
+
+type appTabSessions struct {
+	mu       sync.Mutex
+	sessions map[tabSessionKey]*tabSessionEntry
+}
+
+var tabSessionsRegistry sync.Map // map[*App]*appTabSessions
+
+func getAppTabSessions(root *App) *appTabSessions {
+	if v, ok := tabSessionsRegistry.Load(root); ok {
+		return v.(*appTabSessions)
+	}
+	ts := &appTabSessions{sessions: make(map[tabSessionKey]*tabSessionEntry)}
+	actual, _ := tabSessionsRegistry.LoadOrStore(root, ts)
+	return actual.(*appTabSessions)
+}
+
+func (a *App) registerTabStreamOwned(ctx context.Context, owner string, tabID int, sessionID string) (context.Context, <-chan struct{}, func()) {
 	streamCtx, cancel := context.WithCancel(ctx)
+	preemptCh := make(chan struct{})
 	if tabID <= 0 || sessionID == "" {
-		return streamCtx, cancel
+		return streamCtx, preemptCh, cancel
 	}
 	streamKey := randomToken()[:12]
-	a.tabMu.Lock()
-	if a.tabSessions == nil {
-		a.tabSessions = make(map[int]*tabSessionEntry)
-	}
-	prev := a.tabSessions[tabID]
+	tsKey := tabSessionKey{owner: owner, tabID: tabID}
+	handle := &tabStreamHandle{cancel: cancel, preemptCh: preemptCh}
+
+	store := getAppTabSessions(a)
+	store.mu.Lock()
+	prev := store.sessions[tsKey]
 	if prev != nil && prev.sessionID != sessionID {
-		for _, c := range prev.cancels {
-			c()
+		for _, h := range prev.cancels {
+			h.preempt()
 		}
 		prev = nil
 	}
 	if prev == nil {
 		prev = &tabSessionEntry{
 			sessionID: sessionID,
-			cancels:   make(map[string]context.CancelFunc),
+			cancels:   make(map[string]*tabStreamHandle),
 		}
-		a.tabSessions[tabID] = prev
+		store.sessions[tsKey] = prev
 	}
-	prev.cancels[streamKey] = cancel
-	a.tabMu.Unlock()
+	prev.cancels[streamKey] = handle
+	store.mu.Unlock()
 
 	cleanup := func() {
 		cancel()
-		a.tabMu.Lock()
-		if cur := a.tabSessions[tabID]; cur != nil && cur.sessionID == sessionID {
+		store.mu.Lock()
+		if cur := store.sessions[tsKey]; cur != nil && cur.sessionID == sessionID {
 			delete(cur.cancels, streamKey)
 			if len(cur.cancels) == 0 {
-				delete(a.tabSessions, tabID)
+				delete(store.sessions, tsKey)
 			}
 		}
-		a.tabMu.Unlock()
+		store.mu.Unlock()
 	}
-	return streamCtx, cleanup
+	return streamCtx, preemptCh, cleanup
+}
+
+type streamTranslateResult struct {
+	tr             string
+	channel        string
+	routeID        string
+	modelName      string
+	scopeUsed      string
+	fallbackReason string
+	retryAfterSecs int
+	err            error
+}
+
+type inflightTranslation struct {
+	mu      sync.Mutex
+	waiters int
+	done    chan struct{}
+	cancel  context.CancelFunc
+	result  streamTranslateResult
+}
+
+type appInflightTable struct {
+	mu    sync.Mutex
+	calls map[string]*inflightTranslation
+}
+
+var inflightRegistry sync.Map // map[*App]*appInflightTable
+
+func getAppInflight(root *App) *appInflightTable {
+	if v, ok := inflightRegistry.Load(root); ok {
+		return v.(*appInflightTable)
+	}
+	tbl := &appInflightTable{calls: make(map[string]*inflightTranslation)}
+	actual, _ := inflightRegistry.LoadOrStore(root, tbl)
+	return actual.(*appInflightTable)
+}
+
+func (a *App) registerTabStream(ctx context.Context, tabID int, sessionID string) (context.Context, func()) {
+	sctx, _, cleanup := a.registerTabStreamOwned(ctx, "", tabID, sessionID)
+	return sctx, cleanup
 }
 
 func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
@@ -434,24 +551,49 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 
 	var req StreamTranslateRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if err := dec.Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
-	if len(req.Segments) == 0 || len(req.Segments) > 256 {
-		fail(w, 400, "translation_input_limit")
+	if len(req.Segments) == 0 {
+		fail(w, 400, "translation_input_empty")
 		return
 	}
+	if len(req.Segments) > maxTranslationSegments {
+		fail(w, 400, "translation_too_many_segments")
+		return
+	}
+	seenIdx := make(map[int]bool, len(req.Segments))
+	totalRunes := 0
 	for i := range req.Segments {
-		if strings.TrimSpace(req.Segments[i].Source) == "" || len(req.Segments[i].Source) > 24000 {
-			fail(w, 400, "translation_input_limit")
+		seg := &req.Segments[i]
+		if seg.Index < 0 {
+			fail(w, 400, "invalid_segment_index")
 			return
 		}
-		req.Segments[i].Priority = clampPriority(req.Segments[i].Priority)
+		if seenIdx[seg.Index] {
+			fail(w, 400, "duplicate_segment_index")
+			return
+		}
+		seenIdx[seg.Index] = true
+		if strings.TrimSpace(seg.Source) == "" {
+			fail(w, 400, "translation_input_empty")
+			return
+		}
+		segRunes := utf8.RuneCountInString(seg.Source)
+		if segRunes > maxTranslationSegmentChars {
+			fail(w, 400, "translation_segment_too_long")
+			return
+		}
+		totalRunes += segRunes
+		seg.Priority = clampPriority(seg.Priority)
+	}
+	if totalRunes > maxTranslationTotalChars {
+		fail(w, 400, "translation_total_too_long")
+		return
 	}
 	if req.StreamID != "" && !validStreamID(req.StreamID) {
-		fail(w, 400, "translation_input_limit")
+		fail(w, 400, "invalid_stream_id")
 		return
 	}
 
@@ -459,9 +601,20 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	cfg := root.config
 	root.mu.Unlock()
 
+	if explicitModel := strings.TrimSpace(req.Model); explicitModel != "" {
+		if _, err := root.resolveDeployment(explicitModel); err != nil {
+			fail(w, 404, "deployment_unknown")
+			return
+		}
+	}
+
 	routing := strings.TrimSpace(req.Routing)
 	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
+		return
+	}
+	if routing == "local-only" && !isLocalRouteEnabled(cfg) {
+		fail(w, 503, "local_route_disabled")
 		return
 	}
 
@@ -473,6 +626,30 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		} else {
 			tgtLang = "zh-CN"
 		}
+	}
+
+	callerID := root.callerIdentity(r)
+	var streamEntry *streamPlaces
+	if req.StreamID != "" {
+		root.streamMu.Lock()
+		if root.streamQueues == nil {
+			root.streamQueues = map[string]*streamPlaces{}
+		}
+		if _, exists := root.streamQueues[req.StreamID]; exists {
+			root.streamMu.Unlock()
+			fail(w, 409, "stream_id_conflict")
+			return
+		}
+		streamEntry = &streamPlaces{owner: callerID}
+		root.streamQueues[req.StreamID] = streamEntry
+		root.streamMu.Unlock()
+		defer func() {
+			root.streamMu.Lock()
+			if root.streamQueues[req.StreamID] == streamEntry {
+				delete(root.streamQueues, req.StreamID)
+			}
+			root.streamMu.Unlock()
+		}()
 	}
 
 	scopes, routes, target := root.resolveRoutePlan(routing, req.Model)
@@ -492,7 +669,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	localIsFirst := len(routes) > 0 && routes[0].kind == "local"
 	st := root.ensureTranslationStore()
 
-	streamCtx, cleanupStream := root.registerTabStream(r.Context(), req.TabID, strings.TrimSpace(req.SessionID))
+	streamCtx, preemptCh, cleanupStream := root.registerTabStreamOwned(r.Context(), callerID, req.TabID, strings.TrimSpace(req.SessionID))
 	defer cleanupStream()
 
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -691,7 +868,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := root.ensureBreakers()
-	runCloudRoute := func(rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, error) {
+	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, error) {
 		ok, isProbe := br.allow(rt.id)
 		if !ok {
 			return "", errors.New("route_unavailable")
@@ -701,7 +878,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if rw != nil {
 			rw.set(chSem, w)
 		}
-		if err := chSem.wait(streamCtx, w, cloudChannelConcurrency); err != nil {
+		if err := chSem.wait(ctx, w, cloudChannelConcurrency); err != nil {
 			if isProbe {
 				br.releaseProbe(rt.id)
 			}
@@ -716,7 +893,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release(cloudChannelConcurrency)
 		}()
-		tr, _, err := root.translateViaChannel(streamCtx, rt.channel, "", seg.Source, tgtLang, trace)
+		tr, _, err := root.translateViaChannel(ctx, rt.channel, "", seg.Source, tgtLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanent(rt.id, err.Error())
@@ -731,65 +908,97 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		return tr, nil
 	}
 
+	// Build route plan fingerprint for deduplication (item 7).
+	var planBuilder strings.Builder
+	for i, rt := range routes {
+		if i > 0 {
+			planBuilder.WriteByte(',')
+		}
+		planBuilder.WriteString(rt.id)
+		planBuilder.WriteByte(':')
+		planBuilder.WriteString(rt.model)
+	}
+	routePlanKey := planBuilder.String()
+
+	// Group duplicate sources within this batch so each unique source translates once.
+	type segGroup struct {
+		leader  StreamSegmentInput
+		members []StreamSegmentInput
+		key     string
+	}
+	groups := make([]*segGroup, 0, len(pendingSegs))
+	groupByKey := make(map[string]*segGroup, len(pendingSegs))
+	for _, seg := range pendingSegs {
+		dk := seg.Source + "\x00" + srcLang + "\x00" + tgtLang + "\x00" + routePlanKey
+		if g, ok := groupByKey[dk]; ok {
+			g.members = append(g.members, seg)
+			if seg.Priority < g.leader.Priority {
+				g.leader.Priority = seg.Priority
+			}
+			continue
+		}
+		g := &segGroup{
+			leader:  seg,
+			members: []StreamSegmentInput{seg},
+			key:     dk,
+		}
+		groupByKey[dk] = g
+		groups = append(groups, g)
+	}
+
 	// Track active route waiter per segment so /translate/priority works across all routes.
-	routeWaiters := make([]*routeWaiter, len(pendingSegs))
-	for i := range pendingSegs {
+	routeWaiters := make([]*routeWaiter, len(groups))
+	for i := range groups {
 		routeWaiters[i] = &routeWaiter{}
 	}
-	if req.StreamID != "" {
+	if streamEntry != nil {
 		byIndex := make(map[int]*routeWaiter, len(pendingSegs))
-		for i, seg := range pendingSegs {
-			byIndex[seg.Index] = routeWaiters[i]
+		for i, g := range groups {
+			for _, m := range g.members {
+				byIndex[m.Index] = routeWaiters[i]
+			}
 		}
-		root.streamMu.Lock()
-		if root.streamQueues == nil {
-			root.streamQueues = map[string]*streamPlaces{}
-		}
-		root.streamQueues[req.StreamID] = &streamPlaces{places: byIndex}
-		root.streamMu.Unlock()
-		defer func() {
-			root.streamMu.Lock()
-			delete(root.streamQueues, req.StreamID)
-			root.streamMu.Unlock()
-		}()
+		streamEntry.mu.Lock()
+		streamEntry.places = byIndex
+		streamEntry.mu.Unlock()
+	}
+
+	// Initialize localSem and localLimit BEFORE launching any goroutines (fixes item 1 data race).
+	var localSem *prioritySemaphore
+	var localLimit int
+	if target != nil && hasLocalRoute {
+		localSem = target.ensureLocalSemaphore()
+		localLimit = target.effectiveSequences()
 	}
 
 	// Line up for the local model by priority, then request order, before the workers start racing.
-	var localSem *prioritySemaphore
-	var localLimit int
-	places := make([]*priorityWaiter, len(pendingSegs))
+	places := make([]*priorityWaiter, len(groups))
 	coldViewportCloud := localIsFirst && cfg.ColdStartFastlane && !isLocalImmediatelyReady && hasCloudRoute
 	if target != nil && hasLocalRoute && localIsFirst {
-		localSem = target.ensureLocalSemaphore()
-		localLimit = target.effectiveSequences()
-		order := make([]int, len(pendingSegs))
+		order := make([]int, len(groups))
 		for i := range order {
 			order[i] = i
 		}
 		sort.SliceStable(order, func(x, y int) bool {
-			return pendingSegs[order[x]].Priority < pendingSegs[order[y]].Priority
+			return groups[order[x]].leader.Priority < groups[order[y]].leader.Priority
 		})
 		for _, i := range order {
-			if coldViewportCloud && pendingSegs[i].Priority == 0 {
+			if coldViewportCloud && groups[i].leader.Priority == 0 {
 				continue
 			}
-			places[i] = localSem.reserve(localLimit, pendingSegs[i].Priority)
+			places[i] = localSem.reserve(localLimit, groups[i].leader.Priority)
 			routeWaiters[i].set(localSem, places[i])
 		}
 	}
 
-	runLocal := func(seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter) (string, error) {
+	runLocal := func(ctx context.Context, seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter) (string, error) {
 		select {
 		case <-localReadyCh:
-		case <-streamCtx.Done():
+		case <-ctx.Done():
 			return "", errors.New("cancelled")
 		}
 		if err := getLocalErr(); err != nil {
 			return "", err
-		}
-		if localSem == nil {
-			localSem = target.ensureLocalSemaphore()
-			localLimit = target.effectiveSequences()
 		}
 		w := *place
 		*place = nil
@@ -799,7 +1008,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if rw != nil {
 			rw.set(localSem, w)
 		}
-		if err := localSem.wait(streamCtx, w, localLimit); err != nil {
+		if err := localSem.wait(ctx, w, localLimit); err != nil {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
@@ -824,23 +1033,127 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if !running {
 			return "", errors.New("engine_exited")
 		}
-		out, err := root.translateChatWithSplit(streamCtx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+		out, err := root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
 		if err != nil && err.Error() == "engine_inference_failed" {
 			// The runtime restarts its engine after an internal fault and fails everything in flight; one retry rides that out.
 			select {
 			case <-time.After(localRetryDelay):
-			case <-streamCtx.Done():
+			case <-ctx.Done():
 				return "", errors.New("cancelled")
 			}
-			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "retry", "index", seg.Index, "channel", "local", "error", "engine_inference_failed", "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-			out, err = root.translateChatWithSplit(streamCtx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "retry", "index", seg.Index, "channel", "local", "route_id", "local", "error", "engine_inference_failed", "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+			out, err = root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
 		}
 		return out, err
 	}
 
+	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
+		seg := g.leader
+		var res streamTranslateResult
+		var lastChannel, lastRouteID string
+		triedFastlaneIdx := -1
+
+		// Cold-start viewport fast path: while local (first route) is loading, viewport segments (priority 0) try next available cloud route first.
+		if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
+			localCurrentlyReady := isLocalImmediatelyReady
+			if !localCurrentlyReady {
+				select {
+				case <-localReadyCh:
+					localCurrentlyReady = getLocalErr() == nil
+				default:
+				}
+			}
+			if !localCurrentlyReady {
+				for ci := firstCloudIdx; ci < len(routes); ci++ {
+					rt := routes[ci]
+					if rt.kind == "local" {
+						continue
+					}
+					lastChannel = "cloud"
+					lastRouteID = rt.id
+					cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
+					if cErr == nil {
+						res = streamTranslateResult{
+							tr:             cTr,
+							channel:        "cloud",
+							routeID:        rt.id,
+							modelName:      rt.model,
+							scopeUsed:      rt.scope,
+							fallbackReason: "cold_start_viewport",
+						}
+						return res
+					}
+					triedFastlaneIdx = ci
+					res.err = cErr
+					if cErr.Error() != "route_unavailable" {
+						break
+					}
+				}
+			}
+		}
+
+		res.err = errors.New("no_available_route")
+		for ri, rt := range routes {
+			if ctx.Err() != nil {
+				res.err = errors.New("cancelled")
+				res.channel = lastChannel
+				res.routeID = lastRouteID
+				return res
+			}
+			if ri == triedFastlaneIdx {
+				continue
+			}
+			if rt.kind == "local" {
+				lastChannel = "local"
+				lastRouteID = "local"
+				lTr, lErr := runLocal(ctx, seg, place, rw)
+				if lErr == nil {
+					res = streamTranslateResult{
+						tr:             lTr,
+						channel:        "local",
+						routeID:        "local",
+						modelName:      rt.model,
+						scopeUsed:      rt.scope,
+						fallbackReason: res.fallbackReason,
+					}
+					return res
+				}
+				if res.fallbackReason == "" && ri == 0 {
+					res.fallbackReason = lErr.Error()
+				}
+				res.err = lErr
+				continue
+			}
+			lastChannel = "cloud"
+			lastRouteID = rt.id
+			cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
+			if cErr == nil {
+				res = streamTranslateResult{
+					tr:             cTr,
+					channel:        "cloud",
+					routeID:        rt.id,
+					modelName:      rt.model,
+					scopeUsed:      rt.scope,
+					fallbackReason: res.fallbackReason,
+				}
+				return res
+			}
+			if res.fallbackReason == "" && ri == 0 {
+				res.fallbackReason = cErr.Error()
+			}
+			res.err = cErr
+		}
+		res.channel = lastChannel
+		res.routeID = lastRouteID
+		res.retryAfterSecs = routeRetryAfterSeconds(root, lastRouteID, res.err)
+		return res
+	}
+
+	inflightTbl := getAppInflight(root)
 	var wg sync.WaitGroup
-	for i, seg := range pendingSegs {
-		seg := seg
+	var cancelledByPreempt atomic.Bool
+	for i, g := range groups {
+		g := g
 		place := places[i]
 		rw := routeWaiters[i]
 		wg.Add(1)
@@ -855,138 +1168,148 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			var tr, channel, routeID, modelName, scopeUsed, fallbackReason string
-			var err error
-			triedFastlaneIdx := -1
-
-			// Cold-start viewport fast path: while local (first route) is loading, viewport segments (priority 0) try next available cloud route first.
-			if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
-				localCurrentlyReady := isLocalImmediatelyReady
-				if !localCurrentlyReady {
-					select {
-					case <-localReadyCh:
-						localCurrentlyReady = getLocalErr() == nil
-					default:
-					}
-				}
-				if !localCurrentlyReady {
-					for ci := firstCloudIdx; ci < len(routes); ci++ {
-						rt := routes[ci]
-						if rt.kind == "local" {
-							continue
-						}
-						cTr, cErr := runCloudRoute(rt, seg, rw)
-						if cErr == nil {
-							tr = cTr
-							channel = "cloud"
-							routeID = rt.id
-							modelName = rt.model
-							scopeUsed = rt.scope
-							fallbackReason = "cold_start_viewport"
-							err = nil
-							break
-						}
-						triedFastlaneIdx = ci
-						if cErr.Error() != "route_unavailable" {
-							break
-						}
-					}
-				}
+			flightKey := g.key
+			if coldViewportCloud && g.leader.Priority == 0 {
+				flightKey += "\x00fast"
 			}
 
-			if tr == "" {
-				err = errors.New("no_available_route")
-				for ri, rt := range routes {
-					if streamCtx.Err() != nil {
-						return
-					}
-					if ri == triedFastlaneIdx {
-						continue
-					}
-					if rt.kind == "local" {
-						lTr, lErr := runLocal(seg, &place, rw)
-						if lErr == nil {
-							tr = lTr
-							channel = "local"
-							routeID = "local"
-							modelName = rt.model
-							scopeUsed = rt.scope
-							err = nil
-							break
-						}
-						if fallbackReason == "" && ri == 0 {
-							fallbackReason = lErr.Error()
-						}
-						err = lErr
-						continue
-					}
-					cTr, cErr := runCloudRoute(rt, seg, rw)
-					if cErr == nil {
-						tr = cTr
-						channel = "cloud"
-						routeID = rt.id
-						modelName = rt.model
-						scopeUsed = rt.scope
-						err = nil
-						break
-					}
-					if fallbackReason == "" && ri == 0 {
-						fallbackReason = cErr.Error()
-					}
-					err = cErr
+			inflightTbl.mu.Lock()
+			call, exists := inflightTbl.calls[flightKey]
+			if exists {
+				call.mu.Lock()
+				call.waiters++
+				call.mu.Unlock()
+				inflightTbl.mu.Unlock()
+				// Release our unused pre-reserved local slot while waiting on the in-flight leader.
+				if place != nil && localSem != nil {
+					localSem.cancel(place, localLimit)
+					place = nil
 				}
+			} else {
+				flightCtx, flightCancel := context.WithCancel(context.Background())
+				call = &inflightTranslation{
+					waiters: 1,
+					done:    make(chan struct{}),
+					cancel:  flightCancel,
+				}
+				inflightTbl.calls[flightKey] = call
+				inflightTbl.mu.Unlock()
+
+				leaderPlace := place
+				place = nil
+				go func() {
+					defer flightCancel()
+					res := executeGroup(flightCtx, g, &leaderPlace, rw)
+					if leaderPlace != nil && localSem != nil {
+						localSem.cancel(leaderPlace, localLimit)
+					}
+					call.result = res
+					inflightTbl.mu.Lock()
+					if inflightTbl.calls[flightKey] == call {
+						delete(inflightTbl.calls, flightKey)
+					}
+					inflightTbl.mu.Unlock()
+					close(call.done)
+				}()
+			}
+
+			var res streamTranslateResult
+			select {
+			case <-call.done:
+				res = call.result
+			case <-streamCtx.Done():
+				select {
+				case <-preemptCh:
+					cancelledByPreempt.Store(true)
+				default:
+				}
+				call.mu.Lock()
+				call.waiters--
+				lastWaiter := call.waiters == 0
+				call.mu.Unlock()
+				if lastWaiter {
+					call.cancel()
+					inflightTbl.mu.Lock()
+					if inflightTbl.calls[flightKey] == call {
+						delete(inflightTbl.calls, flightKey)
+					}
+					inflightTbl.mu.Unlock()
+				}
+				return
 			}
 
 			if streamCtx.Err() != nil {
 				return
 			}
 
-			if err == nil && tr != "" {
-				if st != nil && scopeUsed != "" {
+			if res.err == nil && res.tr != "" {
+				if st != nil && res.scopeUsed != "" {
 					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{
-						Source:      seg.Source,
-						Translation: tr,
+						Source:      g.leader.Source,
+						Translation: res.tr,
 						SourceLang:  srcLang,
 						TargetLang:  tgtLang,
-						Channel:     channel,
-						Scope:       scopeUsed,
+						Channel:     res.channel,
+						Scope:       res.scopeUsed,
 					}})
 				}
 				countMu.Lock()
-				completedCount++
+				completedCount += len(g.members)
 				countMu.Unlock()
-				ev := map[string]any{
-					"type":        "segment",
-					"index":       seg.Index,
-					"translation": tr,
-					"channel":     channel,
-					"route_id":    routeID,
-					"model":       modelName,
+				for _, m := range g.members {
+					ev := map[string]any{
+						"type":        "segment",
+						"index":       m.Index,
+						"translation": res.tr,
+						"channel":     res.channel,
+						"route_id":    res.routeID,
+						"model":       res.modelName,
+					}
+					if res.fallbackReason != "" {
+						ev["fallback_reason"] = res.fallbackReason
+					}
+					_ = sendEvent(ev)
 				}
-				if fallbackReason != "" {
-					ev["fallback_reason"] = fallbackReason
-				}
-				_ = sendEvent(ev)
 			} else {
 				errCode := "translation_failed"
-				if err != nil {
-					errCode = err.Error()
+				if res.err != nil {
+					errCode = res.err.Error()
 				}
 				countMu.Lock()
-				failedCount++
+				failedCount += len(g.members)
 				countMu.Unlock()
-				slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", seg.Index, "channel", channel, "route_id", routeID, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-				_ = sendEvent(map[string]any{
-					"type":  "segment",
-					"index": seg.Index,
-					"error": errCode,
-				})
+				for _, m := range g.members {
+					slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", m.Index, "channel", res.channel, "route_id", res.routeID, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+					ev := map[string]any{
+						"type":  "segment",
+						"index": m.Index,
+						"error": errCode,
+					}
+					if res.routeID != "" {
+						ev["route_id"] = res.routeID
+					}
+					if res.retryAfterSecs > 0 {
+						ev["retry_after_seconds"] = res.retryAfterSecs
+					}
+					_ = sendEvent(ev)
+				}
 			}
 		}()
 	}
 
 	wg.Wait()
 	if streamCtx.Err() != nil {
+		select {
+		case <-preemptCh:
+			cancelledByPreempt.Store(true)
+		default:
+		}
+		if cancelledByPreempt.Load() {
+			_ = sendEvent(map[string]any{
+				"type":   "cancelled",
+				"reason": "superseded",
+			})
+		}
 		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "cancelled", "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		return
 	}

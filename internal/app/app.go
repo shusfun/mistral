@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -501,7 +502,7 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		"instance":               a.instance(),
 	}
 	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
-	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {
+	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && subtle.ConstantTimeCompare([]byte(txHeader), []byte(UpdateTransaction)) == 1) {
 		resp["pid"] = os.Getpid()
 		resp["update_transaction"] = UpdateTransaction
 	}

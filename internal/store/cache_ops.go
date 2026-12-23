@@ -90,6 +90,8 @@ func (s *Store) recordBlockHit(blockID string) {
 	s.mu.Unlock()
 }
 
+const maxCacheStatsScopes = 256
+
 func (s *Store) recordScopeStat(scope string, hit bool) {
 	if scope == "" {
 		return
@@ -100,6 +102,20 @@ func (s *Store) recordScopeStat(scope string, hit bool) {
 	}
 	c := s.cacheStats[scope]
 	if c == nil {
+		if len(s.cacheStats) >= maxCacheStatsScopes {
+			var evictKey string
+			var minTotal int64 = math.MaxInt64
+			for k, existing := range s.cacheStats {
+				tot := existing.hits + existing.misses
+				if tot < minTotal {
+					minTotal = tot
+					evictKey = k
+				}
+			}
+			if evictKey != "" {
+				delete(s.cacheStats, evictKey)
+			}
+		}
 		c = &scopeCounter{}
 		s.cacheStats[scope] = c
 	}
@@ -163,18 +179,17 @@ func (s *Store) CacheStats() (CacheStats, error) {
 	_ = rows.Close()
 
 	for sc, c := range statsCopy {
-		st := byScope[sc]
-		if st == nil {
-			st = &CacheScopeStat{Scope: sc}
-			byScope[sc] = st
+		if st := byScope[sc]; st != nil {
+			st.Hits = c.hits
+			st.Misses = c.misses
 		}
-		st.Hits = c.hits
-		st.Misses = c.misses
 	}
 
 	scopes := make([]CacheScopeStat, 0, len(byScope))
 	for _, st := range byScope {
-		scopes = append(scopes, *st)
+		if st.Entries > 0 {
+			scopes = append(scopes, *st)
+		}
 	}
 	sort.Slice(scopes, func(i, j int) bool { return scopes[i].Scope < scopes[j].Scope })
 
@@ -229,6 +244,9 @@ func (s *Store) MigrateLegacyScopes(mappings []LegacyScopeMapping) (int64, error
 }
 
 func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	setCount := 0
 	if opts.All {
 		setCount++
@@ -249,7 +267,7 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 	if opts.All {
 		var existing int64
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM model_cache`).Scan(&existing)
-		if err := s.ClearModelCache(); err != nil {
+		if err := s.clearModelCacheLocked(); err != nil {
 			return 0, false, err
 		}
 		if _, err := s.db.Exec(`VACUUM`); err != nil {
@@ -291,12 +309,17 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 	}
 	_ = rows.Close()
 
-	// Clear matching pending entries and in-memory hot LRU.
+	// Clear matching pending entries, cache stats, and in-memory hot LRU.
 	s.mu.Lock()
 	for k, it := range s.pending {
 		if matchScope(it.entry.Scope) {
 			s.pendingBytes -= it.bytes
 			delete(s.pending, k)
+		}
+	}
+	for sc := range s.cacheStats {
+		if matchScope(sc) {
+			delete(s.cacheStats, sc)
 		}
 	}
 	if s.pendingBytes < 0 {
