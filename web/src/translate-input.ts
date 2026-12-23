@@ -203,11 +203,20 @@ export function evaluateTranslateInput(
   };
 }
 
+export interface StaleCheckState {
+  translating?: boolean;
+  cancelled?: boolean;
+  hasCompleted?: boolean;
+}
+
 export function isTranslationStale(
   current: TranslatedSnapshot,
   snapshot: TranslatedSnapshot | null,
+  state?: StaleCheckState,
 ): boolean {
   if (!snapshot) return false;
+  if (state?.translating || state?.cancelled) return false;
+  if (state && state.hasCompleted === false) return false;
   return (
     current.text !== snapshot.text ||
     current.targetLang !== snapshot.targetLang ||

@@ -208,22 +208,71 @@ export function deriveLocalStatus(input: {
   };
 }
 
-/** 计算路由统计与冷启动快通道生效状态：全部只算已启用的渠道。 */
-export function computeRouteMetrics(rows: RouteRowLike[]) {
-  const isRowEnabled = (r: RouteRowLike) => r.inRoute && (r.id === LOCAL_ROUTE_ID || Boolean(r.channel?.enabled));
-  const enabledRows = rows.filter(isRowEnabled);
-  const firstEnabledId = enabledRows[0]?.id ?? null;
+/** 判断单行是否已启用且实际参与路由。 */
+export function isRouteParticipating(row: RouteRowLike, localDeployed = true): boolean {
+  if (!row.inRoute) return false;
+  if (row.id === LOCAL_ROUTE_ID) return localDeployed;
+  return Boolean(row.channel?.enabled);
+}
+
+/** 计算路由统计、序号映射与冷启动快通道生效状态：序号与统计都只算真正参与路由的行。 */
+export function computeRouteMetrics(
+  rows: RouteRowLike[],
+  options?: { localDeployed?: boolean },
+) {
+  const localDeployed = options?.localDeployed ?? true;
+  const participatingRows = rows.filter((r) => isRouteParticipating(r, localDeployed));
+  const orderLabels: Record<string, string> = {};
+  let nextNum = 0;
+  for (const r of rows) {
+    orderLabels[r.id] = isRouteParticipating(r, localDeployed) ? String(++nextNum) : "–";
+  }
+  const disabledCount = rows.filter((r) =>
+    r.id === LOCAL_ROUTE_ID ? !r.inRoute : !r.inRoute || !r.channel?.enabled,
+  ).length;
+  const localUndeployed = rows.some(
+    (r) => r.id === LOCAL_ROUTE_ID && r.inRoute && !localDeployed,
+  );
+  const firstEnabledId = participatingRows[0]?.id ?? null;
   const localFirst = firstEnabledId === LOCAL_ROUTE_ID;
-  const hasAvailableCloud = enabledRows.some(
+  const hasAvailableCloud = participatingRows.some(
     (r) => r.id !== LOCAL_ROUTE_ID && Boolean(r.channel?.has_key),
   );
   return {
-    enabledCount: enabledRows.length,
+    enabledCount: participatingRows.length,
+    activeRouteCount: participatingRows.length,
+    totalCount: rows.length,
+    disabledCount,
+    localUndeployed,
+    orderLabels,
     firstEnabledId,
     localFirst,
     hasAvailableCloud,
     fastlaneEffective: localFirst && hasAvailableCloud,
   };
+}
+
+/** 渠道页顶部统计一句话摘要。 */
+export function formatRouteSummary(
+  metrics: {
+    activeRouteCount: number;
+    totalCount: number;
+    disabledCount: number;
+    localUndeployed: boolean;
+  },
+  en: boolean,
+): string {
+  const notes: string[] = [];
+  if (metrics.disabledCount > 0) {
+    notes.push(en ? `${metrics.disabledCount} disabled` : `${metrics.disabledCount} 个停用`);
+  }
+  if (metrics.localUndeployed) {
+    notes.push(en ? "local not deployed" : "本地未部署");
+  }
+  const suffix = notes.length > 0 ? (en ? ` (${notes.join(", ")})` : `（${notes.join("，")}）`) : "";
+  return en
+    ? `${metrics.activeRouteCount} active · ${metrics.totalCount} total${suffix}`
+    : `路由 ${metrics.activeRouteCount} 个生效 · 共 ${metrics.totalCount} 个${suffix}`;
 }
 
 /** 生成服务端推送签名：覆盖会改变列表渲染或徽标的全部字段。 */

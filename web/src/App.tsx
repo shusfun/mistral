@@ -120,6 +120,7 @@ export function App() {
     () => new Set([routeState.route]),
   );
   const sseRef = useRef<EventSource | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
 
   const uiLang = toUiLang(locale);
@@ -146,6 +147,8 @@ export function App() {
       next.add(routeState.route);
       return next;
     });
+    const activeBtn = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    activeBtn?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
   }, [routeState.route]);
 
   const navigateHash = (hash: string) => {
@@ -479,7 +482,7 @@ export function App() {
             </StatusDot>
           </div>
 
-          <nav class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
+          <nav ref={navRef} class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
             {navGroups.map((group, gi) => (
               <div key={gi} role="group" aria-label={group.label}>
                 {group.label ? <div class="mg-nav-group">{group.label}</div> : null}

@@ -896,9 +896,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		tr, _, err := root.translateViaChannel(ctx, rt.channel, "", seg.Source, tgtLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
-				br.recordPermanent(rt.id, err.Error())
+				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
 			} else if isTransientRouteError(err) {
-				br.recordTransient(rt.id, err.Error(), routeErrorRetryAfter(err))
+				br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
@@ -1050,8 +1050,19 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
 		seg := g.leader
 		var res streamTranslateResult
-		var lastChannel, lastRouteID string
+		var bestErr error
+		var bestChannel, bestRouteID string
 		triedFastlaneIdx := -1
+		recordCandidate := func(ch, routeID string, err error) {
+			if err == nil {
+				return
+			}
+			if routeErrorPriority(err) > routeErrorPriority(bestErr) {
+				bestErr = err
+				bestChannel = ch
+				bestRouteID = routeID
+			}
+		}
 
 		// Cold-start viewport fast path: while local (first route) is loading, viewport segments (priority 0) try next available cloud route first.
 		if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
@@ -1069,8 +1080,6 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					if rt.kind == "local" {
 						continue
 					}
-					lastChannel = "cloud"
-					lastRouteID = rt.id
 					cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
 					if cErr == nil {
 						res = streamTranslateResult{
@@ -1084,7 +1093,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 						return res
 					}
 					triedFastlaneIdx = ci
-					res.err = cErr
+					recordCandidate("cloud", rt.id, cErr)
 					if cErr.Error() != "route_unavailable" {
 						break
 					}
@@ -1092,20 +1101,17 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		res.err = errors.New("no_available_route")
 		for ri, rt := range routes {
 			if ctx.Err() != nil {
 				res.err = errors.New("cancelled")
-				res.channel = lastChannel
-				res.routeID = lastRouteID
+				res.channel = bestChannel
+				res.routeID = bestRouteID
 				return res
 			}
 			if ri == triedFastlaneIdx {
 				continue
 			}
 			if rt.kind == "local" {
-				lastChannel = "local"
-				lastRouteID = "local"
 				lTr, lErr := runLocal(ctx, seg, place, rw)
 				if lErr == nil {
 					res = streamTranslateResult{
@@ -1121,11 +1127,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				if res.fallbackReason == "" && ri == 0 {
 					res.fallbackReason = lErr.Error()
 				}
-				res.err = lErr
+				recordCandidate("local", "local", lErr)
 				continue
 			}
-			lastChannel = "cloud"
-			lastRouteID = rt.id
 			cTr, cErr := runCloudRoute(ctx, rt, seg, rw)
 			if cErr == nil {
 				res = streamTranslateResult{
@@ -1141,11 +1145,15 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if res.fallbackReason == "" && ri == 0 {
 				res.fallbackReason = cErr.Error()
 			}
-			res.err = cErr
+			recordCandidate("cloud", rt.id, cErr)
 		}
-		res.channel = lastChannel
-		res.routeID = lastRouteID
-		res.retryAfterSecs = routeRetryAfterSeconds(root, lastRouteID, res.err)
+		if bestErr == nil {
+			bestErr = errors.New("no_available_route")
+		}
+		res.err = bestErr
+		res.channel = bestChannel
+		res.routeID = bestRouteID
+		res.retryAfterSecs = routeRetryAfterSeconds(root, bestRouteID, res.err)
 		return res
 	}
 
@@ -1223,17 +1231,19 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					cancelledByPreempt.Store(true)
 				default:
 				}
+				// Same lock order as the join path (table -> call): once the last waiter leaves,
+				// the call is unlinked before cancel so no new waiter can attach to a cancelled flight.
+				inflightTbl.mu.Lock()
 				call.mu.Lock()
 				call.waiters--
 				lastWaiter := call.waiters == 0
 				call.mu.Unlock()
+				if lastWaiter && inflightTbl.calls[flightKey] == call {
+					delete(inflightTbl.calls, flightKey)
+				}
+				inflightTbl.mu.Unlock()
 				if lastWaiter {
 					call.cancel()
-					inflightTbl.mu.Lock()
-					if inflightTbl.calls[flightKey] == call {
-						delete(inflightTbl.calls, flightKey)
-					}
-					inflightTbl.mu.Unlock()
 				}
 				return
 			}

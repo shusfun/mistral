@@ -17,6 +17,7 @@ import {
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+  formatRouteSummary,
   pickLastTest,
   probeErrorMessage,
   type LastTestSummary,
@@ -145,7 +146,8 @@ export function ChannelsPage({
     return out;
   }, [state]);
 
-  const metrics = useMemo(() => computeRouteMetrics(rows), [rows]);
+  const localDeployed = Boolean(data.settings.model && data.settings.engine);
+  const metrics = useMemo(() => computeRouteMetrics(rows, { localDeployed }), [rows, localDeployed]);
 
   const commitOrder = async (next: string[], fastlane?: boolean) => {
     const ticket = orderGate.current.next(false);
@@ -449,8 +451,18 @@ export function ChannelsPage({
         >
           <IconGrip size={16} />
         </span>
-        <span class="rt-order" aria-label={row.inRoute ? (en ? `Position ${index + 1}` : `第 ${index + 1} 位`) : undefined}>
-          {row.inRoute ? index + 1 : "–"}
+        <span
+          class="rt-order"
+          aria-label={
+            metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "–"
+              ? en
+                ? `Position ${metrics.orderLabels[row.id]}`
+                : `第 ${metrics.orderLabels[row.id]} 位`
+              : undefined
+          }
+          aria-hidden={metrics.orderLabels[row.id] === "–" ? "true" : undefined}
+        >
+          {metrics.orderLabels[row.id] ?? "–"}
         </span>
         <div class="rt-main">
           <div class="rt-title">
@@ -530,6 +542,24 @@ export function ChannelsPage({
           <Menu
             label={en ? `More actions for ${name}` : `${name}的更多操作`}
             items={[
+              ...(row.inRoute
+                ? [
+                    {
+                      key: "move-up",
+                      label: en ? "Move up" : "上移",
+                      icon: <IconArrowUp size={14} />,
+                      disabled: index === 0,
+                      onSelect: () => move(row.id, -1),
+                    },
+                    {
+                      key: "move-down",
+                      label: en ? "Move down" : "下移",
+                      icon: <IconArrowDown size={14} />,
+                      disabled: index >= inRouteLen - 1,
+                      onSelect: () => move(row.id, 1),
+                    },
+                  ]
+                : []),
               {
                 key: "deployments",
                 label: en ? "Manage deployments" : "管理部署",
@@ -561,6 +591,24 @@ export function ChannelsPage({
                     },
                   ]
                 : []),
+              ...(row.inRoute
+                ? [
+                    {
+                      key: "move-up",
+                      label: en ? "Move up" : "上移",
+                      icon: <IconArrowUp size={14} />,
+                      disabled: index === 0,
+                      onSelect: () => move(row.id, -1),
+                    },
+                    {
+                      key: "move-down",
+                      label: en ? "Move down" : "下移",
+                      icon: <IconArrowDown size={14} />,
+                      disabled: index >= inRouteLen - 1,
+                      onSelect: () => move(row.id, 1),
+                    },
+                  ]
+                : []),
               { key: "delete", label: en ? "Delete" : "删除", icon: <IconTrash size={14} />, danger: true, onSelect: () => void remove(ch!) },
             ]}
           />
@@ -576,13 +624,7 @@ export function ChannelsPage({
       <PageHeader
         title={en ? "Channels" : "渠道"}
         meta={
-          state ? (
-            <span>
-              {en
-                ? `${metrics.enabledCount} enabled · ${channelCount} cloud`
-                : `已启用 ${metrics.enabledCount} 个 · 云端 ${channelCount} 个`}
-            </span>
-          ) : null
+          state ? <span>{formatRouteSummary(metrics, en)}</span> : null
         }
         description={
           en

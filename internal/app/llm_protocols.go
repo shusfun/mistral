@@ -135,6 +135,41 @@ func selectPrimaryProbeError(errs []error) error {
 	return best
 }
 
+// routeErrorPriority ranks route errors for user-facing failure reporting (aligned with ADR 0012):
+// skipped/uninstalled reasons stay lowest so real upstream/runtime errors are never masked.
+func routeErrorPriority(err error) int {
+	if err == nil {
+		return -1
+	}
+	var pe *protocolHTTPError
+	if errors.As(err, &pe) {
+		switch {
+		case pe.StatusCode == http.StatusUnauthorized || pe.StatusCode == http.StatusForbidden || pe.StatusCode == http.StatusBadRequest || pe.StatusCode == http.StatusTooManyRequests || pe.StatusCode >= http.StatusInternalServerError:
+			return 50
+		case pe.StatusCode == http.StatusNotFound || pe.StatusCode == http.StatusMethodNotAllowed:
+			return 40
+		case pe.StatusCode > 0:
+			return 35
+		}
+	}
+	switch err.Error() {
+	case "", "no_available_route", "local_route_disabled", "route_unavailable":
+		return 5
+	case "install_engine_and_model_first", "engine_missing", "model_not_installed", "deployment_unknown":
+		return 10
+	case "cancelled":
+		return 15
+	case "cloud_image_confirmation_required":
+		return 20
+	case "cloud_auth_rejected", "deepl_auth_rejected", "cloud_key_required", "deepl_key_required", "deepl_unsupported_lang", "cloud_rate_limited", "invalid_endpoint", "model_required", "unsupported_protocol":
+		return 50
+	case "cloud_connection_failed", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
+		return 40
+	default:
+		return 25
+	}
+}
+
 func extractProbeAttempts(err error) []protocolAttempt {
 	var agg *probeAggregateError
 	if errors.As(err, &agg) && len(agg.attempts) > 0 {
