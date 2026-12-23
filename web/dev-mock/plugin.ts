@@ -4,6 +4,9 @@
 // 切换场景：GET /__mock/scenario?name=<mixed|allok|empty|full|pairing|loading>
 // 查看场景：GET /__mock
 // 关掉整个假数据层：MISTRAL_MOCK=off npx vite
+import fs from "node:fs";
+import nodePath from "node:path";
+import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type { ChannelDraft, ChannelView, ResolvedProtocol } from "../src/llm-types";
@@ -88,7 +91,97 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let state: MockState = createState("mixed");
   const streamFailedOnce = new Set<string>();
   let mockOcrMode: "real" | "installed" | "missing" = "real";
-  let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string }[] = [];
+  let mockOcrSampleId: string | null = null;
+  let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string; sample?: string }[] = [];
+
+  const samplesDir = nodePath.resolve(import.meta.dirname, "ocr-samples");
+  type MockOcrSample = {
+    id: string;
+    title: string;
+    file: string;
+    sha256: string;
+    width: number;
+    height: number;
+    target_lang: string;
+    detected_source_lang: string;
+    segments: {
+      source: string;
+      raw_source: string;
+      box: [number, number, number, number];
+      lines: {
+        box: [number, number, number, number];
+        quad?: [[number, number], [number, number], [number, number], [number, number]];
+        angle?: number;
+      }[];
+      translation: string;
+      channel: string;
+    }[];
+  };
+  let cachedSamples: MockOcrSample[] | null = null;
+  const loadOcrSamples = (): MockOcrSample[] => {
+    if (cachedSamples) return cachedSamples;
+    try {
+      const raw = fs.readFileSync(nodePath.join(samplesDir, "manifest.json"), "utf8");
+      const parsed = JSON.parse(raw);
+      cachedSamples = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      cachedSamples = [];
+    }
+    return cachedSamples;
+  };
+  const decodeImageSha256 = (input: string): string | null => {
+    try {
+      const b64 = input.includes(",") ? input.split(",")[1] : input;
+      const buf = Buffer.from(b64, "base64");
+      return crypto.createHash("sha256").update(buf).digest("hex");
+    } catch {
+      return null;
+    }
+  };
+  const offlineFallbackStatus = () => ({
+    status: {
+      state: "stopped",
+      backend: "cpu",
+      model: "mock-local-model",
+      revision: "mock",
+      updated_at: new Date().toISOString(),
+      active: 0,
+      requests: 0,
+    },
+    settings: {
+      theme: "light",
+      language: "zh-CN",
+      backend: "auto",
+      model: "mock-local-model",
+      auto_start: false,
+      idle_minutes: 10,
+      engine: "mock",
+      default_target_lang: "zh-CN",
+      cloud_image_confirmed: true,
+    },
+    recovered_from_backup: false,
+    temp_storage: { files: 0, bytes: 0 },
+    ocr: {
+      installed: mockOcrMode === "installed",
+      running: false,
+      state: mockOcrMode === "installed" ? "ready" : "missing",
+      download_bytes: 0,
+      disk_bytes: 0,
+      engine: "rapidocr",
+      license: "Apache-2.0",
+      platform_capture: false,
+    },
+    operations: [],
+    platform: "windows",
+    version: "0.2.2-mock",
+    model_revision: "mock",
+    deployment_revision: "mock",
+    deployments: [],
+    endpoint: "http://127.0.0.1:19852",
+    selected_backend: "cpu",
+    ...overrides(),
+    extension: extensionOverride({}),
+  });
 
   const mockLimits = {
     max_segments: 256,
@@ -241,7 +334,34 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         mockOcrMode = "real";
         mockOcrCalls = [];
       }
-      send(res, 200, { mode: mockOcrMode, calls: mockOcrCalls });
+      if (url.searchParams.has("sample")) {
+        const s = url.searchParams.get("sample");
+        mockOcrSampleId = s ? s : null;
+      }
+      send(res, 200, { mode: mockOcrMode, sample: mockOcrSampleId, calls: mockOcrCalls });
+      return true;
+    }
+
+    if (path === "/__mock/ocr-samples" && method === "GET") {
+      send(res, 200, { samples: loadOcrSamples() });
+      return true;
+    }
+
+    if (path.startsWith("/__mock/ocr-samples/") && method === "GET") {
+      const name = nodePath.basename(path.slice("/__mock/ocr-samples/".length));
+      if (!/^[a-zA-Z0-9._-]+\.png$/.test(name)) {
+        fail(res, 400, "invalid_sample_name");
+        return true;
+      }
+      const filePath = nodePath.join(samplesDir, name);
+      if (!fs.existsSync(filePath)) {
+        fail(res, 404, "sample_not_found");
+        return true;
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(fs.readFileSync(filePath));
       return true;
     }
 
@@ -409,11 +529,30 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         routing?: string;
       }>(raw);
       if (body?.image_base64) {
+        const samples = loadOcrSamples();
+        const imgHash = decodeImageSha256(body.image_base64);
+        const matched =
+          (mockOcrSampleId && samples.find((s) => s.id === mockOcrSampleId)) ||
+          (imgHash && samples.find((s) => s.sha256 === imgHash)) ||
+          null;
         mockOcrCalls.push({
           confirm_cloud_image: !!body.confirm_cloud_image,
           routing: body.routing,
+          sample: matched?.id,
         });
-        await sleep(220);
+        await sleep(160);
+        if (matched) {
+          const ocrText = matched.segments.map((s) => s.source).join("\n\n");
+          const ocrRawText = matched.segments.map((s) => s.raw_source).join("\n");
+          send(res, 200, {
+            segments: matched.segments,
+            ocr_text: ocrText,
+            ocr_raw_text: ocrRawText,
+            ocr_ms: 82,
+            detected_source_lang: matched.detected_source_lang,
+          });
+          return true;
+        }
         if (!body.confirm_cloud_image) {
           send(res, 200, {
             segments: [
@@ -456,7 +595,12 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/status" && method === "GET") {
-      const { resp, json, text } = await forwardJSON(backend, req);
+      const upstream = await forwardJSON(backend, req).catch(() => null);
+      if (!upstream) {
+        send(res, 200, offlineFallbackStatus());
+        return true;
+      }
+      const { resp, json, text } = upstream;
       if (!resp.ok || !json) {
         res.statusCode = resp.status;
         res.setHeader("Content-Type", "application/json");
@@ -476,7 +620,19 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     if (path === "/api/v1/events" && method === "GET") {
       const abort = new AbortController();
       res.on("close", () => abort.abort());
-      const upstream = await fetch(backend + req.url, { headers: upstreamHeaders(req), signal: abort.signal });
+      const upstream = await fetch(backend + req.url, { headers: upstreamHeaders(req), signal: abort.signal }).catch(() => null);
+      if (!upstream) {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.write(`event: status\ndata: ${JSON.stringify(offlineFallbackStatus())}\n\n`);
+        const keep = setInterval(() => {
+          if (res.writableEnded || res.destroyed) clearInterval(keep);
+          else res.write(": keepalive\n\n");
+        }, 15000);
+        res.on("close", () => clearInterval(keep));
+        return true;
+      }
       if (!upstream.ok || !upstream.body) {
         res.statusCode = upstream.status;
         res.end(await upstream.text());

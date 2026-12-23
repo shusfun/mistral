@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  computeMaxBoxExpansion,
+  contrastRatio,
+  getLineAngleRad,
+  inferParagraphAlignment,
+  sampleLineColors,
+  type OverlayLineGeom,
+  type PixelBuffer,
+  type RGB,
+} from "../src/image-overlay-color.ts";
+
+function makeSolidBuffer(width: number, height: number, bg: RGB): PixelBuffer {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    data[i * 4] = bg.r;
+    data[i * 4 + 1] = bg.g;
+    data[i * 4 + 2] = bg.b;
+    data[i * 4 + 3] = 255;
+  }
+  return { data, width, height };
+}
+
+function fillRect(
+  buf: PixelBuffer,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: RGB,
+) {
+  for (let y = Math.max(0, y0); y < Math.min(buf.height, y1); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(buf.width, x1); x++) {
+      const i = (y * buf.width + x) * 4;
+      buf.data[i] = color.r;
+      buf.data[i + 1] = color.g;
+      buf.data[i + 2] = color.b;
+      buf.data[i + 3] = 255;
+    }
+  }
+}
+
+function drawGlyphStrokes(
+  buf: PixelBuffer,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  fg: RGB,
+) {
+  for (let y = y0 + 4; y < y1 - 4; y += 3) {
+    for (let x = x0 + 6; x < x1 - 6; x += 4) {
+      fillRect(buf, x, y, x + 2, y + 2, fg);
+    }
+  }
+}
+
+function colorClose(a: RGB, b: RGB, tol = 12): boolean {
+  return (
+    Math.abs(a.r - b.r) <= tol &&
+    Math.abs(a.g - b.g) <= tol &&
+    Math.abs(a.b - b.b) <= tol
+  );
+}
+
+describe("sampleLineColors", () => {
+  it("white background with dark text", () => {
+    const buf = makeSolidBuffer(200, 80, { r: 255, g: 255, b: 255 });
+    drawGlyphStrokes(buf, 40, 20, 160, 56, { r: 24, g: 30, b: 42 });
+    const line: OverlayLineGeom = { box: [40 / 200, 20 / 80, 160 / 200, 56 / 80] };
+    const result = sampleLineColors(buf, line);
+    assert.equal(result.complex, false);
+    assert.ok(colorClose(result.background, { r: 255, g: 255, b: 255 }, 4));
+    assert.ok(colorClose(result.text, { r: 24, g: 30, b: 42 }, 8));
+    assert.ok(result.contrastRatio >= 4.5);
+  });
+
+  it("dark background with white text", () => {
+    const buf = makeSolidBuffer(200, 80, { r: 20, g: 24, b: 33 });
+    drawGlyphStrokes(buf, 40, 20, 160, 56, { r: 245, g: 247, b: 250 });
+    const line: OverlayLineGeom = { box: [40 / 200, 20 / 80, 160 / 200, 56 / 80] };
+    const result = sampleLineColors(buf, line);
+    assert.equal(result.complex, false);
+    assert.ok(colorClose(result.background, { r: 20, g: 24, b: 33 }, 4));
+    assert.ok(colorClose(result.text, { r: 245, g: 247, b: 250 }, 8));
+    assert.ok(result.contrastRatio >= 4.5);
+  });
+
+  it("blue button with white text", () => {
+    const buf = makeSolidBuffer(240, 100, { r: 255, g: 255, b: 255 });
+    // Blue button occupies 30..210 x 20..80
+    fillRect(buf, 30, 20, 210, 80, { r: 37, g: 99, b: 235 });
+    drawGlyphStrokes(buf, 60, 34, 180, 66, { r: 255, g: 255, b: 255 });
+    const line: OverlayLineGeom = { box: [60 / 240, 34 / 100, 180 / 240, 66 / 100] };
+    const result = sampleLineColors(buf, line);
+    assert.equal(result.complex, false);
+    assert.ok(colorClose(result.background, { r: 37, g: 99, b: 235 }, 8));
+    assert.ok(colorClose(result.text, { r: 255, g: 255, b: 255 }, 8));
+    assert.ok(result.contrastRatio >= 4.5);
+  });
+
+  it("detects gradient background as complex", () => {
+    const width = 240;
+    const height = 100;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const t = x / (width - 1);
+        const i = (y * width + x) * 4;
+        data[i] = Math.round(28 + t * 210);
+        data[i + 1] = Math.round(52 + t * 30);
+        data[i + 2] = Math.round(180 - t * 60);
+        data[i + 3] = 255;
+      }
+    }
+    const buf: PixelBuffer = { data, width, height };
+    drawGlyphStrokes(buf, 40, 30, 200, 70, { r: 255, g: 255, b: 255 });
+    const line: OverlayLineGeom = { box: [40 / width, 30 / height, 200 / width, 70 / height] };
+    const result = sampleLineColors(buf, line);
+    assert.equal(result.complex, true);
+    assert.ok(result.backgroundCss.startsWith("rgba("));
+    assert.ok(result.contrastRatio >= 4.5);
+  });
+
+  it("detects noisy photo-like background as complex", () => {
+    const width = 200;
+    const height = 100;
+    const data = new Uint8ClampedArray(width * height * 4);
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed % 256;
+    };
+    for (let i = 0; i < width * height; i++) {
+      data[i * 4] = rand();
+      data[i * 4 + 1] = rand();
+      data[i * 4 + 2] = rand();
+      data[i * 4 + 3] = 255;
+    }
+    const buf: PixelBuffer = { data, width, height };
+    const result = sampleLineColors(buf, { box: [0.2, 0.25, 0.8, 0.75] });
+    assert.equal(result.complex, true);
+    assert.ok(result.backgroundCss.startsWith("rgba("));
+    assert.ok(result.contrastRatio >= 4.5);
+  });
+
+  it("falls back to black or white when sampled text contrast < 4.5:1", () => {
+    // Mid-light gray background with low-contrast gray text
+    const buf = makeSolidBuffer(200, 80, { r: 190, g: 195, b: 205 });
+    drawGlyphStrokes(buf, 40, 20, 160, 56, { r: 130, g: 135, b: 145 });
+    const line: OverlayLineGeom = { box: [40 / 200, 20 / 80, 160 / 200, 56 / 80] };
+    const result = sampleLineColors(buf, line);
+    assert.ok(
+      result.contrastRatio >= 4.5,
+      `expected contrast >= 4.5, got ${result.contrastRatio}`,
+    );
+    assert.ok(contrastRatio(result.text, result.background) >= 4.5);
+    assert.ok(result.text.r < 32 && result.text.g < 32 && result.text.b < 32);
+  });
+
+  it("falls back to white on mid-dark background with unreadable text", () => {
+    const buf = makeSolidBuffer(200, 80, { r: 90, g: 95, b: 105 });
+    drawGlyphStrokes(buf, 40, 20, 160, 56, { r: 130, g: 135, b: 145 });
+    const line: OverlayLineGeom = { box: [40 / 200, 20 / 80, 160 / 200, 56 / 80] };
+    const result = sampleLineColors(buf, line);
+    assert.ok(result.contrastRatio >= 4.5);
+    assert.ok(result.text.r > 240 && result.text.g > 240 && result.text.b > 240);
+  });
+});
+
+describe("inferParagraphAlignment", () => {
+  it("infers left alignment when left edges align", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.08, 0.1, 0.62, 0.14] },
+      { box: [0.08, 0.15, 0.54, 0.19] },
+      { box: [0.08, 0.2, 0.36, 0.24] },
+    ];
+    assert.equal(inferParagraphAlignment(lines), "left");
+  });
+
+  it("infers center alignment when centers align tightly", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.22, 0.1, 0.78, 0.15] },
+      { box: [0.32, 0.17, 0.68, 0.22] },
+      { box: [0.38, 0.24, 0.62, 0.29] },
+    ];
+    assert.equal(inferParagraphAlignment(lines), "center");
+  });
+
+  it("infers right alignment when right edges align", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.32, 0.1, 0.9, 0.14] },
+      { box: [0.46, 0.15, 0.9, 0.19] },
+      { box: [0.64, 0.2, 0.9, 0.24] },
+    ];
+    assert.equal(inferParagraphAlignment(lines), "right");
+  });
+
+  it("infers center for a single centered title on canvas", () => {
+    assert.equal(inferParagraphAlignment([{ box: [0.28, 0.08, 0.72, 0.14] }]), "center");
+    assert.equal(inferParagraphAlignment([{ box: [0.08, 0.08, 0.52, 0.14] }]), "left");
+  });
+
+  it("defaults to left when all lines have equal width", () => {
+    const lines: OverlayLineGeom[] = [
+      { box: [0.1, 0.1, 0.9, 0.14] },
+      { box: [0.1, 0.15, 0.9, 0.19] },
+    ];
+    assert.equal(inferParagraphAlignment(lines), "left");
+  });
+});
+
+describe("getLineAngleRad & computeMaxBoxExpansion", () => {
+  it("uses explicit finite angle and ignores near-zero jitter", () => {
+    assert.equal(getLineAngleRad({ box: [0.1, 0.1, 0.5, 0.2], angle: 0.18 }, 1000, 500), 0.18);
+    assert.equal(getLineAngleRad({ box: [0.1, 0.1, 0.5, 0.2], angle: 0.002 }, 1000, 500), 0);
+  });
+
+  it("expands right and bottom without overlapping neighbor boxes", () => {
+    const target: [number, number, number, number] = [0.1, 0.1, 0.4, 0.2];
+    const neighbors: [number, number, number, number][] = [
+      [0.52, 0.1, 0.85, 0.22], // right neighbor
+      [0.1, 0.31, 0.42, 0.45], // bottom neighbor
+      [0.7, 0.7, 0.9, 0.8], // unrelated far neighbor
+    ];
+    const exp = computeMaxBoxExpansion(target, neighbors);
+    assert.ok(exp.maxX1 > 0.4 && exp.maxX1 < 0.52);
+    assert.ok(exp.maxY1 > 0.2 && exp.maxY1 < 0.31);
+  });
+});

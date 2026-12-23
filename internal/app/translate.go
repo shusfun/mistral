@@ -50,13 +50,14 @@ func routeRetryAfterSeconds(root *App, routeID string, err error) int {
 }
 
 type TranslateSegmentResult struct {
-	Source      string      `json:"source"`
-	RawSource   string      `json:"raw_source,omitempty"`
-	Box         *[4]float64 `json:"box,omitempty"`
-	Translation string      `json:"translation,omitempty"`
-	Channel     string      `json:"channel,omitempty"`
-	SourceKind  string      `json:"source_kind,omitempty"`
-	Error       string      `json:"error,omitempty"`
+	Source      string        `json:"source"`
+	RawSource   string        `json:"raw_source,omitempty"`
+	Box         *[4]float64   `json:"box,omitempty"`
+	Lines       []OCRLineGeom `json:"lines,omitempty"`
+	Translation string        `json:"translation,omitempty"`
+	Channel     string        `json:"channel,omitempty"`
+	SourceKind  string        `json:"source_kind,omitempty"`
+	Error       string        `json:"error,omitempty"`
 }
 
 type TranslateRequest struct {
@@ -566,6 +567,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				Source:      seg,
 				RawSource:   rawSrc,
 				Box:         item.Box,
+				Lines:       item.Lines,
 				Translation: seg,
 				Channel:     "verbatim",
 				SourceKind:  "verbatim",
@@ -592,6 +594,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 					Source:      seg,
 					RawSource:   rawSrc,
 					Box:         item.Box,
+					Lines:       item.Lines,
 					Translation: *lk.Translations[0],
 					Channel:     ch,
 				}
@@ -660,7 +663,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if firstFail != "" && fallbackReason == "" {
 				fallbackReason = firstFail
 			}
-			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: gotTr, Channel: gotCh}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Lines: item.Lines, Translation: gotTr, Channel: gotCh}
 			if st != nil && gotScope != "" {
 				_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: gotTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: gotCh, Scope: gotScope}})
 			}
@@ -677,7 +680,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				firstFailRouteID = bestRouteID
 				firstFailErrObj = bestErr
 			}
-			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: errCode}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Lines: item.Lines, Error: errCode}
 		}
 		outcome := results[i].Channel
 		if results[i].Error != "" {

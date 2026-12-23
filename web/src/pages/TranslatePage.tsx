@@ -38,7 +38,7 @@ import {
 } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
 import {
-  ImageTranslation,
+  ImageOverlayLayer,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
@@ -790,6 +790,7 @@ export function TranslatePage({
         source: seg.source,
         raw_source: seg.raw_source,
         box: seg.box,
+        lines: seg.lines,
         translation: seg.translation,
         channel: seg.channel,
         source_kind: seg.source_kind,
@@ -1188,19 +1189,63 @@ export function TranslatePage({
 
   const imageTranslations: ImageOverlay[] = [];
   const { nx0, ny0, nx1, ny1 } = lastTranslatedCrop;
-  for (const { box, source, raw_source, translation, source_kind, channel } of segments) {
+  const mapNormPoint = (x: number, y: number): [number, number] => [
+    nx0 + x * (nx1 - nx0),
+    ny0 + y * (ny1 - ny0),
+  ];
+  const validNormBox = (b: unknown): b is [number, number, number, number] =>
+    Array.isArray(b) &&
+    b.length === 4 &&
+    b.every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1) &&
+    b[2] > b[0] &&
+    b[3] > b[1];
+
+  for (const { box, lines, source, raw_source, translation, source_kind, channel } of segments) {
     if (
       source_kind === "verbatim" ||
       channel === "verbatim" ||
       !translation ||
-      !box ||
-      box.length !== 4 ||
-      !box.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) ||
-      box[2] <= box[0] ||
-      box[3] <= box[1]
+      !validNormBox(box)
     ) {
       continue;
     }
+    const mappedLines = Array.isArray(lines)
+      ? lines
+          .filter((ln) => ln && validNormBox(ln.box))
+          .map((ln) => {
+            const p0 = mapNormPoint(ln.box[0], ln.box[1]);
+            const p1 = mapNormPoint(ln.box[2], ln.box[3]);
+            const mapped: NonNullable<ImageOverlay["lines"]>[number] = {
+              box: [p0[0], p0[1], p1[0], p1[1]],
+            };
+            if (
+              Array.isArray(ln.quad) &&
+              ln.quad.length === 4 &&
+              ln.quad.every(
+                (pt) =>
+                  Array.isArray(pt) &&
+                  pt.length === 2 &&
+                  Number.isFinite(pt[0]) &&
+                  Number.isFinite(pt[1]) &&
+                  pt[0] >= 0 &&
+                  pt[0] <= 1 &&
+                  pt[1] >= 0 &&
+                  pt[1] <= 1,
+              )
+            ) {
+              mapped.quad = [
+                mapNormPoint(ln.quad[0][0], ln.quad[0][1]),
+                mapNormPoint(ln.quad[1][0], ln.quad[1][1]),
+                mapNormPoint(ln.quad[2][0], ln.quad[2][1]),
+                mapNormPoint(ln.quad[3][0], ln.quad[3][1]),
+              ];
+            }
+            if (typeof ln.angle === "number" && Number.isFinite(ln.angle) && ln.angle !== 0) {
+              mapped.angle = ln.angle;
+            }
+            return mapped;
+          })
+      : undefined;
     imageTranslations.push({
       box: [
         nx0 + box[0] * (nx1 - nx0),
@@ -1208,6 +1253,7 @@ export function TranslatePage({
         nx0 + box[2] * (nx1 - nx0),
         ny0 + box[3] * (ny1 - ny0),
       ],
+      lines: mappedLines && mappedLines.length > 0 ? mappedLines : undefined,
       text: translation,
       sourceLines: Math.max(
         1,
@@ -1732,10 +1778,12 @@ export function TranslatePage({
                   alt={en ? "Image to translate" : "待翻译图片"}
                   draggable={false}
                 />
-                {imageView === "translated" &&
-                  imageTranslations.map((overlay, index) => (
-                    <ImageTranslation key={index} {...overlay} />
-                  ))}
+                <ImageOverlayLayer
+                  src={image.src}
+                  overlays={imageTranslations}
+                  active={imageView === "translated"}
+                  lang={uiLang}
+                />
                 {cropBox && (
                   <div
                     class="mg-crop-rect"

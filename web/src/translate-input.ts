@@ -1,5 +1,6 @@
 import { rebuildParagraphs, type RebuiltParagraph } from "@shared/paragraph-rebuild";
 import sharedRules from "@shared/translation-rules.json";
+import type { OverlayLineGeom } from "./image-overlay-color";
 
 export interface TranslateLimits {
   max_segments: number;
@@ -56,6 +57,7 @@ export interface StreamSegmentItem {
   source: string;
   raw_source?: string;
   box?: [number, number, number, number];
+  lines?: OverlayLineGeom[];
   translation?: string;
   channel?: string;
   route_id?: string;

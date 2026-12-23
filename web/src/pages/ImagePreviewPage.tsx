@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { flushUiTraces, getWailsRuntime, nativeCommand, recordUiTrace } from "../api";
 import {
-  ImageTranslation,
+  ImageOverlayLayer,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
@@ -11,6 +11,7 @@ import {
   IconMinus,
   IconPlus,
   SegmentedControl,
+  ToastViewport,
 } from "@shared/design-system";
 
 interface PreviewSnapshot {
@@ -246,12 +247,17 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             transform: `translate(${offset.x}px, ${offset.y}px) translate(-50%, -50%) scale(${zoom / artworkScale})`,
           }}>
             <img src={image.src} alt={en ? "Previewed image" : "预览图片"} draggable={false} />
-            {view === "translated" && image.overlays.map((overlay, index) => (
-              <ImageTranslation key={index} {...overlay} referenceScale={artworkScale / fit} />
-            ))}
+            <ImageOverlayLayer
+              src={image.src}
+              overlays={image.overlays}
+              active={view === "translated"}
+              referenceScale={artworkScale / fit}
+              lang={image.lang}
+            />
           </div>
         )}
       </div>
+      <ToastViewport />
     </main>
   );
 }

@@ -1,3 +1,4 @@
+import type { OverlayLineGeom } from "./image-overlay-color";
 import type {
   ChannelView,
   ClientGrantItem,
@@ -295,6 +296,7 @@ export interface TranslateSegment {
   source: string;
   raw_source?: string;
   box?: [number, number, number, number];
+  lines?: OverlayLineGeom[];
   translation?: string;
   channel?: string;
   source_kind?: string;
