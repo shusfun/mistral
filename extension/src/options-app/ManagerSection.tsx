@@ -8,6 +8,7 @@ import {
   SettingGroup,
   SettingRow,
   TextInput,
+  confirmAction,
   feedbackStore,
   runTracked,
   toast,
@@ -15,6 +16,8 @@ import {
   type UiLang,
 } from "@shared/design-system";
 import type { ManagerRoute } from "../manager-client";
+import { DEFAULT_LOCAL_URL } from "../types";
+import { resolvePageError } from "../inpage/errors-lite";
 import {
   PairCode,
   SkeletonLines,
@@ -30,6 +33,10 @@ const POLL_TRACE = {
   spanId: "0000000000000001",
 };
 
+const PAIR_POLL_INTERVAL_MS = 1500;
+const PAIR_POLL_MAX_ERRORS = 5;
+const PAIR_POLL_DEFAULT_TIMEOUT_MS = 120_000;
+
 type Phase =
   | "checking"
   | "offline"
@@ -37,18 +44,26 @@ type Phase =
   | "incompatible"
   | "unpaired"
   | "pairing"
+  | "rejected"
+  | "expired"
+  | "connection-error"
   | "paired";
 
 function phaseOf(
   status: ManagerConnectionStatus | null,
   pairing: unknown,
+  pairOutcome: "rejected" | "expired" | null,
 ): Phase {
   if (!status) return "checking";
   if (!status.reachable) return "offline";
   if (status.updating) return "updating";
   if (status.compatible === false) return "incompatible";
+  if (status.paired && status.connectionError) return "connection-error";
   if (status.paired) return "paired";
-  return pairing ? "pairing" : "unpaired";
+  if (pairing) return "pairing";
+  if (pairOutcome === "rejected") return "rejected";
+  if (pairOutcome === "expired") return "expired";
+  return "unpaired";
 }
 
 function routeStateText(state: string, en: boolean): [StatusTone, string] {
@@ -57,6 +72,8 @@ function routeStateText(state: string, en: boolean): [StatusTone, string] {
       return ["ok", en ? "Ready" : "可用"];
     case "cooldown":
       return ["warning", en ? "Cooling down" : "冷却中"];
+    case "half_open":
+      return ["warning", en ? "Waiting to retry" : "等待重试"];
     case "failed":
       return ["error", en ? "Needs attention" : "需处理"];
     case "disabled":
@@ -90,13 +107,30 @@ export function ManagerSection({
     requestId: string;
     code: string;
   } | null>(null);
+  const [pairOutcome, setPairOutcome] = useState<"rejected" | "expired" | null>(
+    null,
+  );
+  const [pollWarning, setPollWarning] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollGenRef = useRef(0);
 
-  const stopPolling = () => {
+  const stopPolling = (notifyCancel = false) => {
+    pollGenRef.current++;
     if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
+      window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+    if (notifyCancel && pairing?.requestId) {
+      void scopedRpc(POLL_TRACE)
+        .send("PAIR_CANCEL", { requestId: pairing.requestId })
+        .catch(() => {});
+    }
+    setPollWarning(null);
   };
 
   const refreshStatus = async (overrideUrl?: string) => {
@@ -108,7 +142,8 @@ export function ManagerSection({
     setStatus(s);
     if (s.paired) {
       setPairing(null);
-      stopPolling();
+      setPairOutcome(null);
+      stopPolling(false);
     }
     return s;
   };
@@ -145,51 +180,152 @@ export function ManagerSection({
 
   const handleStartPairing = () =>
     runTracked({ key: "mgr:pair", scope: "manager", lang }, async () => {
-      stopPolling();
+      stopPolling(true);
+      setPairOutcome(null);
+      setPollWarning(null);
+      const targetUrl = localUrl;
       const started = await runTracedUiOp("pair-request", (t) =>
-        scopedRpc(t).send<{ requestId: string; code: string }>("PAIR_REQUEST", {
-          config: { localUrl },
+        scopedRpc(t).send<{
+          requestId: string;
+          code: string;
+          expiresAt?: string;
+        }>("PAIR_REQUEST", {
+          config: { localUrl: targetUrl },
         }),
       );
+      const myGen = ++pollGenRef.current;
+      const ac = new AbortController();
+      pollAbortRef.current = ac;
       setPairing({ requestId: started.requestId, code: started.code });
 
-      pollTimerRef.current = window.setInterval(async () => {
-        try {
-          const poll = await scopedRpc(POLL_TRACE).send<{ status: string }>(
-            "PAIR_POLL",
-            { requestId: started.requestId },
+      const parsedExpiry = started.expiresAt ? Date.parse(started.expiresAt) : NaN;
+      const deadline = Number.isFinite(parsedExpiry)
+        ? parsedExpiry
+        : Date.now() + PAIR_POLL_DEFAULT_TIMEOUT_MS;
+      let consecutiveErrors = 0;
+
+      const scheduleNext = () => {
+        if (pollGenRef.current !== myGen || ac.signal.aborted) return;
+        pollTimerRef.current = window.setTimeout(() => {
+          void pollOnce();
+        }, PAIR_POLL_INTERVAL_MS);
+      };
+
+      const pollOnce = async () => {
+        if (pollGenRef.current !== myGen || ac.signal.aborted) return;
+        if (Date.now() >= deadline) {
+          stopPolling(true);
+          setPairing(null);
+          setPairOutcome("expired");
+          feedbackStore.reportError(
+            "manager",
+            new Error(resolvePageError("PAIRING_EXPIRED", lang).message),
+            lang,
           );
+          return;
+        }
+        try {
+          const poll = await scopedRpc(POLL_TRACE).send<{
+            status: string;
+            apiVersion?: number;
+          }>(
+            "PAIR_POLL",
+            {
+              requestId: started.requestId,
+              config: { localUrl: targetUrl },
+            },
+            { signal: ac.signal, timeoutMs: 10000 },
+          );
+          if (pollGenRef.current !== myGen || ac.signal.aborted) return;
+          consecutiveErrors = 0;
+          setPollWarning(null);
+
           if (poll.status === "approved") {
-            stopPolling();
+            stopPolling(false);
             setPairing(null);
-            await refreshStatus(localUrl);
+            setPairOutcome(null);
             onSavedConfig(
               await scopedRpc(POLL_TRACE).send<SettingsView>("PRIVATE"),
             );
+            await refreshStatus(targetUrl);
             toast(
               en
                 ? "Paired with mistral successfully."
                 : "已与 mistral 完成配对。",
               "success",
             );
-          } else if (poll.status === "rejected" || poll.status === "expired") {
-            stopPolling();
-            setPairing(null);
-            feedbackStore.reportError(
-              "manager",
-              new Error("PAIRING_REJECTED"),
-              lang,
-            );
+            return;
           }
-        } catch {
-          // ignore transient poll hiccup
+          if (poll.status === "rejected") {
+            stopPolling(false);
+            setPairing(null);
+            setPairOutcome("rejected");
+            return;
+          }
+          if (poll.status === "expired") {
+            stopPolling(false);
+            setPairing(null);
+            setPairOutcome("expired");
+            return;
+          }
+          if (poll.status === "cancelled") {
+            stopPolling(false);
+            setPairing(null);
+            return;
+          }
+          scheduleNext();
+        } catch (err) {
+          if (pollGenRef.current !== myGen || ac.signal.aborted) return;
+          consecutiveErrors++;
+          const resolved = resolvePageError(err, lang);
+          if (consecutiveErrors >= PAIR_POLL_MAX_ERRORS) {
+            stopPolling(true);
+            setPairing(null);
+            feedbackStore.setBanner("manager", {
+              tone: "error",
+              message: en
+                ? `Pairing poll stopped after ${PAIR_POLL_MAX_ERRORS} failures: ${resolved.message}`
+                : `连续 ${PAIR_POLL_MAX_ERRORS} 次查询配对状态失败：${resolved.message}`,
+              autoDismissMs: 0,
+            });
+            return;
+          }
+          setPollWarning(
+            en
+              ? `Temporary error (${consecutiveErrors}/${PAIR_POLL_MAX_ERRORS}): ${resolved.message}`
+              : `查询暂遇异常（${consecutiveErrors}/${PAIR_POLL_MAX_ERRORS}）：${resolved.message}`,
+          );
+          scheduleNext();
         }
-      }, 1500);
+      };
+
+      scheduleNext();
     });
 
   const cancelPairing = () => {
-    stopPolling();
+    stopPolling(true);
     setPairing(null);
+  };
+
+  const handleUnpair = async () => {
+    const ok = await confirmAction({
+      title: en ? "Unpair from mistral?" : "解除与 mistral 的配对？",
+      message: en
+        ? "Qingyi will remove the saved extension token. You will need to pair again to translate."
+        : "将清除本机保存的扩展配对令牌，之后需要重新配对才能继续翻译。",
+      danger: true,
+      lang,
+    });
+    if (!ok) return;
+    await runTracked({ key: "mgr:unpair", scope: "manager", lang }, async () => {
+      await runTracedUiOp("unpair", async (t) => {
+        const rpc = scopedRpc(t);
+        await rpc.send("UNPAIR");
+        onSavedConfig(await rpc.send<SettingsView>("PRIVATE"));
+      });
+      await refreshStatus();
+      toast(en ? "Unpaired from mistral." : "已解除配对。", "info");
+    });
   };
 
   const openManagerRoute = (route = "") =>
@@ -202,7 +338,7 @@ export function ManagerSection({
       },
     );
 
-  const phase = phaseOf(status, pairing);
+  const phase = phaseOf(status, pairing, pairOutcome);
 
   const statusLine: Record<Phase, [StatusTone, string]> = {
     checking: ["idle", en ? "Checking…" : "正在检测…"],
@@ -211,12 +347,15 @@ export function ManagerSection({
     incompatible: ["warning", en ? "Version mismatch" : "版本不兼容"],
     unpaired: ["warning", en ? "Not paired" : "待配对"],
     pairing: ["pending", en ? "Waiting for approval" : "等待确认"],
+    rejected: ["error", en ? "Rejected" : "已拒绝"],
+    expired: ["warning", en ? "Expired" : "已过期"],
+    "connection-error": ["error", en ? "Connection error" : "连接异常"],
     paired: ["ok", en ? "Paired" : "已配对"],
   };
   const [tone, toneText] = statusLine[phase];
 
   const primary =
-    phase === "offline" ? (
+    phase === "offline" || phase === "connection-error" ? (
       <Button
         size="sm"
         variant="primary"
@@ -224,9 +363,9 @@ export function ManagerSection({
         busy={store.isBusy("mgr:status")}
         onClick={recheck}
       >
-        {en ? "Check again" : "重新检测"}
+        {en ? "Retry" : phase === "offline" ? "重新检测" : "重试连接"}
       </Button>
-    ) : phase === "unpaired" ? (
+    ) : phase === "unpaired" || phase === "rejected" || phase === "expired" ? (
       <Button
         size="sm"
         variant="primary"
@@ -234,7 +373,13 @@ export function ManagerSection({
         busy={store.isBusy("mgr:pair")}
         onClick={handleStartPairing}
       >
-        {en ? "Pair with mistral" : "开始配对"}
+        {phase === "unpaired"
+          ? en
+            ? "Pair with mistral"
+            : "开始配对"
+          : en
+            ? "Pair again"
+            : "重新配对"}
       </Button>
     ) : phase === "pairing" ? (
       <Button size="sm" onClick={cancelPairing}>
@@ -287,6 +432,16 @@ export function ManagerSection({
                   aria-label={en ? "Refresh status" : "刷新状态"}
                   title={en ? "Refresh status" : "刷新状态"}
                 />
+              ) : null}
+              {phase === "paired" || phase === "connection-error" ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  busy={store.isBusy("mgr:unpair")}
+                  onClick={() => void handleUnpair()}
+                >
+                  {en ? "Unpair" : "解除配对"}
+                </Button>
               ) : null}
               {primary}
             </div>
@@ -343,6 +498,43 @@ export function ManagerSection({
                   : "配对一次后，轻译会把网页文字交给 mistral 翻译，并共用它的缓存、词库和路由顺序。"}
               </p>
             </div>
+          ) : phase === "rejected" ? (
+            <div class="qy-conn-body">
+              <div class="qy-callout" data-tone="error">
+                <span class="qy-callout-title">
+                  {en ? "Pairing request declined" : "配对请求已被拒绝"}
+                </span>
+                <span>
+                  {en
+                    ? "The request was declined in mistral. Click 'Pair again' whenever you're ready."
+                    : "mistral 窗口拒绝了本次连接请求，如需使用请点击「重新配对」。"}
+                </span>
+              </div>
+            </div>
+          ) : phase === "expired" ? (
+            <div class="qy-conn-body">
+              <div class="qy-callout">
+                <span class="qy-callout-title">
+                  {en ? "Pairing request expired" : "配对请求已过期"}
+                </span>
+                <span>
+                  {en
+                    ? "The verification code timed out before approval. Start a new pairing request."
+                    : "核对码在确认前已超时失效，请重新发起配对。"}
+                </span>
+              </div>
+            </div>
+          ) : phase === "connection-error" ? (
+            <div class="qy-conn-body">
+              <div class="qy-callout" data-tone="error">
+                <span class="qy-callout-title">
+                  {en ? "Paired, but heartbeat failed" : "已配对，但连接状态异常"}
+                </span>
+                <span>
+                  {resolvePageError(status?.connectionError || "NETWORK_OR_RESPONSE_ERROR", lang).message}
+                </span>
+              </div>
+            </div>
           ) : phase === "pairing" && pairing ? (
             <div class="qy-conn-body">
               <div class="qy-pair">
@@ -361,6 +553,21 @@ export function ManagerSection({
                       ? "Check that the window shows the same six digits. This page updates by itself."
                       : "确认窗口里显示的是同样的 6 位数字，允许后这里会自动更新。"}
                   </span>
+                  {pollWarning ? (
+                    <span style={{ color: "var(--color-warning)" }}>
+                      {pollWarning}
+                    </span>
+                  ) : null}
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<IconExternalLink size={13} />}
+                      onClick={() => void openManagerRoute("")}
+                    >
+                      {en ? "Bring mistral to front" : "重新唤起 mistral 窗口"}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -382,7 +589,7 @@ export function ManagerSection({
                 size="sm"
                 variant="ghost"
                 icon={<IconExternalLink size={13} />}
-                onClick={() => void openManagerRoute("translate")}
+                onClick={() => void openManagerRoute("channels")}
               >
                 {en ? "Adjust in mistral" : "在 mistral 中调整"}
               </Button>
@@ -400,8 +607,18 @@ export function ManagerSection({
                       <span>{r.label}</span>
                       <span class="qy-kind">{kindText(r.kind, en)}</span>
                     </span>
-                    <span class="qy-mono" title={r.model}>
-                      {r.model || (en ? "—" : "—")}
+                    <span
+                      class={
+                        r.last_error && (r.state === "disabled" || r.state === "failed")
+                          ? "qy-route-reason"
+                          : "qy-mono"
+                      }
+                      title={r.last_error_detail || r.last_error || r.model}
+                    >
+                      {r.model ||
+                        (r.last_error && (r.state === "disabled" || r.state === "failed")
+                          ? resolvePageError(r.last_error, lang).message
+                          : "—")}
                     </span>
                     <StatusDot tone={rt}>{rtext}</StatusDot>
                   </li>
@@ -419,7 +636,7 @@ export function ManagerSection({
                 size="sm"
                 variant="primary"
                 icon={<IconExternalLink size={14} />}
-                onClick={() => void openManagerRoute("translate")}
+                onClick={() => void openManagerRoute("channels")}
               >
                 {en ? "Set up in mistral" : "去 mistral 配置"}
               </Button>
@@ -442,7 +659,7 @@ export function ManagerSection({
           <Button
             size="sm"
             icon={<IconExternalLink size={13} />}
-            onClick={() => void openManagerRoute("translate")}
+            onClick={() => void openManagerRoute("channels")}
           >
             {en ? "Open" : "打开"}
           </Button>
@@ -460,7 +677,7 @@ export function ManagerSection({
           <Button
             size="sm"
             icon={<IconExternalLink size={13} />}
-            onClick={() => void openManagerRoute("connection")}
+            onClick={() => void openManagerRoute("cache")}
           >
             {en ? "Open" : "打开"}
           </Button>
@@ -477,7 +694,7 @@ export function ManagerSection({
           <TextInput
             value={localUrl}
             onValueInput={(v) => setLocalUrl(v)}
-            placeholder="http://127.0.0.1:19820"
+            placeholder={DEFAULT_LOCAL_URL}
           />
           {localUrl.trim() !== config.localUrl ? (
             <Button

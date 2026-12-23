@@ -23,6 +23,7 @@ export interface ManagerConnectionStatus {
   reachable: boolean;
   updating: boolean;
   paired: boolean;
+  connectionError?: string;
   managerVersion?: string;
   apiVersion?: number;
   // false when the manager's client API range excludes this extension (contract v1 §2).

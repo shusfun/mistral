@@ -204,6 +204,15 @@ export function extractTextPartsFromNodes(
   return { parts, source };
 }
 
+function isNavContainer(el: Element): boolean {
+  if (el.tagName.toUpperCase() === "NAV") return true;
+  try {
+    return el.matches('[role="navigation"]');
+  } catch {
+    return false;
+  }
+}
+
 // Inspects an element and returns extracted text groups + child elements to continue traversing (fixes Q-T01).
 export function inspectDomElement(
   el: Element,
@@ -214,9 +223,11 @@ export function inspectDomElement(
     return { groups: [], descendInto: [] };
   }
 
+  const inNav = isNavContainer(el);
   const hasStructuralChild = hasStructuralDescendant(el, skipSelector);
 
   if (
+    !inNav &&
     !hasStructuralChild &&
     (el.matches(LEAF_TRANSLATABLE_SELECTOR) || isCustomElementTag(el))
   ) {
@@ -277,8 +288,12 @@ export function inspectDomElement(
         flushInlineRun();
         continue;
       }
+      const tag = childEl.tagName.toUpperCase();
+      // Keep each navigation link/button as an independent translation unit (E-05).
+      const isNavLink = inNav && (tag === "A" || tag === "BUTTON");
       const childIsPureInline =
-        INLINE_PHRASING_TAGS.has(childEl.tagName.toUpperCase()) &&
+        !isNavLink &&
+        INLINE_PHRASING_TAGS.has(tag) &&
         !hasStructuralDescendant(childEl, skipSelector);
       if (!childIsPureInline) {
         flushInlineRun();

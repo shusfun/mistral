@@ -3,7 +3,6 @@ import {
   Badge,
   Button,
   DataList,
-  Disclosure,
   FeedbackBanner,
   IconTrash,
   MetricGrid,
@@ -136,15 +135,30 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
 
   const handleExport = () =>
     runTracked({ key: "diag:export", scope: "diagnostic", lang }, async () => {
-      const all = await runTracedUiOp("trace-export", (t) =>
-        scopedRpc(t).send<TracePage>("TRACE_READ", {
-          traceId: traceIdFilter.trim(),
-          batchId: batchIdFilter.trim(),
-        }),
-      );
-      const blob = new Blob([JSON.stringify(all, null, 2)], {
-        type: "application/json",
+      // Read traces in bounded pages instead of loading the entire store into memory at once (E-16).
+      const collected: TraceEvent[] = [];
+      await runTracedUiOp("trace-export", async (t) => {
+        const rpc = scopedRpc(t);
+        let pageOffset = 0;
+        const maxPages = 250;
+        for (let p = 0; p < maxPages; p++) {
+          const page = await rpc.send<TracePage>("TRACE_READ", {
+            traceId: traceIdFilter.trim(),
+            batchId: batchIdFilter.trim(),
+            limit: PAGE_SIZE,
+            offset: pageOffset,
+          });
+          collected.push(...(page.events || []));
+          if (!page.hasMore || !(page.events?.length)) break;
+          pageOffset += PAGE_SIZE;
+        }
       });
+      const blob = new Blob(
+        [JSON.stringify({ events: collected }, null, 2)],
+        {
+          type: "application/json",
+        },
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -152,7 +166,9 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       toast(
-        en ? "Exported redacted trace JSON." : "已导出脱敏诊断记录 JSON。",
+        en
+          ? `Exported ${collected.length} redacted trace record(s).`
+          : `已导出 ${collected.length} 条脱敏诊断记录。`,
         "success",
       );
     });
@@ -178,7 +194,12 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
     );
   };
 
-  const events: TraceEvent[] = pageData?.events || [];
+  // Display newest records first (E-20).
+  const events: TraceEvent[] = [...(pageData?.events || [])].sort(
+    (a, b) => (b.time || 0) - (a.time || 0),
+  );
+  const rangeStart = events.length > 0 ? offset + 1 : 0;
+  const rangeEnd = offset + events.length;
   const hasLegacy =
     Boolean(legacyCache?.hasOpfsCache) ||
     (legacyCache?.legacyStorageKeys?.length || 0) > 0;
@@ -221,7 +242,7 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
               {en ? "Clean Legacy Cache" : "清理旧版缓存"}
             </Button>
           ) : (
-            <Badge tone="success">{en ? "Clean" : "已清理"}</Badge>
+            <Badge tone="success">{en ? "None" : "无残留"}</Badge>
           )}
         </SettingRow>
       </SettingGroup>
@@ -298,44 +319,66 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
           items={events}
           getKey={(ev, idx) => `${ev.traceId}-${ev.spanId}-${idx}`}
           emptyMessage={en ? "No trace events recorded." : "暂无诊断记录。"}
-          renderItem={(ev) => (
-            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", width: "100%" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
-                <div>
-                  <strong>{localizeEvent(ev.event, en)}</strong>
-                  <div class="muted" style={{ fontSize: "var(--font-xs)" }}>
-                    {`trace ${ev.traceId.slice(0, 12)}…${ev.durationMs !== undefined ? ` · ${formatDurationMs(ev.durationMs)}` : ""}${ev.items !== undefined ? ` · ${ev.items} items` : ""}${ev.reason ? ` · ${ev.reason}` : ""}`}
-                  </div>
-                </div>
+          renderItem={(ev) => {
+            const parts = [
+              ev.time
+                ? new Date(ev.time).toLocaleTimeString(en ? "en-US" : "zh-CN", {
+                    hour12: false,
+                  })
+                : "",
+              en
+                ? `trace ${ev.traceId.slice(0, 12)}`
+                : `追踪 ${ev.traceId.slice(0, 12)}`,
+              ev.durationMs !== undefined
+                ? formatDurationMs(ev.durationMs, lang)
+                : "",
+              ev.items !== undefined
+                ? en
+                  ? `${ev.items} seg`
+                  : `${ev.items} 段`
+                : "",
+              ev.hits !== undefined
+                ? en
+                  ? `cache ${ev.hits}`
+                  : `缓存 ${ev.hits}`
+                : "",
+              ev.reason || "",
+            ].filter(Boolean);
+            return (
+              <div class="qy-trace-line" title={parts.join(" · ")}>
+                <strong style={{ flexShrink: 0 }}>
+                  {localizeEvent(ev.event, en)}
+                </strong>
+                <span class="qy-trace-meta">{parts.join(" · ")}</span>
                 <Badge tone={outcomeTone(ev.outcome)}>
                   {localizeOutcome(ev.outcome, en)}
                 </Badge>
               </div>
-              <Disclosure summary={en ? "Details" : "详情"}>
-                <pre style={{ margin: 0, fontSize: "var(--font-xs)", overflowX: "auto" }}>
-                  {JSON.stringify(ev, null, 2)}
-                </pre>
-              </Disclosure>
-            </div>
-          )}
+            );
+          }}
         />
 
         {offset > 0 || pageData?.hasMore ? (
-          <div class="actions" style={{ padding: "var(--space-3)" }}>
+          <div class="actions" style={{ padding: "var(--space-3)", alignItems: "center" }}>
             <Button
               size="sm"
               disabled={offset === 0}
               onClick={() => void loadPage(Math.max(0, offset - PAGE_SIZE))}
             >
-              {en ? "Newer" : "上一页"}
+              {en ? "Newer" : "上一页（较新）"}
             </Button>
             <Button
               size="sm"
               disabled={!pageData?.hasMore}
               onClick={() => void loadPage(offset + PAGE_SIZE)}
             >
-              {en ? "Older" : "下一页"}
+              {en ? "Older" : "下一页（较旧）"}
             </Button>
+            <span class="muted" style={{ fontSize: "var(--font-xs)" }}>
+              {en
+                ? `Records ${rangeStart}–${rangeEnd}`
+                : `第 ${rangeStart}–${rangeEnd} 条（最新在前）`}
+            </span>
           </div>
         ) : null}
       </SettingGroup>

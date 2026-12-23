@@ -34,7 +34,7 @@ import {
   originFromSegment,
   type TranslationOrigin,
 } from "../inpage/origin";
-import { resolvePageError } from "../inpage/errors-lite";
+import { DEFAULT_UI_LANG, resolvePageError } from "../inpage/errors-lite";
 import { StatusDot } from "../ui/status";
 import type { SettingsView } from "../options-app/types";
 
@@ -66,9 +66,29 @@ function PdfCanvasPreview({
   pageNumber: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
 
   useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || visible || typeof IntersectionObserver === "undefined") return;
+    // Defer PDF canvas rasterization until page enters the viewport (E-14).
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible || !pdfDoc) return;
     let cancelled = false;
+    let renderTask: any = null;
     void (async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
@@ -79,15 +99,21 @@ function PdfCanvasPreview({
         if (!ctx) return;
         canvas.width = viewport.width;
         canvas.height = viewport.height;
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
       } catch {
         // ignore cancelled render
       }
     })();
     return () => {
       cancelled = true;
+      try {
+        renderTask?.cancel?.();
+      } catch {
+        // ignore cancel error
+      }
     };
-  }, [pdfDoc, pageNumber]);
+  }, [pdfDoc, pageNumber, visible]);
 
   return <canvas ref={canvasRef} class="pdf-canvas" />;
 }
@@ -98,7 +124,9 @@ function PdfApp() {
   const pdfDocRef = useRef<any>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [lang, setLang] = useState<UiLang>("zh-CN");
+  const [lang, setLang] = useState<UiLang>(DEFAULT_UI_LANG);
+  const langRef = useRef<UiLang>(lang);
+  langRef.current = lang;
   const [viewMode, setViewMode] = useState<
     "bilingual" | "chinese" | "original"
   >("bilingual");
@@ -117,7 +145,8 @@ function PdfApp() {
     void (async () => {
       try {
         const cfg = await sendRpc<SettingsView>("PRIVATE");
-        const resolvedLang: UiLang = cfg["ui.locale"] === "en" ? "en" : "zh-CN";
+        const resolvedLang: UiLang = cfg["ui.locale"] === "en" ? "en" : DEFAULT_UI_LANG;
+        langRef.current = resolvedLang;
         setLang(resolvedLang);
         applyTheme(cfg["ui.theme"] || "system");
         if (cfg.mode === "chinese" || cfg.mode === "bilingual") {
@@ -131,6 +160,7 @@ function PdfApp() {
           await loadPdfFromSource(
             { url: fileParam },
             fileParam.split("/").pop() || "PDF",
+            resolvedLang,
           );
         } else if (fileParam && fileParam.startsWith("file:")) {
           feedbackStore.setBanner("pdf", {
@@ -143,17 +173,31 @@ function PdfApp() {
           });
         }
       } catch (err) {
-        feedbackStore.reportError("pdf", err, lang);
+        feedbackStore.reportError("pdf", err, langRef.current);
       }
     })();
+    return () => {
+      abortRef.current?.abort();
+      const prevDoc = pdfDocRef.current;
+      pdfDocRef.current = null;
+      void prevDoc?.destroy?.().catch?.(() => {});
+    };
   }, []);
 
   const loadPdfFromSource = async (
     src: { data?: Uint8Array; url?: string },
     label: string,
+    overrideLang?: UiLang,
   ) => {
-    await runTracked({ key: "pdf:load", scope: "pdf", lang }, async () => {
+    const activeLang = overrideLang ?? langRef.current;
+    const activeEn = activeLang === "en";
+    await runTracked({ key: "pdf:load", scope: "pdf", lang: activeLang }, async () => {
       abortRef.current?.abort();
+      const prevDoc = pdfDocRef.current;
+      pdfDocRef.current = null;
+      if (prevDoc) {
+        await prevDoc.destroy?.().catch?.(() => {});
+      }
       const loadingTask = pdfjsLib.getDocument({
         ...src,
       });
@@ -184,7 +228,7 @@ function PdfApp() {
       );
       feedbackStore.setBanner("pdf", {
         tone: "success",
-        message: en
+        message: activeEn
           ? `Loaded "${label}" (${doc.numPages} page(s), ${totalParas} paragraph(s)).`
           : `已加载「${label}」（共 ${doc.numPages} 页，提取 ${totalParas} 个段落）。`,
       });
@@ -214,6 +258,9 @@ function PdfApp() {
       items: subset.length,
     });
     let failed = 0;
+    let activeChunkIds = new Set<string>();
+    const activeLang = langRef.current;
+    const activeEn = activeLang === "en";
     try {
       let done = 0;
       const batchSize = 8;
@@ -222,6 +269,7 @@ function PdfApp() {
         const chunk = subset.slice(i, i + batchSize);
         setProgress({ done, total: subset.length });
         const chunkIds = new Set(chunk.map((c) => c.id));
+        activeChunkIds = chunkIds;
         setPages((prev) =>
           prev.map((pg) => ({
             ...pg,
@@ -238,6 +286,7 @@ function PdfApp() {
         const res = await sendRpc<{
           translations: (string | null)[];
           channels?: string[];
+          sourceKinds?: (string | undefined)[];
           routes?: ({ id: string; label?: string; model?: string } | null)[];
           errors?: (string | undefined)[];
         }>(
@@ -264,12 +313,13 @@ function PdfApp() {
             origin: tr
               ? originFromSegment({
                   channel: res.channels?.[idx],
+                  source_kind: res.sourceKinds?.[idx],
                   route_id: route?.id,
                   route_label: route?.label,
                   model: route?.model,
                 })
               : undefined,
-            error: tr ? undefined : res.errors?.[idx] || "TRANSLATION_FAILED",
+            error: tr ? undefined : res.errors?.[idx] || "translation_failed",
           });
         });
         setPages((prev) =>
@@ -282,19 +332,20 @@ function PdfApp() {
             ),
           })),
         );
+        activeChunkIds = new Set();
         done += chunk.length;
       }
       if (!ac.signal.aborted) {
         if (failed) {
           feedbackStore.setBanner("pdf", {
             tone: "warning",
-            message: en
+            message: activeEn
               ? `${failed} paragraphs failed. Retry untranslated paragraphs.`
               : `${failed} 个段落未能翻译，可重试待译段落。`,
           });
         } else {
           toast(
-            en
+            activeEn
               ? `Translated ${subset.length} paragraph(s).`
               : `已完成 ${subset.length} 个段落翻译。`,
             "success",
@@ -303,7 +354,23 @@ function PdfApp() {
       }
     } catch (err) {
       if (!ac.signal.aborted) {
-        feedbackStore.reportError("pdf", err, lang);
+        const errCode = err instanceof Error ? err.message : "translation_failed";
+        if (activeChunkIds.size > 0) {
+          // Mark the failed batch paragraphs with the error so retry is visible per paragraph (E-14).
+          const failedIds = activeChunkIds;
+          failed += failedIds.size;
+          setPages((prev) =>
+            prev.map((pg) => ({
+              ...pg,
+              paragraphs: pg.paragraphs.map((para) =>
+                failedIds.has(para.id)
+                  ? { ...para, pending: false, error: errCode }
+                  : para,
+              ),
+            })),
+          );
+        }
+        feedbackStore.reportError("pdf", err, langRef.current);
       }
     } finally {
       await recordTrace(rootTrace, "pdf.translate.end", {
@@ -427,7 +494,8 @@ function PdfApp() {
             size="sm"
             icon={<IconSettings size={14} />}
             onClick={() => {
-              location.href = chrome.runtime.getURL("options.html");
+              // Open settings in a new tab so translated PDF state is never lost (E-14).
+              window.open(chrome.runtime.getURL("options.html"), "_blank", "noopener");
             }}
           >
             {en ? "Settings" : "设置"}

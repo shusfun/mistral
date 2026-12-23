@@ -5,8 +5,28 @@ import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
 const sharedDir = path.resolve(root, "../shared");
-const out = path.resolve(root, "dist");
+const devManagerUrlRaw = (process.env.MISTRAL_DEV_MANAGER_URL || "").trim().replace(/\/+$/, "");
+let devManagerUrl = "";
+if (devManagerUrlRaw) {
+  const parsed = new URL(devManagerUrlRaw);
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    !["127.0.0.1", "localhost"].includes(parsed.hostname) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.pathname !== "/"
+  ) {
+    throw new Error(`Invalid MISTRAL_DEV_MANAGER_URL: ${devManagerUrlRaw}`);
+  }
+  devManagerUrl = parsed.origin;
+}
+const out = path.resolve(root, devManagerUrl ? "dist-dev" : "dist");
 const goEmbedOut = path.resolve(root, "../internal/app/extdist");
+const defineFlags = devManagerUrl
+  ? { __MISTRAL_DEV_MANAGER_URL__: JSON.stringify(devManagerUrl) }
+  : {};
 
 await fs.rm(out, { recursive: true, force: true });
 await fs.mkdir(out, { recursive: true });
@@ -19,6 +39,12 @@ await fs.cp(path.join(root, "static"), out, {
 await viteBuild({
   configFile: path.join(root, "vite.config.ts"),
   logLevel: "warn",
+  ...(devManagerUrl
+    ? {
+        define: defineFlags,
+        build: { outDir: out, emptyOutDir: false },
+      }
+    : {}),
 });
 
 await fs.mkdir(path.join(out, "assets"), { recursive: true });
@@ -35,6 +61,7 @@ for (const entry of ["background", "content", "shadow-hook"]) {
     alias: {
       "@shared": sharedDir,
     },
+    define: defineFlags,
     loader: { ".css": "text" },
     format: ["content", "shadow-hook"].includes(entry) ? "iife" : "esm",
     platform: "browser",
@@ -104,13 +131,15 @@ const manifest = {
 
 await fs.writeFile(path.join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
 
-// Sync built extension assets into Go embed directory (preserving .keep)
-await fs.mkdir(goEmbedOut, { recursive: true });
-const existingEmbed = await fs.readdir(goEmbedOut);
-for (const item of existingEmbed) {
-  if (item === ".keep") continue;
-  await fs.rm(path.join(goEmbedOut, item), { recursive: true, force: true });
+if (!devManagerUrl) {
+  // Sync built extension assets into Go embed directory (preserving .keep)
+  await fs.mkdir(goEmbedOut, { recursive: true });
+  const existingEmbed = await fs.readdir(goEmbedOut);
+  for (const item of existingEmbed) {
+    if (item === ".keep") continue;
+    await fs.rm(path.join(goEmbedOut, item), { recursive: true, force: true });
+  }
+  await fs.cp(out, goEmbedOut, { recursive: true });
 }
-await fs.cp(out, goEmbedOut, { recursive: true });
 
 console.log(out);

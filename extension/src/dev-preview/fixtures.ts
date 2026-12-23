@@ -196,7 +196,7 @@ export const ROUTES = [
     label: "Gemini",
     kind: "llm",
     model: "gemini-2.5-flash",
-    state: "cooldown",
+    state: "half_open",
   },
   {
     id: "ch_deepl001",
@@ -204,6 +204,7 @@ export const ROUTES = [
     kind: "deepl",
     model: "",
     state: "disabled",
+    last_error: "deepl_key_required",
   },
 ];
 
@@ -221,7 +222,17 @@ export function managerStatusFor(state: string) {
       };
     case "unpaired":
     case "pairing":
+    case "rejected":
+    case "expired":
       return { ...base, reachable: true, updating: false, paired: false };
+    case "connection-error":
+      return {
+        ...base,
+        reachable: true,
+        updating: false,
+        paired: true,
+        connectionError: "LOCAL_HTTP_500",
+      };
     case "incompatible":
       return {
         reachable: true,
