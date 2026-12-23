@@ -1,5 +1,6 @@
 import { newTrace, childTrace, validTrace } from "./trace";
 import {
+  mapTranslationByTokens,
   MiB,
   normalizeLang,
   normalizeSource,
@@ -835,14 +836,8 @@ async function launch() {
     }
 
     const tokens = unit.parts.map((p) => p.token);
-    const matches =
-      unit.parts.length === 1 && tokens[0] === ""
-        ? [{ index: 0, 0: "" }]
-        : [...value.matchAll(/__QY\d+__/g)];
-    if (
-      matches.length !== tokens.length ||
-      matches.some((m, i) => m[0] !== tokens[i])
-    ) {
+    const slicesByToken = mapTranslationByTokens(tokens, value);
+    if (!slicesByToken) {
       markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
@@ -860,11 +855,8 @@ async function launch() {
     unit.showingOriginal = false;
 
     if (mode === "chinese") {
-      unit.parts.forEach((p, i) => {
-        const text = value.slice(
-          matches[i].index! + tokens[i].length,
-          i + 1 < matches.length ? matches[i + 1].index : undefined,
-        );
+      unit.parts.forEach((p) => {
+        const text = slicesByToken.get(p.token) ?? "";
         p.current = text;
         p.node.data = text;
       });

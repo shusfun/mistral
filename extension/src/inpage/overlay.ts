@@ -2,7 +2,11 @@ import themeTokens from "@shared/design-system/tokens.css";
 import ladderTokens from "../ui/tokens-ladder.css";
 import progressStyles from "../ui/progress.css";
 import { decideOverlayClose } from "@shared/design-system/overlay-policy";
-import { orderedPlaceholders, validTranslation } from "../types";
+import {
+  extractTokenSlices,
+  orderedPlaceholders,
+  validTranslation,
+} from "../types";
 import {
   DEFAULT_UI_LANG,
   normalizePageLang as normalizeUiLang,
@@ -760,7 +764,9 @@ export function createInPageOverlay(
     renderTextWithPlaceholderChips(srcBox, params.source, isEn);
 
     // Protect internal __QY0__ placeholders with non-editable chips and per-segment inputs (E-02).
-    const tokens = orderedPlaceholders(params.source);
+    const tokens = orderedPlaceholders(params.source).filter((t) =>
+      /^__QY\d+__$/.test(t),
+    );
     let readCurrentValue: () => string;
     let focusFirst: () => void;
     let editorNode: HTMLElement;
@@ -774,38 +780,44 @@ export function createInPageOverlay(
     } else {
       const segWrap = document.createElement("div");
       segWrap.className = "qy-rev-segments";
-      const tokenRe = /__QY\d+__/g;
-      const matches = [...params.initialTranslation.matchAll(tokenRe)];
-      const slots: HTMLTextAreaElement[] = [];
+      const parsed = extractTokenSlices(tokens, params.initialTranslation);
+      const initialEntries =
+        parsed ??
+        tokens.map((token, i) => ({
+          token,
+          text:
+            i === 0
+              ? params.initialTranslation.replace(/__QY\d+__/g, "")
+              : "",
+        }));
+      const slots: { token: string; area: HTMLTextAreaElement }[] = [];
 
-      tokens.forEach((_tok, i) => {
-        const start = matches[i] ? matches[i].index! + matches[i][0].length : 0;
-        const end = matches[i + 1] ? matches[i + 1].index! : params.initialTranslation.length;
-        const initialSlice = matches[i]
-          ? params.initialTranslation.slice(start, end)
-          : i === 0
-            ? params.initialTranslation.replace(/__QY\d+__/g, "")
-            : "";
+      initialEntries.forEach((entry, i) => {
+        const tokMatch = /^__QY(\d+)__$/.exec(entry.token);
+        const displayIdx = tokMatch ? Number(tokMatch[1]) + 1 : i + 1;
 
         const sep = document.createElement("div");
         sep.className = "qy-rev-sep";
         const chip = document.createElement("span");
         chip.className = "qy-ph-chip";
         chip.setAttribute("contenteditable", "false");
-        chip.textContent = isEn ? `Part ${i + 1}` : `片段 ${i + 1}`;
+        chip.textContent = isEn ? `Part ${displayIdx}` : `片段 ${displayIdx}`;
         sep.append(chip);
         segWrap.append(sep);
 
         const area = document.createElement("textarea");
         area.rows = 2;
-        area.value = initialSlice;
-        slots.push(area);
+        area.value = entry.text;
+        slots.push({ token: entry.token, area });
         segWrap.append(area);
       });
 
       readCurrentValue = () =>
-        tokens.map((tok, i) => `${tok}${slots[i]?.value ?? ""}`).join("").trim();
-      focusFirst = () => slots[0]?.focus();
+        slots
+          .map(({ token, area }) => `${token}${area.value}`)
+          .join("")
+          .trim();
+      focusFirst = () => slots[0]?.area.focus();
       editorNode = segWrap;
     }
 
