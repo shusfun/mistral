@@ -630,33 +630,59 @@ function sampleInterior(
   return samples;
 }
 
-function pickBestForeground(interior: RGB[], bg: RGB): RGB | null {
+interface ForegroundPick {
+  color: RGB | null;
+  confident: boolean;
+}
+
+function pickBestForeground(interior: RGB[], bg: RGB): ForegroundPick {
   const fgCandidates: RGB[] = [];
   for (const px of interior) {
-    const dist = Math.hypot(px.r - bg.r, px.g - bg.g, px.b - bg.b);
-    if (dist > 32) {
+    if (rgbDist(px, bg) > 48) {
       fgCandidates.push(px);
     }
   }
-  if (fgCandidates.length === 0) return null;
+  if (fgCandidates.length === 0) {
+    return { color: null, confident: false };
+  }
 
   const buckets = quantizeColors(fgCandidates, 4);
-  const minCount = Math.max(2, Math.floor(fgCandidates.length * 0.08));
-  let significant = buckets.filter((b) => b.count >= minCount);
-  if (significant.length === 0) {
-    significant = buckets;
-  }
+  const sorted = [...buckets].sort((a, b) => b.count - a.count);
+  const maxCount = sorted[0].count;
+  // Consider dominant stroke buckets (>= 30% of the largest bucket) and pick the highest-contrast
+  // core color so anti-aliased fringe pixels don't beat crisp glyph strokes (e.g. white on green).
+  const topPool = sorted.filter((b) => b.count >= Math.max(2, maxCount * 0.3));
   let bestColor: RGB | null = null;
-  let bestContrast = -1;
-  for (const b of significant) {
+  let bestDist = -1;
+  for (const b of topPool.length ? topPool : sorted) {
     const color = bucketMean(b);
-    const ratio = contrastRatio(color, bg);
-    if (ratio > bestContrast) {
-      bestContrast = ratio;
+    const dist = rgbDist(color, bg);
+    if (dist > bestDist) {
+      bestDist = dist;
       bestColor = color;
     }
   }
-  return bestColor;
+  if (!bestColor) {
+    return { color: null, confident: false };
+  }
+
+  let clusterCount = 0;
+  for (const px of fgCandidates) {
+    if (
+      Math.abs(px.r - bestColor.r) <= 28 &&
+      Math.abs(px.g - bestColor.g) <= 28 &&
+      Math.abs(px.b - bestColor.b) <= 28
+    ) {
+      clusterCount++;
+    }
+  }
+  const clusterRatio = clusterCount / fgCandidates.length;
+  // Preserve original text color without contrast rewriting when the foreground stroke color is
+  // clearly separated from the background and forms a cohesive dominant cluster.
+  const confident =
+    fgCandidates.length >= 6 && clusterRatio >= 0.4 && bestDist >= 120;
+
+  return { color: bestColor, confident };
 }
 
 export function sampleLineColors(
@@ -715,8 +741,10 @@ export function sampleLineColors(
     dominantRatio < 0.78 && (rmsSpread > 18 || dominantRatio < 0.55);
 
   const background = complex ? mean : modeColor;
-  const candidateFg = pickBestForeground(interior, background);
-  const text = ensureReadableText(background, candidateFg);
+  const fgPick = pickBestForeground(interior, background);
+  const text = fgPick.confident
+    ? fgPick.color!
+    : ensureReadableText(background, fgPick.color);
   const ratio = contrastRatio(text, background);
 
   return {

@@ -12,12 +12,15 @@ import {
   groupAdjacentEraseBlocks,
   inferParagraphAlignment,
   median,
-  sampleEraseGradient,
   sampleParagraphColors,
   type OverlayLineGeom,
   type PixelBuffer,
   type SampledColors,
 } from "../image-overlay-color";
+import {
+  inpaintPatchesToBuffer,
+  type InpaintPatch,
+} from "../image-overlay-inpaint";
 
 export interface ImageOverlay {
   box: [number, number, number, number];
@@ -28,7 +31,7 @@ export interface ImageOverlay {
 
 export type ImageView = "original" | "translated";
 
-const MAX_SAMPLE_SIDE = 1200;
+const MAX_INPAINT_SIDE = 2048;
 const CLICK_MOVE_THRESHOLD_PX = 6;
 const COPY_BADGE_DURATION_MS = 1400;
 const LINE_HEIGHT_RATIO = 1.25;
@@ -152,7 +155,7 @@ function useImagePixelBuffer(src: string | undefined): PixelBuffer | null {
         setBuffer(null);
         return;
       }
-      const scale = Math.min(1, MAX_SAMPLE_SIDE / Math.max(nw, nh));
+      const scale = Math.min(1, MAX_INPAINT_SIDE / Math.max(nw, nh));
       const cw = Math.max(1, Math.round(nw * scale));
       const ch = Math.max(1, Math.round(nh * scale));
       try {
@@ -277,24 +280,6 @@ export function ImageTranslation({
   const stageH = stageSize.height || pixelBuffer?.height || 600;
   const padX = Math.max(1, Math.round(3 * referenceScale));
   const padY = Math.max(1, Math.round(2 * referenceScale));
-  const erasePad = Math.max(2, Math.round(3.5 * referenceScale));
-
-  const eraseBlocks = useMemo(() => {
-    const blocks = groupAdjacentEraseBlocks(effectiveLines, stageW, stageH);
-    return blocks.map((blk) => {
-      const lineObj: OverlayLineGeom = blk.quad
-        ? { box: blk.box, quad: blk.quad, angle: blk.angle }
-        : { box: blk.box };
-      const grad = pixelBuffer
-        ? sampleEraseGradient(pixelBuffer, lineObj)
-        : {
-            backgroundCss: sampled.paragraph.backgroundCss,
-            isGradient: false,
-            complex: false,
-          };
-      return { ...blk, lineObj, grad };
-    });
-  }, [effectiveLines, stageW, stageH, pixelBuffer, sampled.paragraph.backgroundCss]);
 
   const paraAngle = useMemo(
     () => getParagraphAngleRad(effectiveLines, stageW, stageH),
@@ -512,107 +497,132 @@ export function ImageTranslation({
     padY,
   ]);
 
-  const overflowBgCss = useMemo(() => {
-    if (!eraseBlocks.length) return sampled.paragraph.backgroundCss;
-    return eraseBlocks[0].grad.backgroundCss;
-  }, [eraseBlocks, sampled.paragraph.backgroundCss]);
-
   return (
-    <>
-      {eraseBlocks.map((blk, blkIdx) => {
-        const useFeather = blk.grad.isGradient || blk.grad.complex;
-        const featherPx = blk.grad.complex
-          ? Math.max(4, Math.round(7 * referenceScale))
-          : Math.max(2, Math.round(3.5 * referenceScale));
-        const pad = useFeather
-          ? blk.grad.complex
-            ? Math.max(5, Math.round(7 * referenceScale))
-            : erasePad
-          : Math.max(1, Math.round(1.5 * referenceScale));
-        const padXPct = (pad / Math.max(1, stageW)) * 100;
-        const padYPct = (pad / Math.max(1, stageH)) * 100;
-        const cls = useFeather
-          ? blk.grad.complex
-            ? "mg-image-erase-line is-feathered is-complex"
-            : "mg-image-erase-line is-feathered"
-          : "mg-image-erase-line";
-        if (blk.angle !== 0 && blk.lineObj.quad && blk.lineObj.quad.length === 4) {
-          const rect = computeOrientedRect(
-            [lineToPixelQuad(blk.lineObj, stageW, stageH)],
-            blk.angle,
-            stageW,
-            stageH,
-          );
-          return (
-            <div
-              key={`erase-${index}-${blkIdx}`}
-              class={cls}
-              style={{
-                left: `${rect.cx}%`,
-                top: `${rect.cy}%`,
-                width: `${rect.w + padXPct * 2}%`,
-                height: `${rect.h + padYPct * 2}%`,
-                background: blk.grad.backgroundCss,
-                transform: `translate(-50%, -50%) rotate(${rect.angle}rad)`,
-                "--mg-feather-px": `${featherPx}px`,
-              }}
-            />
-          );
-        }
-        return (
-          <div
-            key={`erase-${index}-${blkIdx}`}
-            class={cls}
-            style={{
-              left: `${blk.box[0] * 100 - padXPct}%`,
-              top: `${blk.box[1] * 100 - padYPct}%`,
-              width: `${(blk.box[2] - blk.box[0]) * 100 + padXPct * 2}%`,
-              height: `${(blk.box[3] - blk.box[1]) * 100 + padYPct * 2}%`,
-              background: blk.grad.backgroundCss,
-              "--mg-feather-px": `${featherPx}px`,
-            }}
-          />
-        );
-      })}
-      <div
-        ref={frameRef}
-        class={
-          eraseBlocks.some((b) => b.grad.complex || b.grad.isGradient)
-            ? "mg-image-overlay-box is-complex"
-            : "mg-image-overlay-box"
-        }
-        data-overlay-index={index}
-        title={truncated ? text : undefined}
-        style={
-          paraOriented
-            ? {
-                left: `${paraOriented.cx}%`,
-                top: `${paraOriented.cy}%`,
-                width: `${paraOriented.w}%`,
-                height: `${paraOriented.h}%`,
-                transform: `translate(-50%, -50%) rotate(${paraOriented.angle}rad)`,
-                color: sampled.paragraph.textCss,
-                textAlign: align,
-                "--mg-overlay-bg": overflowBgCss,
-              }
-            : {
-                left: `${box[0] * 100}%`,
-                top: `${box[1] * 100}%`,
-                width: `${(box[2] - box[0]) * 100}%`,
-                height: `${(box[3] - box[1]) * 100}%`,
-                color: sampled.paragraph.textCss,
-                textAlign: align,
-                "--mg-overlay-bg": overflowBgCss,
-              }
-        }
-        onPointerDown={(event) => onPointerDownSegment?.(index, event)}
-      >
-        <span ref={labelRef} class="mg-image-overlay-label">
-          {text}
-        </span>
-      </div>
-    </>
+    <div
+      ref={frameRef}
+      class="mg-image-overlay-box"
+      data-overlay-index={index}
+      title={truncated ? text : undefined}
+      style={
+        paraOriented
+          ? {
+              left: `${paraOriented.cx}%`,
+              top: `${paraOriented.cy}%`,
+              width: `${paraOriented.w}%`,
+              height: `${paraOriented.h}%`,
+              transform: `translate(-50%, -50%) rotate(${paraOriented.angle}rad)`,
+              color: sampled.paragraph.textCss,
+              textAlign: align,
+              "--mg-overlay-bg": sampled.paragraph.backgroundCss,
+            }
+          : {
+              left: `${box[0] * 100}%`,
+              top: `${box[1] * 100}%`,
+              width: `${(box[2] - box[0]) * 100}%`,
+              height: `${(box[3] - box[1]) * 100}%`,
+              color: sampled.paragraph.textCss,
+              textAlign: align,
+              "--mg-overlay-bg": sampled.paragraph.backgroundCss,
+            }
+      }
+      onPointerDown={(event) => onPointerDownSegment?.(index, event)}
+    >
+      <span ref={labelRef} class="mg-image-overlay-label">
+        {text}
+      </span>
+    </div>
   );
+}
+
+function useInpaintOverlayUrl(
+  pixelBuffer: PixelBuffer | null,
+  overlays: ImageOverlay[],
+  active: boolean,
+): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  const urlRef = useRef<string | null>(null);
+
+  const patchInfo = useMemo(() => {
+    if (!active || !pixelBuffer || overlays.length === 0) {
+      return { patches: [] as InpaintPatch[], key: "" };
+    }
+    const patches: InpaintPatch[] = [];
+    for (const ov of overlays) {
+      const lines = ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
+      const blocks = groupAdjacentEraseBlocks(lines, pixelBuffer.width, pixelBuffer.height);
+      for (const blk of blocks) {
+        patches.push({
+          box: blk.box,
+          quad: blk.quad,
+          angle: blk.angle,
+        });
+      }
+    }
+    return { patches, key: JSON.stringify(patches) };
+  }, [active, pixelBuffer, overlays]);
+
+  useEffect(() => {
+    const revokeCurrent = () => {
+      if (urlRef.current) {
+        URL.revokeObjectURL(urlRef.current);
+        urlRef.current = null;
+      }
+    };
+
+    if (!active || !pixelBuffer || patchInfo.patches.length === 0) {
+      revokeCurrent();
+      setUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+    try {
+      const w = pixelBuffer.width;
+      const h = pixelBuffer.height;
+      const rgba = inpaintPatchesToBuffer(pixelBuffer, patchInfo.patches, {
+        pad: 2,
+        sampleDistances: [1, 2, 3],
+        denoiseRadius: 2,
+        featherPx: 2,
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.putImageData(
+        new ImageData(new Uint8ClampedArray(rgba), w, h),
+        0,
+        0,
+      );
+      canvas.toBlob((blob) => {
+        if (cancelled || !blob) return;
+        const nextUrl = URL.createObjectURL(blob);
+        revokeCurrent();
+        urlRef.current = nextUrl;
+        setUrl(nextUrl);
+      }, "image/png");
+    } catch {
+      revokeCurrent();
+      if (!cancelled) setUrl(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [active, pixelBuffer, patchInfo.key]);
+
+  useEffect(
+    () => () => {
+      if (urlRef.current) {
+        URL.revokeObjectURL(urlRef.current);
+        urlRef.current = null;
+      }
+    },
+    [],
+  );
+
+  return url;
 }
 
 export function ImageOverlayLayer({
@@ -646,6 +656,7 @@ export function ImageOverlayLayer({
 
   const en = normalizeUiLang(lang) === "en";
   const pixelBuffer = useImagePixelBuffer(active ? src : undefined);
+  const inpaintUrl = useInpaintOverlayUrl(pixelBuffer, overlays, active);
   const peeking = useHoldAltPeek(active && overlays.length > 0);
 
   const hasOverlays = overlays.length > 0;
@@ -735,6 +746,14 @@ export function ImageOverlayLayer({
         data-peeking={peeking ? "true" : undefined}
         aria-hidden="true"
       >
+        {inpaintUrl && (
+          <img
+            class="mg-image-inpaint-layer"
+            src={inpaintUrl}
+            alt=""
+            draggable={false}
+          />
+        )}
         {overlays.map((overlay, index) => (
           <ImageTranslation
             key={index}

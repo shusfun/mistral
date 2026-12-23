@@ -148,7 +148,18 @@ describe("sampleLineColors", () => {
     assert.ok(result.contrastRatio >= 4.5);
   });
 
-  it("falls back to black or white when sampled text contrast < 4.5:1", () => {
+  it("preserves white text on green button even when contrast is 3.3:1", () => {
+    const buf = makeSolidBuffer(240, 100, { r: 255, g: 255, b: 255 });
+    fillRect(buf, 30, 20, 210, 80, { r: 22, g: 163, b: 74 });
+    drawGlyphStrokes(buf, 60, 34, 180, 66, { r: 255, g: 255, b: 255 });
+    const line: OverlayLineGeom = { box: [60 / 240, 34 / 100, 180 / 240, 66 / 100] };
+    const result = sampleLineColors(buf, line);
+    assert.equal(result.complex, false);
+    assert.ok(colorClose(result.text, { r: 255, g: 255, b: 255 }, 8));
+    assert.ok(result.contrastRatio < 4.5 && result.contrastRatio > 3.0);
+  });
+
+  it("falls back to black or white when foreground is too close to background", () => {
     // Mid-light gray background with low-contrast gray text
     const buf = makeSolidBuffer(200, 80, { r: 190, g: 195, b: 205 });
     drawGlyphStrokes(buf, 40, 20, 160, 56, { r: 130, g: 135, b: 145 });
