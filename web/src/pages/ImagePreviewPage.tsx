@@ -39,6 +39,55 @@ const zoomStep = 1.25;
 const maxZoom = 8;
 const limit = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
+// 仅 dev-mock 使用：按样例直接喂预览数据。生产构建里 import.meta.env.DEV 为 false，整段被剔除。
+async function loadMockPreview(mockSampleId: string, params: URLSearchParams): Promise<PreviewSnapshot> {
+  const listRes = await fetch("/__mock/ocr-samples");
+  if (!listRes.ok) throw new Error();
+  const { samples } = (await listRes.json()) as {
+    samples: {
+      id: string;
+      file: string;
+      segments: {
+        source: string;
+        raw_source: string;
+        box: [number, number, number, number];
+        lines?: ImageOverlay["lines"];
+        translation: string;
+      }[];
+    }[];
+  };
+  const found = samples.find((s) => s.id === mockSampleId) || samples[0];
+  if (!found) throw new Error();
+  const imgRes = await fetch(`/__mock/ocr-samples/${found.file}`);
+  if (!imgRes.ok) throw new Error();
+  const blob = await imgRes.blob();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  return {
+    src: dataUrl,
+    overlays: found.segments.map((seg: (typeof found.segments)[number]) => ({
+      box: seg.box,
+      lines: seg.lines,
+      text: seg.translation,
+      sourceLines: Math.max(
+        1,
+        (seg.raw_source || seg.source)
+          .split(/\r\n?|\n/)
+          .filter((l) => l.trim()).length,
+      ),
+    })),
+    view: params.get("mode") === "original" ? "original" : "translated",
+    theme: params.get("theme") || "light",
+    lang: params.get("lang") || "zh-CN",
+    revision: 1,
+    trace: "mock-preview",
+  };
+}
+
 export function ImagePreviewPage() {
   const [image, setImage] = useState<PreviewImage>();
   const [failure, setFailure] = useState<string>();
@@ -52,55 +101,11 @@ export function ImagePreviewPage() {
       const request = ++requested;
       let snapshot: PreviewSnapshot | undefined;
       try {
-        const params = new URLSearchParams(window.location.search);
-        const isDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
-        const mockSampleId = isDev ? params.get("mock-preview") : null;
-        if (mockSampleId) {
-          const listRes = await fetch("/__mock/ocr-samples");
-          if (!listRes.ok) throw new Error();
-          const { samples } = (await listRes.json()) as {
-            samples: {
-              id: string;
-              file: string;
-              segments: {
-                source: string;
-                raw_source: string;
-                box: [number, number, number, number];
-                lines?: ImageOverlay["lines"];
-                translation: string;
-              }[];
-            }[];
-          };
-          const found = samples.find((s) => s.id === mockSampleId) || samples[0];
-          if (!found) throw new Error();
-          const imgRes = await fetch(`/__mock/ocr-samples/${found.file}`);
-          if (!imgRes.ok) throw new Error();
-          const blob = await imgRes.blob();
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ""));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-          });
-          snapshot = {
-            src: dataUrl,
-            overlays: found.segments.map((seg) => ({
-              box: seg.box,
-              lines: seg.lines,
-              text: seg.translation,
-              sourceLines: Math.max(
-                1,
-                (seg.raw_source || seg.source)
-                  .split(/\r\n?|\n/)
-                  .filter((l) => l.trim()).length,
-              ),
-            })),
-            view: params.get("mode") === "original" ? "original" : "translated",
-            theme: params.get("theme") || "light",
-            lang: params.get("lang") || "zh-CN",
-            revision: 1,
-            trace: "mock-preview",
-          };
+        const mockSampleId = import.meta.env.DEV
+          ? new URLSearchParams(window.location.search).get("mock-preview")
+          : null;
+        if (import.meta.env.DEV && mockSampleId) {
+          snapshot = await loadMockPreview(mockSampleId, new URLSearchParams(window.location.search));
         } else {
           snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
         }
