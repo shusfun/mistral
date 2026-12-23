@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --max-old-space-size=8192 --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "preact": "11.2.0"
   },
   "devDependencies": {
+    "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "vite": "^6.2.0"
   }
