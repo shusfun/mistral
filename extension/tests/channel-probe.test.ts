@@ -52,6 +52,49 @@ test("已保存的渠道沿用已存 Key 拉取", () => {
   );
 });
 
+test("编辑状态下地址不合法或既无已存 Key 也无新 Key 时不可拉取", () => {
+  assert.equal(
+    canFetchChannelModels({
+      isNew: false,
+      kind: "llm",
+      baseUrl: "http://example.com",
+      key: "",
+      hasSavedKey: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canFetchChannelModels({
+      isNew: false,
+      kind: "llm",
+      baseUrl: "",
+      key: "",
+      hasSavedKey: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canFetchChannelModels({
+      isNew: false,
+      kind: "llm",
+      baseUrl: "https://api.example.com",
+      key: "",
+      hasSavedKey: false,
+    }),
+    false,
+  );
+  assert.equal(
+    canFetchChannelModels({
+      isNew: false,
+      kind: "llm",
+      baseUrl: "https://api.example.com",
+      key: "sk-new",
+      hasSavedKey: false,
+    }),
+    true,
+  );
+});
+
 test("地址只允许 https 或回环 http", () => {
   assert.equal(validChannelBaseUrl("https://api.example.com"), true);
   assert.equal(validChannelBaseUrl("http://localhost:1234"), true);

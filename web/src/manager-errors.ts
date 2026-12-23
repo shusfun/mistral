@@ -22,7 +22,6 @@ Object.assign(ERROR_DICTIONARY, {
     en: "The service did not accept any supported protocol. Pick one manually or check the address.",
   },
   model_required: { zh: "请选择或输入模型。", en: "Choose or type a model." },
-  channel_not_found: { zh: "这个渠道已经被删除，请刷新页面。", en: "This channel no longer exists. Refresh the page." },
   unknown_channel_id: { zh: "路由里有不存在的渠道，请刷新页面。", en: "The route lists a channel that no longer exists. Refresh the page." },
   duplicate_route_id: { zh: "路由里有重复的条目，请刷新页面。", en: "The route lists the same entry twice. Refresh the page." },
   invalid_route_order: { zh: "路由顺序无效，请刷新页面后重试。", en: "The route order is invalid. Refresh and try again." },
@@ -54,8 +53,4 @@ Object.assign(ERROR_DICTIONARY, {
   // 客户端配对
   invalid_client_type: { zh: "不认识的客户端类型。", en: "Unknown client type." },
   invalid_client_id: { zh: "客户端标识无效，请在客户端里重新发起配对。", en: "Invalid client ID. Start pairing again from the client." },
-  pairing_not_found: {
-    zh: "这个配对请求已经过期，请在客户端里重新发起。",
-    en: "This pairing request has expired. Start again from the client.",
-  },
 });

@@ -7,30 +7,33 @@ import {
   StateBlock,
   Switch,
   confirmAction,
+  createRequestGate,
   resolveError,
   toast,
 } from "@shared/design-system";
+import { ApiError } from "../api";
+import {
+  channelPushSignature,
+  computeRouteMetrics,
+  deriveChannelStatus,
+  deriveLocalStatus,
+  pickLastTest,
+  probeErrorMessage,
+  type LastTestSummary,
+} from "../channel-status";
 import { ChannelEditor, type TestOutcome } from "../components/ChannelEditor";
 import { formatRuntimeState, type ManagerLocale } from "../i18n";
-import { countdown, effectiveProtocol, llmApi, protocolLabel, relativeTime } from "../llm-api";
+import { effectiveProtocol, llmApi, protocolLabel, relativeTime } from "../llm-api";
 import { LOCAL_ROUTE_ID, type ChannelView, type ChannelsResponse, type RouteHealth } from "../llm-types";
 import type { RouteId, StatusResponse } from "../types";
 import { IconArrowDown, IconArrowUp, IconEdit, IconFlask, IconGrip, IconRoute } from "../ui/icons";
 import { Menu } from "../ui/overlays";
-import { EmptyState, IconButton, PageHeader, Section, Skeleton, StatusDot, Tag, type Tone } from "../ui/primitives";
+import { EmptyState, IconButton, PageHeader, Section, Skeleton, StatusDot, Tag } from "../ui/primitives";
 
 interface RouteRow {
   id: string;
   inRoute: boolean;
   channel?: ChannelView;
-}
-
-interface LastTest {
-  ok: boolean;
-  /** 毫秒时间戳；后端没记测试时间时为 NaN。 */
-  at: number;
-  latency?: number;
-  error?: string;
 }
 
 function hostOf(url: string) {
@@ -42,9 +45,10 @@ function hostOf(url: string) {
 }
 
 function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active]);
@@ -55,10 +59,12 @@ export function ChannelsPage({
   data,
   locale,
   onNavigate,
+  active = true,
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
   onNavigate: (route: RouteId) => void;
+  active?: boolean;
 }) {
   const en = locale === "en-US";
   const lang = en ? "en" : "zh-CN";
@@ -66,20 +72,41 @@ export function ChannelsPage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ channel?: ChannelView } | null>(null);
   const [tests, setTests] = useState<Record<string, TestOutcome>>({});
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [fetchingId, setFetchingId] = useState<string | null>(null);
-  const [rowNotes, setRowNotes] = useState<Record<string, { tone: "ok" | "error"; text: string }>>({});
+  const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
+  const [fetchingIds, setFetchingIds] = useState<Record<string, boolean>>({});
   const [dragId, setDragId] = useState<string | null>(null);
   const [armedId, setArmedId] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  const mountedRef = useRef(true);
+  const loadGate = useRef(createRequestGate());
+  const orderGate = useRef(createRequestGate());
+  const hasStateRef = useRef(false);
+  hasStateRef.current = state !== null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGate.current.abort();
+      orderGate.current.abort();
+    };
+  }, []);
 
   const load = async () => {
+    const ticket = loadGate.current.next();
     try {
-      setState(await llmApi.listChannels());
+      const next = await llmApi.listChannels({ signal: ticket.signal });
+      if (!mountedRef.current || !ticket.isCurrent()) return;
+      setState(next);
       setLoadError(null);
     } catch (err) {
-      setLoadError(resolveError(err, lang).message);
+      if (!mountedRef.current || !ticket.isCurrent()) return;
+      const msg = resolveError(err, lang).message;
+      setLoadError(msg);
+      if (hasStateRef.current) {
+        toast(`${en ? "Could not refresh channels" : "刷新渠道列表失败"}：${msg}`, "error");
+      }
     }
   };
 
@@ -87,8 +114,12 @@ export function ChannelsPage({
     void load();
   }, []);
 
-  // 服务端推送渠道或路由变化时重新拉取（状态流里只带签名用到的字段）。
-  const pushSignature = JSON.stringify([data.route_order, data.channels?.map((c) => [c.id, c.enabled, c.model, c.has_key, c.label])]);
+  // 服务端推送渠道或路由变化时重新拉取（涵盖协议、探测结果、地址、类型与快通道开关）。
+  const pushSignature = channelPushSignature({
+    routeOrder: data.route_order,
+    coldStartFastlane: data.cold_start_fastlane,
+    channels: data.channels,
+  });
   const firstPush = useRef(true);
   useEffect(() => {
     if (firstPush.current) {
@@ -100,7 +131,7 @@ export function ChannelsPage({
 
   const health: Record<string, RouteHealth> = { ...(state?.health || {}), ...(data.route_health || {}) };
   const anyCooldown = Object.values(health).some((h) => h.state === "cooldown");
-  const now = useNow(anyCooldown);
+  const now = useNow(active && anyCooldown);
 
   const rows = useMemo<RouteRow[]>(() => {
     if (!state) return [];
@@ -114,14 +145,22 @@ export function ChannelsPage({
     return out;
   }, [state]);
 
+  const metrics = useMemo(() => computeRouteMetrics(rows), [rows]);
+
   const commitOrder = async (next: string[], fastlane?: boolean) => {
-    if (!state) return;
-    const previous = state;
-    setState({ ...state, route_order: next, cold_start_fastlane: fastlane ?? state.cold_start_fastlane });
+    const ticket = orderGate.current.next(false);
+    let previous: ChannelsResponse | null = null;
+    setState((prev) => {
+      if (!prev) return prev;
+      previous = prev;
+      return { ...prev, route_order: next, cold_start_fastlane: fastlane ?? prev.cold_start_fastlane };
+    });
+    if (!previous) return;
     try {
       await llmApi.setOrder(next, fastlane);
     } catch (err) {
-      setState(previous);
+      if (!mountedRef.current || !ticket.isCurrent()) return;
+      if (previous) setState(previous);
       toast(`${en ? "Could not save the order" : "顺序没有保存"}：${resolveError(err, lang).message}`, "error");
     }
   };
@@ -134,13 +173,18 @@ export function ChannelsPage({
     const j = i + delta;
     if (i < 0 || j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
+    const dir = delta < 0 ? "up" : "down";
+    const fallbackDir = delta < 0 ? "down" : "up";
     void commitOrder(ids).then(() => {
-      // 保持焦点在同一行的同一个按钮上，方便连续调整。
-      requestAnimationFrame(() =>
-        listRef.current
-          ?.querySelector<HTMLButtonElement>(`[data-row="${id}"] [data-move="${delta < 0 ? "up" : "down"}"]:not(:disabled)`)
-          ?.focus(),
-      );
+      requestAnimationFrame(() => {
+        const preferred = listRef.current?.querySelector<HTMLButtonElement>(
+          `[data-row="${id}"] [data-move="${dir}"]:not(:disabled)`,
+        );
+        const fallback = listRef.current?.querySelector<HTMLButtonElement>(
+          `[data-row="${id}"] [data-move="${fallbackDir}"]:not(:disabled)`,
+        );
+        (preferred || fallback)?.focus();
+      });
     });
   };
 
@@ -157,11 +201,14 @@ export function ChannelsPage({
   const toggleRoute = async (row: RouteRow, on: boolean) => {
     if (row.id === LOCAL_ROUTE_ID) {
       const ids = orderIds();
-      await commitOrder(on ? [LOCAL_ROUTE_ID, ...ids.filter((x) => x !== LOCAL_ROUTE_ID)] : ids.filter((x) => x !== LOCAL_ROUTE_ID));
+      await commitOrder(
+        on ? [LOCAL_ROUTE_ID, ...ids.filter((x) => x !== LOCAL_ROUTE_ID)] : ids.filter((x) => x !== LOCAL_ROUTE_ID),
+      );
       return;
     }
     const ch = row.channel!;
-    setState((s) => s && { ...s, channels: s.channels.map((c) => (c.id === ch.id ? { ...c, enabled: on } : c)) });
+    const ticket = orderGate.current.next(false);
+    setState((s) => (s ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? { ...c, enabled: on } : c)) } : s));
     try {
       await llmApi.saveChannel({
         id: ch.id,
@@ -174,45 +221,81 @@ export function ChannelsPage({
         params: ch.params,
       });
       if (!row.inRoute && on) await commitOrder([...orderIds(), ch.id]);
-      await load();
+      if (mountedRef.current) await load();
     } catch (err) {
-      await load();
+      if (!mountedRef.current) return;
+      if (ticket.isCurrent()) {
+        setState((s) =>
+          s ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? { ...c, enabled: !on } : c)) } : s,
+        );
+      }
       toast(`${ch.label}：${resolveError(err, lang).message}`, "error");
     }
   };
 
   const runTest = async (ch: ChannelView) => {
-    setTestingId(ch.id);
+    setTestingIds((m) => ({ ...m, [ch.id]: true }));
     const started = Date.now();
     try {
       const res = await llmApi.testChannel(ch.id, ch.model || undefined);
-      setTests((t) => ({ ...t, [ch.id]: { ...res, at: Date.now(), model: ch.model } }));
-      setRowNotes((n) => ({
-        ...n,
-        [ch.id]: res.ok
-          ? { tone: "ok", text: `${en ? "Works" : "可用"}${res.sample ? ` ·「${res.sample}」` : ""}` }
-          : { tone: "error", text: resolveError(res.error || "operation_failed", lang).message },
-      }));
+      if (!mountedRef.current) return;
+      const outcome: TestOutcome = { ...res, at: Date.now(), model: ch.model };
+      setTests((t) => ({ ...t, [ch.id]: outcome }));
+      if (res.channel) {
+        setState((s) =>
+          s ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? res.channel! : c)) } : s,
+        );
+      }
+      if (res.ok) {
+        toast(
+          `${ch.label}：${en ? "Works" : "可用"} · ${res.latency_ms} ms${res.sample ? ` ·「${res.sample}」` : ""}`,
+          "success",
+        );
+      } else {
+        toast(`${ch.label}：${probeErrorMessage(res.error, lang, res.detail)}`, "error");
+      }
       await load();
     } catch (err) {
-      setTests((t) => ({ ...t, [ch.id]: { ok: false, latency_ms: Date.now() - started, at: Date.now(), error: String(err) } }));
-      setRowNotes((n) => ({ ...n, [ch.id]: { tone: "error", text: resolveError(err, lang).message } }));
+      if (!mountedRef.current) return;
+      const code = err instanceof ApiError ? err.message : "operation_failed";
+      const detail = err instanceof ApiError ? err.raw : undefined;
+      setTests((t) => ({
+        ...t,
+        [ch.id]: { ok: false, latency_ms: Date.now() - started, at: Date.now(), model: ch.model, error: code, detail },
+      }));
+      toast(`${ch.label}：${probeErrorMessage(code, lang, detail)}`, "error");
     } finally {
-      setTestingId(null);
+      if (mountedRef.current) {
+        setTestingIds((m) => {
+          const next = { ...m };
+          delete next[ch.id];
+          return next;
+        });
+      }
     }
   };
 
   const fetchModels = async (ch: ChannelView) => {
-    setFetchingId(ch.id);
+    setFetchingIds((m) => ({ ...m, [ch.id]: true }));
     try {
       const res = await llmApi.fetchModels(ch.id);
-      const n = res.channel.models?.items.length || 0;
-      setRowNotes((x) => ({ ...x, [ch.id]: { tone: "ok", text: en ? `${n} models fetched` : `拉取到 ${n} 个模型` } }));
+      if (!mountedRef.current) return;
+      const n = (res.channel?.models?.items || res.models?.items || []).length;
+      toast(`${ch.label}：${en ? `${n} models fetched` : `拉取到 ${n} 个模型`}`, "success");
       await load();
     } catch (err) {
-      setRowNotes((x) => ({ ...x, [ch.id]: { tone: "error", text: resolveError(err, lang).message } }));
+      if (!mountedRef.current) return;
+      const code = err instanceof ApiError ? err.message : undefined;
+      const detail = err instanceof ApiError ? err.raw : undefined;
+      toast(`${ch.label}：${probeErrorMessage(code, lang, detail)}`, "error");
     } finally {
-      setFetchingId(null);
+      if (mountedRef.current) {
+        setFetchingIds((m) => {
+          const next = { ...m };
+          delete next[ch.id];
+          return next;
+        });
+      }
     }
   };
 
@@ -229,81 +312,31 @@ export function ChannelsPage({
     if (!ok) return;
     try {
       await llmApi.deleteChannel(ch.id);
+      if (!mountedRef.current) return;
+      setTests((t) => {
+        const next = { ...t };
+        delete next[ch.id];
+        return next;
+      });
       await load();
       toast(en ? `${ch.label} deleted.` : `已删除「${ch.label}」。`, "success");
     } catch (err) {
+      if (!mountedRef.current) return;
       toast(resolveError(err, lang).message, "error");
     }
   };
 
-  const localStatus = (): { tone: Tone; text: string; sub: string } => {
-    const st = data.status;
-    const hasModel = Boolean(data.settings.model);
-    if (!hasModel || !data.settings.engine) {
-      return { tone: "off", text: en ? "Not deployed" : "未部署", sub: en ? "Skipped until a model is installed" : "装好模型前会跳过" };
-    }
-    const label = formatRuntimeState(locale, st.state);
-    switch (st.state) {
-      case "running":
-        return { tone: "ok", text: label, sub: data.settings.model };
-      case "starting":
-      case "loading":
-        return { tone: "busy", text: label, sub: data.settings.model };
-      case "failed":
-      case "cooldown":
-        return { tone: "error", text: label, sub: st.error || data.settings.model };
-      default:
-        return {
-          tone: data.settings.auto_start ? "ok" : "off",
-          text: data.settings.auto_start ? (en ? "Starts on demand" : "按需启动") : label,
-          sub: data.settings.model,
-        };
-    }
-  };
-
-  const channelStatus = (row: RouteRow): { tone: Tone; text: string } => {
-    const ch = row.channel!;
-    if (!ch.enabled || !row.inRoute) return { tone: "off", text: en ? "Disabled" : "已停用" };
-    if (!ch.has_key) return { tone: "warn", text: en ? "No key" : "缺少 Key" };
-    const h = health[ch.id];
-    if (h?.state === "cooldown") return { tone: "warn", text: `${en ? "Cooling down" : "冷却中"} ${countdown(h.until, now)}` };
-    if (h?.state === "failed") return { tone: "error", text: en ? "Failed" : "失败" };
-    return { tone: "ok", text: en ? "Ready" : "正常" };
-  };
-
   const channelCount = state?.channels.length || 0;
-  const localFirst = rows[0]?.id === LOCAL_ROUTE_ID && rows[0]?.inRoute;
 
-  // 右侧「最近测试」：取当前模型最近一次测试。来源有两个，取较新的那个：
-  // 后端 models.items 里该模型的记录（可能没有延迟），以及本次打开页面后跑过的测试。
-  const lastTestOf = (ch: ChannelView, session?: TestOutcome): LastTest | null => {
-    const item = ch.model ? ch.models?.items.find((m) => m.id === ch.model) : undefined;
-    const fromItem: LastTest | null =
-      item && item.status !== "untested"
-        ? {
-            ok: item.status === "ok",
-            at: item.tested_at ? Date.parse(item.tested_at) : NaN,
-            latency: item.latency_ms,
-            error: item.error,
-          }
-        : null;
-    const fromSession: LastTest | null =
-      session && (session.model ?? "") === (ch.model ?? "")
-        ? { ok: session.ok, at: session.at, latency: session.latency_ms, error: session.error }
-        : null;
-    if (!fromItem) return fromSession;
-    if (!fromSession) return fromItem;
-    return !(fromItem.at > fromSession.at) ? fromSession : fromItem;
-  };
-
-  const renderLastTest = (t: LastTest | null) => {
-    if (!t) return <span class="rt-latency">{en ? "Not tested" : "未测试"}</span>;
-    const when = Number.isFinite(t.at) ? relativeTime(new Date(t.at).toISOString(), en) : "";
+  // 最近一次测试降为灰色辅助信息，不再用红色喊「失败」。
+  const renderLastTest = (t: LastTestSummary | null) => {
+    if (!t) return <span class="rt-latency">{en ? "No test yet" : "未测试"}</span>;
+    const when = Number.isFinite(t.at) ? relativeTime(new Date(t.at).toISOString(), en, now) : "";
     const latency = t.ok && typeof t.latency === "number" && t.latency > 0 ? `${Math.round(t.latency)} ms` : "";
     const title = [
-      t.ok ? (en ? "Last test passed" : "最近一次测试通过") : en ? "Last test failed" : "最近一次测试失败",
+      t.ok ? (en ? "Last test passed" : "最近一次测试通过") : en ? "Last test did not pass" : "最近一次测试未通过",
       Number.isFinite(t.at) ? new Date(t.at).toLocaleString(en ? "en-US" : "zh-CN") : "",
-      !t.ok && t.error ? resolveError(t.error, lang).message : "",
+      !t.ok && t.error ? probeErrorMessage(t.error, lang, t.detail) : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -319,8 +352,8 @@ export function ChannelsPage({
             when || (en ? "Passed" : "通过")
           )
         ) : (
-          <span class="rt-latency-fail">
-            {en ? "Failed" : "失败"}
+          <span>
+            {en ? "Last test" : "上次测试"}
             {when ? ` · ${when}` : ""}
           </span>
         )}
@@ -328,32 +361,51 @@ export function ChannelsPage({
     );
   };
 
-  const renderRow = (row: RouteRow, index: number, routeLen: number) => {
+  const renderRow = (row: RouteRow, index: number, inRouteLen: number) => {
     const isLocal = row.id === LOCAL_ROUTE_ID;
     const ch = row.channel;
-    const local = isLocal ? localStatus() : undefined;
-    const status = local ?? channelStatus(row);
-    const proto = ch ? effectiveProtocol(ch) : undefined;
-    const test = tests[row.id];
-    const note = rowNotes[row.id];
     const h = health[row.id];
+    const lastTest = ch ? pickLastTest(ch, tests[row.id]) : null;
+    const local = isLocal
+      ? deriveLocalStatus({
+          hasModel: Boolean(data.settings.model),
+          hasEngine: Boolean(data.settings.engine),
+          autoStart: Boolean(data.settings.auto_start),
+          state: data.status.state,
+          stateLabel: formatRuntimeState(locale, data.status.state),
+          error: data.status.error,
+          health: h,
+          backend: data.status.backend || data.selected_backend,
+          now,
+          en,
+        })
+      : undefined;
+    const status =
+      local ??
+      deriveChannelStatus({
+        channel: ch!,
+        inRoute: row.inRoute,
+        health: h,
+        lastTest,
+        now,
+        en,
+      });
+    const proto = ch ? effectiveProtocol(ch) : undefined;
     const name = isLocal ? (en ? "Local model" : "本地模型") : ch!.label || hostOf(ch!.base_url);
     const enabled = isLocal ? row.inRoute : Boolean(ch!.enabled && row.inRoute);
-    const sub = local
-      ? local.sub
-      : note
-        ? note.text
-        : h?.state === "failed" && h.last_error
-          ? h.last_error
-          : h?.state === "cooldown" && h.last_error
-            ? h.last_error
-            : hostOf(ch!.base_url);
-    const subTone = !isLocal && (note?.tone === "error" || (!note && h?.state === "failed")) ? "error" : note?.tone === "ok" ? "ok" : undefined;
+    const subError =
+      !isLocal && (h?.state === "failed" || h?.state === "cooldown" || h?.state === "half_open") && h.last_error
+        ? probeErrorMessage(h.last_error, lang, h.last_error_detail)
+        : "";
+    const sub = local ? local.sub : subError || hostOf(ch!.base_url);
+    const subTitle = [sub, local?.detail || h?.last_error_detail].filter(Boolean).join(" · ");
+    const subTone = !isLocal && h?.state === "failed" && h.last_error ? "error" : undefined;
 
     return (
       <li
         key={row.id}
         data-row={row.id}
+        data-first={row.id === metrics.firstEnabledId ? "" : undefined}
         class="rt-row"
         data-disabled={enabled ? undefined : ""}
         data-dragging={dragId === row.id ? "" : undefined}
@@ -377,7 +429,9 @@ export function ChannelsPage({
           if (drop?.id !== row.id || drop.pos !== pos) setDrop({ id: row.id, pos });
         }}
         onDragLeave={(e) => {
-          if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDrop((d) => (d?.id === row.id ? null : d));
+          if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) {
+            setDrop((d) => (d?.id === row.id ? null : d));
+          }
         }}
         onDrop={(e) => {
           e.preventDefault();
@@ -400,19 +454,34 @@ export function ChannelsPage({
         </span>
         <div class="rt-main">
           <div class="rt-title">
-            <span class="rt-name">{name}</span>
+            <span class="rt-name" title={name}>
+              {name}
+            </span>
             <span class="rt-tags">
-              <Tag>{isLocal ? "local" : ch!.kind === "deepl" ? "DeepL" : "LLM"}</Tag>
+              <Tag>{isLocal ? "local" : ch!.kind === "deepl" ? "DeepL" : en ? "LLM" : "大模型"}</Tag>
               {proto?.protocol && proto.protocol !== "deepl" ? (
-                <Tag tone={proto.detected ? "accent" : undefined} title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}>
+                <Tag
+                  tone={proto.detected ? "accent" : undefined}
+                  title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}
+                >
                   {protocolLabel(proto.protocol)}
                 </Tag>
               ) : ch?.kind === "llm" && ch.protocol === "auto" ? (
-                <Tag>auto</Tag>
+                <Tag
+                  title={
+                    en
+                      ? "Not probed yet. The protocol will be remembered after the first successful request."
+                      : "还没探测成功，第一次请求成功后会记住协议"
+                  }
+                >
+                  auto
+                </Tag>
               ) : null}
             </span>
           </div>
-          <StatusDot tone={status.tone}>{status.text}</StatusDot>
+          <StatusDot tone={status.tone} title={status.detail}>
+            {status.text}
+          </StatusDot>
         </div>
         <div class="rt-model">
           <span class="rt-model-name" title={isLocal ? data.settings.model : ch!.model}>
@@ -420,18 +489,18 @@ export function ChannelsPage({
           </span>
           <span
             class="rt-sub"
-            title={sub}
-            style={subTone === "error" ? { color: "var(--color-danger)" } : subTone === "ok" ? { color: "var(--color-success)" } : undefined}
+            title={subTitle}
+            style={subTone === "error" ? { color: "var(--color-danger)" } : undefined}
           >
             {sub}
           </span>
         </div>
         {isLocal ? (
           <span class="rt-latency" />
-        ) : testingId === row.id ? (
+        ) : testingIds[row.id] ? (
           <span class="rt-latency">{en ? "Testing…" : "测试中…"}</span>
         ) : (
-          renderLastTest(lastTestOf(ch!, test))
+          renderLastTest(lastTest)
         )}
         <span class="rt-switch">
           {row.inRoute ? (
@@ -447,7 +516,7 @@ export function ChannelsPage({
                 label={en ? `Move ${name} down` : `下移${name}`}
                 icon={<IconArrowDown size={14} />}
                 data-move="down"
-                disabled={index >= routeLen - 1}
+                disabled={index >= inRouteLen - 1}
                 onClick={() => move(row.id, 1)}
               />
             </span>
@@ -458,10 +527,16 @@ export function ChannelsPage({
           <Switch id={`rt-switch-${row.id}`} checked={enabled} onChange={(v) => void toggleRoute(row, v)} />
         </span>
         {isLocal ? (
-          <IconButton
-            label={en ? "Open deployments" : "打开部署"}
-            icon={<IconEdit size={15} />}
-            onClick={() => onNavigate("instances")}
+          <Menu
+            label={en ? `More actions for ${name}` : `${name}的更多操作`}
+            items={[
+              {
+                key: "deployments",
+                label: en ? "Manage deployments" : "管理部署",
+                icon: <IconEdit size={14} />,
+                onSelect: () => onNavigate("instances"),
+              },
+            ]}
           />
         ) : (
           <Menu
@@ -472,7 +547,7 @@ export function ChannelsPage({
                 key: "test",
                 label: en ? "Test" : "测试",
                 icon: <IconFlask size={14} />,
-                disabled: testingId === row.id,
+                disabled: Boolean(testingIds[row.id]),
                 onSelect: () => void runTest(ch!),
               },
               ...(ch!.kind === "llm"
@@ -481,7 +556,7 @@ export function ChannelsPage({
                       key: "models",
                       label: en ? "Fetch models" : "拉取模型",
                       icon: <IconRefresh size={14} />,
-                      disabled: fetchingId === row.id,
+                      disabled: Boolean(fetchingIds[row.id]),
                       onSelect: () => void fetchModels(ch!),
                     },
                   ]
@@ -494,33 +569,48 @@ export function ChannelsPage({
     );
   };
 
-  const routeLen = rows.filter((r) => r.inRoute).length;
+  const inRouteLen = rows.filter((r) => r.inRoute).length;
 
   return (
     <section class="panel mg-section">
       <PageHeader
         title={en ? "Channels" : "渠道"}
-        meta={state ? <span>{en ? `${routeLen} in route · ${channelCount} cloud` : `路由中 ${routeLen} 个 · 云端 ${channelCount} 个`}</span> : null}
+        meta={
+          state ? (
+            <span>
+              {en
+                ? `${metrics.enabledCount} enabled · ${channelCount} cloud`
+                : `已启用 ${metrics.enabledCount} 个 · 云端 ${channelCount} 个`}
+            </span>
+          ) : null
+        }
         description={
           en
             ? "Each paragraph tries these in order. When one is unavailable, the next one takes over."
             : "每段译文按下面的顺序依次尝试，前一个不可用时自动换下一个。"
         }
         actions={
-          <Button
-            size="sm"
-            variant={channelCount ? "primary" : "secondary"}
-            icon={<IconPlus size={14} />}
-            disabled={!state}
-            onClick={() => setEditing({})}
-          >
-            {en ? "Add channel" : "添加渠道"}
-          </Button>
+          state && channelCount > 0 ? (
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<IconPlus size={14} />}
+              onClick={() => setEditing({})}
+            >
+              {en ? "Add channel" : "添加渠道"}
+            </Button>
+          ) : null
         }
       />
 
       {loadError && !state ? (
-        <StateBlock kind="failed" title={en ? "Could not load channels" : "渠道列表加载失败"} message={loadError} onRetry={() => void load()} lang={lang} />
+        <StateBlock
+          kind="failed"
+          title={en ? "Could not load channels" : "渠道列表加载失败"}
+          message={loadError}
+          onRetry={() => void load()}
+          lang={lang}
+        />
       ) : (
         <Section
           title={en ? "Route order" : "路由顺序"}
@@ -532,7 +622,7 @@ export function ChannelsPage({
           ) : (
             <>
               <ol class="rt-list" ref={listRef} aria-label={en ? "Route order" : "路由顺序"}>
-                {rows.map((row, i) => renderRow(row, i, routeLen))}
+                {rows.map((row, i) => renderRow(row, i, inRouteLen))}
               </ol>
               {!channelCount ? (
                 <div style={{ borderTop: "1px solid var(--color-border)" }}>
@@ -554,23 +644,30 @@ export function ChannelsPage({
               ) : null}
               <div class="rt-foot">
                 <div class="rt-foot-text">
-                  <label class="rt-foot-title" for="rt-fastlane">
-                    {en ? "Cold-start fast lane" : "冷启动快通道"}
-                  </label>
+                  <div class="rt-foot-title-row">
+                    <label class="rt-foot-title" for="rt-fastlane">
+                      {en ? "Cold-start fast lane" : "冷启动快通道"}
+                    </label>
+                    {!metrics.fastlaneEffective ? <Tag>{en ? "Inactive" : "未生效"}</Tag> : null}
+                  </div>
                   <div class="rt-foot-desc">
-                    {localFirst
+                    {metrics.fastlaneEffective
                       ? en
                         ? "While the local model is starting, paragraphs on screen go to the next available channel first, so you are not left waiting."
                         : "本地模型还在启动时，屏幕上看得到的段落先交给下一个可用渠道，不用干等。"
-                      : en
-                        ? "Only applies when the local model is first in the route."
-                        : "只在本地模型排第一时生效。"}
+                      : !metrics.localFirst
+                        ? en
+                          ? "Active only when the local model is the first enabled route and an enabled cloud channel has a key."
+                          : "仅在本地模型为首个已启用路由且有可用云端渠道时生效。"
+                        : en
+                          ? "Add and enable a cloud channel with an API key for this to take effect."
+                          : "还需要至少一个已启用且填了 Key 的云端渠道才会生效。"}
                   </div>
                 </div>
                 <Switch
                   id="rt-fastlane"
                   checked={Boolean(state.cold_start_fastlane)}
-                  disabled={!localFirst}
+                  disabled={!metrics.fastlaneEffective}
                   onChange={(v) => void commitOrder(orderIds(), v)}
                 />
               </div>
@@ -580,9 +677,11 @@ export function ChannelsPage({
       )}
 
       {state ? (
-        <div class="rt-legend" aria-hidden="true">
+        <div class="rt-legend">
           <StatusDot tone="ok">{en ? "Ready" : "正常"}</StatusDot>
-          <StatusDot tone="warn">{en ? "Cooling down after errors, retried automatically" : "出错后冷却，到时自动重试"}</StatusDot>
+          <StatusDot tone="warn">
+            {en ? "Cooling down, waiting to retry, or last test failed" : "冷却中、等待重试或上次测试未通过"}
+          </StatusDot>
           <StatusDot tone="error">{en ? "Key or setup problem, fix and test again" : "Key 或配置有问题，改好后重新测试"}</StatusDot>
           <StatusDot tone="off">{en ? "Skipped" : "跳过"}</StatusDot>
         </div>
@@ -594,7 +693,12 @@ export function ChannelsPage({
         en={en}
         lastTest={editing?.channel ? tests[editing.channel.id] : undefined}
         onClose={() => setEditing(null)}
-        onSaved={() => void load()}
+        onSaved={(saved) => {
+          setState((s) =>
+            s ? { ...s, channels: s.channels.map((c) => (c.id === saved.id ? saved : c)) } : s,
+          );
+          void load();
+        }}
         onTested={(id, outcome) => setTests((t) => ({ ...t, [id]: outcome }))}
       />
     </section>
