@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/catalog"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +19,89 @@ import (
 	"strings"
 	"time"
 )
+
+var validManagerRoutes = map[string]bool{
+	"overview":   true,
+	"translate":  true,
+	"instances":  true,
+	"models":     true,
+	"channels":   true,
+	"cache":      true,
+	"device":     true,
+	"connection": true,
+	"activity":   true,
+	"updates":    true,
+}
+
+var ssePingInterval = 15 * time.Second
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, allowUnknown bool, v any) (int, string) {
+	if r.Body == nil {
+		return 400, "invalid_json"
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	if !allowUnknown {
+		d.DisallowUnknownFields()
+	}
+	if err := d.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return 413, "payload_too_large"
+		}
+		return 400, "invalid_json"
+	}
+	if err := d.Decode(&struct{}{}); err != io.EOF {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return 413, "payload_too_large"
+		}
+		return 400, "invalid_json"
+	}
+	return 0, ""
+}
+
+func decodeStrict(w http.ResponseWriter, r *http.Request, maxBytes int64, v any) (int, string) {
+	return decodeJSONBody(w, r, maxBytes, false, v)
+}
+
+func decodeCompat(w http.ResponseWriter, r *http.Request, maxBytes int64, v any) (int, string) {
+	return decodeJSONBody(w, r, maxBytes, true, v)
+}
+
+func parseStrictOrigin(raw string) (*url.URL, bool) {
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return nil, false
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f {
+			return nil, false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" {
+		return nil, false
+	}
+	switch u.Scheme {
+	case "http", "https":
+		if !strings.EqualFold(raw, u.Scheme+"://"+u.Host) {
+			return nil, false
+		}
+		return u, true
+	case "chrome-extension":
+		if u.Port() != "" || !strings.EqualFold(raw, "chrome-extension://"+u.Host) {
+			return nil, false
+		}
+		return u, true
+	default:
+		return nil, false
+	}
+}
+
+func extensionCORSAllowedPath(path string) bool {
+	return extensionAllowedRoutes[path] ||
+		path == "/api/v1/extension/pair/request" ||
+		path == "/api/v1/extension/pair/poll"
+}
 
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -36,11 +121,33 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ui-events", a.auth(a.uiEvents))
 	mux.HandleFunc("GET /api/v1/status", a.auth(a.status))
 	mux.HandleFunc("POST /api/v1/manager/show", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Route string `json:"route"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
+				fail(w, status, code)
+				return
+			}
+		}
+		route := strings.TrimSpace(body.Route)
+		if route != "" && !validManagerRoutes[route] {
+			fail(w, 400, "invalid_route")
+			return
+		}
 		a.mu.Lock()
 		d := a.desktop
 		a.mu.Unlock()
 		if d != nil {
-			d.Show()
+			if route != "" {
+				if sr, ok := d.(interface{ ShowRoute(string) }); ok {
+					sr.ShowRoute(route)
+				} else {
+					d.Show()
+				}
+			} else {
+				d.Show()
+			}
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
@@ -110,8 +217,8 @@ func (a *App) Handler() http.Handler {
 			ID      string `json:"id"`
 			Version string `json:"version"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		if err := a.deleteModel(v.ID, v.Version); err != nil {
@@ -151,8 +258,8 @@ func (a *App) Handler() http.Handler {
 			Version string `json:"version"`
 			Backend string `json:"backend"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		a.lifecycle.Lock()
@@ -233,8 +340,8 @@ func (a *App) Handler() http.Handler {
 		var v struct {
 			ID string `json:"id"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": a.cancelOperation(v.ID)})
@@ -261,33 +368,47 @@ func (a *App) Handler() http.Handler {
 		if err != nil {
 			host = r.Host
 		}
-		ip := net.ParseIP(host)
-		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		normHost := strings.TrimSuffix(strings.ToLower(host), ".")
+		ip := net.ParseIP(normHost)
+		if normHost != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			fail(w, 403, "host_rejected")
 			return
 		}
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			u, err := url.Parse(origin)
+			u, ok := parseStrictOrigin(origin)
 			allowed := false
-			if err == nil {
+			emitCORS := false
+			if ok {
 				if u.Scheme == "chrome-extension" {
 					allowed = a.allowedExtensionID(u.Host)
-				} else if u.Host == r.Host && (u.Scheme == "http" || u.Scheme == "https") {
+					emitCORS = allowed && extensionCORSAllowedPath(r.URL.Path)
+				} else if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
 					allowed = true
+					emitCORS = true
 				}
 			}
 			if !allowed {
 				fail(w, 403, "origin_rejected")
 				return
 			}
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
-		}
-		if r.Method == "OPTIONS" {
+			if emitCORS {
+				canonicalOrigin := u.Scheme + "://" + u.Host
+				w.Header().Set("Access-Control-Allow-Origin", canonicalOrigin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
+			}
+			if r.Method == "OPTIONS" {
+				if !emitCORS {
+					fail(w, 403, "origin_rejected")
+					return
+				}
+				w.WriteHeader(204)
+				return
+			}
+		} else if r.Method == "OPTIONS" {
 			w.WriteHeader(204)
 			return
 		}
@@ -327,10 +448,10 @@ func (a *App) allowedExtensionID(extID string) bool {
 	return false
 }
 
-func (a *App) authorized(r *http.Request) bool {
+func (a *App) authIdentity(r *http.Request) (kind string, callerID string) {
 	expected := a.token()
 	if expected == "" {
-		return false
+		return "", ""
 	}
 	token := ""
 	usedCookie := false
@@ -344,27 +465,44 @@ func (a *App) authorized(r *http.Request) bool {
 		}
 	}
 	if token == "" {
-		return false
+		return "", ""
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
-		if !usedCookie && a.authorizedExtensionToken(r, token) {
-			return true
+		if !usedCookie {
+			if g, ok := a.authorizedExtensionGrant(r, token); ok {
+				return "client", "grant:" + g.ID
+			}
 		}
-		return false
+		return "", ""
 	}
 	// Protect Cookie-authenticated state-changing requests against cross-port localhost CSRF (M-S13).
 	if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 		if r.Header.Get("X-Mistral-UI") == "1" || r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			return true
+			return "admin", "admin"
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			if u, err := url.Parse(origin); err == nil && u.Host == r.Host && (u.Scheme == "http" || u.Scheme == "https") {
-				return true
+			if u, ok := parseStrictOrigin(origin); ok && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
+				return "admin", "admin"
 			}
 		}
-		return false
+		return "", ""
 	}
-	return true
+	return "admin", "admin"
+}
+
+func (a *App) authorized(r *http.Request) bool {
+	kind, _ := a.authIdentity(r)
+	return kind != ""
+}
+
+func (a *App) isAdminRequest(r *http.Request) bool {
+	kind, _ := a.authIdentity(r)
+	return kind == "admin"
+}
+
+func (a *App) callerIdentity(r *http.Request) string {
+	_, id := a.authIdentity(r)
+	return id
 }
 func (a *App) auth(f http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -463,7 +601,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"evicted_deployments":   evicted,
 		"temp_storage":          scanTempStorage(a.dataDir),
 		"translation_store":     storeStat,
-		"extension":             a.root().extensionStatusSnapshot(),
+		"extension":             a.root().extensionStatusSnapshotFor(a.isAdminRequest(r)),
 		"extension_version":     a.root().ExtensionBundleVersion(),
 		"ocr":                   a.root().ensureOCRSupervisor().Status(),
 		"operations":            ops,
@@ -498,8 +636,8 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
 		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 	}
-	if err := decode(r, &v); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Theme != nil && *v.Theme != "system" && *v.Theme != "light" && *v.Theme != "dark" {
@@ -639,8 +777,10 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	a.status(w, r)
 }
 func (a *App) events(w http.ResponseWriter, r *http.Request) {
+	isAdmin := a.isAdminRequest(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	f, ok := w.(http.Flusher)
 	if !ok {
 		return
@@ -649,6 +789,8 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	lastPayload := ""
+	lastPing := time.Now()
 	for {
 		a.root().mu.Lock()
 		views := make([]ChannelView, len(a.root().config.Channels))
@@ -664,17 +806,28 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 			"operations":          a.operationSnapshot(),
 			"deployments":         a.deploymentViews(),
 			"extension_version":   a.root().ExtensionBundleVersion(),
-			"extension":           a.root().extensionStatusSnapshot(),
+			"extension":           a.root().extensionStatusSnapshotFor(isAdmin),
 			"channels":            views,
 			"route_order":         order,
 			"cold_start_fastlane": fastlane,
 			"cache_fallback_any":  fallbackAny,
 			"route_health":        a.root().routeHealthSnapshot(),
 		})
-		if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
-			return
+		curPayload := string(b)
+		if curPayload != lastPayload {
+			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
+				return
+			}
+			f.Flush()
+			lastPayload = curPayload
+			lastPing = time.Now()
+		} else if time.Since(lastPing) >= ssePingInterval {
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			f.Flush()
+			lastPing = time.Now()
 		}
-		f.Flush()
 		select {
 		case <-r.Context().Done():
 			return
@@ -724,8 +877,8 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		Repository string `json:"repository"`
 		Backend    string `json:"backend"`
 	}
-	if decode(r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Kind != "engine" && v.Kind != "model" {
@@ -779,8 +932,11 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) managerLogs(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
+	dataDir := a.dataDir
 	secrets := make([]string, 0, len(a.config.Channels)+len(a.config.ClientTokens)+1)
-	secrets = append(secrets, a.config.Token)
+	if a.config.Token != "" {
+		secrets = append(secrets, a.config.Token)
+	}
 	for _, ch := range a.config.Channels {
 		if ch.APIKey != "" {
 			secrets = append(secrets, ch.APIKey)
@@ -792,22 +948,7 @@ func (a *App) managerLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.Unlock()
-	logs := ""
-	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
-		defer f.Close()
-		info, _ := f.Stat()
-		if info != nil && info.Size() > 64<<10 {
-			_, _ = f.Seek(-(64 << 10), 2)
-		}
-		b := make([]byte, 64<<10)
-		n, _ := f.Read(b)
-		logs = string(b[:n])
-		for _, s := range secrets {
-			if s != "" {
-				logs = strings.ReplaceAll(logs, s, "[redacted]")
-			}
-		}
-	}
+	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
 	writeJSON(w, 200, map[string]string{"logs": logs})
 }
 func (a *App) devices(w http.ResponseWriter, r *http.Request) {

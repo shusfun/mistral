@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -94,6 +95,7 @@ type Store struct {
 	path      string
 	validator ValidatorFunc
 
+	flushMu       sync.Mutex
 	mu            sync.Mutex
 	budgetBytes   int64
 	pending       map[string]pendingModelItem
@@ -490,8 +492,14 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 func (s *Store) SaveRevision(entry RevisionEntry) (int, bool, error) {
 	source := NormalizeSource(entry.Source)
 	translation := strings.TrimSpace(entry.Translation)
-	if source == "" || len(source) > 24000 || !s.validator(source, translation) {
-		return 0, false, errors.New("INVALID_TRANSLATION")
+	if source == "" {
+		return 0, false, errors.New("translation_input_empty")
+	}
+	if utf8.RuneCountInString(source) > 8000 {
+		return 0, false, errors.New("translation_segment_too_long")
+	}
+	if !s.validator(source, translation) {
+		return 0, false, errors.New("invalid_translation")
 	}
 	srcLang := NormalizeLang(entry.SourceLang)
 	tgtLang := NormalizeLang(entry.TargetLang)
@@ -736,7 +744,7 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 		src := NormalizeSource(raw.Source)
 		tr := strings.TrimSpace(raw.Translation)
 		sc := strings.TrimSpace(raw.Scope)
-		if src == "" || len(src) > 24000 || sc == "" || !s.validator(src, tr) {
+		if src == "" || utf8.RuneCountInString(src) > 8000 || sc == "" || !s.validator(src, tr) {
 			continue
 		}
 		channel := raw.Channel
@@ -799,6 +807,12 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 }
 
 func (s *Store) Flush() error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	return s.flushLocked()
+}
+
+func (s *Store) flushLocked() error {
 	s.mu.Lock()
 	if s.flushTimer != nil {
 		s.flushTimer.Stop()
@@ -879,7 +893,7 @@ func (s *Store) Flush() error {
 		}
 	}
 
-	_ = s.TrimModelCache(incomingBytes)
+	_ = s.trimModelCacheLocked(incomingBytes)
 
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
@@ -966,7 +980,7 @@ func (s *Store) Flush() error {
 		}
 	}
 
-	return s.TrimModelCache(0)
+	return s.trimModelCacheLocked(0)
 }
 
 func (s *Store) setWriteError(code string) {
@@ -976,6 +990,12 @@ func (s *Store) setWriteError(code string) {
 }
 
 func (s *Store) TrimModelCache(incomingBytes int64) error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	return s.trimModelCacheLocked(incomingBytes)
+}
+
+func (s *Store) trimModelCacheLocked(incomingBytes int64) error {
 	s.mu.Lock()
 	budget := s.budgetBytes
 	dirtyCopy := make(map[string]int64, len(s.dirtyUsed))
@@ -1060,10 +1080,17 @@ func (s *Store) TrimModelCache(incomingBytes int64) error {
 }
 
 func (s *Store) ClearModelCache() error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+	return s.clearModelCacheLocked()
+}
+
+func (s *Store) clearModelCacheLocked() error {
 	s.mu.Lock()
 	s.pending = make(map[string]pendingModelItem)
 	s.pendingBytes = 0
 	s.dirtyUsed = make(map[string]int64)
+	s.cacheStats = make(map[string]*scopeCounter)
 	s.writeError = ""
 	s.mu.Unlock()
 	s.hot.Clear()

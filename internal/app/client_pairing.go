@@ -3,23 +3,64 @@ package app
 import (
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	clientAPIVersion           = 1
-	minClientAPIVersion        = 1
-	clientTypeBrowserExtension = "browser_extension"
-	clientTypeT3PowerTools     = "t3_powertools"
+	clientAPIVersion             = 1
+	minClientAPIVersion          = 1
+	clientTypeBrowserExtension   = "browser_extension"
+	clientTypeT3PowerTools       = "t3_powertools"
+	maxClientLabelRunes          = 120
+	maxClientVersionRunes        = 64
+	maxPendingPairings           = 32
+	maxClientPresenceEntries     = 128
+	clientPresenceTTL            = 24 * time.Hour
+	pairPopupCooldown            = 30 * time.Second
+	pairRateWindow               = time.Minute
+	maxPairRequestsPerClient     = 6
+	maxPairRequestsGlobal        = 30
 )
+
+type pairRateState struct {
+	globalTimes  []time.Time
+	clientTimes  map[string][]time.Time
+	lastNotified map[string]time.Time
+}
+
+var pairRateRegistry sync.Map // map[*App]*pairRateState
+
+func getPairRateState(root *App) *pairRateState {
+	if v, ok := pairRateRegistry.Load(root); ok {
+		return v.(*pairRateState)
+	}
+	st := &pairRateState{
+		clientTimes:  make(map[string][]time.Time),
+		lastNotified: make(map[string]time.Time),
+	}
+	actual, _ := pairRateRegistry.LoadOrStore(root, st)
+	return actual.(*pairRateState)
+}
+
+func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
+	n := 0
+	for _, ts := range list {
+		if !ts.Before(cutoff) {
+			list[n] = ts
+			n++
+		}
+	}
+	return list[:n]
+}
 
 var t3ClientIDRe = regexp.MustCompile(`^[a-z0-9-]{8,64}$`)
 
@@ -61,12 +102,9 @@ func randomSixDigitCode() string {
 }
 
 func parseExtensionOriginID(r *http.Request) (string, bool) {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return "", false
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "chrome-extension" || u.Host == "" {
+	origin := r.Header.Get("Origin")
+	u, ok := parseStrictOrigin(origin)
+	if !ok || u.Scheme != "chrome-extension" || u.Host == "" {
 		return "", false
 	}
 	return strings.ToLower(strings.TrimSpace(u.Host)), true
@@ -97,12 +135,32 @@ func (a *App) recordClientSeen(clientType, clientID, version string) {
 	root := a.root()
 	key := clientPresenceKey(clientType, clientID)
 	now := time.Now().UTC()
+	cutoff := now.Add(-clientPresenceTTL)
 	root.mu.Lock()
 	if root.clientPresence == nil {
 		root.clientPresence = make(map[string]*clientPresenceEntry)
 	}
+	for k, e := range root.clientPresence {
+		if e == nil || e.lastSeenAt.Before(cutoff) {
+			delete(root.clientPresence, k)
+		}
+	}
 	entry := root.clientPresence[key]
 	if entry == nil {
+		for len(root.clientPresence) >= maxClientPresenceEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, e := range root.clientPresence {
+				if oldestKey == "" || e.lastSeenAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = e.lastSeenAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(root.clientPresence, oldestKey)
+		}
 		entry = &clientPresenceEntry{}
 		root.clientPresence[key] = entry
 	}
@@ -146,16 +204,21 @@ func (a *App) findClientGrantByBearer(r *http.Request, bearer string) (ClientGra
 	return ClientGrant{}, false
 }
 
-func (a *App) authorizedExtensionToken(r *http.Request, bearer string) bool {
+func (a *App) authorizedExtensionGrant(r *http.Request, bearer string) (ClientGrant, bool) {
 	if bearer == "" || !extensionAllowedRoutes[r.URL.Path] {
-		return false
+		return ClientGrant{}, false
 	}
 	g, ok := a.findClientGrantByBearer(r, bearer)
 	if !ok {
-		return false
+		return ClientGrant{}, false
 	}
 	a.recordClientSeen(g.ClientType, g.ClientID, "")
-	return true
+	return g, true
+}
+
+func (a *App) authorizedExtensionToken(r *http.Request, bearer string) bool {
+	_, ok := a.authorizedExtensionGrant(r, bearer)
+	return ok
 }
 
 func (a *App) prunePairingsLocked() {
@@ -195,7 +258,10 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 		ExtensionID string `json:"extension_id"`
 		Version     string `json:"version"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body)
+	if status, code := decodeStrict(w, r, 16*1024, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
 
 	clientType := strings.TrimSpace(strings.ToLower(body.ClientType))
 	if clientType == "" {
@@ -204,15 +270,20 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	var clientID string
 	switch clientType {
 	case clientTypeBrowserExtension:
-		if hasExtOrigin {
-			clientID = extID
-		} else {
-			clientID = strings.ToLower(strings.TrimSpace(body.ClientID))
-			if clientID == "" {
-				clientID = strings.ToLower(strings.TrimSpace(body.ExtensionID))
-			}
+		if !hasExtOrigin {
+			fail(w, 403, "origin_rejected")
+			return
 		}
-		if clientID == "" || !root.allowedExtensionID(clientID) {
+		clientID = extID
+		if bc := strings.ToLower(strings.TrimSpace(body.ClientID)); bc != "" && bc != extID {
+			fail(w, 403, "origin_rejected")
+			return
+		}
+		if be := strings.ToLower(strings.TrimSpace(body.ExtensionID)); be != "" && be != extID {
+			fail(w, 403, "origin_rejected")
+			return
+		}
+		if !root.allowedExtensionID(clientID) {
 			fail(w, 403, "origin_rejected")
 			return
 		}
@@ -233,27 +304,82 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 
 	clientLabel := strings.TrimSpace(body.ClientLabel)
 	version := strings.TrimSpace(body.Version)
+	if utf8.RuneCountInString(clientLabel) > maxClientLabelRunes || utf8.RuneCountInString(version) > maxClientVersionRunes {
+		fail(w, 400, "invalid_request")
+		return
+	}
+
+	now := time.Now().UTC()
+	cutoff := now.Add(-pairRateWindow)
+	clientKey := clientPresenceKey(clientType, clientID)
 
 	root.pairingMu.Lock()
+	rate := getPairRateState(root)
+	rate.globalTimes = pruneTimes(rate.globalTimes, cutoff)
+	for k, ts := range rate.clientTimes {
+		pruned := pruneTimes(ts, cutoff)
+		if len(pruned) == 0 {
+			delete(rate.clientTimes, k)
+		} else {
+			rate.clientTimes[k] = pruned
+		}
+	}
+	for k, t := range rate.lastNotified {
+		if t.Before(now.Add(-10 * time.Minute)) {
+			delete(rate.lastNotified, k)
+		}
+	}
+	if len(rate.globalTimes) >= maxPairRequestsGlobal {
+		retryAfter := int(rate.globalTimes[0].Add(pairRateWindow).Sub(now).Seconds()) + 1
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		root.pairingMu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		fail(w, 429, "rate_limited")
+		return
+	}
+	ct := rate.clientTimes[clientKey]
+	if len(ct) >= maxPairRequestsPerClient {
+		retryAfter := int(ct[0].Add(pairRateWindow).Sub(now).Seconds()) + 1
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		root.pairingMu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		fail(w, 429, "rate_limited")
+		return
+	}
+	rate.globalTimes = append(rate.globalTimes, now)
+	rate.clientTimes[clientKey] = append(ct, now)
+
 	if root.pendingPairings == nil {
 		root.pendingPairings = make(map[string]*PairingTicket)
 	}
 	root.prunePairingsLocked()
 	var ticket *PairingTicket
+	pendingCount := 0
 	for _, existing := range root.pendingPairings {
-		if existing.ClientType == clientType && existing.ClientID == clientID && existing.Status == "pending" {
-			ticket = existing
-			if version != "" {
-				ticket.Version = version
+		if existing.Status == "pending" {
+			pendingCount++
+			if existing.ClientType == clientType && existing.ClientID == clientID {
+				ticket = existing
+				if version != "" {
+					ticket.Version = version
+				}
+				if clientLabel != "" {
+					ticket.ClientLabel = clientLabel
+				}
 			}
-			if clientLabel != "" {
-				ticket.ClientLabel = clientLabel
-			}
-			break
 		}
 	}
-	now := time.Now().UTC()
+	shouldNotify := false
 	if ticket == nil {
+		if pendingCount >= maxPendingPairings {
+			root.pairingMu.Unlock()
+			fail(w, 429, "too_many_pending_pairings")
+			return
+		}
 		ticket = &PairingTicket{
 			RequestID:   randomToken()[:24],
 			Code:        randomSixDigitCode(),
@@ -269,6 +395,11 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 			ticket.ExtensionID = clientID
 		}
 		root.pendingPairings[ticket.RequestID] = ticket
+		shouldNotify = true
+		rate.lastNotified[clientKey] = now
+	} else if last, ok := rate.lastNotified[clientKey]; !ok || now.Sub(last) >= pairPopupCooldown {
+		shouldNotify = true
+		rate.lastNotified[clientKey] = now
 	}
 	resp := map[string]any{
 		"request_id": ticket.RequestID,
@@ -278,12 +409,13 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	root.pairingMu.Unlock()
 
-	root.recordClientSeen(clientType, clientID, version)
-	root.mu.Lock()
-	d := root.desktop
-	root.mu.Unlock()
-	if d != nil {
-		d.Show()
+	if shouldNotify {
+		root.mu.Lock()
+		d := root.desktop
+		root.mu.Unlock()
+		if d != nil {
+			d.Show()
+		}
 	}
 	writeJSON(w, 200, resp)
 }
@@ -341,7 +473,11 @@ func (a *App) extensionPairApprove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RequestID string `json:"request_id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
+	if status, code := decodeStrict(w, r, 16*1024, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if strings.TrimSpace(body.RequestID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -400,15 +536,31 @@ func (a *App) extensionPairReject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RequestID string `json:"request_id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
+	if status, code := decodeStrict(w, r, 16*1024, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	reqID := strings.TrimSpace(body.RequestID)
+	if reqID == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
 	root.pairingMu.Lock()
-	if t, ok := root.pendingPairings[strings.TrimSpace(body.RequestID)]; ok {
-		t.Status = "rejected"
+	root.prunePairingsLocked()
+	t, ok := root.pendingPairings[reqID]
+	if !ok {
+		root.pairingMu.Unlock()
+		fail(w, 404, "pairing_not_found")
+		return
 	}
+	if t.Status != "pending" {
+		root.pairingMu.Unlock()
+		fail(w, 409, "pairing_not_pending")
+		return
+	}
+	t.Status = "rejected"
 	root.pairingMu.Unlock()
+	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -417,7 +569,11 @@ func (a *App) extensionPairRevoke(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+	if status, code := decodeStrict(w, r, 16*1024, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if strings.TrimSpace(body.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -445,7 +601,12 @@ func (a *App) extensionHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Version string `json:"version"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeCompat(w, r, 4096, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+	}
 	if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
 		bearer := strings.TrimPrefix(authHdr, "Bearer ")
 		if g, ok := root.findClientGrantByBearer(r, bearer); ok {
@@ -477,17 +638,24 @@ func (a *App) extensionHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) extensionStatusSnapshot() map[string]any {
+	return a.extensionStatusSnapshotFor(true)
+}
+
+func (a *App) extensionStatusSnapshotFor(includePending bool) map[string]any {
 	root := a.root()
-	root.pairingMu.Lock()
-	root.prunePairingsLocked()
-	pending := make([]PairingTicket, 0, len(root.pendingPairings))
-	for _, t := range root.pendingPairings {
-		if t.Status == "pending" {
-			pending = append(pending, *t)
+	var pending []PairingTicket
+	if includePending {
+		root.pairingMu.Lock()
+		root.prunePairingsLocked()
+		pending = make([]PairingTicket, 0, len(root.pendingPairings))
+		for _, t := range root.pendingPairings {
+			if t.Status == "pending" {
+				pending = append(pending, *t)
+			}
 		}
+		root.pairingMu.Unlock()
+		sort.Slice(pending, func(i, j int) bool { return pending[i].CreatedAt.Before(pending[j].CreatedAt) })
 	}
-	root.pairingMu.Unlock()
-	sort.Slice(pending, func(i, j int) bool { return pending[i].CreatedAt.Before(pending[j].CreatedAt) })
 
 	root.mu.Lock()
 	grants := make([]map[string]any, 0, len(root.config.ClientTokens))
@@ -543,7 +711,7 @@ func (a *App) extensionStatusSnapshot() map[string]any {
 		cp := latestSeen
 		seenPtr = &cp
 	}
-	return map[string]any{
+	out := map[string]any{
 		"directory":        dir,
 		"bundle_version":   bundleVer,
 		"paired":           len(grants) > 0,
@@ -551,6 +719,9 @@ func (a *App) extensionStatusSnapshot() map[string]any {
 		"last_seen_at":     seenPtr,
 		"reported_version": latestExtVer,
 		"grants":           grants,
-		"pending_pairings": pending,
 	}
+	if includePending {
+		out["pending_pairings"] = pending
+	}
+	return out
 }

@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -134,9 +136,9 @@ func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
 		Model   string `json:"model"`
 		All     bool   `json:"all"`
 	}
-	if r.ContentLength > 0 {
-		if err := decode(r, &body); err != nil {
-			fail(w, 400, "invalid_json")
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+			fail(w, status, code)
 			return
 		}
 	}
@@ -218,7 +220,11 @@ func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
 		Enabled  *bool  `json:"enabled"`
 		Priority *int   `json:"priority"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if strings.TrimSpace(body.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -239,7 +245,11 @@ func (a *App) packsActionHandler(action string) http.HandlerFunc {
 		var body struct {
 			ID string `json:"id"`
 		}
-		if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+		if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+		if strings.TrimSpace(body.ID) == "" {
 			fail(w, 400, "invalid_json")
 			return
 		}
@@ -284,8 +294,17 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		TargetLang  string `json:"target_lang"`
 		Domain      string `json:"domain"`
 	}
-	if decode(r, &body) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	normSrc := store.NormalizeSource(body.Source)
+	if normSrc == "" {
+		fail(w, 400, "translation_input_empty")
+		return
+	}
+	if utf8.RuneCountInString(normSrc) > maxTranslationSegmentChars {
+		fail(w, 400, "translation_segment_too_long")
 		return
 	}
 	rev, unchanged, err := st.SaveRevision(store.RevisionEntry{
@@ -297,7 +316,7 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		TraceID:     traceRoot(r.Header.Get("traceparent")),
 	})
 	if err != nil {
-		fail(w, 400, err.Error())
+		fail(w, 400, strings.ToLower(err.Error()))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"revision": rev, "unchanged": unchanged})
@@ -328,8 +347,8 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		Key   string `json:"key"`
 		Clear bool   `json:"clear"`
 	}
-	if decode(r, &body) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	var err error
@@ -345,7 +364,35 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, st.Status())
 }
 
+func isStandardDataDir(currentDataDir string) bool {
+	if strings.TrimSpace(currentDataDir) == "" {
+		return false
+	}
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return false
+	}
+	stdDir := filepath.Join(base, "mistral")
+	absStd, err := filepath.Abs(stdDir)
+	if err != nil {
+		return false
+	}
+	absCur, err := filepath.Abs(currentDataDir)
+	if err != nil {
+		return false
+	}
+	absStd = filepath.Clean(absStd)
+	absCur = filepath.Clean(absCur)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(absStd, absCur)
+	}
+	return absStd == absCur
+}
+
 func legacyManagerDirPath(currentDataDir string) (string, bool) {
+	if !isStandardDataDir(currentDataDir) {
+		return "", false
+	}
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
 		return "", false
@@ -401,10 +448,18 @@ func (a *App) legacyStorageStatusHandler(w http.ResponseWriter, _ *http.Request)
 }
 
 func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request) {
+	if !isStandardDataDir(a.root().dataDir) {
+		fail(w, 403, "legacy_cleanup_forbidden")
+		return
+	}
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}
-	if decode(r, &body) != nil || !body.Confirm {
+	if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if !body.Confirm {
 		fail(w, 400, "confirmation_required")
 		return
 	}

@@ -46,3 +46,7 @@
 - **后台标签页**：切走标签页不会取消排队，仅降为低优先级继续完成翻译；优先级更新（`POST /api/v1/translate/priority`）对所有路由排队均生效。
 - **管理器离线/更新**：页面提示条会明确显示「mistral 管理器未运行」「尚未与 mistral 配对」或「管理器正在更新重启」，并提供快捷操作入口，不会伪装成普通翻译失败。
 - **客户端接口版本**：`/healthz` 与 `POST /api/v1/extension/heartbeat` 返回 `api_version`、`min_client_api_version`；heartbeat 另返回 `routes` 路由摘要供客户端只读展示。
+- **输入上限与能力发现**：`/api/v1/translate`、`/api/v1/translate/stream`、`/api/v1/translate/lookup`、`/api/v1/revisions` 统一按 Unicode 字符计数，上限为单段 **8000** 字符、单次 **256** 段、总计 **64000** 字符（`/api/v1/capabilities` 的 `limits` 字段公开同一组值）。
+- **常用错误码**：`translation_input_empty`、`translation_too_many_segments`、`translation_segment_too_long`、`translation_total_too_long`、`invalid_stream_id`、`invalid_segment_index`、`duplicate_segment_index`、`stream_id_conflict`（409）、`invalid_translation`、`deployment_unknown`（404）、`local_route_disabled`（503）、`pairing_not_found`（404）、`pairing_not_pending`（409）、`payload_too_large`（413）、`rate_limited`（429）、`too_many_pending_pairings`（429）。
+- **安全与配对校验**：`browser_extension` 配对必须携带严格校验的 `chrome-extension://` Origin；`t3_powertools` 禁止携带 Origin。待审批配对单最多 32 条并按客户端和全局限流；使用客户端令牌调用 `/api/v1/status` 或 `/api/v1/events` 不会返回 `pending_pairings`。`POST /api/v1/manager/show` 可选接收 `{ "route": "<管理台路由名>" }`（仅接受管理台既有路由）。
+- **流式与重试提示**：`/api/v1/translate/stream` 同批与在途相同原文自动去重并分发结果；`stream_id` 与 `tab_id` 均绑定调用方身份，标签页被新会话顶掉时推送 `{"type":"cancelled","reason":"superseded"}` 事件；段错误事件带 `route_id` 与 `retry_after_seconds`；`/api/v1/translate` 全失败返回 503 时带 `Retry-After` 头。`/api/v1/events` SSE 仅在内容变化时推送完整快照，空闲每 15 秒发送 `: ping` 并带 `X-Accel-Buffering: no`。

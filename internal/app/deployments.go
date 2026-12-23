@@ -376,6 +376,11 @@ func (a *App) routeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.URL.Query().Get("instance")
 	if r.URL.Path == "/v1/chat/completions" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			fail(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
 		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 		var p struct {
 			Model string `json:"model"`
