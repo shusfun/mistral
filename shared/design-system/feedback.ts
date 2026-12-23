@@ -320,11 +320,23 @@ class FeedbackStore {
     danger?: boolean;
     lang?: string | null;
   }): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
+    return this.enqueueConfirmRequest(options).promise;
+  }
+
+  enqueueConfirmRequest(options: {
+    message: string;
+    title?: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    danger?: boolean;
+    lang?: string | null;
+  }): { id: number; promise: Promise<boolean> } {
+    const id = nextConfirmId++;
+    const promise = new Promise<boolean>((resolve) => {
       this.confirmQueue = [
         ...this.confirmQueue,
         {
-          id: nextConfirmId++,
+          id,
           title: options.title,
           message: options.message,
           confirmLabel: options.confirmLabel,
@@ -336,6 +348,17 @@ class FeedbackStore {
       ];
       this.notify();
     });
+    return { id, promise };
+  }
+
+  cancelConfirm(id: number): boolean {
+    const idx = this.confirmQueue.findIndex((item) => item.id === id);
+    if (idx < 0) return false;
+    const [removed] = this.confirmQueue.splice(idx, 1);
+    this.confirmQueue = [...this.confirmQueue];
+    this.notify();
+    removed.resolve(false);
+    return true;
   }
 
   resolveActiveConfirm(accepted: boolean) {
@@ -468,4 +491,67 @@ export function createRequestGate() {
       return seq;
     },
   };
+}
+
+// 掩码占位符仅由圆点、中点或星号构成（长度 ≥ 3），任何情况下都禁止复制进剪贴板。
+const MASK_PLACEHOLDER_RE = /^[\u2022\u25CF\u00B7*]{3,}$/;
+
+export function isMaskedPlaceholder(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length >= 3 && MASK_PLACEHOLDER_RE.test(trimmed);
+}
+
+export function resolveCopyText({
+  value,
+  masked = false,
+  copyValue,
+}: {
+  value: string;
+  masked?: boolean;
+  copyValue?: string;
+}): string | undefined {
+  if (copyValue && !isMaskedPlaceholder(copyValue)) {
+    return copyValue;
+  }
+  if (masked) {
+    return undefined;
+  }
+  if (value && !isMaskedPlaceholder(value)) {
+    return value;
+  }
+  return undefined;
+}
+
+export function computeNextFocusIndex(
+  currentIndex: number,
+  count: number,
+  shiftKey: boolean,
+): number {
+  if (count <= 0) return -1;
+  if (shiftKey) {
+    return currentIndex <= 0 || currentIndex >= count ? count - 1 : currentIndex - 1;
+  }
+  return currentIndex < 0 || currentIndex >= count - 1 ? 0 : currentIndex + 1;
+}
+
+export function formatStepperTitle(
+  action: "decrease" | "increase",
+  title: string | undefined,
+  en: boolean,
+): string {
+  const label = title?.trim();
+  if (action === "decrease") {
+    return label ? (en ? `Decrease ${label}` : `减小${label}`) : en ? "Decrease" : "减小";
+  }
+  return label ? (en ? `Increase ${label}` : `增大${label}`) : en ? "Increase" : "增大";
+}
+
+export function hasActiveTopPopover<T>(
+  openItems: readonly T[],
+  staleItems: ReadonlySet<T>,
+): boolean {
+  for (const item of openItems) {
+    if (!staleItems.has(item)) return true;
+  }
+  return false;
 }
