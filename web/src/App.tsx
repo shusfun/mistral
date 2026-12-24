@@ -40,7 +40,8 @@ import {
   type ManagerLocale,
 } from "./i18n";
 import { VALID_ROUTE_IDS, routeForOperation } from "./long-task";
-import { formatOperationKind } from "./operation-labels";
+import { formatOperationCompletedText, formatOperationKind } from "./operation-labels";
+import { shouldReloadForServerIdentity, type ServerIdentity } from "./update-check";
 import { ActivityPage } from "./pages/ActivityPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { DeploymentsPage } from "./pages/DeploymentsPage";
@@ -149,6 +150,32 @@ export function App() {
   const navRef = useRef<HTMLElement | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
   const prevRouteRef = useRef<RouteId>(routeState.route);
+  const serverIdentityRef = useRef<ServerIdentity | null>(null);
+  const reloadingRef = useRef(false);
+
+  const checkServerIdentity = (next: ServerIdentity) => {
+    if (reloadingRef.current) return;
+    if (!serverIdentityRef.current) {
+      if ((next.instance || "").trim() || (next.version || "").trim()) {
+        serverIdentityRef.current = {
+          instance: (next.instance || "").trim(),
+          version: (next.version || "").trim(),
+        };
+      }
+      return;
+    }
+    if (shouldReloadForServerIdentity(serverIdentityRef.current, next)) {
+      reloadingRef.current = true;
+      window.location.reload();
+      return;
+    }
+    if (!serverIdentityRef.current.instance && (next.instance || "").trim()) {
+      serverIdentityRef.current.instance = (next.instance || "").trim();
+    }
+    if (!serverIdentityRef.current.version && (next.version || "").trim()) {
+      serverIdentityRef.current.version = (next.version || "").trim();
+    }
+  };
 
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -233,13 +260,18 @@ export function App() {
       seenCompletedOpsRef.current.add(key);
 
       if (op.state === "success") {
+        if (op.kind === "update" && op.step === "already_current") {
+          continue;
+        }
         const lang = toUiLang(loc);
         const kindLabel = formatOperationKind(op.kind, lang);
         const targetRoute = routeForOperation(op);
-        const msg =
-          loc === "en-US"
-            ? `${kindLabel} completed${op.asset_id ? `: ${op.asset_id}` : ""}.`
-            : `${kindLabel}已完成${op.asset_id ? `：${op.asset_id}` : ""}。`;
+        const completed = formatOperationCompletedText(kindLabel, lang);
+        const msg = op.asset_id
+          ? loc === "en-US"
+            ? `${completed.slice(0, -1)}: ${op.asset_id}.`
+            : `${completed.slice(0, -1)}：${op.asset_id}。`
+          : completed;
         const toastOpts = {
           dedupeKey: `op:${op.id}:${op.state}`,
           actionLabel: loc === "en-US" ? "Open" : "查看",
@@ -264,6 +296,7 @@ export function App() {
       suppressAuthTrigger: true,
       trace,
     });
+    checkServerIdentity({ instance: st.instance, version: st.version });
     setData(st);
     setFatalLoadError(null);
 
@@ -300,7 +333,10 @@ export function App() {
           route_health?: StatusResponse["route_health"];
           cold_start_fastlane?: boolean;
           cache_fallback_any?: boolean;
+          instance?: string;
+          version?: string;
         };
+        checkServerIdentity({ instance: payload.instance, version: payload.version });
         setData((prev) => {
           if (!prev) return prev;
           const loc = prev.settings.language

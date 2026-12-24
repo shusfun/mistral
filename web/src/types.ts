@@ -241,6 +241,8 @@ export interface StatusResponse {
   operations: OperationItem[];
   platform: string;
   version: string;
+  instance?: string;
+  update_release_url?: string;
   model_revision: string;
   deployment_revision: string;
   deployments: DeploymentView[];

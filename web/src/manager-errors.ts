@@ -70,6 +70,7 @@ Object.assign(ERROR_DICTIONARY, {
   image_preview_failed: { zh: "打不开图片预览窗口，请关闭后重试。", en: "Could not open the image preview. Close it and try again." },
   branding_shortcut_conflict: { zh: "桌面快捷方式名称冲突，请删除旧的 mistral 快捷方式后重试。", en: "A desktop shortcut with the same name exists. Remove the old mistral shortcut and retry." },
   update_not_ready: { zh: "还没有下载好的更新，请先检查并下载更新。", en: "No update is ready yet. Check for updates and download first." },
+  updater_unavailable: { zh: "更新组件暂时不可用，请重启 mistral 后重试。", en: "The updater is temporarily unavailable. Restart mistral and try again." },
   update_download_failed: { zh: "更新包下载失败，请检查网络后重试。", en: "Could not download the update. Check your network and retry." },
   update_restart_failed: { zh: "无法重启以完成更新，请手动退出 mistral 后重新打开。", en: "Could not restart to finish the update. Quit and reopen mistral." },
   pending_restart: { zh: "更新已就绪，重启 mistral 即可完成更新。", en: "Update is ready. Restart mistral to finish." },

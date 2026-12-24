@@ -27,6 +27,8 @@ export const SCENARIOS = {
   ops_pending_restart: "更新待重启：pending_restart 与更新说明",
   ops_uninstalled: "未装运行时与模型：首次引导与按钮禁用",
   ops_v4_repro: "V4 收尾复现：无匹配发行包、运行时/OCR 安装失败、任务无对象名",
+  ops_v6_current_failed: "V6 更新已最新：历史上有失败卡片（检查更新后收起）",
+  ops_v6_nonretryable: "V6 更新不可重试：需下载完整安装包",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -52,6 +54,7 @@ export interface MockState {
   backend?: "auto" | "cpu" | "cuda" | "metal";
   ocrOverride?: OCRStatus;
   updateAvailable?: { version: string; notes: string } | null;
+  updateReleaseUrl?: string;
   deviceInfo?: DeviceInfoResponse;
 }
 
@@ -224,7 +227,9 @@ export function createState(scenario: ScenarioName): MockState {
     case "ops_failed":
     case "ops_pending_restart":
     case "ops_uninstalled":
-    case "ops_v4_repro": {
+    case "ops_v4_repro":
+    case "ops_v6_current_failed":
+    case "ops_v6_nonretryable": {
       const defModel = "HY-MT1.5-1.8B-Q4_K_M.gguf";
       state.backend = "auto";
       state.updateAvailable = {
@@ -294,7 +299,103 @@ export function createState(scenario: ScenarioName): MockState {
         },
       };
 
-      if (scenario === "ops_v4_repro") {
+      if (scenario === "ops_v6_current_failed") {
+        state.engineInstalled = true;
+        state.updateAvailable = null;
+        state.installedModels = [
+          {
+            id: defModel,
+            kind: "model",
+            version: "a1b2c3d4e5f6",
+            format: "gguf",
+            source: "huggingface",
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            size: 1138 * MB,
+            sha256: "abc123",
+          },
+        ];
+        state.deployments = [baseDep];
+        state.operations = [
+          {
+            id: "op_v6_npr_fail",
+            kind: "update",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "checking",
+            error: "operation_failed",
+            detail: "updater: no pending release (call Check first)",
+            trace_id: "t-v6-npr",
+            updated_at: iso(-20_000),
+          },
+          {
+            id: "op_v6_already",
+            kind: "update",
+            state: "success",
+            progress: 0,
+            total: 0,
+            step: "already_current",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            trace_id: "t-v6-cur",
+            updated_at: iso(-120_000),
+          },
+          {
+            id: "op_v6_done",
+            kind: "update",
+            state: "success",
+            progress: 100 * MB,
+            total: 100 * MB,
+            step: "ready",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            trace_id: "t-v6-done",
+            updated_at: iso(-300_000),
+          },
+        ];
+      } else if (scenario === "ops_v6_nonretryable") {
+        state.engineInstalled = true;
+        state.updateAvailable = null;
+        state.updateReleaseUrl = "https://github.com/shusfun/mistral/releases/latest";
+        state.installedModels = [
+          {
+            id: defModel,
+            kind: "model",
+            version: "a1b2c3d4e5f6",
+            format: "gguf",
+            source: "huggingface",
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            size: 1138 * MB,
+            sha256: "abc123",
+          },
+        ];
+        state.deployments = [baseDep];
+        state.operations = [
+          {
+            id: "op_v6_installer",
+            kind: "update",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "checking",
+            error: "update_requires_installer",
+            trace_id: "t-v6-inst",
+            updated_at: iso(-15_000),
+          },
+          {
+            id: "op_v6_already_2",
+            kind: "update",
+            state: "success",
+            progress: 0,
+            total: 0,
+            step: "already_current",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            trace_id: "t-v6-cur-2",
+            updated_at: iso(-180_000),
+          },
+        ];
+      } else if (scenario === "ops_v4_repro") {
         state.engineInstalled = false;
         state.installedModels = [];
         state.deployments = [{ ...baseDep, model: "", model_version: "" }];

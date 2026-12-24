@@ -622,12 +622,23 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		err := run(ctx, op.ID)
 		slog.Info("operation.end", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind, "durationMs", time.Since(started).Milliseconds(), "error", err)
 		sanitizedDetail := ""
-		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
 			sanitizedDetail = a.sanitizeDetail(err.Error())
 		}
 		a.changeOp(op.ID, func(o *Operation) {
 			o.State = "success"
 			if err != nil {
+				if errors.Is(err, ErrAlreadyCurrent) {
+					o.State = "success"
+					o.Step = "already_current"
+					o.Error = ""
+					o.Detail = ""
+					o.AssetKind = "update"
+					if o.AssetID == "" {
+						o.AssetID = Version
+					}
+					return
+				}
 				if errors.Is(err, ErrPendingRestart) {
 					o.State = "pending_restart"
 					o.Step = "ready_to_restart"
@@ -657,7 +668,7 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.mu.Unlock()
 		cancel()
 		_ = a.save()
-		if !errors.Is(err, ErrPendingRestart) {
+		if !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) {
 			a.notifyCompletion(op.ID)
 		}
 	}()

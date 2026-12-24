@@ -17,6 +17,9 @@ import (
 // waiting for the user to trigger POST /api/v1/update/restart.
 var ErrPendingRestart = errors.New("pending_restart")
 
+// ErrAlreadyCurrent signals that an update check found no newer release to install.
+var ErrAlreadyCurrent = errors.New("already_current")
+
 const pendingRestartFile = "pending-restart.json"
 
 var controlledErrorCodeRe = regexp.MustCompile(`^[a-z0-9_]+$`)
@@ -94,6 +97,8 @@ func normalizeUpdateStep(raw string) string {
 		return "extracting"
 	case "ready_to_restart", "update_ready":
 		return "ready_to_restart"
+	case "already_current":
+		return "already_current"
 	default:
 		return "downloading"
 	}
@@ -209,9 +214,26 @@ func isPendingRestartValid(rec pendingRestartRecord) bool {
 }
 
 func (a *App) restorePendingRestart() bool {
+	// 一次性历史数据迁移：旧版本 InstallUpdate 丢弃了 CheckUpdate 的结果，导致已是最新时误记为
+	// failed ("updater: no pending release")。升级启动时统一改回 success/already_current。
+	migrated := false
+	for i := range a.operations {
+		op := &a.operations[i]
+		if op.Kind == "update" && op.State == "failed" && strings.Contains(strings.ToLower(op.Detail), "no pending release") {
+			op.State = "success"
+			op.Step = "already_current"
+			op.Error = ""
+			op.Detail = ""
+			op.AssetKind = "update"
+			if op.AssetID == "" {
+				op.AssetID = Version
+			}
+			migrated = true
+		}
+	}
 	rec, ok := a.loadPendingRestart()
 	if !ok {
-		changed := false
+		changed := migrated
 		for i := range a.operations {
 			if a.operations[i].Kind == "update" && a.operations[i].State == "pending_restart" {
 				a.operations[i].State = "cancelled"
@@ -226,7 +248,7 @@ func (a *App) restorePendingRestart() bool {
 		if rec.Version != "" && !update.IsNewer(Version, rec.Version) {
 			newState = "success"
 		}
-		changed := false
+		changed := migrated
 		for i := range a.operations {
 			if a.operations[i].Kind == "update" && a.operations[i].State == "pending_restart" {
 				a.operations[i].State = newState
@@ -237,7 +259,7 @@ func (a *App) restorePendingRestart() bool {
 	}
 	for i := range a.operations {
 		if a.operations[i].Kind == "update" && (a.operations[i].ID == rec.OperationID || a.operations[i].State == "pending_restart") {
-			changed := a.operations[i].State != "pending_restart" || a.operations[i].Step != "ready_to_restart"
+			changed := migrated || a.operations[i].State != "pending_restart" || a.operations[i].Step != "ready_to_restart"
 			a.operations[i].State = "pending_restart"
 			a.operations[i].Step = "ready_to_restart"
 			a.operations[i].Error = ""

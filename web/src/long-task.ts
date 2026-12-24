@@ -2,6 +2,7 @@ import { formatBytes, normalizeUiLang, resolveError, type UiLang } from "@shared
 import type { ManagerLocale } from "./i18n";
 import { formatOperationKind } from "./operation-labels";
 import type { CatalogAsset, DeploymentView, OperationItem, RouteId } from "./types";
+import { formatVersionLabel } from "./update-check";
 
 export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
   "overview",
@@ -71,8 +72,156 @@ export function routeForOperation(
   }
 }
 
+export const NON_RETRYABLE_UPDATE_ERRORS: ReadonlySet<string> = new Set([
+  "already_current",
+  "update_requires_installer",
+  "update_repository_unconfigured",
+  "update_key_unconfigured",
+  "desktop_action_required",
+  "update_asset_missing",
+  "update_asset_invalid",
+  "update_signature_invalid",
+  "manifest_replay_rejected",
+  "update_release_epoch_mismatch",
+  "updater_unavailable",
+  "macos_app_required",
+  "update_in_progress",
+  "update_not_ready",
+  "update_digest_missing",
+  "https_required",
+  "version_invalid",
+  "invalid_update_target",
+  "invalid_update_executable",
+  "update_link_rejected",
+]);
+
+export function isRetryableUpdateError(error?: string | null): boolean {
+  if (!error) return true;
+  const code = error.trim().split(":")[0];
+  if (!code) return true;
+  return !NON_RETRYABLE_UPDATE_ERRORS.has(code);
+}
+
+export type UpdateNextAction = "retry" | "check" | "download_installer" | "none";
+
+export type UpdateCardView =
+  | { kind: "none" }
+  | { kind: "running"; op: OperationItem }
+  | { kind: "pending_restart"; op: OperationItem; version: string }
+  | { kind: "already_current"; version: string }
+  | { kind: "available"; version: string }
+  | { kind: "completed"; op: OperationItem }
+  | {
+      kind: "failed";
+      op: OperationItem;
+      retryable: boolean;
+      nextAction: UpdateNextAction;
+    };
+
+export interface SelectUpdateCardInput {
+  op?: OperationItem | null;
+  check?: {
+    available: boolean;
+    version?: string;
+    checkedAt: number;
+  } | null;
+  currentVersion?: string | null;
+}
+
+const CHECK_NEXT_ACTION_ERRORS = new Set([
+  "update_asset_missing",
+  "update_asset_invalid",
+  "update_not_ready",
+  "manifest_replay_rejected",
+  "updater_unavailable",
+]);
+
+/**
+ * 决定设置页「软件更新」区域展示哪张卡片及下一步动作。
+ */
+export function selectUpdateCard(input: SelectUpdateCardInput): UpdateCardView {
+  const { op, check, currentVersion } = input;
+  if (op?.state === "running") {
+    return { kind: "running", op };
+  }
+  if (op?.state === "pending_restart") {
+    return {
+      kind: "pending_restart",
+      op,
+      version: formatVersionLabel(op.asset_id || check?.version),
+    };
+  }
+
+  const opTime = op?.updated_at ? Date.parse(op.updated_at) : 0;
+  const safeOpTime = Number.isFinite(opTime) ? opTime : 0;
+  const checkNewer = Boolean(
+    check && Number.isFinite(check.checkedAt) && (!op || check.checkedAt > safeOpTime),
+  );
+
+  if (checkNewer && check) {
+    if (!check.available) {
+      return {
+        kind: "already_current",
+        version: formatVersionLabel(check.version || currentVersion),
+      };
+    }
+    return {
+      kind: "available",
+      version: formatVersionLabel(check.version),
+    };
+  }
+
+  if (!op) {
+    if (check?.available) {
+      return { kind: "available", version: formatVersionLabel(check.version) };
+    }
+    if (check && !check.available) {
+      return {
+        kind: "already_current",
+        version: formatVersionLabel(check.version || currentVersion),
+      };
+    }
+    return { kind: "none" };
+  }
+
+  if (op.state === "success") {
+    if (check?.available) {
+      return { kind: "available", version: formatVersionLabel(check.version) };
+    }
+    if (op.step === "already_current") {
+      return {
+        kind: "already_current",
+        version: formatVersionLabel(op.asset_id || currentVersion),
+      };
+    }
+    return { kind: "completed", op };
+  }
+
+  // failed | interrupted | cancelled
+  const code = (op.error || "").trim().split(":")[0];
+  if (op.state === "failed" && code === "already_current") {
+    return {
+      kind: "already_current",
+      version: formatVersionLabel(op.asset_id || currentVersion),
+    };
+  }
+  const retryable = op.state === "failed" ? isRetryableUpdateError(op.error) : true;
+  let nextAction: UpdateNextAction = "retry";
+  if (code === "update_requires_installer") {
+    nextAction = "download_installer";
+  } else if (!retryable) {
+    nextAction = CHECK_NEXT_ACTION_ERRORS.has(code) ? "check" : "none";
+  }
+  return {
+    kind: "failed",
+    op,
+    retryable,
+    nextAction,
+  };
+}
+
 export function canRetryOperation(
-  op: Pick<OperationItem, "kind" | "state">,
+  op: Pick<OperationItem, "kind" | "state" | "error" | "step">,
 ): boolean {
   if (
     op.state !== "failed" &&
@@ -81,12 +230,15 @@ export function canRetryOperation(
   ) {
     return false;
   }
+  if (op.kind === "update") {
+    if (op.step === "already_current") return false;
+    return op.state === "failed" ? isRetryableUpdateError(op.error) : true;
+  }
   return (
     op.kind === "prepare" ||
     op.kind === "install" ||
     op.kind === "fallback_cpu" ||
-    op.kind === "ocr_install" ||
-    op.kind === "update"
+    op.kind === "ocr_install"
   );
 }
 

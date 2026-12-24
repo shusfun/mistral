@@ -27,16 +27,15 @@ import { OperationProgress } from "../components/OperationProgress";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import {
   resolveTaskTriggerError,
+  selectUpdateCard,
 } from "../long-task";
 import { formatOperationKind, pickOperation } from "../operation-labels";
 import type { OperationItem, StatusResponse } from "../types";
-import { parseUpdateCheck, type UpdateCheckView } from "../update-check";
+import { formatVersionLabel, parseUpdateCheck, type UpdateCheckView } from "../update-check";
 import { PageHeader, StatusDot, Tag } from "../ui/primitives";
 import { formatCount } from "../llm-api";
 
 export type { UpdateCheckView } from "../update-check";
-
-const versionOf = (v?: string) => (v || "").replace(/^v/, "");
 
 export function SettingsPage({
   data,
@@ -65,7 +64,10 @@ export function SettingsPage({
   const en = uiLang === "en";
 
   const cfg = data.settings;
-  const [freshCheck, setFreshCheck] = useState<UpdateCheckView | null>(null);
+  const [freshCheck, setFreshCheck] = useState<{
+    result: UpdateCheckView;
+    checkedAt: number;
+  } | null>(null);
   const [legacyDir, setLegacyDir] = useState<{
     exists: boolean;
     path: string;
@@ -91,17 +93,8 @@ export function SettingsPage({
   }, []);
 
   const announceCheck = (res: UpdateCheckView) => {
-    setFreshCheck(res);
-    if (res.available) {
-      feedbackStore.clearBanner("updates-check");
-    } else {
-      feedbackStore.setBanner("updates-check", {
-        tone: "success",
-        message: en
-          ? `You are on the latest version (${data.version}).`
-          : `已是最新版本（${data.version}）。`,
-      });
-    }
+    setFreshCheck({ result: res, checkedAt: Date.now() });
+    feedbackStore.clearBanner("updates-check");
   };
 
   useEffect(() => {
@@ -137,12 +130,27 @@ export function SettingsPage({
 
   const updateOp = pickOperation(data.operations, { kind: "update" });
   const ocrOp = pickOperation(data.operations, { kind: "ocr_install" });
-  const updateRunning = updateOp?.state === "running";
-  const updatePendingRestart = updateOp?.state === "pending_restart";
-  const updateHasAction =
-    updateOp?.state === "failed" ||
-    updateOp?.state === "interrupted" ||
-    updateOp?.state === "cancelled";
+  const updateCard = selectUpdateCard({
+    op: updateOp,
+    check: freshCheck
+      ? {
+          available: freshCheck.result.available,
+          version: freshCheck.result.available
+            ? freshCheck.result.manifest?.version
+            : freshCheck.result.current,
+          checkedAt: freshCheck.checkedAt,
+        }
+      : null,
+    currentVersion: data.version,
+  });
+  const updateRunning = updateCard.kind === "running";
+  const updatePendingRestart = updateCard.kind === "pending_restart";
+  const updateReleaseUrl = (data.update_release_url || "").trim();
+  const cardOwnsPrimary =
+    updatePendingRestart ||
+    (updateCard.kind === "failed" &&
+      (updateCard.nextAction === "retry" && updateCard.op.state === "failed" ||
+        (updateCard.nextAction === "download_installer" && Boolean(updateReleaseUrl))));
   const ocrRunning = ocrOp?.state === "running";
 
   const handleCancelOperation = (op: OperationItem, scope: string) =>
@@ -354,9 +362,19 @@ export function SettingsPage({
     label: en ? `${l.enLabel} (${l.code})` : `${l.zhLabel}（${l.code}）`,
   }));
   const usage = data.translation_store?.usage;
-  const available = freshCheck?.available ? versionOf(freshCheck.manifest?.version) : "";
-  const updateNotes = (freshCheck?.manifest?.notes || freshCheck?.notes || "").trim();
-  const readyVersion = updatePendingRestart ? versionOf(updateOp?.asset_id || available) : "";
+  const currentVersionLabel = formatVersionLabel(data.version);
+  const availableLabel =
+    updateCard.kind === "available"
+      ? updateCard.version
+      : freshCheck?.result.available
+        ? formatVersionLabel(freshCheck.result.manifest?.version)
+        : "";
+  const updateNotes =
+    updateCard.kind === "already_current"
+      ? ""
+      : (freshCheck?.result.manifest?.notes || freshCheck?.result.notes || "").trim();
+  const readyLabel =
+    updateCard.kind === "pending_restart" ? updateCard.version : "";
 
   const savedProtectedTerms = (cfg.protected_terms ?? []).join("\n");
   const translateDirty =
@@ -420,17 +438,17 @@ export function SettingsPage({
         title={t(locale, "navUpdates")}
         meta={
           <>
-            <Tag>v{versionOf(data.version)}</Tag>
+            <Tag>{currentVersionLabel}</Tag>
             <span>{data.platform}</span>
             {updatePendingRestart ? (
               <StatusDot tone="warn">
                 {en
-                  ? `${readyVersion || "Update"} ready to restart`
-                  : `${readyVersion ? `v${readyVersion} ` : ""}更新已就绪`}
+                  ? `${readyLabel || "Update"} ready to restart`
+                  : `${readyLabel ? `${readyLabel} ` : ""}更新已就绪`}
               </StatusDot>
-            ) : available ? (
+            ) : availableLabel ? (
               <StatusDot tone="info">
-                {en ? `${available} available` : `可更新到 ${available}`}
+                {en ? `${availableLabel} available` : `可更新到 ${availableLabel}`}
               </StatusDot>
             ) : null}
           </>
@@ -444,22 +462,22 @@ export function SettingsPage({
         description={
           updatePendingRestart
             ? en
-              ? `Version ${readyVersion || "new"} is downloaded and verified. Restart to finish updating.`
-              : `新版本${readyVersion ? ` v${readyVersion}` : ""} 已下载并校验完毕，重启后完成更新。`
-            : available
+              ? `Version ${readyLabel || "new"} is downloaded and verified. Restart to finish updating.`
+              : `新版本${readyLabel ? ` ${readyLabel}` : ""} 已下载并校验完毕，重启后完成更新。`
+            : availableLabel
               ? en
-                ? `Current v${versionOf(data.version)} · New version v${available} available`
-                : `当前版本 v${versionOf(data.version)} · 发现新版本 v${available}`
+                ? `Current ${currentVersionLabel} · New version ${availableLabel} available`
+                : `当前版本 ${currentVersionLabel} · 发现新版本 ${availableLabel}`
               : en
-                ? `Current version v${versionOf(data.version)}`
-                : `当前版本 v${versionOf(data.version)}`
+                ? `Current version ${currentVersionLabel}`
+                : `当前版本 ${currentVersionLabel}`
         }
         actions={
           <>
             <Button
               size="sm"
               variant={
-                available || updatePendingRestart || updateHasAction || updateRunning
+                availableLabel || cardOwnsPrimary || updateRunning
                   ? "secondary"
                   : "primary"
               }
@@ -470,10 +488,10 @@ export function SettingsPage({
             >
               {en ? "Check for updates" : "检查更新"}
             </Button>
-            {available && !updatePendingRestart ? (
+            {availableLabel && !updatePendingRestart ? (
               <Button
                 size="sm"
-                variant={updateRunning ? "secondary" : "primary"}
+                variant={updateRunning || cardOwnsPrimary ? "secondary" : "primary"}
                 icon={<IconDownload size={14} />}
                 disabled={updateRunning}
                 busy={store.isBusy("updates:install")}
@@ -484,13 +502,13 @@ export function SettingsPage({
                     ? "Updating…"
                     : "正在更新…"
                   : en
-                    ? `Update to ${available}`
-                    : `立即更新到 ${available}`}
+                    ? `Update to ${availableLabel}`
+                    : `立即更新到 ${availableLabel}`}
               </Button>
             ) : null}
           </>
         }
-        padded={Boolean(updateNotes || updateOp)}
+        padded={Boolean(updateNotes || updateCard.kind === "running" || updateCard.kind === "pending_restart" || updateCard.kind === "failed" || updateCard.kind === "completed" || updateCard.kind === "already_current")}
       >
         {updateNotes ? (
           <div class="mg-update-notes">
@@ -500,45 +518,72 @@ export function SettingsPage({
             <pre class="mg-update-notes-body">{updateNotes}</pre>
           </div>
         ) : null}
-        {updateOp && updateOp.state !== "success" ? (
+        {updateCard.kind === "already_current" ? (
+          <p
+            class="hint"
+            data-state="already_current"
+            style={{ margin: updateNotes ? "12px 0 0" : 0 }}
+          >
+            {en
+              ? `You're on the latest version${updateCard.version ? ` (${updateCard.version})` : ""}`
+              : `已是最新版本${updateCard.version ? ` ${updateCard.version}` : ""}`}
+          </p>
+        ) : updateCard.kind === "running" ? (
           <div style={{ marginTop: updateNotes ? "12px" : 0 }}>
             <OperationProgress
-              op={updateOp}
+              op={updateCard.op}
               kindLabel={formatOperationKind("update", uiLang)}
-              hideHeader={updateOp.state === "running"}
+              hideHeader
               lang={uiLang}
-              busyCancel={store.isBusy(`op:cancel:${updateOp.id}`)}
-              busyRetry={
-                store.isBusy("updates:install") ||
-                store.isBusy("updates:restart")
-              }
-              onCancel={
-                updateOp.state === "running"
-                  ? () => void handleCancelOperation(updateOp, "updates-check")
-                  : undefined
-              }
-              onRetry={
-                updateOp.state === "failed" ||
-                updateOp.state === "interrupted" ||
-                updateOp.state === "cancelled"
-                  ? () => void handleInstallUpdate(false)
-                  : undefined
-              }
-              onRestart={
-                updateOp.state === "pending_restart"
-                  ? () => void handleRestartUpdate(false)
-                  : undefined
-              }
+              busyCancel={store.isBusy(`op:cancel:${updateCard.op.id}`)}
+              onCancel={() => void handleCancelOperation(updateCard.op, "updates-check")}
+            />
+          </div>
+        ) : updateCard.kind === "pending_restart" ? (
+          <div style={{ marginTop: updateNotes ? "12px" : 0 }}>
+            <OperationProgress
+              op={updateCard.op}
+              kindLabel={formatOperationKind("update", uiLang)}
+              lang={uiLang}
+              busyRetry={store.isBusy("updates:restart")}
+              onRestart={() => void handleRestartUpdate(false)}
               restartLabel={
                 en ? "Restart to finish update" : "立即重启以完成更新"
               }
             />
           </div>
-        ) : updateOp?.state === "success" &&
-          !available &&
-          !updatePendingRestart ? (
+        ) : updateCard.kind === "failed" ? (
+          <div style={{ marginTop: updateNotes ? "12px" : 0 }}>
+            <OperationProgress
+              op={updateCard.op}
+              kindLabel={formatOperationKind("update", uiLang)}
+              lang={uiLang}
+              busyRetry={
+                store.isBusy("updates:install") ||
+                store.isBusy("updates:restart")
+              }
+              onRetry={
+                updateCard.retryable
+                  ? () => void handleInstallUpdate(false)
+                  : undefined
+              }
+              action={
+                updateCard.nextAction === "download_installer" && updateReleaseUrl ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<IconDownload size={13} />}
+                    onClick={() => window.open(updateReleaseUrl, "_blank", "noopener,noreferrer")}
+                  >
+                    {en ? "Download installer" : "下载安装包"}
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : updateCard.kind === "completed" ? (
           <OperationProgress
-            op={updateOp}
+            op={updateCard.op}
             kindLabel={formatOperationKind("update", uiLang)}
             compact
             hideHeader
