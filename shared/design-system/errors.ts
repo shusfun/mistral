@@ -714,6 +714,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "模型返回了空内容，请检查部署状态或提示词。",
     en: "Model returned an empty response.",
   },
+  cloud_non_translation: {
+    zh: "云端模型返回了非译文内容（如拒答或复述指令），已重试一次仍无效，请稍后重试或切换渠道。",
+    en: "Cloud model returned a non-translation reply (e.g., refusal or echoed instructions) even after retrying. Retry or switch channels.",
+  },
   chooseModel: {
     zh: "请先选择一个模型后再保存或部署。",
     en: "Select a model before saving or deploying.",

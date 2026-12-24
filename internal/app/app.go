@@ -552,6 +552,7 @@ func (a *App) ServeListener(l net.Listener) error {
 	}
 	a.addr = l.Addr().String()
 	_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
+	_ = a.ensureTranslationStore()
 
 	srv := &http.Server{
 		Handler:           a.Handler(),

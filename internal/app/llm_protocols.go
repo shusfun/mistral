@@ -351,6 +351,7 @@ type llmCallOptions struct {
 	useThinkingLevel      bool
 	isLocal               bool
 	skipSegmentValidation bool
+	targetLang            string
 }
 
 func buildLLMCallOptions(params ChannelParams, source string, adaptations []string) llmCallOptions {
@@ -483,7 +484,7 @@ func routeErrorPriority(err error) int {
 		"cloud_param_unsupported", "cloud_bad_request",
 		"invalid_endpoint", "model_required", "unsupported_protocol":
 		return 50
-	case "cloud_connection_failed", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
+	case "cloud_connection_failed", "cloud_non_translation", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
 		return 40
 	default:
 		return 25
@@ -879,7 +880,7 @@ func callLLMProtocolOnce(ctx context.Context, proto, baseURL, apiKey, modelID, s
 	return res, err
 }
 
-func invokeLLMProtocol(ctx context.Context, proto, baseURL, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+func invokeLLMProtocol(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	switch proto {
 	case "openai_chat":
 		return callOpenAIChat(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, opts)
@@ -899,12 +900,13 @@ func callLLMProtocolWithAdaptations(ctx context.Context, proto, baseURL, apiKey,
 	if err != nil {
 		return chatUsageResult{}, nil, err
 	}
-	return callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, trace, params, existingAdaptations, false)
+	return callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, params, existingAdaptations, false)
 }
 
-func callLLMProtocolWithPromptAndAdaptations(ctx context.Context, proto, baseURL, apiKey, modelID, prompt, source, trace string, params ChannelParams, existingAdaptations []string, skipValidation bool) (chatUsageResult, []string, error) {
+func callLLMProtocolWithPromptAndAdaptations(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, targetLang, trace string, params ChannelParams, existingAdaptations []string, skipValidation bool) (chatUsageResult, []string, error) {
 	opts := buildLLMCallOptions(params, source, existingAdaptations)
 	opts.skipSegmentValidation = skipValidation
+	opts.targetLang = targetLang
 	var learned []string
 	attemptedAdaptation := false
 
@@ -964,14 +966,14 @@ func (a *App) callLLMChannelWithProbe(ctx context.Context, ch Channel, modelID, 
 }
 
 func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, modelID, source, targetLang, trace string, persist bool) (chatUsageResult, string, []string, error) {
-	prompt, err := BuildCloudTranslationPrompt(modelID, source, targetLang, nil, nil)
+	prompt, err := BuildCloudTranslationPrompt(modelID, []string{source}, targetLang, nil, nil, false)
 	if err != nil {
 		return chatUsageResult{}, "", nil, err
 	}
-	return a.callLLMChannelWithPromptOpts(ctx, ch, modelID, prompt, source, trace, persist, false)
+	return a.callLLMChannelWithPromptOpts(ctx, ch, modelID, prompt, source, targetLang, trace, persist, false)
 }
 
-func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, modelID, prompt, source, trace string, persist, skipValidation bool) (chatUsageResult, string, []string, error) {
+func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, modelID string, prompt TranslationPrompt, source, targetLang, trace string, persist, skipValidation bool) (chatUsageResult, string, []string, error) {
 	baseURL, _, err := NormalizeLLMBaseURL(ch.BaseURL)
 	if err != nil {
 		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
@@ -992,7 +994,7 @@ func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, mode
 	var errs []error
 	var attempts []protocolAttempt
 	for idx, proto := range candidates {
-		res, learned, callErr := callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, trace, ch.Params, existingAdaptations, skipValidation)
+		res, learned, callErr := callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, ch.Params, existingAdaptations, skipValidation)
 		if callErr == nil {
 			if persist {
 				detProto := ""
@@ -1125,7 +1127,7 @@ func routeErrorRetryAfter(err error) time.Duration {
 }
 
 func isTransientRouteError(err error) bool {
-	if err == nil || err.Error() == "cancelled" || err.Error() == "invalid_response" || err.Error() == "empty_response" {
+	if err == nil || err.Error() == "cancelled" || err.Error() == "invalid_response" || err.Error() == "empty_response" || err.Error() == errCodeCloudNonTranslation {
 		return false
 	}
 	var pe *protocolHTTPError

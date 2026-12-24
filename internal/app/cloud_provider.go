@@ -127,7 +127,7 @@ func (a *App) translateWithSplitOpts(ctx context.Context, channel, promptModel, 
 			if err == nil {
 				return unshieldTerms(out, terms), proto, nil
 			}
-			if err.Error() != "invalid_response" || ctx.Err() != nil {
+			if err.Error() != "invalid_response" || errors.Is(err, errLocalNonTranslation) || ctx.Err() != nil {
 				return "", proto, err
 			}
 			// The model lost a term placeholder: a coherent sentence matters more than the term, so translate it unshielded.
@@ -143,7 +143,7 @@ func (a *App) translateShielded(ctx context.Context, channel, promptModel, sourc
 
 func (a *App) translateShieldedOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
 	out, proto, err := a.translateWholeOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, invoke)
-	if err == nil || err.Error() != "invalid_response" || ctx.Err() != nil {
+	if err == nil || err.Error() != "invalid_response" || errors.Is(err, errLocalNonTranslation) || ctx.Err() != nil {
 		return out, proto, err
 	}
 	if _, e := LoadTranslationRules(); e != nil || placeholderRe == nil {
@@ -250,6 +250,12 @@ func (a *App) translateWholeOpts(ctx context.Context, channel, promptModel, sour
 			joined = strings.Join(outParts, "")
 		}
 	}
+	if looksLikeNonTranslation(source, joined, targetLang) {
+		if channel == "local" {
+			return "", lastProto, errLocalNonTranslation
+		}
+		return "", lastProto, errors.New(errCodeCloudNonTranslation)
+	}
 	if !ValidTranslatedSegment(source, joined) {
 		return "", lastProto, errors.New("invalid_response")
 	}
@@ -259,15 +265,23 @@ func (a *App) translateWholeOpts(ctx context.Context, channel, promptModel, sour
 func (a *App) translateChatWithSplit(ctx context.Context, channel, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
 	isLocal := channel == "local"
 	out, _, err := a.translateWithSplit(ctx, channel, promptModel, source, targetLang, trace, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
-		prompt, pErr := BuildTranslationPrompt(promptModel, []string{chunk}, targetLang)
-		if pErr != nil {
-			return chatUsageResult{}, "openai_chat", pErr
+		attempt := func(strict bool) (chatUsageResult, error) {
+			prompt, pErr := BuildTranslationPromptWithOptions(promptModel, []string{chunk}, targetLang, PromptOptions{StrictRetry: strict})
+			if pErr != nil {
+				return chatUsageResult{}, pErr
+			}
+			return callOpenAIChat(callCtx, endpoint, bearer, modelID, prompt, chunk, trace, llmCallOptions{
+				sendTemp:   isLocal,
+				maxTokens:  resolveMaxTokens(0, chunk),
+				isLocal:    isLocal,
+				targetLang: targetLang,
+			})
 		}
-		res, err := callOpenAIChat(callCtx, endpoint, bearer, modelID, prompt, chunk, trace, llmCallOptions{
-			sendTemp:  isLocal,
-			maxTokens: resolveMaxTokens(0, chunk),
-			isLocal:   isLocal,
-		})
+		res, err := attempt(false)
+		if err != nil && !SingleTextModel(promptModel) && callCtx.Err() == nil && (err.Error() == errCodeCloudNonTranslation || errors.Is(err, errLocalNonTranslation)) {
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.non_translation_retry", "outcome", "retry", "channel", channel, "model", promptModel, "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateChatWithSplit")
+			res, err = attempt(true)
+		}
 		return res, "openai_chat", err
 	})
 	return out, err
@@ -356,14 +370,22 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 	var allAdaptations []string
 	custom := root.customProtectedTerms()
 	tr, proto, err := root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
-		protected := matchedProtectedTerms(chunk, custom)
-		prompt, pErr := BuildCloudTranslationPrompt(modelID, chunk, targetLang, protected, matchedGlossary)
-		if pErr != nil {
-			return chatUsageResult{}, "", pErr
+		attempt := func(strict bool) (chatUsageResult, string, error) {
+			protected := matchedProtectedTerms(chunk, custom)
+			prompt, pErr := BuildCloudTranslationPrompt(modelID, []string{chunk}, targetLang, protected, matchedGlossary, strict)
+			if pErr != nil {
+				return chatUsageResult{}, "", pErr
+			}
+			res, p, learned, cErr := root.callLLMChannelWithPromptOpts(callCtx, ch, modelID, prompt, chunk, targetLang, trace, persistDetected, false)
+			if len(learned) > 0 {
+				allAdaptations, _ = mergeAdaptationLists(allAdaptations, learned)
+			}
+			return res, p, cErr
 		}
-		res, p, learned, cErr := root.callLLMChannelWithPromptOpts(callCtx, ch, modelID, prompt, chunk, trace, persistDetected, false)
-		if len(learned) > 0 {
-			allAdaptations, _ = mergeAdaptationLists(allAdaptations, learned)
+		res, p, cErr := attempt(false)
+		if cErr != nil && cErr.Error() == errCodeCloudNonTranslation && callCtx.Err() == nil {
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.non_translation_retry", "outcome", "retry", "channel", "cloud", "model", modelID, "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateViaChannelOpts")
+			res, p, cErr = attempt(true)
 		}
 		return res, p, cErr
 	})

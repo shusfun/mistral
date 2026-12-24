@@ -155,13 +155,13 @@ func TestNarrowedThinkingRetryAndModelNotFoundNoFallback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := callOpenAIResponses(context.Background(), srv.URL+"/v1/responses", "sk-1", "m", "Hello", "Hello", "", llmCallOptions{maxTokens: 128, disableThinking: true}); err == nil {
+	if _, err := callOpenAIResponses(context.Background(), srv.URL+"/v1/responses", "sk-1", "m", TranslationPrompt{User: "Hello"}, "Hello", "", llmCallOptions{maxTokens: 128, disableThinking: true}); err == nil {
 		t.Fatal("expected 400 error")
 	}
 	if respHits.Load() != 1 {
 		t.Fatalf("unrelated 400 must not trigger reasoning retry, got %d requests", respHits.Load())
 	}
-	if _, err := callGeminiGenerate(context.Background(), srv.URL+"/v1beta/models/g:generateContent", "sk-1", "Hello", "Hello", "", llmCallOptions{maxTokens: 128, disableThinking: true}); err == nil {
+	if _, err := callGeminiGenerate(context.Background(), srv.URL+"/v1beta/models/g:generateContent", "sk-1", TranslationPrompt{User: "Hello"}, "Hello", "", llmCallOptions{maxTokens: 128, disableThinking: true}); err == nil {
 		t.Fatal("expected 400 error")
 	}
 	if gemHits.Load() != 1 {

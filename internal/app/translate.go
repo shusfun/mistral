@@ -117,60 +117,76 @@ func extractChatCompletionText(body []byte) (string, error) {
 }
 
 func (a *App) callChatModelSingle(ctx context.Context, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
-	prompt, err := BuildTranslationPrompt(promptModel, []string{source}, targetLang)
-	if err != nil {
-		return "", err
-	}
-	reqPayload := map[string]any{
-		"model": modelID,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
-		"temperature": 0.1,
-		"stream":      false,
-	}
-	encoded, err := json.Marshal(reqPayload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	if trace != "" {
-		req.Header.Set("traceparent", trace)
-	}
-	client := &http.Client{Timeout: 90 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", errors.New("engine_connection_failed")
-	}
-	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", errors.New("invalid_response")
-	}
-	if resp.StatusCode != 200 {
-		if bearer == "" && resp.StatusCode >= http.StatusInternalServerError {
-			return "", errors.New("engine_inference_failed")
+	doAttempt := func(strict bool) (string, error) {
+		prompt, err := BuildTranslationPromptWithOptions(promptModel, []string{source}, targetLang, PromptOptions{StrictRetry: strict})
+		if err != nil {
+			return "", err
 		}
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return "", errors.New("cloud_key_required")
+		messages := make([]map[string]string, 0, 2)
+		if strings.TrimSpace(prompt.System) != "" {
+			messages = append(messages, map[string]string{"role": "system", "content": prompt.System})
 		}
-		return "", errors.New("operation_failed")
+		messages = append(messages, map[string]string{"role": "user", "content": prompt.User})
+		reqPayload := map[string]any{
+			"model":       modelID,
+			"messages":    messages,
+			"temperature": 0.1,
+			"stream":      false,
+		}
+		encoded, err := json.Marshal(reqPayload)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(encoded))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if trace != "" {
+			req.Header.Set("traceparent", trace)
+		}
+		client := &http.Client{Timeout: 90 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", errors.New("engine_connection_failed")
+		}
+		defer resp.Body.Close()
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return "", errors.New("invalid_response")
+		}
+		if resp.StatusCode != 200 {
+			if bearer == "" && resp.StatusCode >= http.StatusInternalServerError {
+				return "", errors.New("engine_inference_failed")
+			}
+			if resp.StatusCode == 401 || resp.StatusCode == 403 {
+				return "", errors.New("cloud_key_required")
+			}
+			return "", errors.New("operation_failed")
+		}
+		translated, err := extractChatCompletionText(respBytes)
+		if err != nil {
+			return "", err
+		}
+		if looksLikeNonTranslation(source, translated, targetLang) {
+			if bearer == "" {
+				return "", errLocalNonTranslation
+			}
+			return "", errors.New(errCodeCloudNonTranslation)
+		}
+		if !ValidTranslatedSegment(source, translated) {
+			return "", errors.New("invalid_response")
+		}
+		return translated, nil
 	}
-	translated, err := extractChatCompletionText(respBytes)
-	if err != nil {
-		return "", err
+	translated, err := doAttempt(false)
+	if err != nil && !SingleTextModel(promptModel) && ctx.Err() == nil && (err.Error() == errCodeCloudNonTranslation || errors.Is(err, errLocalNonTranslation)) {
+		translated, err = doAttempt(true)
 	}
-	if !ValidTranslatedSegment(source, translated) {
-		return "", errors.New("invalid_response")
-	}
-	return translated, nil
+	return translated, err
 }
 
 func (a *App) reserveTranslationEngine(readyOnly bool) (*engineProcess, error) {

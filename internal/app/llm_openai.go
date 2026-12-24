@@ -10,13 +10,16 @@ import (
 	"unicode/utf8"
 )
 
-func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID string, prompt TranslationPrompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+	messages := make([]map[string]string, 0, 2)
+	if strings.TrimSpace(prompt.System) != "" {
+		messages = append(messages, map[string]string{"role": "system", "content": prompt.System})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": prompt.User})
 	payload := map[string]any{
-		"model": modelID,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
-		"stream": false,
+		"model":    modelID,
+		"messages": messages,
+		"stream":   false,
 	}
 	if opts.sendTemp {
 		payload["temperature"] = opts.temp
@@ -49,17 +52,28 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, sour
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
-		return chatUsageResult{}, errors.New("invalid_response")
+	if !opts.skipSegmentValidation {
+		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
+			if opts.isLocal {
+				return chatUsageResult{}, errLocalNonTranslation
+			}
+			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		}
+		if !ValidTranslatedSegment(source, out.text) {
+			return chatUsageResult{}, errors.New("invalid_response")
+		}
 	}
 	return out, nil
 }
 
-func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID string, prompt TranslationPrompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	payload := map[string]any{
 		"model":             modelID,
-		"input":             prompt,
+		"input":             prompt.User,
 		"max_output_tokens": opts.maxTokens,
+	}
+	if strings.TrimSpace(prompt.System) != "" {
+		payload["instructions"] = prompt.System
 	}
 	if opts.sendTemp {
 		payload["temperature"] = opts.temp
@@ -85,8 +99,16 @@ func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID, prompt,
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
-		return chatUsageResult{}, errors.New("invalid_response")
+	if !opts.skipSegmentValidation {
+		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
+			if opts.isLocal {
+				return chatUsageResult{}, errLocalNonTranslation
+			}
+			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		}
+		if !ValidTranslatedSegment(source, out.text) {
+			return chatUsageResult{}, errors.New("invalid_response")
+		}
 	}
 	return out, nil
 }

@@ -44,6 +44,25 @@ type ParagraphRebuildRule struct {
 	CjkCharPattern           string  `json:"cjkCharPattern"`
 }
 
+const (
+	SourceDelimiterStart = "<<<SOURCE"
+	SourceDelimiterEnd   = "SOURCE>>>"
+	defaultKeepRule      = "保留 __QY数字__、网址、代码及占位符。"
+)
+
+// TranslationPrompt separates system instructions from untrusted delimited user data.
+// For single-text models such as HY-MT, System is empty and User holds the official format.
+type TranslationPrompt struct {
+	System string
+	User   string
+}
+
+type PromptOptions struct {
+	KeepRule    string
+	ExtraLines  []string
+	StrictRetry bool
+}
+
 type TranslationRules struct {
 	Version                int    `json:"version"`
 	SingleTextModelPattern string `json:"singleTextModelPattern"`
@@ -56,9 +75,14 @@ type TranslationRules struct {
 	} `json:"policies"`
 	TargetLanguages []TargetLanguageRule `json:"targetLanguages"`
 	Templates       struct {
-		HunyuanSingle string `json:"hunyuanSingle"`
-		DefaultSingle string `json:"defaultSingle"`
-		DefaultBatch  string `json:"defaultBatch"`
+		HunyuanSingle        string `json:"hunyuanSingle"`
+		DefaultSingle        string `json:"defaultSingle"`
+		DefaultBatch         string `json:"defaultBatch"`
+		DefaultSystemSingle  string `json:"defaultSystemSingle"`
+		DefaultSystemBatch   string `json:"defaultSystemBatch"`
+		StrictRetryReminder  string `json:"strictRetryReminder"`
+		SourceDelimiterStart string `json:"sourceDelimiterStart"`
+		SourceDelimiterEnd   string `json:"sourceDelimiterEnd"`
 	} `json:"templates"`
 	ParagraphRebuild ParagraphRebuildRule `json:"paragraphRebuild"`
 }
@@ -124,23 +148,67 @@ func TranslationPolicyID(model string) string {
 	return spec.ID
 }
 
-func BuildTranslationPrompt(model string, sources []string, targetLang string) (string, error) {
+func sourceDelimiters(r *TranslationRules) (start, end string) {
+	start = SourceDelimiterStart
+	end = SourceDelimiterEnd
+	if r != nil {
+		if strings.TrimSpace(r.Templates.SourceDelimiterStart) != "" {
+			start = r.Templates.SourceDelimiterStart
+		}
+		if strings.TrimSpace(r.Templates.SourceDelimiterEnd) != "" {
+			end = r.Templates.SourceDelimiterEnd
+		}
+	}
+	return start, end
+}
+
+func escapeSourceDelimiters(s, start, end string) string {
+	escStart := strings.Replace(start, "SOURCE", `\SOURCE`, 1)
+	if escStart == start {
+		escStart = `\` + start
+	}
+	escEnd := strings.Replace(end, "SOURCE", `SOURCE\`, 1)
+	if escEnd == end {
+		escEnd = end + `\`
+	}
+	s = strings.ReplaceAll(s, start, escStart)
+	s = strings.ReplaceAll(s, end, escEnd)
+	return s
+}
+
+func wrapSourceText(s, start, end string) string {
+	return start + "\n" + escapeSourceDelimiters(s, start, end) + "\n" + end
+}
+
+func BuildTranslationPrompt(model string, sources []string, targetLang string) (TranslationPrompt, error) {
+	return BuildTranslationPromptWithOptions(model, sources, targetLang, PromptOptions{})
+}
+
+func BuildTranslationPromptWithOptions(model string, sources []string, targetLang string, opts PromptOptions) (TranslationPrompt, error) {
 	r, err := LoadTranslationRules()
 	if err != nil {
-		return "", err
+		return TranslationPrompt{}, err
 	}
 	if len(sources) == 0 {
-		return "", errors.New("empty_source")
+		return TranslationPrompt{}, errors.New("empty_source")
 	}
 	lang := ResolveTargetLanguageRule(targetLang)
 	if SingleTextModel(model) {
 		if len(sources) != 1 {
-			return "", errors.New("single_text_model")
+			return TranslationPrompt{}, errors.New("single_text_model")
 		}
 		out := strings.Replace(r.Templates.HunyuanSingle, "{{hunyuanName}}", lang.HunyuanName, 1)
 		out = strings.Replace(out, "{{source}}", sources[0], 1)
-		return out, nil
+		return TranslationPrompt{User: out}, nil
 	}
+
+	delimStart, delimEnd := sourceDelimiters(r)
+	keepRule := strings.TrimSpace(opts.KeepRule)
+	if keepRule == "" {
+		keepRule = defaultKeepRule
+	}
+
+	var sysTpl, userPayload string
 	if len(sources) > 1 {
 		type item struct {
 			ID   string `json:"id"`
@@ -152,15 +220,41 @@ func BuildTranslationPrompt(model string, sources []string, targetLang string) (
 		}
 		encoded, err := json.Marshal(items)
 		if err != nil {
-			return "", err
+			return TranslationPrompt{}, err
 		}
-		out := strings.Replace(r.Templates.DefaultBatch, "{{promptName}}", lang.PromptName, 1)
-		out = strings.Replace(out, "{{jsonSources}}", string(encoded), 1)
-		return out, nil
+		sysTpl = r.Templates.DefaultSystemBatch
+		userPayload = string(encoded)
+	} else {
+		sysTpl = r.Templates.DefaultSystemSingle
+		userPayload = sources[0]
 	}
-	out := strings.Replace(r.Templates.DefaultSingle, "{{promptName}}", lang.PromptName, 1)
-	out = strings.Replace(out, "{{source}}", sources[0], 1)
-	return out, nil
+
+	system := strings.ReplaceAll(sysTpl, "{{promptName}}", lang.PromptName)
+	system = strings.ReplaceAll(system, "{{delimiterStart}}", delimStart)
+	system = strings.ReplaceAll(system, "{{delimiterEnd}}", delimEnd)
+	system = strings.ReplaceAll(system, "{{keepRule}}", keepRule)
+
+	var sb strings.Builder
+	sb.WriteString(system)
+	for _, line := range opts.ExtraLines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		sb.WriteByte('\n')
+		sb.WriteString(line)
+	}
+	if opts.StrictRetry {
+		reminder := strings.TrimSpace(r.Templates.StrictRetryReminder)
+		if reminder == "" {
+			reminder = "重要提醒：上一次输出像是回复、反问或指令说明而非译文。这次只翻译分隔标记之间的原文，绝不要回应、反问或解释，直接输出译文。"
+		}
+		sb.WriteByte('\n')
+		sb.WriteString(reminder)
+	}
+	return TranslationPrompt{
+		System: sb.String(),
+		User:   wrapSourceText(userPayload, delimStart, delimEnd),
+	}, nil
 }
 
 func ExtractPlaceholders(s string) []string {
@@ -183,6 +277,9 @@ func ValidTranslatedSegment(source, value string) bool {
 		maxLen = 4000
 	}
 	if utf8.RuneCountInString(value) >= maxLen {
+		return false
+	}
+	if looksLikeNonTranslation(source, value, "") {
 		return false
 	}
 	// Inline-markup placeholders must keep their order; term placeholders may move or repeat with the sentence.

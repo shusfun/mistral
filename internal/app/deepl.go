@@ -203,6 +203,9 @@ func callDeepLSingleWithMeta(ctx context.Context, customURL, apiKey, source, tar
 		return deepLResult{}, errors.New("invalid_response")
 	}
 	decoded := DecodeDeepLXML(parsed.Translations[0].Text, tokens)
+	if looksLikeNonTranslation(source, decoded, targetLang) {
+		return deepLResult{}, errors.New(errCodeCloudNonTranslation)
+	}
 	if !ValidTranslatedSegment(source, decoded) {
 		return deepLResult{}, errors.New("invalid_response")
 	}
