@@ -44,6 +44,13 @@ function collectBackendErrorCodes(): string[] {
       for (const m of content.matchAll(/\bCode\s*:\s*"([^"]+)"/g)) {
         if (CODE_RE.test(m[1])) codes.add(m[1]);
       }
+      // failDetail(w, status, "code", detail) 与 fmt.Errorf("code: %s", ...) 同样会成为用户可见错误码。
+      for (const m of content.matchAll(/\bfailDetail\s*\(\s*[^,]+,\s*[^,]+,\s*"([^"]+)"/g)) {
+        if (CODE_RE.test(m[1])) codes.add(m[1]);
+      }
+      for (const m of content.matchAll(/\bfmt\.Errorf\s*\(\s*"([a-z0-9_]+):/g)) {
+        if (CODE_RE.test(m[1])) codes.add(m[1]);
+      }
     }
   }
   return [...codes].sort();

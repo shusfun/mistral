@@ -283,6 +283,16 @@ func TestV2B2_ManagerShowExtensionClientDoesNotLeakTicketAndHandlesFailure(t *te
 		t.Fatalf("unexpected local browser target: %q", opened)
 	}
 
+	// 3 秒内重复调用不再弹出新的浏览器窗口（防止已配对客户端反复弹窗）。
+	opened = ""
+	w = doAdminJSON(t, a, "POST", "/api/v1/manager/show", map[string]any{"route": "updates"})
+	if w.Code != 200 || opened != "" {
+		t.Fatalf("expected throttled repeat open to skip browser, got %d %s opened=%q", w.Code, w.Body.String(), opened)
+	}
+
+	a.mu.Lock()
+	a.lastBrowserOpen = time.Time{}
+	a.mu.Unlock()
 	openErr = errors.New("browser unavailable")
 	w = doAdminJSON(t, a, "POST", "/api/v1/manager/show", map[string]any{"route": "updates"})
 	if w.Code != 503 || !strings.Contains(w.Body.String(), "manager_window_unavailable") {

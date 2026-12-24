@@ -151,6 +151,7 @@ type App struct {
 	catalog                  catalog.Client
 	dataLock                 *DataDirLock
 	exchangeCodes            map[string]exchangeTicket
+	lastBrowserOpen          time.Time
 	recoveredFromBackup      bool
 	updating                 bool
 	evictedDeployments       []string

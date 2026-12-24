@@ -66,6 +66,16 @@ Object.assign(ERROR_DICTIONARY, {
     en: "Too many pending pairing requests. Approve or reject existing ones first.",
   },
 
+  // 更新、OCR、导入与窗口（V2-B2）
+  update_not_ready: { zh: "还没有下载好的更新，请先检查并下载更新。", en: "No update is ready yet. Check for updates and download first." },
+  update_download_failed: { zh: "更新包下载失败，请检查网络后重试。", en: "Could not download the update. Check your network and retry." },
+  update_restart_failed: { zh: "无法重启以完成更新，请手动退出 mistral 后重新打开。", en: "Could not restart to finish the update. Quit and reopen mistral." },
+  pending_restart: { zh: "更新已就绪，重启 mistral 即可完成更新。", en: "Update is ready. Restart mistral to finish." },
+  invalid_source: { zh: "请求来源无效，请刷新页面后重试。", en: "Invalid request source. Refresh and try again." },
+  manager_window_unavailable: { zh: "打不开 mistral 管理台窗口，请从系统托盘打开 mistral。", en: "Could not open the mistral window. Open mistral from the system tray." },
+  import_failed: { zh: "导入本地模型失败，请确认文件完整后重试。", en: "Could not import the local model. Check the file and retry." },
+  state_corrupt: { zh: "mistral 的配置文件损坏，已无法读取，请重启 mistral；仍不行请导出诊断。", en: "mistral's settings file is corrupted. Restart mistral; if it persists, export diagnostics." },
+
   // 后端接口与内部状态补齐
   channel_stale: {
     zh: "渠道配置已被更新，请刷新后重试。",

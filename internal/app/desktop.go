@@ -23,12 +23,26 @@ func (a *App) OpenBrowser() {
 // OpenBrowserRoute opens the local manager UI in the default browser with a
 // single-use exchange ticket. The ticket is never returned or logged.
 func (a *App) OpenBrowserRoute(route string) error {
-	code := a.issueExchangeCode()
+	// 已配对客户端也能调用：成功打开后 3 秒内不再重复弹出浏览器窗口。
+	root := a.root()
+	root.mu.Lock()
+	recent := !root.lastBrowserOpen.IsZero() && time.Since(root.lastBrowserOpen) < 3*time.Second
+	root.mu.Unlock()
+	if recent {
+		return nil
+	}
+	code := root.issueExchangeCode()
 	target := "http://" + a.addr + "/manage#exchange=" + code
 	if route != "" {
 		target += "&route=" + url.QueryEscape(route)
 	}
-	return openBrowserURL(target)
+	if err := openBrowserURL(target); err != nil {
+		return err
+	}
+	root.mu.Lock()
+	root.lastBrowserOpen = time.Now()
+	root.mu.Unlock()
+	return nil
 }
 
 func openURL(target string) error {
