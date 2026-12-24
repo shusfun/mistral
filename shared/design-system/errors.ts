@@ -853,8 +853,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "The data directory is locked by another running mistral instance.",
   },
   operation_failed: {
-    zh: "操作未能完成，请重试。",
-    en: "Operation failed. Please retry.",
+    zh: "后台任务未能完成，请重试。",
+    en: "Background task failed. Please retry.",
   },
   install_engine_and_model_first: {
     zh: "尚未安装所需的推理运行时或模型权重，请点击「保存并立即启动」自动准备，或前往「模型与运行时」页下载。",
@@ -1344,6 +1344,50 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "开机自启项写入失败，请检查系统权限设置。",
     en: "Failed to update login auto-start registration.",
   },
+
+  // --- E1 新错误码（上游错误细分） ---
+  cloud_upstream_forbidden: {
+    zh: "该渠道拒绝访问这个模型，请换一个模型，或联系服务商开通。",
+    en: "This channel denied access to the model. Switch models or contact your provider.",
+  },
+  cloud_quota_exhausted: {
+    zh: "余额或额度已用尽，请充值或更换其他渠道。",
+    en: "Quota or balance exhausted. Top up your account or switch channels.",
+  },
+  deepl_quota_exceeded: {
+    zh: "DeepL 字符额度已用尽，请升级套餐或换用其他渠道。",
+    en: "DeepL character quota exceeded. Upgrade your plan or switch channels.",
+  },
+  cloud_param_unsupported: {
+    zh: "该模型不支持当前请求参数，自动适配后仍失败，请检查模型或协议设置。",
+    en: "This model rejected an unsupported parameter even after auto-adaptation. Check the model or protocol settings.",
+  },
+  cloud_bad_request: {
+    zh: "渠道拒绝了请求参数，请核对模型名称与接口兼容性。",
+    en: "The channel rejected the request parameters. Check the model name and endpoint compatibility.",
+  },
+
+  // --- 扩展共享错误码 ---
+  PAIRING_EXPIRED: {
+    zh: "配对请求已过期，请重新发起配对。",
+    en: "Pairing request expired. Please start pairing again.",
+  },
+  TRANSLATION_FAILED: {
+    zh: "翻译未成功，请稍后重试或打开管理器排查。",
+    en: "Translation failed. Retry or inspect mistral.",
+  },
+  LOCAL_RUNTIME_LOADING: {
+    zh: "本地模型正在加载权重，请稍候…",
+    en: "Local model is loading weights; please wait…",
+  },
+  INVALID_SELECTOR: {
+    zh: "跳过 CSS 选择器语法无效，请检查后重试。",
+    en: "Invalid CSS selector syntax.",
+  },
+  INVALID_SITE_URL: {
+    zh: "站点地址仅支持 http:// 或 https:// 网址。",
+    en: "Site URL must use http:// or https://.",
+  },
 };
 
 // Map legacy literal Chinese/English strings thrown in older code paths to canonical codes
@@ -1363,12 +1407,20 @@ function matchDynamicHttpCode(
 ): { message: string; auth?: boolean } | null {
   const en = lang === "en";
   let m =
-    /^(LOCAL_HTTP_|HTTP_|http_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
+    /^(local_http_|LOCAL_HTTP_|HTTP_|http_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
       code,
     );
   if (m) {
     const prefix = m[1];
     const status = Number(m[2]);
+    if (prefix === "local_http_") {
+      return {
+        auth: status === 401 || status === 403,
+        message: en
+          ? `Local mistral encountered an error (HTTP ${status}). Restart mistral and try again.`
+          : `本地 mistral 出错了（HTTP ${status}），请重启 mistral 后重试。`,
+      };
+    }
     const isLocal = prefix === "LOCAL_HTTP_";
     const isPack = prefix === "PACK_HTTP_";
     const isRelease = prefix === "RELEASE_HTTP_";

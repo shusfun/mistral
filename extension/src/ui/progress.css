@@ -369,6 +369,30 @@ textarea:focus-visible {
   color: var(--color-text);
 }
 
+.popover-diag {
+  margin-top: 2px;
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+}
+
+.popover-diag > summary {
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+
+.popover-diag > summary:hover {
+  color: var(--color-text);
+}
+
+.popover-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .popover-code {
   justify-self: start;
   padding: 2px 6px;
@@ -376,6 +400,14 @@ textarea:focus-visible {
   background: var(--color-sunken);
   font: var(--font-xs) / 1.5 var(--font-code);
   color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.popover-diag-copy {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: var(--font-xs);
 }
 
 .qy-ph-chip {

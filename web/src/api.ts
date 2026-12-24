@@ -161,7 +161,7 @@ export async function api<T = any>(
   if (!response.ok) {
     const code =
       (typeof data?.error === "string" ? data.error : data?.error?.code) ||
-      (response.status === 401 ? "invalid_token" : `HTTP_${response.status}`);
+      (response.status === 401 ? "invalid_token" : `local_http_${response.status}`);
     // M-04: ONLY trigger auth modal on HTTP 401, never on 500/503/network failures!
     if (response.status === 401 && !options.suppressAuthTrigger) {
       onAuthRequiredCallback?.();

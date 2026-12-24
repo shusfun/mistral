@@ -16,7 +16,6 @@ import {
   hasActiveTopPopover,
   isMaskedPlaceholder,
   resolveCopyText,
-  toast,
   type FeedbackMessage,
   type FeedbackTone,
 } from "./feedback";
@@ -106,7 +105,9 @@ export function CopyButton({
   disabled?: boolean;
   lang?: string | null;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<
+    "idle" | "copied" | "unavailable" | "failed"
+  >("idle");
   const [copying, setCopying] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -123,7 +124,26 @@ export function CopyButton({
     };
   }, []);
 
+  const flashState = (next: "copied" | "unavailable" | "failed", ms: number) => {
+    setCopyState(next);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setCopyState("idle");
+    }, ms);
+  };
+
   const staticAllowed = Boolean(text && !isMaskedPlaceholder(text));
+  const statusTitle =
+    copyState === "unavailable"
+      ? en
+        ? "Value unavailable to copy."
+        : "暂时无法复制真实内容。"
+      : copyState === "failed"
+        ? en
+          ? "Copy failed."
+          : "复制失败。"
+        : undefined;
 
   return (
     <Button
@@ -131,7 +151,9 @@ export function CopyButton({
       size={size}
       busy={copying}
       disabled={disabled || (!getText && !staticAllowed)}
-      icon={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      data-copy-state={copyState !== "idle" ? copyState : undefined}
+      title={statusTitle}
+      icon={copyState === "copied" ? <IconCheck size={14} /> : <IconCopy size={14} />}
       onClick={async () => {
         if (copying) return;
         let valueToCopy: string | undefined;
@@ -143,32 +165,30 @@ export function CopyButton({
             valueToCopy = text;
           }
           if (!valueToCopy || isMaskedPlaceholder(valueToCopy)) {
-            toast(
-              en ? "Value unavailable to copy." : "暂时无法复制真实内容。",
-              "error",
-            );
+            if (mountedRef.current) flashState("unavailable", 2000);
             return;
           }
           await navigator.clipboard.writeText(valueToCopy);
           if (!mountedRef.current) return;
-          setCopied(true);
-          if (timerRef.current) clearTimeout(timerRef.current);
-          timerRef.current = setTimeout(() => {
-            timerRef.current = null;
-            if (mountedRef.current) setCopied(false);
-          }, 1600);
+          flashState("copied", 1600);
         } catch {
-          if (mountedRef.current) {
-            toast(en ? "Copy failed." : "复制失败。", "error");
-          }
+          if (mountedRef.current) flashState("failed", 2000);
         } finally {
           if (mountedRef.current) setCopying(false);
         }
       }}
     >
-      {copied
+      {copyState === "copied"
         ? copiedLabel || (en ? "Copied" : "已复制")
-        : label || (en ? "Copy" : "复制")}
+        : copyState === "unavailable"
+          ? en
+            ? "Unavailable"
+            : "无法复制"
+          : copyState === "failed"
+            ? en
+              ? "Copy failed"
+              : "复制失败"
+            : label || (en ? "Copy" : "复制")}
     </Button>
   );
 }
@@ -1254,7 +1274,7 @@ export function FeedbackBanner({
   scope,
   message: directMessage,
   lang,
-  inline = false,
+  inline = true,
 }: {
   scope?: string;
   message?: FeedbackMessage | null;
@@ -1324,23 +1344,123 @@ export function FeedbackBanner({
   return layer && !inline ? createPortal(banner, layer) : banner;
 }
 
-export function ToastViewport() {
+function computeToastOverlayMode(): {
+  mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
+  maxWidth?: number;
+} {
+  if (typeof document === "undefined") return { mode: "none" };
+  const hasModal = Boolean(document.querySelector(".modal-backdrop"));
+  const drawerBackdrop = document.querySelector(".ui-drawer-backdrop");
+  const hasDrawer = Boolean(drawerBackdrop);
+  if (hasModal && hasDrawer) return { mode: "both" };
+  if (hasModal) return { mode: "modal" };
+  if (hasDrawer) {
+    const drawer = document.querySelector(".ui-drawer");
+    if (drawer) {
+      const rect = drawer.getBoundingClientRect();
+      const leftSpace = rect.left - 36;
+      if (leftSpace < 180) {
+        return { mode: "drawer-behind" };
+      }
+      return {
+        mode: "drawer",
+        maxWidth: Math.min(380, Math.floor(leftSpace)),
+      };
+    }
+    return { mode: "drawer" };
+  }
+  return { mode: "none" };
+}
+
+export function ToastViewport({ lang }: { lang?: string | null } = {}) {
   const store = useFeedbackStore();
   const toasts = store.getToasts();
+  const en =
+    normalizeUiLang(
+      lang ?? (typeof document !== "undefined" ? document.documentElement.lang : "zh-CN"),
+    ) === "en";
+  const [overlayState, setOverlayState] = useState<{
+    mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
+    maxWidth?: number;
+  }>(() => (toasts.length ? computeToastOverlayMode() : { mode: "none" }));
+
+  useEffect(() => {
+    if (!toasts.length || typeof document === "undefined") return;
+    const sync = () => {
+      const next = computeToastOverlayMode();
+      setOverlayState((prev) =>
+        prev.mode === next.mode && prev.maxWidth === next.maxWidth ? prev : next,
+      );
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", sync);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [toasts.length]);
+
   if (!toasts.length) return null;
 
+  const currentOverlay =
+    overlayState.mode === "none" ? computeToastOverlayMode() : overlayState;
+  const avoidAttr =
+    currentOverlay.mode !== "none" ? currentOverlay.mode : undefined;
+  const stackStyle = currentOverlay.maxWidth
+    ? { maxWidth: `${currentOverlay.maxWidth}px` }
+    : undefined;
+
   return (
-    <div class="toast-stack" aria-live="polite">
-      {toasts.map((item) => (
-        <div
-          key={item.id}
-          class="toast"
-          data-tone={item.tone}
-          role={item.tone === "error" ? "alert" : "status"}
-        >
-          {item.message}
-        </div>
-      ))}
+    <div
+      class="toast-stack"
+      data-avoid-overlay={avoidAttr}
+      style={stackStyle}
+      aria-live="polite"
+    >
+      {toasts.map((item) => {
+        const id = item.id as number;
+        const isError = item.tone === "error";
+        return (
+          <div
+            key={id}
+            class="toast"
+            data-tone={item.tone}
+            role={isError ? "alert" : "status"}
+            onMouseEnter={() => store.pauseToast(id)}
+            onMouseLeave={() => store.resumeToast(id)}
+            onFocusIn={() => store.pauseToast(id)}
+            onFocusOut={() => store.resumeToast(id)}
+          >
+            <div class="toast-body">
+              <span class="toast-message">{item.message}</span>
+              {item.actionLabel && item.onAction ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="toast-action"
+                  onClick={() => {
+                    item.onAction?.();
+                    store.dismissToast(id);
+                  }}
+                >
+                  {item.actionLabel}
+                </Button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              class="toast-close"
+              aria-label={en ? "Dismiss notification" : "关闭提示"}
+              title={en ? "Dismiss notification" : "关闭提示"}
+              onClick={() => store.dismissToast(id)}
+            >
+              <IconClose size={14} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

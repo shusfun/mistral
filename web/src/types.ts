@@ -112,7 +112,13 @@ export interface PrepareRequest {
 export interface OperationItem {
   id: string;
   kind: string;
-  state: "running" | "success" | "failed" | "cancelled" | "interrupted";
+  state:
+    | "running"
+    | "pending_restart"
+    | "success"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
   progress: number;
   total: number;
   step: string;
