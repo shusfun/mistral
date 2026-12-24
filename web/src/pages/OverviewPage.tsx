@@ -21,6 +21,7 @@ import { api, isDesktopMode, nativeCommand } from "../api";
 import { OperationProgress } from "../components/OperationProgress";
 import { StatsCard } from "../components/StatsCard";
 import {
+  classifyChannelErrorTone,
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
@@ -808,7 +809,10 @@ export function OverviewPage({
           const msg = resolveError(seg.error, uiLang).message;
           const short = compactReason(msg);
           return (
-            <span class="ov-text-error ov-recent-err" title={msg}>
+            <span
+              class={`${classifyChannelErrorTone(seg.error) === "warn" ? "ov-text-warn" : "ov-text-error"} ov-recent-err`}
+              title={msg}
+            >
               {short || (en ? "Failed" : "失败")}
             </span>
           );
@@ -1187,7 +1191,7 @@ export function OverviewPage({
           <span class="ov-section-title-row">
             <span>{en ? "Recent activity" : "最近活动"}</span>
             <Tag tone="muted">
-              {en ? "Last 30 · metadata only" : "近 30 段 · 无原文/译文"}
+              {en ? "Last 30 · no source or translation text" : "最近 30 段 · 不记原文和译文"}
             </Tag>
           </span>
         }
@@ -1244,8 +1248,8 @@ export function OverviewPage({
             <div class="ov-recent-foot">
               <span class="ui-muted">
                 {en
-                  ? `Showing ${recentSegments.length} / 30 segments · metadata only`
-                  : `环形缓冲已显示 ${recentSegments.length} / 30 段 · 仅含元数据`}
+                  ? `Showing the latest ${recentSegments.length} of up to 30 segments`
+                  : `显示最近 ${recentSegments.length} 段（最多保留 30 段）`}
               </span>
               <span class="ui-muted">
                 {formatMergedInflightText(inflightUnique, en)}
