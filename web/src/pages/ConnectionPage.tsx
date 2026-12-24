@@ -32,6 +32,7 @@ import type { StatusResponse } from "../types";
 import { EmptyState, IconButton, PageHeader, Section, StatusDot } from "../ui/primitives";
 import { IconPlug } from "../ui/icons";
 import { ClientIcon, clientTypeLabel } from "../components/PairingDialog";
+import { getT3PowerToolsGuide } from "../connection-hints";
 import { relativeTime } from "../llm-api";
 import type { ClientType } from "../llm-types";
 
@@ -376,14 +377,16 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         ) : null}
         {CLIENT_GROUPS.map((type) => {
           const items = grants.filter((g) => (g.client_type || "browser_extension") === type);
-          if (!items.length) return null;
+          const guideText = type === "t3_powertools" ? getT3PowerToolsGuide(grants, en) : null;
+          if (!items.length && !guideText) return null;
           return (
             <div key={type} class="cl-group">
               <div class="cl-group-head">
                 <ClientIcon type={type} size={14} />
                 <span>{clientTypeLabel(type, en)}</span>
-                <span class="ui-num">{items.length}</span>
+                {items.length ? <span class="ui-num">{items.length}</span> : null}
               </div>
+              {guideText ? <div class="cl-hint ui-muted">{guideText}</div> : null}
               {items.map((g) => {
                 const name = g.label || clientTypeLabel(type, en);
                 const id = g.client_id || g.extension_id || "";

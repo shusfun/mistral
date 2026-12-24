@@ -175,6 +175,16 @@ func (a *App) notifyCompletion(id string) {
 	}
 }
 
+func (a *App) notifyPairingRequested(requestID string) {
+	root := a.root()
+	root.mu.Lock()
+	d := root.desktop
+	root.mu.Unlock()
+	if sink, ok := d.(interface{ PairingRequested(string) }); ok {
+		sink.PairingRequested(requestID)
+	}
+}
+
 func (a *App) cancelOperation(id string) bool {
 	a.mu.Lock()
 	cancel := a.cancels[id]
