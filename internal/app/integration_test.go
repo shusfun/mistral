@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 		if runtime.GOOS == "windows" {
 			fixtureEngine += ".exe"
 		}
-		c := exec.Command("go", "build", "-o", fixtureEngine, "./testdata/engine")
+		c := exec.Command("go", "build", "-tags", "mistral_testsandbox", "-o", fixtureEngine, "./testdata/engine")
 		if b, e := c.CombinedOutput(); e != nil {
 			_ = safefs.RemoveAll(dir)
 			return nil, &fixtureBuildErr{msg: string(b), err: e}

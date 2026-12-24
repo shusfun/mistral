@@ -204,7 +204,7 @@ func main() {
 		ext = ".exe"
 	}
 	workerBin := filepath.Join(t.TempDir(), "mock_ocr"+ext)
-	buildCmd := exec.Command("go", "build", "-o", workerBin, workerSrc)
+	buildCmd := exec.Command("go", "build", "-tags", "mistral_testsandbox", "-o", workerBin, workerSrc)
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to build mock OCR worker: %v\n%s", err, string(out))
 	}
