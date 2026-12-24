@@ -1315,6 +1315,9 @@ button.ui-icon-btn.ghost,
 }
 
 /* 层级：抽屉（8900）< 共享弹窗 .modal-backdrop（9000，抽屉里弹出的确认框要盖住抽屉）< 下拉与菜单（9300） */
+.ui-drawer-backdrop[hidden] {
+  display: none;
+}
 .ui-drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -3060,6 +3063,37 @@ textarea.mg-image-source-text:focus-visible,
 }
 
 .mg-para-error-row > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.mg-no-source-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  white-space: normal;
+}
+
+.mg-studio-result > .mg-no-source-prompt {
+  padding: var(--space-3) var(--space-4);
+}
+
+.mg-no-source-text {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--font-sm);
+  line-height: 1.5;
+}
+
+.mg-no-source-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mg-no-source-actions > button {
   flex: none;
   white-space: nowrap;
 }

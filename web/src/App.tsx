@@ -217,8 +217,13 @@ export function App() {
     setRouteState(parseHashRoute(hash));
   };
 
-  const navigateRoute = (route: RouteId) => {
-    navigateHash(`#${route}`);
+  const replaceHash = (hash: string) => {
+    window.history.replaceState(null, "", hash);
+    setRouteState(parseHashRoute(hash));
+  };
+
+  const navigateRoute = (route: RouteId, subPath?: string) => {
+    navigateHash(subPath ? `#${route}/${encodeURIComponent(subPath)}` : `#${route}`);
   };
 
   const detectDevice = async () => {
@@ -882,6 +887,7 @@ export function App() {
                       return (
                         <TranslatePage
                           data={data}
+                          deviceInfo={deviceInfo}
                           locale={locale}
                           active={active}
                           pendingScreenshot={pendingScreenshot}
@@ -926,6 +932,8 @@ export function App() {
                       return (
                         <ChannelsPage
                           data={data}
+                          subPath={routeState.route === "channels" ? routeState.subPath : ""}
+                          onConsumeSubPath={() => replaceHash("#channels")}
                           locale={locale}
                           onNavigate={navigateRoute}
                           active={active}

@@ -29,6 +29,7 @@ export const SCENARIOS = {
   ops_v4_repro: "V4 收尾复现：无匹配发行包、运行时/OCR 安装失败、任务无对象名",
   ops_v6_current_failed: "V6 更新已最新：历史上有失败卡片（检查更新后收起）",
   ops_v6_nonretryable: "V6 更新不可重试：需下载完整安装包",
+  v7_no_source: "V7 工作台：无可用翻译来源 + 截图翻译（OCR 估算体积与下载态）",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -229,7 +230,8 @@ export function createState(scenario: ScenarioName): MockState {
     case "ops_uninstalled":
     case "ops_v4_repro":
     case "ops_v6_current_failed":
-    case "ops_v6_nonretryable": {
+    case "ops_v6_nonretryable":
+    case "v7_no_source": {
       const defModel = "HY-MT1.5-1.8B-Q4_K_M.gguf";
       state.backend = "auto";
       state.updateAvailable = {
@@ -436,6 +438,25 @@ export function createState(scenario: ScenarioName): MockState {
             updated_at: iso(-20_000),
           },
         ];
+      } else if (scenario === "v7_no_source") {
+        state.channels = [];
+        state.routeOrder = ["local"];
+        state.health = { local: { state: "disabled", last_error: "install_engine_and_model_first" } };
+        state.engineInstalled = false;
+        state.installedModels = [];
+        state.deployments = [];
+        state.operations = [];
+        state.ocrOverride = {
+          installed: true,
+          running: false,
+          state: "ready",
+          download_bytes: 137 * MB,
+          download_bytes_estimated: true,
+          disk_bytes: 292 * MB,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
       } else if (scenario === "ops_uninstalled") {
         state.engineInstalled = false;
         state.installedModels = [];

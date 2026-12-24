@@ -62,6 +62,7 @@ import {
   formatOcrSizeLabel,
   formatRemainingSeconds,
   formatStoreCount,
+  isNoAvailableSourceError,
   isRateLimitError,
   isRetryableWarningError,
   isTranslationStale,
@@ -69,6 +70,7 @@ import {
   normalizeLimits,
   normalizeSwappableLang,
   parseNdjsonChunk,
+  pickPrimaryNoSourceAction,
   pushTranslationHistory,
   resolveDetectedSourceLang,
   type StreamEvent,
@@ -79,6 +81,7 @@ import {
 } from "../translate-input";
 import type {
   DesktopTranslateResponse,
+  DeviceInfoResponse,
   RouteId,
   StatusResponse,
 } from "../types";
@@ -218,6 +221,7 @@ function useFloatingPosition(
 
 export function TranslatePage({
   data,
+  deviceInfo,
   locale,
   active = true,
   pendingScreenshot,
@@ -226,12 +230,13 @@ export function TranslatePage({
   onNavigate,
 }: {
   data: StatusResponse;
+  deviceInfo?: DeviceInfoResponse | null;
   locale: ManagerLocale;
   active?: boolean;
   pendingScreenshot: { src: string; trace?: string } | null;
   onClearPendingScreenshot: () => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (route: RouteId) => void;
+  onNavigate: (route: RouteId, subPath?: string) => void;
 }) {
   void active;
   const store = useFeedbackStore();
@@ -294,6 +299,7 @@ export function TranslatePage({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [exportingImage, setExportingImage] = useState(false);
   const [ocrInstallError, setOcrInstallError] = useState<string | null>(null);
+  const [noSourceError, setNoSourceError] = useState<string | null>(null);
   const [pendingCloudConfirm, setPendingCloudConfirm] = useState<{
     opts?: ImageTranslateOptions;
     textCandidate: string;
@@ -553,6 +559,7 @@ export function TranslatePage({
     setDetectedSourceLang(undefined);
     setOcrMs(undefined);
     setRetryDeadlines({});
+    setNoSourceError(null);
     setSourceText("");
     setRawInputBackup(null);
     setImageView("translated");
@@ -773,7 +780,9 @@ export function TranslatePage({
     return runTracked(
       { key: "translate:ocr-install", scope: "translate", lang: uiLang },
       async () => {
-        const sizeLabel = formatOcrSizeLabel(data.ocr.download_bytes, uiLang, formatBytes);
+        const sizeLabel = formatOcrSizeLabel(data.ocr.download_bytes, uiLang, formatBytes, {
+          estimated: data.ocr.download_bytes_estimated ?? true,
+        });
         const ok = await confirmAction({
           message: en
             ? `Download and install local RapidOCR (${sizeLabel})?`
@@ -978,6 +987,7 @@ export function TranslatePage({
       const confirmCloud =
         opts?.confirmCloudImage ?? cloudImageConfirmedRef.current;
       feedbackStore.clearBanner("translate");
+      setNoSourceError(null);
       setTranslating(true);
       recordUiTrace(trace, "translation.image", "started");
 
@@ -1086,6 +1096,9 @@ export function TranslatePage({
       if (!obsolete()) {
         if (error instanceof ApiError && error.message === "ocr_not_installed") {
           showOcrMissingBanner();
+        } else if (error instanceof ApiError && isNoAvailableSourceError(error.message)) {
+          feedbackStore.clearBanner("translate");
+          setNoSourceError(error.message);
         } else {
           feedbackStore.reportError("translate", error, uiLang);
         }
@@ -1159,6 +1172,7 @@ export function TranslatePage({
     renderTrace.current = trace;
 
     setTranslating(true);
+    setNoSourceError(null);
     setStageProgress(null);
     let working = plan.items;
     let backendDetected: string | undefined;
@@ -1236,7 +1250,12 @@ export function TranslatePage({
       void onRefresh().catch(() => {});
     } catch (error) {
       if (!obsolete()) {
-        if (!(error instanceof ApiError && error.message === "cancelled")) {
+        if (error instanceof ApiError && error.message === "cancelled") {
+          // ignored
+        } else if (error instanceof ApiError && isNoAvailableSourceError(error.message)) {
+          feedbackStore.clearBanner("translate");
+          setNoSourceError(error.message);
+        } else {
           feedbackStore.reportError("translate", error, uiLang);
         }
         setSegments((prev) =>
@@ -1411,6 +1430,7 @@ export function TranslatePage({
       setTranslatedSnapshot(null);
       setDetectedSourceLang(undefined);
       setOcrMs(undefined);
+      setNoSourceError(null);
     }
   };
 
@@ -1431,6 +1451,7 @@ export function TranslatePage({
   const handleSwapLanguages = () => {
     if (!fullTranslatedText) return;
     cancelTranslation(true);
+    setNoSourceError(null);
     const nextSource = fullTranslatedText;
     const mappedDetected = normalizeSwappableLang(detectedSourceLang);
     const nextTarget =
@@ -1445,6 +1466,7 @@ export function TranslatePage({
 
   const restoreHistoryEntry = (entry: TranslationHistoryEntry) => {
     cancelTranslation(true);
+    setNoSourceError(null);
     setHistoryOpen(false);
     setSourceText(entry.source);
     setRawInputBackup(entry.source);
@@ -1715,6 +1737,44 @@ export function TranslatePage({
     !hasAnyTranslation &&
     !segments.some((seg) => seg.status === "loading" || seg.status === "pending");
   const firstFailedError = failedSegments[0]?.error;
+  const isNoSourceAllFailed =
+    allSegmentsFailed && isNoAvailableSourceError(firstFailedError);
+  const noSourceDisplayError =
+    noSourceError || (isNoSourceAllFailed ? firstFailedError || null : null);
+  const primaryNoSourceAction = pickPrimaryNoSourceAction(
+    deviceInfo,
+    data.selected_backend,
+  );
+
+  const renderNoSourcePrompt = (code: string) => {
+    const message =
+      !hasCloudChannel && code === "install_engine_and_model_first"
+        ? en
+          ? "No translation source is available yet: local model is not installed, and no cloud channel is configured."
+          : "还没有可用的翻译来源：本地模型尚未安装，也没有配置云端渠道。"
+        : resolveError(code, uiLang).message;
+    return (
+      <div class="mg-no-source-prompt" role="alert">
+        <p class="mg-no-source-text">{message}</p>
+        <div class="mg-no-source-actions">
+          <Button
+            size="sm"
+            variant={primaryNoSourceAction === "models" ? "primary" : "secondary"}
+            onClick={() => onNavigate("models")}
+          >
+            {en ? "Download local model" : "去下载本地模型"}
+          </Button>
+          <Button
+            size="sm"
+            variant={primaryNoSourceAction === "channels" ? "primary" : "secondary"}
+            onClick={() => onNavigate("channels", "new")}
+          >
+            {en ? "Add cloud channel" : "添加云端渠道"}
+          </Button>
+        </div>
+      </div>
+    );
+  };
 
   const routingLabel =
     routing === "local-only"
@@ -2167,20 +2227,20 @@ export function TranslatePage({
           </div>
         ) : null}
 
-        {!hasCloudChannel && routing !== "local-only" && !showOcrPanel ? (
+        {!hasCloudChannel && routing !== "local-only" && !showOcrPanel && !noSourceDisplayError ? (
           <div class="mg-inline-state is-info" role="status">
             <span>
               {en
                 ? "No cloud channel configured. Translations use the local model only."
                 : "尚未配置云端渠道，当前仅使用本地模型翻译。"}
             </span>
-            <Button size="sm" variant="ghost" onClick={() => onNavigate("channels")}>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate("channels", "new")}>
               {en ? "Add cloud channel" : "添加云端渠道"}
             </Button>
           </div>
         ) : null}
 
-        {allSegmentsFailed ? (
+        {allSegmentsFailed && !isNoSourceAllFailed ? (
           <div class="mg-inline-state is-error" role="alert">
             <span>
               {firstFailedError
@@ -2257,7 +2317,7 @@ export function TranslatePage({
                 ) : null}
                 <Button
                   size="sm"
-                  variant={ocrReady ? "primary" : "secondary"}
+                  variant={ocrReady && !noSourceDisplayError ? "primary" : "secondary"}
                   disabled={!ocrUsable}
                   title={
                     ocrUsable
@@ -2394,7 +2454,9 @@ export function TranslatePage({
               aria-labelledby="mg-image-translation-title"
               aria-busy={translating}
             >
-              {segments.length > 0 ? (
+              {noSourceDisplayError ? (
+                renderNoSourcePrompt(noSourceDisplayError)
+              ) : segments.length > 0 ? (
                 <div class="mg-image-para-list">
                   {segments.map((seg) => {
                     const isRetrying = retryingSet.has(seg.index);
@@ -2445,16 +2507,24 @@ export function TranslatePage({
               <h2 id="mg-image-source-title">
                 {en ? "Recognized text" : "识别原文"}
               </h2>
-              <Button
-                size="sm"
-                disabled={!sourceText.trim()}
-                busy={translating}
-                onClick={() =>
-                  void executeImageTranslate({ useEditedTextOnly: true })
-                }
-              >
-                {en ? "Re-translate" : "按修改后原文重译"}
-              </Button>
+              <div class="mg-studio-head-right">
+                <CopyButton
+                  text={sourceText}
+                  label={en ? "Copy" : "复制原文"}
+                  size="sm"
+                  lang={uiLang}
+                />
+                <Button
+                  size="sm"
+                  disabled={!sourceText.trim()}
+                  busy={translating}
+                  onClick={() =>
+                    void executeImageTranslate({ useEditedTextOnly: true })
+                  }
+                >
+                  {en ? "Re-translate" : "按修改后原文重译"}
+                </Button>
+              </div>
             </div>
             <Textarea
               class="mg-image-source-text"
@@ -2624,7 +2694,7 @@ export function TranslatePage({
                   </Button>
                 ) : null}
                 <Button
-                  variant="primary"
+                  variant={noSourceDisplayError ? "secondary" : "primary"}
                   disabled={!inputStats.canSubmit}
                   busy={translating}
                   onClick={() => void executeTextStream()}
@@ -2650,7 +2720,9 @@ export function TranslatePage({
                 </span>
               ) : null}
             </div>
-            {segments.length > 0 ? (
+            {noSourceDisplayError ? (
+              renderNoSourcePrompt(noSourceDisplayError)
+            ) : segments.length > 0 ? (
               renderParagraphStream()
             ) : (
               <div class="mg-studio-empty">

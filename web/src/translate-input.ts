@@ -508,13 +508,69 @@ export function formatRemainingSeconds(
   return Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
 }
 
+const NO_AVAILABLE_SOURCE_ERROR_CODES = new Set([
+  "install_engine_and_model_first",
+  "engine_missing",
+  "model_not_installed",
+  "no_available_route",
+  "local_route_disabled",
+  "cloud_not_configured",
+]);
+
+export function isNoAvailableSourceError(code?: string | null): boolean {
+  if (!code || typeof code !== "string") return false;
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) return false;
+  return NO_AVAILABLE_SOURCE_ERROR_CODES.has(normalized);
+}
+
+export type NoSourceAction = "models" | "channels";
+
+export interface GpuDetectionHint {
+  cuda?: boolean;
+  metal?: boolean;
+  gpus?: string[];
+  gpu_details?: Array<{ name?: string }>;
+}
+
+export function hasDetectedGpu(
+  deviceInfo?: GpuDetectionHint | null,
+  selectedBackend?: string | null,
+): boolean {
+  if (deviceInfo) {
+    if (deviceInfo.cuda || deviceInfo.metal) return true;
+    if (Array.isArray(deviceInfo.gpu_details) && deviceInfo.gpu_details.length > 0) return true;
+    if (Array.isArray(deviceInfo.gpus) && deviceInfo.gpus.some((g) => Boolean(g && g.trim()))) return true;
+    return false;
+  }
+  const backend = (selectedBackend || "").trim().toLowerCase();
+  return backend === "cuda" || backend === "metal";
+}
+
+export function pickPrimaryNoSourceAction(
+  deviceInfo?: GpuDetectionHint | null,
+  selectedBackend?: string | null,
+): NoSourceAction {
+  return hasDetectedGpu(deviceInfo, selectedBackend) ? "models" : "channels";
+}
+
 export function formatOcrSizeLabel(
   downloadBytes: number | null | undefined,
   uiLang: "zh-CN" | "en",
   formatBytesFn: (bytes: number, lang: "zh-CN" | "en") => string,
+  options?: { estimated?: boolean },
 ): string {
   if (typeof downloadBytes !== "number" || !Number.isFinite(downloadBytes) || downloadBytes <= 0) {
     return uiLang === "en" ? "size unknown" : "大小未知";
+  }
+  const estimated = options?.estimated ?? true;
+  if (!estimated) {
+    return formatBytesFn(downloadBytes, uiLang);
+  }
+  const mib = 1024 * 1024;
+  if (downloadBytes >= mib) {
+    const roundedMiB = Math.round(downloadBytes / mib);
+    return uiLang === "en" ? `~${roundedMiB} MiB` : `约 ${roundedMiB} MiB`;
   }
   return uiLang === "en"
     ? `~${formatBytesFn(downloadBytes, uiLang)}`

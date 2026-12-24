@@ -23,8 +23,11 @@ export function Drawer({
   footer,
   children,
   width = 440,
+  hidden = false,
 }: {
   open: boolean;
+  /** 所在页面被保活隐藏时为 true：保留草稿与挂载，但不显示、不拦截点击、不响应 Esc。 */
+  hidden?: boolean;
   title: ComponentChildren;
   description?: ComponentChildren;
   onClose: () => void;
@@ -37,11 +40,12 @@ export function Drawer({
   const panelRef = useRef<HTMLDivElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   const titleId = useId();
-  const requestClose = useOverlayClose({ open, onClose, dirty, lang });
+  const shown = open && !hidden;
+  const requestClose = useOverlayClose({ open: shown, onClose, dirty, lang });
   const en = lang === "en";
 
   useEffect(() => {
-    if (!open) return;
+    if (!shown) return;
     previous.current = document.activeElement as HTMLElement | null;
     panelRef.current?.querySelector<HTMLElement>(`.ui-drawer-body :is(${FOCUSABLE})`)?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -63,12 +67,12 @@ export function Drawer({
       window.removeEventListener("keydown", onKey);
       if (previous.current?.isConnected) previous.current.focus();
     };
-  }, [open]);
+  }, [shown]);
 
   if (!open) return null;
   const requestCancel = () => void requestClose("cancel");
   return createPortal(
-    <div class="ui-drawer-backdrop">
+    <div class="ui-drawer-backdrop" hidden={hidden}>
       <div
         ref={panelRef}
         class="ui-drawer"

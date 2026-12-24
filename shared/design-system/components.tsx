@@ -1350,12 +1350,12 @@ function computeToastOverlayMode(): {
 } {
   if (typeof document === "undefined") return { mode: "none" };
   const hasModal = Boolean(document.querySelector(".modal-backdrop"));
-  const drawerBackdrop = document.querySelector(".ui-drawer-backdrop");
+  const drawerBackdrop = document.querySelector(".ui-drawer-backdrop:not([hidden])");
   const hasDrawer = Boolean(drawerBackdrop);
   if (hasModal && hasDrawer) return { mode: "both" };
   if (hasModal) return { mode: "modal" };
   if (hasDrawer) {
-    const drawer = document.querySelector(".ui-drawer");
+    const drawer = drawerBackdrop?.querySelector(".ui-drawer");
     if (drawer) {
       const rect = drawer.getBoundingClientRect();
       const leftSpace = rect.left - 36;

@@ -69,11 +69,15 @@ type RowFeedback = ChannelRowFeedback;
 
 export function ChannelsPage({
   data,
+  subPath = "",
+  onConsumeSubPath,
   locale,
   onNavigate,
   active = true,
 }: {
   data: StatusResponse;
+  subPath?: string;
+  onConsumeSubPath?: () => void;
   locale: ManagerLocale;
   onNavigate: (route: RouteId) => void;
   active?: boolean;
@@ -130,6 +134,13 @@ export function ChannelsPage({
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (active && subPath === "new") {
+      setEditing({});
+      onConsumeSubPath?.();
+    }
+  }, [active, subPath]);
 
   // 服务端推送渠道或路由变化时重新拉取（涵盖协议、探测结果、地址、类型与快通道开关）。
   const pushSignature = channelPushSignature({
@@ -837,6 +848,7 @@ export function ChannelsPage({
 
       <ChannelEditor
         open={Boolean(editing)}
+        hidden={!active}
         channel={editing?.channel}
         en={en}
         lastTest={editing?.channel ? tests[editing.channel.id] : undefined}

@@ -123,6 +123,7 @@ function markModelResult(
 
 export function ChannelEditor({
   open,
+  hidden = false,
   channel,
   en,
   lastTest,
@@ -131,6 +132,7 @@ export function ChannelEditor({
   onTested,
 }: {
   open: boolean;
+  hidden?: boolean;
   channel?: ChannelView;
   en: boolean;
   lastTest?: TestOutcome;
@@ -722,6 +724,7 @@ export function ChannelEditor({
   return (
     <Drawer
       open={open}
+      hidden={hidden}
       title={isNew ? (en ? "Add channel" : "添加渠道") : current?.label || (en ? "Edit channel" : "编辑渠道")}
       description={
         isNew

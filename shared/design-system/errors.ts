@@ -857,8 +857,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Background task failed. Please retry.",
   },
   install_engine_and_model_first: {
-    zh: "尚未安装所需的推理运行时或模型权重，请点击「保存并立即启动」自动准备，或前往「模型与运行时」页下载。",
-    en: "Required runtime engine or model weights are not installed yet. Click Deploy & Start or download them on the Models & Runtime page.",
+    zh: "尚未安装本地推理运行时或模型权重。请先安装本地模型，或配置云端渠道。",
+    en: "Local runtime or model weights are not installed yet. Install a local model first, or configure a cloud channel.",
   },
   engine_missing: {
     zh: "未找到匹配的 mistral.rs 运行时文件，请重新下载对应后端的运行时。",

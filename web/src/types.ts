@@ -217,6 +217,7 @@ export interface OCRStatus {
   running: boolean;
   state: string;
   download_bytes: number;
+  download_bytes_estimated?: boolean;
   disk_bytes: number;
   engine: string;
   license: string;

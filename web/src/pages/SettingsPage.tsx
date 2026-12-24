@@ -30,6 +30,7 @@ import {
   selectUpdateCard,
 } from "../long-task";
 import { formatOperationKind, pickOperation } from "../operation-labels";
+import { formatOcrSizeLabel } from "../translate-input";
 import type { OperationItem, StatusResponse } from "../types";
 import { formatVersionLabel, parseUpdateCheck, type UpdateCheckView } from "../update-check";
 import { PageHeader, StatusDot, Tag } from "../ui/primitives";
@@ -772,8 +773,8 @@ export function SettingsPage({
                   ? `${data.ocr.engine} · ${formatBytes(data.ocr.disk_bytes, uiLang)}`
                   : `${data.ocr.engine} · 占用 ${formatBytes(data.ocr.disk_bytes, uiLang)}`
                 : en
-                  ? `Needed for image and screenshot translation. About ${formatBytes(data.ocr.download_bytes, uiLang)}.`
-                  : `图片和截图翻译需要它，约 ${formatBytes(data.ocr.download_bytes, uiLang)}。`
+                  ? `Needed for image and screenshot translation. Download size: ${formatOcrSizeLabel(data.ocr.download_bytes, uiLang, formatBytes, { estimated: data.ocr.download_bytes_estimated ?? true })}.`
+                  : `图片和截图翻译需要它，下载体积${formatOcrSizeLabel(data.ocr.download_bytes, uiLang, formatBytes, { estimated: data.ocr.download_bytes_estimated ?? true })}。`
             }
           >
             {data.ocr.installed ? (
