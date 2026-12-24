@@ -213,15 +213,10 @@ func (a *App) storageTemp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	for _, op := range a.operations {
-		if op.State == "running" && (op.Kind == "install" || op.Kind == "import" || op.Kind == "prepare" || op.Kind == "update") {
-			a.mu.Unlock()
-			fail(w, 409, "task_in_progress")
-			return
-		}
+	if conflict, ok := a.exclusiveTaskConflict("storage_cleanup"); ok {
+		failTaskConflict(w, conflict)
+		return
 	}
-	a.mu.Unlock()
 	var req struct {
 		IncludePartials *bool `json:"include_partials"`
 	}

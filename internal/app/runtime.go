@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,7 +351,31 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		backend := a.config.Backend
 		if backend == "auto" {
 			backend = "cpu"
-			if a.config.Engine != "" {
+			if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+				for _, in := range a.installed {
+					if in.Kind == "engine" && in.Backend == "metal" {
+						backend = "metal"
+						break
+					}
+				}
+			} else {
+				hasCUDAInstalled := false
+				for _, in := range a.installed {
+					if in.Kind == "engine" && in.Backend == "cuda" {
+						hasCUDAInstalled = true
+						break
+					}
+				}
+				if hasCUDAInstalled {
+					detectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					dev := deviceDetector(detectCtx)
+					cancel()
+					if dev.CUDA {
+						backend = "cuda"
+					}
+				}
+			}
+			if backend == "cpu" && a.config.Engine != "" {
 				for _, in := range a.installed {
 					if in.Path == a.config.Engine {
 						backend = in.Backend

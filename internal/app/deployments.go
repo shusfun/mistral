@@ -357,8 +357,8 @@ func (a *App) runtimeAction(kind string) http.HandlerFunc {
 			}
 			return nil
 		})
-		op.DeploymentID = v.ID
-		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = v.ID })
+		op.DeploymentID = canonical
+		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = canonical })
 		writeJSON(w, 202, op)
 	}
 }

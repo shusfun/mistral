@@ -148,8 +148,14 @@ func (a *App) Handler() http.Handler {
 			} else {
 				d.Show()
 			}
+			writeJSON(w, 200, map[string]any{"ok": true, "opened": "window"})
+			return
 		}
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		if err := a.OpenBrowserRoute(route); err != nil {
+			fail(w, http.StatusServiceUnavailable, "manager_window_unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "opened": "browser"})
 	}))
 	mux.HandleFunc("GET /api/v1/recommend", a.auth(a.recommend))
 	mux.HandleFunc("GET /api/v1/capabilities", a.auth(a.capabilities))
@@ -348,6 +354,7 @@ func (a *App) Handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /api/v1/update/check", a.auth(a.updateCheck))
 	mux.HandleFunc("POST /api/v1/update/install", a.auth(a.updateInstall))
+	mux.HandleFunc("POST /api/v1/update/restart", a.auth(a.updateRestart))
 	mux.HandleFunc("/", a.auth(a.routeProxy))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trace := r.Header.Get("traceparent")
@@ -807,6 +814,7 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 			"deployments":         a.deploymentViews(),
 			"extension_version":   a.root().ExtensionBundleVersion(),
 			"extension":           a.root().extensionStatusSnapshotFor(isAdmin),
+			"ocr":                 a.root().ensureOCRSupervisor().Status(),
 			"channels":            views,
 			"route_order":         order,
 			"cold_start_fastlane": fastlane,
@@ -856,7 +864,7 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 		models, e := a.catalogModels(ctx, r.URL.Query().Get("repository"), r.URL.Query().Get("refresh") == "1")
 		result <- modelResult{models, e}
 	}()
-	engine, e := a.engineAsset(ctx, backend)
+	engine, resolution, e := a.engineAssetWithResolution(ctx, backend)
 	mr := <-result
 	models, me := mr.models, mr.err
 	errs := map[string]string{}
@@ -866,7 +874,15 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 	if me != nil {
 		errs["models"] = me.Error()
 	}
-	writeJSON(w, 200, map[string]any{"engine": engine, "models": models, "errors": errs})
+	writeJSON(w, 200, map[string]any{
+		"engine":            engine,
+		"models":            models,
+		"errors":            errs,
+		"backend_requested": resolution.Requested,
+		"backend_resolved":  resolution.Resolved,
+		"backend_reason":    resolution.Reason,
+		"backend_gpu":       resolution.GPUName,
+	})
 }
 func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 	a.taskStart.Lock()
@@ -890,14 +906,11 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 	if v.Backend != "" {
 		backend = v.Backend
 	}
-	for _, op := range a.operations {
-		if (op.Kind == "install" || op.Kind == "update" || op.Kind == "fallback_cpu") && op.State == "running" {
-			a.mu.Unlock()
-			fail(w, 409, "installation_in_progress")
-			return
-		}
-	}
 	a.mu.Unlock()
+	if conflict, ok := a.exclusiveTaskConflict("install"); ok {
+		failTaskConflict(w, conflict)
+		return
+	}
 	trace := r.Header.Get("traceparent")
 	op := a.operation("install", trace, func(ctx context.Context, id string) error {
 		a.changeOp(id, func(o *Operation) {

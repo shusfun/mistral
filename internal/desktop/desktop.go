@@ -26,21 +26,22 @@ import (
 )
 
 type Service struct {
-	manager           *app.App
-	host              *application.App
-	window            *application.WebviewWindow
-	mu                sync.Mutex
-	ready             bool
-	updating          bool
-	version           string
-	refreshMenus      func()
-	notifier          *notifications.NotificationService
-	notified          map[string]bool
-	notificationOrder []string
-	confirmations     map[string]chan bool
-	pendingScreenshot map[string]any
-	captureMu         sync.Mutex
-	imagePreview      imagePreviewState
+	manager            *app.App
+	host               *application.App
+	window             *application.WebviewWindow
+	mu                 sync.Mutex
+	ready              bool
+	updating           bool
+	version            string
+	refreshMenus       func()
+	notifier           *notifications.NotificationService
+	notified           map[string]bool
+	notificationRoutes map[string]string
+	notificationOrder  []string
+	confirmations      map[string]chan bool
+	pendingScreenshot  map[string]any
+	captureMu          sync.Mutex
+	imagePreview       imagePreviewState
 }
 
 func (s *Service) RefreshMenus() {
@@ -184,7 +185,15 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 	case "open-extension-dir":
 		return nil, app.OpenFolderInFileManager(s.manager.ExtensionDirectory())
 	case "update":
-		return s.manager.DesktopUpdate(trace), nil
+		var req struct {
+			Force bool `json:"force"`
+		}
+		if strings.TrimSpace(value) != "" {
+			if err := json.Unmarshal([]byte(value), &req); err != nil {
+				return nil, errors.New("invalid_json")
+			}
+		}
+		return s.manager.StartDesktopUpdate(trace, req.Force)
 	case "capture-screen":
 		return s.captureScreenshot(trace)
 	case "open-image-preview":
@@ -200,7 +209,7 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 	}
 }
 func Run(manager *app.App, hidden bool) error {
-	s := &Service{manager: manager, notifier: notifications.New(), notified: map[string]bool{}, confirmations: map[string]chan bool{}}
+	s := &Service{manager: manager, notifier: notifications.New(), notified: map[string]bool{}, notificationRoutes: map[string]string{}, confirmations: map[string]chan bool{}}
 	s.host = application.New(application.Options{Name: "mistral", Icon: branding.Logo, Description: "Local model manager", Services: []application.Service{application.NewService(s), application.NewService(s.notifier)}, Assets: application.AssetOptions{Handler: manager.DesktopHandler()}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, OnShutdown: func() {
 		manager.NativeTrace("application.shutdown", desktopTrace())
 		manager.Close()
@@ -228,24 +237,27 @@ func Run(manager *app.App, hidden bool) error {
 		}
 		s.deliverScreenshot(shot)
 	}
+	triggerUpdateCheck := func() {
+		s.ShowRoute("updates")
+		go func() {
+			res, e := s.CheckUpdate(context.Background())
+			if e != nil {
+				slog.Error("update.check", "error", e)
+				s.host.Event.Emit("desktop:update-checked", map[string]any{"error": e.Error()})
+				return
+			}
+			s.host.Event.Emit("desktop:update-checked", map[string]any{"result": res})
+		}()
+	}
 	buildMenu := func() *application.Menu {
 		menu := s.host.NewMenu()
 		menu.Add(s.text("显示窗口", "Show window")).OnClick(func(*application.Context) { s.Show() })
+		menu.Add(s.text("在浏览器中打开管理台", "Open manager in browser")).OnClick(func(*application.Context) { go manager.OpenBrowser() })
 		menu.Add(s.text("截图翻译", "Screenshot translate")).OnClick(func(*application.Context) {
 			go triggerScreenshot()
 		})
 		menu.Add(s.text("检查更新", "Check for updates")).OnClick(func(*application.Context) {
-			s.Show()
-			s.window.SetURL("/manage?desktop=1#updates")
-			go func() {
-				res, e := s.CheckUpdate(context.Background())
-				if e != nil {
-					slog.Error("update.check", "error", e)
-					s.host.Event.Emit("desktop:update-checked", map[string]any{"error": e.Error()})
-					return
-				}
-				s.host.Event.Emit("desktop:update-checked", map[string]any{"result": res})
-			}()
+			triggerUpdateCheck()
 		})
 		menu.AddSeparator()
 		menu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { manager.Close(); s.host.Quit() })
@@ -262,12 +274,15 @@ func Run(manager *app.App, hidden bool) error {
 		}
 		managerMenu := menu.AddSubmenu(s.text("管理器", "Manager"))
 		managerMenu.Add(s.text("显示窗口", "Show window")).OnClick(func(*application.Context) { s.Show() })
+		managerMenu.Add(s.text("在浏览器中打开管理台", "Open manager in browser")).OnClick(func(*application.Context) { go manager.OpenBrowser() })
 		managerMenu.Add(s.text("截图翻译", "Screenshot translate")).OnClick(func(*application.Context) { go triggerScreenshot() })
-		managerMenu.Add(s.text("检查更新", "Check for updates")).OnClick(func(*application.Context) { s.Show(); s.window.SetURL("/manage?desktop=1#updates") })
+		managerMenu.Add(s.text("检查更新", "Check for updates")).OnClick(func(*application.Context) { triggerUpdateCheck() })
 		managerMenu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { manager.Close(); s.host.Quit() })
 		s.host.Menu.Set(menu)
 	}
-	s.notifier.OnNotificationResponse(func(notifications.NotificationResult) { s.Show(); s.window.SetURL("/manage?desktop=1#activity") })
+	s.notifier.OnNotificationResponse(func(res notifications.NotificationResult) {
+		s.ShowRoute(s.routeForNotification(res.Response.ID))
+	})
 	s.RefreshMenus()
 	manager.AttachDesktop(s)
 	if app.UpdateRepository != "" && app.UpdatePublicKey != "" {
@@ -318,12 +333,12 @@ func (s *Service) CheckUpdate(ctx context.Context) (any, error) {
 		return nil, e
 	}
 	if r == nil {
-		return map[string]any{"available": false, "current": app.Version}, nil
+		return map[string]any{"available": false, "current": app.Version, "notes": ""}, nil
 	}
 	s.mu.Lock()
 	s.version = r.Version
 	s.mu.Unlock()
-	return map[string]any{"available": true, "current": app.Version, "manifest": map[string]any{"version": r.Version, "notes": r.Notes}}, nil
+	return map[string]any{"available": true, "current": app.Version, "notes": r.Notes, "manifest": map[string]any{"version": r.Version, "notes": r.Notes}}, nil
 }
 
 func cleanupWailsStagingDirs() {
@@ -343,28 +358,59 @@ func (s *Service) InstallUpdate(ctx context.Context, trace, id string) error {
 	s.updating = true
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.updating = false; s.mu.Unlock() }()
+	s.manager.UpdateProgress(id, 0, 0, "checking")
 	if _, e := s.CheckUpdate(ctx); e != nil {
 		return e
 	}
-	off := s.host.Event.On(updater.EventDownloadProgress, func(e *application.CustomEvent) {
+	offCheck := s.host.Event.On(updater.EventCheckStarted, func(*application.CustomEvent) {
+		s.manager.UpdateProgress(id, 0, 0, "checking")
+	})
+	defer offCheck()
+	offProgress := s.host.Event.On(updater.EventDownloadProgress, func(e *application.CustomEvent) {
 		if p, ok := e.Data.(updater.Progress); ok {
 			s.manager.UpdateProgress(id, p.Written, p.Total, "downloading")
 		}
 	})
-	defer off()
+	defer offProgress()
+	offVerify := s.host.Event.On(updater.EventVerifying, func(*application.CustomEvent) {
+		s.manager.UpdatePhase(id, "verifying", "")
+	})
+	defer offVerify()
+	offInstall := s.host.Event.On(updater.EventInstalling, func(*application.CustomEvent) {
+		s.manager.UpdatePhase(id, "extracting", "")
+	})
+	defer offInstall()
+	offReady := s.host.Event.On(updater.EventUpdateReady, func(*application.CustomEvent) {
+		s.manager.UpdatePhase(id, "ready_to_restart", "")
+	})
+	defer offReady()
 	if e := s.host.Updater.DownloadAndInstall(ctx); e != nil {
 		cleanupWailsStagingDirs()
 		return e
 	}
-	s.manager.UpdateProgress(id, 0, 0, "update_ready")
-	if !s.confirm(ctx, trace, s.text("更新已准备好。立即停止模型并重启？", "The update is ready. Stop models and restart now?")) {
-		// Declining restart removes staged Wails files and marks the task cancelled (M-S26).
-		cleanupWailsStagingDirs()
-		return app.ErrUserCancelled
-	}
 	s.mu.Lock()
 	version := s.version
 	s.mu.Unlock()
+	stagedPath := s.host.Updater.DownloadedPath()
+	_ = s.manager.MarkUpdatePendingRestart(id, version, stagedPath)
+	if !s.confirm(ctx, trace, s.text("更新已准备好。立即停止模型并重启？", "The update is ready. Stop models and restart now?")) {
+		// Keep staged Wails files and leave the operation in pending_restart (V2 O1/O2).
+		return app.ErrPendingRestart
+	}
+	if e := s.RestartUpdate(ctx, trace); e != nil {
+		return e
+	}
+	s.manager.ClearPendingRestart()
+	return nil
+}
+
+func (s *Service) RestartUpdate(ctx context.Context, trace string) error {
+	s.mu.Lock()
+	version := s.version
+	s.mu.Unlock()
+	if version == "" {
+		version = s.manager.PendingRestartVersion()
+	}
 	transaction, e := prepareGuard(s.manager, version, trace, !s.window.IsVisible())
 	if e != nil {
 		return e
@@ -376,9 +422,47 @@ func (s *Service) InstallUpdate(ctx context.Context, trace, id string) error {
 	return nil
 }
 
+func shouldNotifyOperationKind(kind string) bool {
+	switch kind {
+	case "update", "install", "import", "prepare", "start", "stop", "restart", "ocr_install", "fallback_cpu":
+		return true
+	default:
+		return false
+	}
+}
+
+func routeForOperation(op app.Operation) string {
+	switch op.Kind {
+	case "update":
+		return "updates"
+	case "install", "import":
+		return "models"
+	case "prepare", "start", "stop", "restart":
+		return "instances"
+	case "ocr_install":
+		if op.Source == "translate" {
+			return "translate"
+		}
+		return "updates"
+	case "fallback_cpu":
+		return "overview"
+	default:
+		return "activity"
+	}
+}
+
+func (s *Service) routeForNotification(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if route := s.notificationRoutes[id]; route != "" {
+		return route
+	}
+	return "activity"
+}
+
 func (s *Service) notifyTask(id string) (bool, error) {
 	op, ok := s.manager.CompletedOperation(id)
-	if !ok || (op.Kind != "install" && op.Kind != "start" && op.Kind != "restart" && op.Kind != "update" && op.Kind != "prepare") {
+	if !ok || !shouldNotifyOperationKind(op.Kind) {
 		return false, nil
 	}
 	s.mu.Lock()
@@ -386,11 +470,17 @@ func (s *Service) notifyTask(id string) (bool, error) {
 	if sent, found := s.notified[id]; found {
 		return sent, nil
 	}
+	if s.notificationRoutes == nil {
+		s.notificationRoutes = map[string]string{}
+	}
 	if len(s.notificationOrder) >= 200 {
-		delete(s.notified, s.notificationOrder[0])
+		evict := s.notificationOrder[0]
+		delete(s.notified, evict)
+		delete(s.notificationRoutes, evict)
 		s.notificationOrder = s.notificationOrder[1:]
 	}
 	s.notificationOrder = append(s.notificationOrder, id)
+	s.notificationRoutes[id] = routeForOperation(op)
 	if s.window.IsFocused() && s.window.IsVisible() {
 		s.notified[id] = false
 		s.manager.NativeTrace("notification.foreground", op.TraceID)

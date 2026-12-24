@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -332,6 +331,9 @@ func New(addr, dir string) (*App, error) {
 			needsSave = true
 		}
 	}
+	if a.restorePendingRestart() {
+		needsSave = true
+	}
 	cleanupStartupStaging(dir)
 	if needsSave {
 		if err = a.save(); err != nil {
@@ -618,24 +620,34 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		slog.Info("operation.start", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind)
 		err := run(ctx, op.ID)
 		slog.Info("operation.end", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind, "durationMs", time.Since(started).Milliseconds(), "error", err)
+		sanitizedDetail := ""
+		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
+			sanitizedDetail = a.sanitizeDetail(err.Error())
+		}
 		a.changeOp(op.ID, func(o *Operation) {
 			o.State = "success"
 			if err != nil {
+				if errors.Is(err, ErrPendingRestart) {
+					o.State = "pending_restart"
+					o.Step = "ready_to_restart"
+					o.Error = ""
+					return
+				}
 				if errors.Is(err, ErrUserCancelled) || ctx.Err() != nil {
 					o.State = "cancelled"
 					o.Error = ""
 					return
 				}
 				o.State = "failed"
-				o.Error = err.Error()
-				code, _, _ := strings.Cut(o.Error, ":")
-				if regexp.MustCompile(`^[a-z0-9_]+$`).MatchString(code) {
+				rawErr := err.Error()
+				code, _, _ := strings.Cut(rawErr, ":")
+				if controlledErrorCodeRe.MatchString(code) {
 					o.Error = code
 				} else {
 					o.Error = "operation_failed"
 				}
-				if o.Error != err.Error() {
-					o.Detail = err.Error()
+				if o.Error != rawErr {
+					o.Detail = sanitizedDetail
 				}
 			}
 		})
@@ -644,7 +656,9 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.mu.Unlock()
 		cancel()
 		_ = a.save()
-		a.notifyCompletion(op.ID)
+		if !errors.Is(err, ErrPendingRestart) {
+			a.notifyCompletion(op.ID)
+		}
 	}()
 	return op
 }
