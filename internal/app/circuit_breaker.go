@@ -15,12 +15,17 @@ const (
 )
 
 type RouteHealth struct {
-	State            string     `json:"state"` // "ok" | "cooldown" | "half_open" | "failed" | "disabled"
-	Until            *time.Time `json:"until,omitempty"`
-	LastError        string     `json:"last_error,omitempty"`
-	LastErrorDetail  string     `json:"last_error_detail,omitempty"`
-	ConcurrencyLimit int        `json:"concurrency_limit,omitempty"`
-	Waiting          int        `json:"waiting,omitempty"`
+	State              string     `json:"state"` // "ok" | "cooldown" | "half_open" | "failed" | "disabled"
+	Until              *time.Time `json:"until,omitempty"`
+	LastError          string     `json:"last_error,omitempty"`
+	LastErrorDetail    string     `json:"last_error_detail,omitempty"`
+	ConcurrencyLimit   int        `json:"concurrency_limit,omitempty"`
+	Active             int        `json:"active,omitempty"`
+	Waiting            int        `json:"waiting,omitempty"`
+	SuccessStreak      int        `json:"success_streak,omitempty"`
+	Failures           int        `json:"failures,omitempty"`
+	Probing            bool       `json:"probing,omitempty"`
+	LimitCooldownUntil string     `json:"limit_cooldown_until,omitempty"`
 }
 
 type routeBreaker struct {
@@ -37,6 +42,19 @@ type breakerRegistry struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	breakers map[string]*routeBreaker
+	onChange func(urgent bool)
+}
+
+func (r *breakerRegistry) notify(urgent bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	cb := r.onChange
+	r.mu.Unlock()
+	if cb != nil {
+		cb(urgent)
+	}
 }
 
 func newBreakerRegistry() *breakerRegistry {
@@ -71,30 +89,39 @@ func (r *breakerRegistry) getLocked(routeID string) *routeBreaker {
 func (r *breakerRegistry) allow(routeID string) (ok bool, isProbe bool) {
 	now := r.nowTime()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	b := r.getLocked(routeID)
+	changed := false
 	switch b.state {
 	case "failed":
+		r.mu.Unlock()
 		return false, false
 	case "cooldown":
 		if now.Before(b.until) {
+			r.mu.Unlock()
 			return false, false
 		}
 		if b.probing && now.Before(b.probeUntil) {
+			r.mu.Unlock()
 			return false, false
 		}
 		b.probing = true
 		b.probeUntil = now.Add(breakerProbeLease)
+		changed = true
+		r.mu.Unlock()
+		if changed {
+			r.notify(true)
+		}
 		return true, true
 	default:
+		r.mu.Unlock()
 		return true, false
 	}
 }
 
 func (r *breakerRegistry) recordSuccess(routeID string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	b := r.getLocked(routeID)
+	changed := b.state != "ok" || b.failures != 0 || !b.until.IsZero() || b.probing || !b.probeUntil.IsZero() || b.lastError != "" || b.lastErrorDetail != ""
 	b.state = "ok"
 	b.failures = 0
 	b.until = time.Time{}
@@ -102,6 +129,10 @@ func (r *breakerRegistry) recordSuccess(routeID string) {
 	b.probeUntil = time.Time{}
 	b.lastError = ""
 	b.lastErrorDetail = ""
+	r.mu.Unlock()
+	if changed {
+		r.notify(true)
+	}
 }
 
 func (r *breakerRegistry) recordTransient(routeID, errMsg string, retryAfter time.Duration) {
@@ -111,12 +142,13 @@ func (r *breakerRegistry) recordTransient(routeID, errMsg string, retryAfter tim
 func (r *breakerRegistry) recordTransientDetail(routeID, errMsg, detail string, retryAfter time.Duration) {
 	now := r.nowTime()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	b := r.getLocked(routeID)
 	// Avoid downgrading a permanent failure from an in-flight transient error.
 	if b.state == "failed" {
+		r.mu.Unlock()
 		return
 	}
+	prevState, prevFailures, prevUntil, prevProbing, prevErr, prevDetail := b.state, b.failures, b.until, b.probing, b.lastError, b.lastErrorDetail
 	inActiveCooldown := b.state == "cooldown" && now.Before(b.until)
 	b.state = "cooldown"
 	b.probing = false
@@ -131,22 +163,24 @@ func (r *breakerRegistry) recordTransientDetail(routeID, errMsg, detail string, 
 		if !inActiveCooldown {
 			b.failures++
 		}
-		return
-	}
-	// Concurrent failures within the same cooldown window count as a single backoff step.
-	if inActiveCooldown {
-		return
-	}
-	b.failures++
-	cooldown := breakerInitialCooldown
-	for i := 1; i < b.failures; i++ {
-		cooldown *= 2
-		if cooldown >= breakerMaxCooldown {
-			cooldown = breakerMaxCooldown
-			break
+	} else if !inActiveCooldown {
+		// Concurrent failures within the same cooldown window count as a single backoff step.
+		b.failures++
+		cooldown := breakerInitialCooldown
+		for i := 1; i < b.failures; i++ {
+			cooldown *= 2
+			if cooldown >= breakerMaxCooldown {
+				cooldown = breakerMaxCooldown
+				break
+			}
 		}
+		b.until = now.Add(cooldown)
 	}
-	b.until = now.Add(cooldown)
+	changed := b.state != prevState || b.failures != prevFailures || !b.until.Equal(prevUntil) || b.probing != prevProbing || b.lastError != prevErr || b.lastErrorDetail != prevDetail
+	r.mu.Unlock()
+	if changed {
+		r.notify(true)
+	}
 }
 
 func (r *breakerRegistry) recordPermanent(routeID, errMsg string) {
@@ -155,14 +189,18 @@ func (r *breakerRegistry) recordPermanent(routeID, errMsg string) {
 
 func (r *breakerRegistry) recordPermanentDetail(routeID, errMsg, detail string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	b := r.getLocked(routeID)
+	changed := b.state != "failed" || b.probing || !b.until.IsZero() || b.lastError != errMsg || b.lastErrorDetail != detail
 	b.state = "failed"
 	b.probing = false
 	b.probeUntil = time.Time{}
 	b.until = time.Time{}
 	b.lastError = errMsg
 	b.lastErrorDetail = detail
+	r.mu.Unlock()
+	if changed {
+		r.notify(true)
+	}
 }
 
 func (r *breakerRegistry) reset(routeID string) {
@@ -171,17 +209,51 @@ func (r *breakerRegistry) reset(routeID string) {
 
 func (r *breakerRegistry) remove(routeID string) {
 	r.mu.Lock()
+	_, existed := r.breakers[routeID]
 	delete(r.breakers, routeID)
 	r.mu.Unlock()
+	if existed {
+		r.notify(true)
+	}
 }
 
 func (r *breakerRegistry) releaseProbe(routeID string) {
 	r.mu.Lock()
+	changed := false
 	if b := r.breakers[routeID]; b != nil && b.probing {
 		b.probing = false
 		b.probeUntil = time.Time{}
+		changed = true
 	}
 	r.mu.Unlock()
+	if changed {
+		r.notify(true)
+	}
+}
+
+func (r *breakerRegistry) nextEdge(now time.Time) (time.Time, bool) {
+	var earliest time.Time
+	has := false
+	r.mu.Lock()
+	for _, b := range r.breakers {
+		if b == nil {
+			continue
+		}
+		if b.state == "cooldown" && now.Before(b.until) {
+			if !has || b.until.Before(earliest) {
+				earliest = b.until
+				has = true
+			}
+		}
+		if b.probing && now.Before(b.probeUntil) {
+			if !has || b.probeUntil.Before(earliest) {
+				earliest = b.probeUntil
+				has = true
+			}
+		}
+	}
+	r.mu.Unlock()
+	return earliest, has
 }
 
 func (r *breakerRegistry) cooldownUntil(routeID string) time.Time {
@@ -206,15 +278,16 @@ func (r *breakerRegistry) snapshot(routeID string, enabled bool) RouteHealth {
 	if b == nil || b.state == "" || b.state == "ok" {
 		return RouteHealth{State: "ok"}
 	}
+	probing := b.probing && now.Before(b.probeUntil)
 	if b.state == "cooldown" {
 		if !now.Before(b.until) {
 			// Cooldown elapsed; ready for a single half-open probe.
-			return RouteHealth{State: "half_open", LastError: b.lastError, LastErrorDetail: b.lastErrorDetail}
+			return RouteHealth{State: "half_open", LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
 		}
 		u := b.until
-		return RouteHealth{State: "cooldown", Until: &u, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail}
+		return RouteHealth{State: "cooldown", Until: &u, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
 	}
-	return RouteHealth{State: b.state, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail}
+	return RouteHealth{State: b.state, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
 }
 
 func parseRetryAfter(val string, now time.Time) time.Duration {

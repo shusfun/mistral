@@ -145,7 +145,6 @@ func (a *App) glossarySaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.invalidateGlossaryCache()
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "entry": entry})
 }
 
@@ -175,7 +174,6 @@ func (a *App) glossaryDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.invalidateGlossaryCache()
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -205,7 +203,6 @@ func (a *App) glossaryAdoptHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		root.invalidateGlossaryCache()
-		root.notifyEventSubscribers()
 		writeJSON(w, 200, map[string]any{"ok": true, "adopted": adopted})
 		return
 	}
@@ -227,7 +224,6 @@ func (a *App) glossaryAdoptHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.invalidateGlossaryCache()
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "entry": entry})
 }
 
@@ -262,7 +258,6 @@ func (a *App) glossaryRejectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.invalidateGlossaryCache()
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "entry": entry})
 }
 
@@ -370,7 +365,6 @@ func (a *App) glossaryImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if added > 0 {
 		root.invalidateGlossaryCache()
-		root.notifyEventSubscribers()
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":              true,
@@ -453,7 +447,6 @@ func (a *App) glossaryCurateConfigHandler(w http.ResponseWriter, r *http.Request
 		fail(w, 500, "settings_write_failed")
 		return
 	}
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "curate_config": next})
 }
 
@@ -501,6 +494,5 @@ func (a *App) glossaryBatchUndoHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root.invalidateGlossaryCache()
-	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "reverted": reverted})
 }

@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -175,6 +174,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
 	mux.HandleFunc("GET /api/v1/cache/stats", a.auth(a.cacheStatsHandler))
 	mux.HandleFunc("GET /api/v1/stats", a.auth(a.statsHandler))
+	mux.HandleFunc("GET /api/v1/overview/live", a.auth(a.overviewLiveHandler))
 	mux.HandleFunc("GET /api/v1/glossary", a.auth(a.glossaryListHandler))
 	mux.HandleFunc("POST /api/v1/glossary/save", a.auth(a.glossarySaveHandler))
 	mux.HandleFunc("POST /api/v1/glossary/delete", a.auth(a.glossaryDeleteHandler))
@@ -590,10 +590,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var updateResult map[string]any
-	if b, e := os.ReadFile(filepath.Join(a.dataDir, "update-status.json")); e == nil {
-		_ = json.Unmarshal(b, &updateResult)
-	}
+	updateResult := a.cachedUpdateStatus()
 	views := a.deploymentViews()
 	fingerprint := ""
 	for _, v := range views {
@@ -603,9 +600,10 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var storeStat any
-	if st := a.root().ensureTranslationStore(); st != nil {
-		storeStat = st.Status()
+	if ss, ok := a.root().cachedStoreStatus(); ok {
+		storeStat = ss
 	}
+	health := a.root().routeHealthSnapshot()
 	resp := map[string]any{
 		"status":                s,
 		"settings":              c,
@@ -613,10 +611,11 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"route_order":           c.RouteOrder,
 		"cold_start_fastlane":   c.ColdStartFastlane,
 		"cache_fallback_any":    c.CacheFallbackAny,
-		"route_health":          a.root().routeHealthSnapshot(),
+		"route_health":          health,
+		"primary_route":         a.root().primaryRouteForRouting("", health),
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
-		"temp_storage":          scanTempStorage(a.dataDir),
+		"temp_storage":          a.cachedTempStorage(),
 		"translation_store":     storeStat,
 		"extension":             a.root().extensionStatusSnapshotFor(a.isAdminRequest(r)),
 		"extension_version":     a.root().ExtensionBundleVersion(),
@@ -782,6 +781,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if updatedBudget > 0 {
 		if st := a.root().ensureTranslationStore(); st != nil {
 			st.SetBudgetBytes(updatedBudget)
+			a.root().invalidateStoreStatusCache()
 		}
 	}
 	if err := a.save(); err != nil {
@@ -807,59 +807,50 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sub, unsub := a.subscribeEvents()
+	sub, unsub := a.subscribeSSE(isAdmin)
 	defer unsub()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	lastPayload := ""
-	lastPing := time.Now()
-	for {
-		a.root().mu.Lock()
-		views := make([]ChannelView, len(a.root().config.Channels))
-		for i, ch := range a.root().config.Channels {
-			views[i] = channelToView(ch)
+	flushPending := func() bool {
+		statusFrame, liveFrame, ping, closed := sub.drain()
+		if closed {
+			return false
 		}
-		order := append([]string(nil), a.root().config.RouteOrder...)
-		fastlane := a.root().config.ColdStartFastlane
-		fallbackAny := a.root().config.CacheFallbackAny
-		a.root().mu.Unlock()
-		b, _ := json.Marshal(map[string]any{
-			"status":              a.stateSnapshot(),
-			"operations":          a.operationSnapshot(),
-			"deployments":         a.deploymentViews(),
-			"extension_version":   a.root().ExtensionBundleVersion(),
-			"extension":           a.root().extensionStatusSnapshotFor(isAdmin),
-			"ocr":                 a.root().ensureOCRSupervisor().Status(),
-			"channels":            views,
-			"route_order":         order,
-			"cold_start_fastlane": fastlane,
-			"cache_fallback_any":  fallbackAny,
-			"route_health":        a.root().routeHealthSnapshot(),
-			"instance":            a.instance(),
-			"version":             Version,
-		})
-		curPayload := string(b)
-		if curPayload != lastPayload {
-			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
-				return
+		wrote := false
+		if statusFrame != nil {
+			if _, err := w.Write(statusFrame); err != nil {
+				return false
 			}
-			f.Flush()
-			lastPayload = curPayload
-			lastPing = time.Now()
-		} else if time.Since(lastPing) >= ssePingInterval {
+			wrote = true
+		}
+		if liveFrame != nil {
+			if _, err := w.Write(liveFrame); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if ping && !wrote {
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
+				return false
 			}
-			f.Flush()
-			lastPing = time.Now()
+			wrote = true
 		}
+		if wrote {
+			f.Flush()
+		}
+		return true
+	}
+	if !flushPending() {
+		return
+	}
+	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-a.closed:
 			return
-		case <-sub:
-		case <-tick.C:
+		case <-sub.notify:
+			if !flushPending() {
+				return
+			}
 		}
 	}
 }

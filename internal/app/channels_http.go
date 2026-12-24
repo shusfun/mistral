@@ -321,7 +321,7 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 	if shouldResetLimiter {
 		root.resetChannelLimiter(id)
 	}
-	root.notifyEventSubscribers()
+	root.notifyStatusAndLiveUrgent()
 	writeJSON(w, 200, map[string]any{
 		"ok":                  true,
 		"channel":             channelToView(saved),
@@ -397,7 +397,7 @@ func (a *App) channelsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 
 	root.ensureBreakers().remove(id)
 	root.removeChannelLimiter(id)
-	root.notifyEventSubscribers()
+	root.notifyStatusAndLiveUrgent()
 	writeJSON(w, 200, map[string]any{"ok": true, "route_order": nextOrder})
 }
 
@@ -469,7 +469,7 @@ func (a *App) channelsOrderHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "settings_write_failed")
 		return
 	}
-	root.notifyEventSubscribers()
+	root.notifyStatusAndLiveUrgent()
 	writeJSON(w, 200, map[string]any{
 		"route_order":         cleaned,
 		"cold_start_fastlane": fastlane,

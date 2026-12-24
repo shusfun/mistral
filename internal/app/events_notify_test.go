@@ -75,9 +75,18 @@ func TestEventsNotifyOnOpChangeAndDedupe(t *testing.T) {
 	go func() {
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 64*1024), 1<<20)
+		var curEvent string
 		for sc.Scan() {
 			line := sc.Text()
-			if strings.HasPrefix(line, "data: ") {
+			if line == "" {
+				curEvent = ""
+				continue
+			}
+			if strings.HasPrefix(line, "event:") {
+				curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				continue
+			}
+			if curEvent == "status" && strings.HasPrefix(line, "data: ") {
 				dataCh <- strings.TrimPrefix(line, "data: ")
 			}
 		}
