@@ -3,10 +3,20 @@ import { confirmAction } from "@shared/design-system";
 export class ApiError extends Error {
   status: number;
   raw?: string;
-  constructor(code: string, status = 0, raw?: string) {
+  conflictKind?: string;
+  conflictId?: string;
+  constructor(
+    code: string,
+    status = 0,
+    raw?: string,
+    conflictKind?: string,
+    conflictId?: string,
+  ) {
     super(code);
     this.status = status;
     this.raw = raw;
+    this.conflictKind = conflictKind;
+    this.conflictId = conflictId;
   }
 }
 
@@ -166,7 +176,17 @@ export async function api<T = any>(
     if (response.status === 401 && !options.suppressAuthTrigger) {
       onAuthRequiredCallback?.();
     }
-    throw new ApiError(code, response.status, data?.error?.detail);
+    throw new ApiError(
+      code,
+      response.status,
+      data?.error?.detail,
+      typeof data?.error?.conflict_kind === "string"
+        ? data.error.conflict_kind
+        : undefined,
+      typeof data?.error?.conflict_id === "string"
+        ? data.error.conflict_id
+        : undefined,
+    );
   }
 
   return data as T;

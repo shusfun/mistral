@@ -90,9 +90,37 @@ function randomId() {
 export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let state: MockState = createState("mixed");
   const streamFailedOnce = new Set<string>();
-  let mockOcrMode: "real" | "installed" | "missing" = "real";
+  let mockOcrMode: "real" | "installed" | "missing" | "fail_all" | "partial_fail" | "confirm" = "real";
   let mockOcrSampleId: string | null = null;
+  let mockOcrDownloadBytes = 0;
+  let mockPlatformCapture = false;
+  let mockOcrInstallFail = false;
+  let mockOperations: any[] = [];
+  let mockOcrTimer: ReturnType<typeof setInterval> | null = null;
+  const mockSseClients = new Set<ServerResponse>();
   let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string; sample?: string }[] = [];
+
+  const emitMockSseStatus = () => {
+    const payload = JSON.stringify(offlineFallbackStatus());
+    for (const client of [...mockSseClients]) {
+      if (client.writableEnded || client.destroyed) {
+        mockSseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(`event: status\ndata: ${payload}\n\n`);
+      } catch {
+        mockSseClients.delete(client);
+      }
+    }
+  };
+
+  const stopMockOcrInstall = () => {
+    if (mockOcrTimer) {
+      clearInterval(mockOcrTimer);
+      mockOcrTimer = null;
+    }
+  };
 
   const samplesDir = nodePath.resolve(import.meta.dirname, "ocr-samples");
   type MockOcrSample = {
@@ -162,18 +190,28 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     recovered_from_backup: false,
     temp_storage: { files: 0, bytes: 0 },
     ocr: {
-      installed: mockOcrMode === "installed",
+      installed:
+        mockOcrMode === "installed" ||
+        mockOcrMode === "fail_all" ||
+        mockOcrMode === "partial_fail" ||
+        mockOcrMode === "confirm",
       running: false,
-      state: mockOcrMode === "installed" ? "ready" : "missing",
-      download_bytes: 0,
-      disk_bytes: 0,
+      state:
+        mockOcrMode === "installed" ||
+        mockOcrMode === "fail_all" ||
+        mockOcrMode === "partial_fail" ||
+        mockOcrMode === "confirm"
+          ? "ready"
+          : "missing",
+      download_bytes: mockOcrDownloadBytes,
+      disk_bytes: mockOcrMode === "missing" ? 0 : 148 * 1024 * 1024,
       engine: "rapidocr",
       license: "Apache-2.0",
-      platform_capture: false,
+      platform_capture: mockPlatformCapture,
     },
-    operations: [],
+    operations: mockOperations,
     platform: "windows",
-    version: "0.2.2-mock",
+    version: "0.2.3-mock",
     model_revision: "mock",
     deployment_revision: "mock",
     deployments: [],
@@ -324,7 +362,17 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
 
     if (path === "/__mock/ocr") {
       const installed = url.searchParams.get("installed");
-      if (installed === "1") {
+      const modeParam = url.searchParams.get("mode");
+      if (url.searchParams.get("reset") === "1") {
+        stopMockOcrInstall();
+        mockOperations = [];
+        mockOcrInstallFail = false;
+        mockOcrCalls = [];
+      }
+      if (modeParam && ["real", "installed", "missing", "fail_all", "partial_fail", "confirm"].includes(modeParam)) {
+        mockOcrMode = modeParam as typeof mockOcrMode;
+        mockOcrCalls = [];
+      } else if (installed === "1") {
         mockOcrMode = "installed";
         mockOcrCalls = [];
       } else if (installed === "0") {
@@ -334,11 +382,115 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         mockOcrMode = "real";
         mockOcrCalls = [];
       }
+      if (url.searchParams.has("bytes")) {
+        const b = Number(url.searchParams.get("bytes"));
+        mockOcrDownloadBytes = Number.isFinite(b) && b >= 0 ? Math.floor(b) : 0;
+      }
+      if (url.searchParams.has("platform_capture")) {
+        mockPlatformCapture = url.searchParams.get("platform_capture") === "1";
+      }
+      if (url.searchParams.has("fail_install")) {
+        mockOcrInstallFail = url.searchParams.get("fail_install") === "1";
+      }
       if (url.searchParams.has("sample")) {
         const s = url.searchParams.get("sample");
         mockOcrSampleId = s ? s : null;
       }
-      send(res, 200, { mode: mockOcrMode, sample: mockOcrSampleId, calls: mockOcrCalls });
+      emitMockSseStatus();
+      send(res, 200, {
+        mode: mockOcrMode,
+        sample: mockOcrSampleId,
+        bytes: mockOcrDownloadBytes,
+        platform_capture: mockPlatformCapture,
+        fail_install: mockOcrInstallFail,
+        calls: mockOcrCalls,
+        operations: mockOperations,
+      });
+      return true;
+    }
+
+    if (path === "/api/v1/ocr/install" && method === "POST") {
+      const body = parseJSON<{ source?: string }>(await readBody(req));
+      if (mockOperations.some((op) => op.state === "running")) {
+        const active = mockOperations.find((op) => op.state === "running");
+        send(res, 409, {
+          error: {
+            code: "installation_in_progress",
+            conflict_kind: active.kind,
+            conflict_id: active.id,
+          },
+        });
+        return true;
+      }
+      const total = mockOcrDownloadBytes > 0 ? mockOcrDownloadBytes : 96 * 1024 * 1024;
+      const op = {
+        id: "op_ocr_mock_" + Date.now(),
+        kind: "ocr_install",
+        state: "running",
+        progress: Math.round(total * 0.15),
+        total,
+        step: "downloading",
+        source: body?.source || "translate",
+        asset_kind: "ocr",
+        asset_id: "rapidocr",
+        trace_id: "mock-ocr-install",
+        updated_at: new Date().toISOString(),
+      };
+      mockOperations = [op];
+      emitMockSseStatus();
+      stopMockOcrInstall();
+      let tick = 0;
+      mockOcrTimer = setInterval(() => {
+        tick++;
+        if (tick === 1) {
+          op.progress = Math.round(total * 0.52);
+          op.step = "downloading";
+          op.updated_at = new Date().toISOString();
+          emitMockSseStatus();
+        } else if (tick === 2 && mockOcrInstallFail) {
+          stopMockOcrInstall();
+          op.state = "failed";
+          (op as any).error = "cloud_connection_failed";
+          op.updated_at = new Date().toISOString();
+          emitMockSseStatus();
+        } else if (tick === 2) {
+          op.progress = total;
+          op.step = "verifying";
+          op.updated_at = new Date().toISOString();
+          emitMockSseStatus();
+        } else {
+          stopMockOcrInstall();
+          op.progress = total;
+          op.step = "ready";
+          op.state = "success";
+          op.updated_at = new Date().toISOString();
+          mockOcrMode = "installed";
+          emitMockSseStatus();
+        }
+      }, 650);
+      send(res, 200, { ok: true, operation: op });
+      return true;
+    }
+
+    if (path === "/api/v1/tasks/cancel" && method === "POST") {
+      const body = parseJSON<{ id?: string }>(await readBody(req));
+      const target = mockOperations.find((op) => op.id === body?.id && op.state === "running");
+      if (target) {
+        stopMockOcrInstall();
+        target.state = "cancelled";
+        target.updated_at = new Date().toISOString();
+        emitMockSseStatus();
+        send(res, 200, { ok: true });
+        return true;
+      }
+      const upstream = await forwardJSON(backend, req).catch(() => null);
+      if (upstream) {
+        res.statusCode = upstream.resp.status;
+        res.setHeader("Content-Type", "application/json");
+        res.end(upstream.text);
+        return true;
+      }
+      send(res, 404, { error: { code: "operation_not_found" } });
       return true;
     }
 
@@ -482,6 +634,27 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         if (aborted) break;
         await sleep(360);
         if (aborted) break;
+        if (seg.source.includes("[ALLFAIL]")) {
+          failed++;
+          writeEvent({
+            type: "segment",
+            index: seg.index,
+            error: "cloud_upstream_forbidden",
+            route_id: "ch_mock",
+          });
+          continue;
+        }
+        if (seg.source.includes("[RATELIMIT]")) {
+          failed++;
+          writeEvent({
+            type: "segment",
+            index: seg.index,
+            error: "cloud_rate_limited",
+            route_id: "ch_mock",
+            retry_after_seconds: 5,
+          });
+          continue;
+        }
         if (seg.source.includes("[FAIL]") && !streamFailedOnce.has(seg.source)) {
           if (streamFailedOnce.size >= 50) streamFailedOnce.clear();
           streamFailedOnce.add(seg.source);
@@ -521,7 +694,14 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return true;
     }
 
-    if (path === "/api/v1/translate" && method === "POST" && mockOcrMode === "installed") {
+    if (
+      path === "/api/v1/translate" &&
+      method === "POST" &&
+      (mockOcrMode === "installed" ||
+        mockOcrMode === "fail_all" ||
+        mockOcrMode === "partial_fail" ||
+        mockOcrMode === "confirm")
+    ) {
       const raw = await readBody(req);
       const body = parseJSON<{
         image_base64?: string;
@@ -529,6 +709,61 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         routing?: string;
       }>(raw);
       if (body?.image_base64) {
+        if (mockOcrMode === "fail_all") {
+          await sleep(140);
+          send(res, 200, {
+            segments: [
+              {
+                source: "First line failed",
+                raw_source: "First line failed",
+                box: [0.08, 0.2, 0.9, 0.35],
+                error: "cloud_upstream_forbidden",
+              },
+              {
+                source: "Second line failed",
+                raw_source: "Second line failed",
+                box: [0.08, 0.45, 0.9, 0.6],
+                error: "cloud_quota_exhausted",
+              },
+            ],
+            ocr_text: "First line failed\n\nSecond line failed",
+            ocr_raw_text: "First line failed\nSecond line failed",
+            ocr_ms: 68,
+            detected_source_lang: "en",
+          });
+          return true;
+        }
+        if (mockOcrMode === "partial_fail") {
+          await sleep(140);
+          send(res, 200, {
+            segments: [
+              {
+                source: "Welcome back",
+                raw_source: "Welcome back",
+                box: [0.08, 0.16, 0.6, 0.3],
+                translation: "欢迎回来",
+                channel: "cloud",
+              },
+              {
+                source: "Settings panel",
+                raw_source: "Settings panel",
+                box: [0.08, 0.4, 0.65, 0.56],
+                error: "cloud_rate_limited",
+              },
+              {
+                source: "Export image",
+                raw_source: "Export image",
+                box: [0.08, 0.64, 0.65, 0.78],
+                error: "cloud_upstream_forbidden",
+              },
+            ],
+            ocr_text: "Welcome back\n\nSettings panel\n\nExport image",
+            ocr_raw_text: "Welcome back\nSettings panel\nExport image",
+            ocr_ms: 74,
+            detected_source_lang: "en",
+          });
+          return true;
+        }
         const samples = loadOcrSamples();
         const imgHash = decodeImageSha256(body.image_base64);
         const matched =
@@ -626,11 +861,19 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         res.setHeader("Content-Type", "text/event-stream");
         res.setHeader("Cache-Control", "no-cache");
         res.write(`event: status\ndata: ${JSON.stringify(offlineFallbackStatus())}\n\n`);
+        mockSseClients.add(res);
         const keep = setInterval(() => {
-          if (res.writableEnded || res.destroyed) clearInterval(keep);
-          else res.write(": keepalive\n\n");
+          if (res.writableEnded || res.destroyed) {
+            clearInterval(keep);
+            mockSseClients.delete(res);
+          } else {
+            res.write(": keepalive\n\n");
+          }
         }, 15000);
-        res.on("close", () => clearInterval(keep));
+        res.on("close", () => {
+          clearInterval(keep);
+          mockSseClients.delete(res);
+        });
         return true;
       }
       if (!upstream.ok || !upstream.body) {

@@ -272,6 +272,7 @@ export function App() {
           status: StatusResponse["status"];
           operations: OperationItem[];
           deployments: StatusResponse["deployments"];
+          ocr?: StatusResponse["ocr"];
           extension_version?: string;
           extension?: StatusResponse["extension"];
           channels?: StatusResponse["channels"];
@@ -291,6 +292,7 @@ export function App() {
             status: payload.status,
             operations: payload.operations || [],
             deployments: payload.deployments || prev.deployments,
+            ...(payload.ocr ? { ocr: payload.ocr } : {}),
             ...(payload.extension ? { extension: payload.extension } : {}),
             ...(payload.channels ? { channels: payload.channels } : {}),
             ...(payload.route_order ? { route_order: payload.route_order } : {}),
@@ -333,11 +335,14 @@ export function App() {
               setPendingScreenshot({ src: payload.image_base64, trace: payload.trace });
               navigateHash("#translate");
             } else if (payload.error) {
-              toast(
-                resolveError(payload.error, toUiLang(st.settings.language))
-                  .message,
-                "error",
-              );
+              feedbackStore.setBanner("translate", {
+                tone: "error",
+                message: resolveError(
+                  payload.error,
+                  toUiLang(st.settings.language),
+                ).message,
+              });
+              navigateHash("#translate");
             }
           },
         });

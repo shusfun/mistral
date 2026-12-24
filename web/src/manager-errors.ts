@@ -27,8 +27,8 @@ Object.assign(ERROR_DICTIONARY, {
   invalid_route_order: { zh: "路由顺序无效，请刷新页面后重试。", en: "The route order is invalid. Refresh and try again." },
   invalid_api_key: { zh: "Key 格式不对，请重新粘贴。", en: "The key looks malformed. Paste it again." },
   cloud_rate_limited: {
-    zh: "服务限流了，稍后会自动重试。",
-    en: "The service is rate limiting requests. It will be retried shortly.",
+    zh: "服务限流，请稍后重试。",
+    en: "The service is rate limiting requests. Please retry shortly.",
   },
   cloud_connection_failed: {
     zh: "连不上服务，请检查地址和网络。",
