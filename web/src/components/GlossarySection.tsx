@@ -328,7 +328,7 @@ export function GlossarySection({
       setNewKeep(false);
       setAddOpen(false);
       await loadGlossary();
-      toast(en ? "Term added." : "已添加术语。", "success");
+      toast(en ? "Term added." : "已添加术语。", "success", { dedupeKey: "glossary:action" });
     });
 
   const handleSaveInline = (entry: GlossaryEntryView) =>
@@ -349,7 +349,7 @@ export function GlossarySection({
       setEditingText("");
       setEditingDisableKeepId(null);
       await loadGlossary();
-      toast(en ? "Term updated." : "术语已更新。", "success");
+      toast(en ? "Term updated." : "术语已更新。", "success", { dedupeKey: "glossary:action" });
     });
 
   const handleToggleKeep = (entry: GlossaryEntryView, keep: boolean) => {
@@ -387,7 +387,7 @@ export function GlossarySection({
     await runTracked({ key: `glossary:del:${entry.id}`, scope: "glossary", lang: uiLang }, async () => {
       await api("/api/v1/glossary/delete", { id: entry.id });
       await loadGlossary();
-      toast(en ? "Term deleted." : "已删除术语。", "info");
+      toast(en ? "Term deleted." : "已删除术语。", "info", { dedupeKey: "glossary:action" });
     });
   };
 
@@ -407,6 +407,7 @@ export function GlossarySection({
       toast(
         en ? `Adopted ${r.adopted} pending term(s).` : `已采纳全部 ${r.adopted} 条待确认术语。`,
         "success",
+        { dedupeKey: "glossary:action" },
       );
     });
 
@@ -442,6 +443,7 @@ export function GlossarySection({
           ? `Rejected ${r.rejected} pending term(s).`
           : `已驳回全部 ${r.rejected} 条待确认术语。`,
         "info",
+        { dedupeKey: "glossary:action" },
       );
     });
   };
@@ -465,6 +467,7 @@ export function GlossarySection({
           ? `Imported ${res.added} seed term(s) for review.`
           : `已导入 ${res.added} 条种子词条待确认${res.skipped_manual ? `（跳过手动 ${res.skipped_manual} 条）` : ""}。`,
         "success",
+        { dedupeKey: "glossary:action" },
       );
     });
 
@@ -515,6 +518,7 @@ export function GlossarySection({
       toast(
         en ? `Reverted ${r.reverted} change(s).` : `已撤销本次整理（回滚 ${r.reverted} 条）。`,
         "info",
+        { dedupeKey: "glossary:action" },
       );
     });
 

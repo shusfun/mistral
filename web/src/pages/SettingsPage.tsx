@@ -262,7 +262,9 @@ export function SettingsPage({
         protected_terms: lines(protectedTermsText),
       });
       await onRefresh();
-      toast(en ? "Translation defaults saved." : "翻译设置已保存。", "success");
+      toast(en ? "Translation defaults saved." : "翻译设置已保存。", "success", {
+        dedupeKey: "settings:action",
+      });
     });
 
   const handleSavePreferences = () =>
@@ -287,7 +289,9 @@ export function SettingsPage({
         );
         onLocaleSaved(langChoice);
         await onRefresh(trace);
-        toast(en ? "Preferences saved." : "偏好已保存。", "success");
+        toast(en ? "Preferences saved." : "偏好已保存。", "success", {
+          dedupeKey: "settings:action",
+        });
       }),
     );
 
@@ -305,7 +309,9 @@ export function SettingsPage({
     await runTracked({ key: "updates:cleanup-legacy", scope: "updates-storage", lang: uiLang }, async () => {
       await api("/api/v1/storage/legacy/cleanup", { confirm: true });
       await refreshLegacyDir();
-      toast(en ? "Old data folder removed." : "旧版数据目录已删除。", "success");
+      toast(en ? "Old data folder removed." : "旧版数据目录已删除。", "success", {
+        dedupeKey: "settings:action",
+      });
     });
   };
 
@@ -321,7 +327,9 @@ export function SettingsPage({
     await runTracked({ key: "updates:cleanup-temp", scope: "updates-storage", lang: uiLang }, async () => {
       await api("/api/v1/storage/cleanup", {});
       await onRefresh();
-      toast(en ? "Unfinished downloads removed." : "未完成的下载已清理。", "success");
+      toast(en ? "Unfinished downloads removed." : "未完成的下载已清理。", "success", {
+        dedupeKey: "settings:action",
+      });
     });
   };
 
@@ -360,7 +368,9 @@ export function SettingsPage({
     await runTracked({ key: "updates:reset-usage", scope: "updates-translate", lang: uiLang }, async () => {
       await api("/api/v1/usage/clear", {});
       await onRefresh();
-      toast(en ? "Usage counters reset." : "用量计数已清零。", "info");
+      toast(en ? "Usage counters reset." : "用量计数已清零。", "info", {
+        dedupeKey: "settings:action",
+      });
     });
   };
 

@@ -1,4 +1,4 @@
-# mistral 0.2.9（含内置轻译浏览器扩展）
+# mistral 0.2.10（含内置轻译浏览器扩展）
 
 Go / Wails v3.1.0 桌面本地模型与网页翻译工作台，通过独立的 [mistral.rs](https://github.com/EricLBuehler/mistral.rs) 运行时提供推理，并随安装包内置分发 **轻译（Qingyi）** Chromium MV3 浏览器扩展。管理器、推理运行时与模型权重分别下载与更新，普通用户无需安装 Node.js、Python 或 Rust 环境。
 
@@ -58,6 +58,6 @@ go build -trimpath -ldflags="-s -w -H windowsgui" -o dist/mistral-updater.exe ./
 
 ## English
 
-**mistral 0.2.9** unifies the Go/Wails desktop local model manager and the **Qingyi** Chromium MV3 browser extension into a single product. `mistral` manages local `mistral.rs` deployments, ordered multi-channel routing (local model plus DPAPI/Keychain-protected **OpenAI Chat**, **OpenAI Responses**, **Anthropic**, **Gemini**, and **DeepL** channels with automatic protocol detection, `/models` fetching, per-channel concurrency, and circuit breakers), approximate-LRU cross-site SQLite translation cache, `qingyi-pack-v1` offline dictionary packs, and user revisions.
+**mistral 0.2.10** unifies the Go/Wails desktop local model manager and the **Qingyi** Chromium MV3 browser extension into a single product. `mistral` manages local `mistral.rs` deployments, ordered multi-channel routing (local model plus DPAPI/Keychain-protected **OpenAI Chat**, **OpenAI Responses**, **Anthropic**, **Gemini**, and **DeepL** channels with automatic protocol detection, `/models` fetching, per-channel concurrency, and circuit breakers), approximate-LRU cross-site SQLite translation cache, `qingyi-pack-v1` offline dictionary packs, and user revisions.
 
 Install `mistral-windows-x64-setup.exe` or `mistral-macos-arm64.dmg` / `x64.dmg`, configure local models or cloud channels in **Channels**, load the bundled unpacked extension directory once in Chrome/Edge/ego Developer Mode (or connect **T3 PowerTools** over loopback HTTP), and approve the 6-digit pairing request with **Allow**—no manual token copying, and future manager updates automatically refresh and reload the extension.

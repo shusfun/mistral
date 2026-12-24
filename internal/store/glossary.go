@@ -614,8 +614,14 @@ func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
 		return GlossaryEntry{}, err
 	}
 	batchID := newBatchID()
-	beforeJSON, _ := json.Marshal(before)
-	afterJSON, _ := json.Marshal(after)
+	beforeJSON, err := json.Marshal(before)
+	if err != nil {
+		return GlossaryEntry{}, err
+	}
+	afterJSON, err := json.Marshal(after)
+	if err != nil {
+		return GlossaryEntry{}, err
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO glossary_batches(id, operation_id, target_lang, rejected_count, status, created_at)
 		 VALUES(?, '', ?, 1, 'done', ?)`,
@@ -758,7 +764,7 @@ func pruneGlossaryRejectedAndBatchesTx(tx *sql.Tx) error {
 	}
 	if _, err := tx.Exec(
 		`DELETE FROM glossary_batches WHERE id IN (
-			SELECT id FROM glossary_batches ORDER BY created_at DESC LIMIT -1 OFFSET ?
+			SELECT id FROM glossary_batches ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
 		)`, MaxGlossaryBatches,
 	); err != nil {
 		return err
@@ -1050,7 +1056,10 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 			if existing.Status == "active" && conf < 0.9 {
 				continue
 			}
-			beforeB, _ := json.Marshal(existing)
+			beforeB, err := json.Marshal(existing)
+			if err != nil {
+				return CurateBatchResult{}, err
+			}
 			if _, err := tx.Exec(
 				`UPDATE glossary_entries
 				 SET en = ?, translation = ?, keep_original = ?, status = ?, confidence = ?,
@@ -1065,7 +1074,10 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 			if err != nil {
 				return CurateBatchResult{}, err
 			}
-			afterB, _ := json.Marshal(after)
+			afterB, err := json.Marshal(after)
+			if err != nil {
+				return CurateBatchResult{}, err
+			}
 			changes = append(changes, changeRow{
 				entryID:    existing.ID,
 				enNorm:     enNorm,
@@ -1100,7 +1112,10 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 		if err != nil {
 			return CurateBatchResult{}, err
 		}
-		afterB, _ := json.Marshal(after)
+		afterB, err := json.Marshal(after)
+		if err != nil {
+			return CurateBatchResult{}, err
+		}
 		changes = append(changes, changeRow{
 			entryID:   newID,
 			enNorm:    enNorm,

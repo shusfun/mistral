@@ -3650,6 +3650,10 @@ textarea.mg-image-source-text:focus-visible,
   max-width: 100%;
 }
 
+.ov-metric-inline > span:first-child {
+  flex: none;
+}
+
 .ov-metric-unit {
   font-size: var(--font-xs);
   font-weight: var(--weight-medium);
@@ -3707,6 +3711,10 @@ textarea.mg-image-source-text:focus-visible,
   gap: var(--space-2);
   min-width: 0;
   max-width: 100%;
+}
+
+.ov-route-name-cell .ui-tag {
+  flex: none;
 }
 
 .ov-model-ellipsis {

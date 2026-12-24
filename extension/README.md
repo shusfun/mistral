@@ -1,6 +1,6 @@
 # 轻译（Qingyi）浏览器扩展 · 内置子目录
 
-本目录为 [mistral](https://github.com/shusfun/mistral) 桌面管理器内置的 Chromium MV3 浏览器扩展源码。扩展与管理器共用版本号（当前 `0.2.9`），持久缓存、词库包（`qingyi-pack-v1`）、用户修订、云端配置及并发调度均由本机 `mistral` 管理器负责。
+本目录为 [mistral](https://github.com/shusfun/mistral) 桌面管理器内置的 Chromium MV3 浏览器扩展源码。扩展与管理器共用版本号（当前 `0.2.10`），持久缓存、词库包（`qingyi-pack-v1`）、用户修订、云端配置及并发调度均由本机 `mistral` 管理器负责。
 
 ## 本地开发与构建
 
