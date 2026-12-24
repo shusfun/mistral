@@ -21,7 +21,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"unsafe"
+
+	"github.com/shusfun/mistral/internal/safefs"
+)
+
+var (
+	testKeychainMu sync.Mutex
+	testKeychain   = map[string]string{}
 )
 
 func protectSecretForMode(plain string, pluginMode bool) (string, error) {
@@ -32,10 +40,16 @@ func protectSecretForMode(plain string, pluginMode bool) (string, error) {
 	if pluginMode {
 		svc = "com.shusfun.mistral.plugin.credentials"
 	}
-	cService := C.CString(svc)
-	defer C.free(unsafe.Pointer(cService))
 	sum := sha256.Sum256([]byte(plain))
 	account := hex.EncodeToString(sum[:])
+	if safefs.IsTestMode() {
+		testKeychainMu.Lock()
+		testKeychain[svc+"\x00"+account] = plain
+		testKeychainMu.Unlock()
+		return "keychain:" + account, nil
+	}
+	cService := C.CString(svc)
+	defer C.free(unsafe.Pointer(cService))
 	name := C.CString(account)
 	defer C.free(unsafe.Pointer(name))
 	secret := C.CString(plain)
@@ -64,6 +78,15 @@ func unprotectSecretForMode(stored string, pluginMode bool) (string, error) {
 	svc := "com.shusfun.mistral.credentials"
 	if pluginMode {
 		svc = "com.shusfun.mistral.plugin.credentials"
+	}
+	if safefs.IsTestMode() {
+		testKeychainMu.Lock()
+		val, ok := testKeychain[svc+"\x00"+account]
+		testKeychainMu.Unlock()
+		if !ok {
+			return "", errors.New("credential_decrypt_failed")
+		}
+		return val, nil
 	}
 	cService := C.CString(svc)
 	defer C.free(unsafe.Pointer(cService))

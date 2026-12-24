@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/shusfun/mistral/internal/safefs"
 	"golang.org/x/sys/windows/registry"
 	"io"
 	"net/http"
@@ -75,7 +76,7 @@ func EnsureWebView(language string) error {
 	if e != nil {
 		return e
 	}
-	defer os.RemoveAll(dir)
+	defer safefs.RemoveAll(dir)
 	installer := filepath.Join(dir, "MicrosoftEdgeWebview2Setup.exe")
 	f, e := os.OpenFile(installer, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {

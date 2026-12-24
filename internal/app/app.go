@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/store"
 	"log/slog"
 	"net"
@@ -396,7 +397,7 @@ func (a *App) save() error {
 	}
 
 	tmp := fmt.Sprintf("%s.%s.tmp", a.statePath, randomToken()[:12])
-	defer func() { _ = os.Remove(tmp) }()
+	defer func() { _ = safefs.Remove(tmp) }()
 	if err = writeSyncedFile(tmp, b, 0600); err != nil {
 		return err
 	}
@@ -406,12 +407,12 @@ func (a *App) save() error {
 		if json.Unmarshal(prev, &check) == nil {
 			bakTmp := fmt.Sprintf("%s.%s.bak.tmp", a.statePath, randomToken()[:12])
 			if writeSyncedFile(bakTmp, prev, 0600) == nil {
-				_ = os.Rename(bakTmp, a.statePath+".bak")
+				_ = safefs.Rename(bakTmp, a.statePath+".bak")
 			}
-			_ = os.Remove(bakTmp)
+			_ = safefs.Remove(bakTmp)
 		}
 	}
-	return os.Rename(tmp, a.statePath)
+	return safefs.Rename(tmp, a.statePath)
 }
 
 func (a *App) root() *App {

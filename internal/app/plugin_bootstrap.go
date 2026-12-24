@@ -4,9 +4,10 @@ import (
 	"crypto/subtle"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 const (
@@ -28,14 +29,14 @@ func (a *App) ensurePluginBootstrapKey() error {
 	key := randomToken()
 	target := filepath.Join(dataDir, pluginBootstrapKeyFile)
 	tmp := target + "." + randomToken()[:12] + ".tmp"
-	defer func() { _ = os.Remove(tmp) }()
+	defer func() { _ = safefs.Remove(tmp) }()
 	if err := writeSyncedFile(tmp, []byte(key+"\n"), 0600); err != nil {
 		return err
 	}
 	if err := restrictFileToCurrentUser(tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := safefs.Rename(tmp, target); err != nil {
 		return err
 	}
 
@@ -52,7 +53,7 @@ func (a *App) removePluginBootstrapKey() {
 	root.pluginBootstrapKey = ""
 	root.mu.Unlock()
 	if dataDir != "" {
-		_ = os.Remove(filepath.Join(dataDir, pluginBootstrapKeyFile))
+		_ = safefs.Remove(filepath.Join(dataDir, pluginBootstrapKeyFile))
 	}
 }
 

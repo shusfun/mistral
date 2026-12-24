@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/safefs"
 	"io"
 	"io/fs"
 	"os"
@@ -120,14 +121,14 @@ func (a *App) ImportModel(source, trace string) (Operation, error) {
 		asset.Files = manifest
 		dest := filepath.Join(a.dataDir, "models", asset.ID, asset.Version)
 		stage := dest + ".importing"
-		_ = os.RemoveAll(stage)
+		_ = safefs.RemoveAll(stage)
 		if e = os.MkdirAll(stage, 0700); e != nil {
 			return e
 		}
 		succeeded := false
 		defer func() {
 			if !succeeded {
-				_ = os.RemoveAll(stage)
+				_ = safefs.RemoveAll(stage)
 			}
 		}()
 		for i, p := range files {
@@ -165,14 +166,14 @@ func (a *App) ImportModel(source, trace string) (Operation, error) {
 		}
 		if _, e = os.Stat(dest); e == nil {
 			if verifyModelFiles(dest, manifest) == nil {
-				_ = os.RemoveAll(stage)
+				_ = safefs.RemoveAll(stage)
 			} else {
-				_ = os.RemoveAll(dest)
-				if e = os.Rename(stage, dest); e != nil {
+				_ = safefs.RemoveAll(dest)
+				if e = safefs.Rename(stage, dest); e != nil {
 					return e
 				}
 			}
-		} else if e = os.Rename(stage, dest); e != nil {
+		} else if e = safefs.Rename(stage, dest); e != nil {
 			return e
 		}
 		succeeded = true

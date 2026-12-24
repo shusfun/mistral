@@ -6,6 +6,7 @@ import (
 	"fmt"
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"net/http"
 	"os"
@@ -88,7 +89,7 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	desktop := a.desktop
 	a.mu.Unlock()
 	// Clear stale update-status.json when user explicitly triggers a fresh update check (M-23).
-	_ = os.Remove(filepath.Join(a.dataDir, "update-status.json"))
+	_ = safefs.Remove(filepath.Join(a.dataDir, "update-status.json"))
 	if desktop != nil {
 		v, e := desktop.CheckUpdate(r.Context())
 		if e != nil {
@@ -117,7 +118,7 @@ func pruneOldUpdatePackages(updatesDir, keepFile string) {
 			continue
 		}
 		if strings.HasSuffix(name, ".update.zip") || strings.HasSuffix(name, ".update.tar.zst") || strings.Contains(name, "-mistral-updater") {
-			_ = os.RemoveAll(filepath.Join(updatesDir, name))
+			_ = safefs.RemoveAll(filepath.Join(updatesDir, name))
 		}
 	}
 }
@@ -213,23 +214,23 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			target = exe[:i+4]
 		}
 		stage := target + ".next"
-		if e = os.RemoveAll(stage); e != nil {
+		if e = safefs.RemoveAll(stage); e != nil {
 			return e
 		}
 		unpack := filepath.Join(filepath.Dir(target), ".mistral-unpack")
-		if e = os.RemoveAll(unpack); e != nil {
+		if e = safefs.RemoveAll(unpack); e != nil {
 			return e
 		}
 		if e = archiveutil.Extract(dest, unpack, 512<<20); e != nil {
-			_ = os.RemoveAll(unpack)
+			_ = safefs.RemoveAll(unpack)
 			return e
 		}
 		staged := filepath.Join(unpack, "mistral.exe")
 		if runtime.GOOS == "darwin" {
 			staged = filepath.Join(unpack, "mistral.app")
 		}
-		if e = os.Rename(staged, stage); e != nil {
-			_ = os.RemoveAll(unpack)
+		if e = safefs.Rename(staged, stage); e != nil {
+			_ = safefs.RemoveAll(unpack)
 			return e
 		}
 		helperName := "mistral-updater"
@@ -239,7 +240,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		helperSrc := filepath.Join(unpack, helperName)
 		helper := filepath.Join(updatesDir, id+"-"+helperName)
 		b, e := os.ReadFile(helperSrc)
-		_ = os.RemoveAll(unpack)
+		_ = safefs.RemoveAll(unpack)
 		if e != nil {
 			return e
 		}

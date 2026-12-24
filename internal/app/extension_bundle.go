@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 //go:embed all:extdist
@@ -120,7 +122,7 @@ func (a *App) SyncBundledExtension(targetDir string) {
 		return
 	}
 	stageDir := filepath.Join(parentDir, ".extension-stage-"+randomToken()[:8])
-	_ = os.RemoveAll(stageDir)
+	_ = safefs.RemoveAll(stageDir)
 	if err := os.MkdirAll(stageDir, 0755); err != nil {
 		return
 	}
@@ -146,34 +148,34 @@ func (a *App) SyncBundledExtension(targetDir string) {
 		return writeSyncedFile(dest, b, 0644)
 	})
 	if writeErr != nil {
-		_ = os.RemoveAll(stageDir)
+		_ = safefs.RemoveAll(stageDir)
 		return
 	}
 	if err := writeSyncedFile(filepath.Join(stageDir, ".bundle-version"), []byte(bundleVer+"\n"), 0644); err != nil {
-		_ = os.RemoveAll(stageDir)
+		_ = safefs.RemoveAll(stageDir)
 		return
 	}
 
 	backupDir := targetDir + ".prev"
-	_ = os.RemoveAll(backupDir)
+	_ = safefs.RemoveAll(backupDir)
 	hadOld := false
 	if _, err := os.Stat(targetDir); err == nil {
-		if err := os.Rename(targetDir, backupDir); err == nil {
+		if err := safefs.Rename(targetDir, backupDir); err == nil {
 			hadOld = true
 		} else {
-			_ = os.RemoveAll(stageDir)
+			_ = safefs.RemoveAll(stageDir)
 			return
 		}
 	}
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		_ = os.RemoveAll(stageDir)
+	if err := safefs.Rename(stageDir, targetDir); err != nil {
+		_ = safefs.RemoveAll(stageDir)
 		if hadOld {
-			_ = os.Rename(backupDir, targetDir)
+			_ = safefs.Rename(backupDir, targetDir)
 		}
 		return
 	}
 	if hadOld {
-		_ = os.RemoveAll(backupDir)
+		_ = safefs.RemoveAll(backupDir)
 	}
 }
 

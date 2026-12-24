@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 // DefaultIdle 是默认的无数据超时。
@@ -302,7 +304,7 @@ func Download(ctx context.Context, r Request) error {
 			r.step("校验摘要")
 			ok, sumErr := r.matches(r.Dest + ".part")
 			if sumErr == nil && ok {
-				if err = os.Rename(r.Dest+".part", r.Dest); err != nil {
+				if err = safefs.Rename(r.Dest+".part", r.Dest); err != nil {
 					return err
 				}
 				if r.OnSourceResult != nil {
@@ -311,7 +313,7 @@ func Download(ctx context.Context, r Request) error {
 				r.Log("下载完成，摘要校验通过")
 				return nil
 			}
-			_ = os.Remove(r.Dest + ".part")
+			_ = safefs.Remove(r.Dest + ".part")
 			if st.url != "" {
 				markBadSource(st.url)
 			}
@@ -428,7 +430,7 @@ func (r Request) slowErr(host string, done int64) error {
 // source 从非 HTTP 来源完整下载到 .part（不续传）。
 func (r Request) source(ctx context.Context, s Source, limit bool) error {
 	part := r.Dest + ".part"
-	_ = os.Remove(part)
+	_ = safefs.Remove(part)
 	ictx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var got atomic.Int64
@@ -568,7 +570,7 @@ func (r Request) once(ctx context.Context, u, host string, limit bool) error {
 			got.Add(int64(n))
 			if r.MaxSize > 0 && done > r.MaxSize {
 				_ = f.Close()
-				_ = os.Remove(part)
+				_ = safefs.Remove(part)
 				return fmt.Errorf("download_size_limit: %s (%s)", host, Size(r.MaxSize))
 			}
 			report(false)
@@ -597,7 +599,7 @@ func (r Request) once(ctx context.Context, u, host string, limit bool) error {
 }
 
 func (r Request) restart(host, why string) error {
-	_ = os.Remove(r.Dest + ".part")
+	_ = safefs.Remove(r.Dest + ".part")
 	return fmt.Errorf("download_range_invalid: %s %s; retry without partial file", host, why)
 }
 

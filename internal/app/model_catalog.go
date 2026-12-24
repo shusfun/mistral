@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func (a *App) catalogModels(ctx context.Context, repo string, refresh bool) ([]c
 	if e = os.WriteFile(dest+".tmp", b, 0600); e != nil {
 		return nil, e
 	}
-	if e = os.Rename(dest+".tmp", dest); e != nil {
+	if e = safefs.Rename(dest+".tmp", dest); e != nil {
 		return nil, e
 	}
 	return assets, nil
@@ -104,20 +105,20 @@ func (a *App) installModel(ctx context.Context, op string, asset catalog.Asset) 
 	}
 	a.changeOp(op, func(o *Operation) { o.Step = "verifying" })
 	if e := verifyModelFiles(stage, asset.Files); e != nil {
-		_ = os.RemoveAll(stage)
+		_ = safefs.RemoveAll(stage)
 		return e
 	}
 	// Replace corrupt pre-existing directory instead of permanently failing with model_existing_corrupt (M-S03).
 	if _, e := os.Stat(root); e == nil {
 		if verifyModelFiles(root, asset.Files) == nil {
-			_ = os.RemoveAll(stage)
+			_ = safefs.RemoveAll(stage)
 		} else {
-			_ = os.RemoveAll(root)
-			if e = os.Rename(stage, root); e != nil {
+			_ = safefs.RemoveAll(root)
+			if e = safefs.Rename(stage, root); e != nil {
 				return e
 			}
 		}
-	} else if e = os.Rename(stage, root); e != nil {
+	} else if e = safefs.Rename(stage, root); e != nil {
 		return e
 	}
 	modelPath := root

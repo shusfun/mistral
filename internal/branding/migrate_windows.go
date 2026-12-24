@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
+	"github.com/shusfun/mistral/internal/safefs"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -66,14 +67,26 @@ func Migrate(version string) error {
 			errs = append(errs, e)
 		}
 	}
-	_ = os.Remove(filepath.Join(programs, "mistral-gui")) // Only remove an empty legacy folder.
-	uninstall, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\mistral`, registry.SET_VALUE)
-	if err == nil {
-		defer uninstall.Close()
-		for name, value := range map[string]string{"DisplayName": "mistral", "DisplayIcon": exe + ",0", "DisplayVersion": strings.TrimPrefix(version, "v")} {
-			if e := uninstall.SetStringValue(name, value); e != nil {
-				errs = append(errs, e)
-			}
+	_ = safefs.Remove(filepath.Join(programs, "mistral-gui")) // Only remove an empty legacy folder.
+	if e := updateUninstallRegistry(exe, version); e != nil {
+		errs = append(errs, e)
+	}
+	return errors.Join(errs...)
+}
+
+func updateUninstallRegistry(exe, version string) error {
+	uninstall, err := safefs.OpenRegistryKeySetValue(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\mistral`)
+	if err != nil {
+		if safefs.IsGuardError(err) {
+			return err
+		}
+		return nil
+	}
+	defer uninstall.Close()
+	var errs []error
+	for name, value := range map[string]string{"DisplayName": "mistral", "DisplayIcon": exe + ",0", "DisplayVersion": strings.TrimPrefix(version, "v")} {
+		if e := safefs.SetRegistryStringValue(uninstall, name, value); e != nil {
+			errs = append(errs, e)
 		}
 	}
 	return errors.Join(errs...)
@@ -156,5 +169,5 @@ func migrateShortcut(shell *ole.IDispatch, old, new, target string) error {
 	if _, err = oleutil.CallMethod(next, "Save"); err != nil {
 		return err
 	}
-	return os.Remove(old)
+	return safefs.Remove(old)
 }

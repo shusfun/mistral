@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/safefs"
+	"github.com/shusfun/mistral/internal/testsandbox"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,22 +22,30 @@ import (
 var fixtureEngine string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "mistral-engine-fixture-")
-	if err != nil {
-		panic(err)
-	}
-	fixtureEngine = filepath.Join(dir, "mistralrs")
-	if runtime.GOOS == "windows" {
-		fixtureEngine += ".exe"
-	}
-	c := exec.Command("go", "build", "-o", fixtureEngine, "./testdata/engine")
-	if b, e := c.CombinedOutput(); e != nil {
-		panic(string(b) + e.Error())
-	}
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	testsandbox.MainWith(m, func() (func(), error) {
+		dir, err := os.MkdirTemp("", "mistral-engine-fixture-")
+		if err != nil {
+			return nil, err
+		}
+		fixtureEngine = filepath.Join(dir, "mistralrs")
+		if runtime.GOOS == "windows" {
+			fixtureEngine += ".exe"
+		}
+		c := exec.Command("go", "build", "-o", fixtureEngine, "./testdata/engine")
+		if b, e := c.CombinedOutput(); e != nil {
+			_ = safefs.RemoveAll(dir)
+			return nil, &fixtureBuildErr{msg: string(b), err: e}
+		}
+		return func() { _ = safefs.RemoveAll(dir) }, nil
+	})
 }
+
+type fixtureBuildErr struct {
+	msg string
+	err error
+}
+
+func (e *fixtureBuildErr) Error() string { return e.msg + e.err.Error() }
 func fixtureApp(t *testing.T) *App {
 	t.Helper()
 	a, e := New("127.0.0.1:19820", t.TempDir())

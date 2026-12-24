@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/safefs"
 	"io"
 	"io/fs"
 	"net/http"
@@ -55,7 +56,7 @@ func writeTransaction(path string, t transaction) error {
 	if e = os.WriteFile(path+".tmp", b, 0600); e != nil {
 		return e
 	}
-	return os.Rename(path+".tmp", path)
+	return safefs.Rename(path+".tmp", path)
 }
 func readTransaction(path string) (transaction, error) {
 	var t transaction
@@ -199,7 +200,7 @@ func RestoreLaunch() (bool, error) {
 	if t.State != "pending" && t.State != "restarting" {
 		_ = os.Unsetenv(transactionEnv)
 		if b, e := os.ReadFile(launchPointer()); e == nil && string(b) == path {
-			_ = os.Remove(launchPointer())
+			_ = safefs.Remove(launchPointer())
 		}
 		return false, nil
 	}
@@ -278,7 +279,7 @@ func RunGuard(path string) error {
 	// The recovery copy is independent of the framework's temporary .bak.
 	failed := t.Target + ".failed-" + t.ID
 	for i := 0; i < 60; i++ {
-		e = os.Rename(t.Target, failed)
+		e = safefs.Rename(t.Target, failed)
 		if e == nil || os.IsNotExist(e) {
 			break
 		}
@@ -316,7 +317,7 @@ func pruneGuardArtifacts(t transaction) {
 	if entries, err := os.ReadDir(recRoot); err == nil {
 		for _, entry := range entries {
 			if entry.Name() != t.ID {
-				_ = os.RemoveAll(filepath.Join(recRoot, entry.Name()))
+				_ = safefs.RemoveAll(filepath.Join(recRoot, entry.Name()))
 			}
 		}
 	}
@@ -325,7 +326,7 @@ func pruneGuardArtifacts(t transaction) {
 	if entries, err := os.ReadDir(targetDir); err == nil {
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.Name(), base+".failed-") {
-				_ = os.RemoveAll(filepath.Join(targetDir, entry.Name()))
+				_ = safefs.RemoveAll(filepath.Join(targetDir, entry.Name()))
 			}
 		}
 	}
@@ -341,7 +342,7 @@ func guardResult(t transaction, state string, cause error) error {
 		pruneGuardArtifacts(t)
 	}
 	if b, e := os.ReadFile(launchPointer()); e == nil && string(b) == path {
-		_ = os.Remove(launchPointer())
+		_ = safefs.Remove(launchPointer())
 	}
 	detail := ""
 	if cause != nil {

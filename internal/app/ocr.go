@@ -9,6 +9,7 @@ import (
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"log/slog"
@@ -263,7 +264,7 @@ func (o *OCRSupervisor) Delete() error {
 	o.Stop()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if err := os.RemoveAll(o.dir); err != nil && !os.IsNotExist(err) {
+	if err := safefs.RemoveAll(o.dir); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
@@ -569,7 +570,7 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 			return errors.New("asset_signature_invalid")
 		}
 		if e = update.VerifyFileSignature(destArchive, sigBytes, UpdatePublicKey); e != nil {
-			_ = os.Remove(destArchive)
+			_ = safefs.Remove(destArchive)
 			return e
 		}
 	}
@@ -577,21 +578,21 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	root.changeOp(opID, func(o *Operation) { o.Step = "extracting" })
 	sup.Stop()
 	staging := sup.dir + ".staging"
-	_ = os.RemoveAll(staging)
+	_ = safefs.RemoveAll(staging)
 	if err := archiveutil.Extract(destArchive, staging, 512<<20); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = safefs.RemoveAll(staging)
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(staging, "ocr_worker.py"), []byte(embeddedOCRWorkerPy), 0600); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = safefs.RemoveAll(staging)
 		return err
 	}
-	_ = os.RemoveAll(sup.dir)
-	if err := os.Rename(staging, sup.dir); err != nil {
-		_ = os.RemoveAll(staging)
+	_ = safefs.RemoveAll(sup.dir)
+	if err := safefs.Rename(staging, sup.dir); err != nil {
+		_ = safefs.RemoveAll(staging)
 		return err
 	}
-	_ = os.Remove(destArchive)
+	_ = safefs.Remove(destArchive)
 	slog.Info("ocr.installed", "dir", sup.dir)
 	return nil
 }

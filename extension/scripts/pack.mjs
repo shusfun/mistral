@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
+import { safeUnlink } from "../../scripts/safefs.mjs";
 const [
   input,
   output,
@@ -90,5 +91,5 @@ for await (const chunk of fs.createReadStream(temp)) {
 }
 dest.end();
 await once(dest, "close");
-await fs.promises.unlink(temp);
+await safeUnlink(temp);
 console.log(path.resolve(output));

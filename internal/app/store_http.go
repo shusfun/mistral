@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/store"
 )
 
@@ -403,7 +404,7 @@ func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	freed := measureDirBytesBounded(legacyPath)
-	if err := os.RemoveAll(legacyPath); err != nil {
+	if err := safefs.RemoveAll(legacyPath); err != nil {
 		fail(w, 500, "cleanup_failed")
 		return
 	}
