@@ -1,9 +1,11 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "preact/hooks";
+import { createPortal } from "preact/compat";
 import {
   Button,
   CopyButton,
@@ -13,6 +15,7 @@ import {
   IconDownload,
   IconImage,
   IconRefresh,
+  IconSliders,
   IconTranslate,
   IconTrash,
   SegmentedControl,
@@ -37,8 +40,14 @@ import {
   recordUiTrace,
 } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
+import { OperationProgress } from "../components/OperationProgress";
+import {
+  formatOperationKind,
+  pickOperation,
+} from "../operation-labels";
 import {
   ImageOverlayLayer,
+  exportTranslatedImagePng,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
@@ -50,6 +59,11 @@ import {
   createStreamId,
   evaluateTranslateInput,
   formatDetectedSourceLabel,
+  formatOcrSizeLabel,
+  formatRemainingSeconds,
+  formatStoreCount,
+  isRateLimitError,
+  isRetryableWarningError,
   isTranslationStale,
   normalizeDetectedSourceLang,
   normalizeLimits,
@@ -147,6 +161,61 @@ function IconClock({ size = 14 }: { size?: number }) {
   );
 }
 
+function useFloatingPosition(
+  open: boolean,
+  anchor: HTMLElement | null,
+  popover: HTMLElement | null,
+  options: { placement: "top" | "bottom"; align: "start" | "end" },
+) {
+  const { placement, align } = options;
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !anchor) {
+      setPos(null);
+      return;
+    }
+    const update = () => {
+      const r = anchor.getBoundingClientRect();
+      const ph = popover?.offsetHeight || 220;
+      const pw = popover?.offsetWidth || 300;
+      const gap = 6;
+      const margin = 8;
+      const below = window.innerHeight - r.bottom - gap - margin;
+      const above = r.top - gap - margin;
+      const placeAbove =
+        placement === "top"
+          ? above >= Math.min(ph, 160) || above >= below
+          : ph > below && above > below;
+      const maxHeight = Math.max(120, Math.min(420, placeAbove ? above : below));
+      const usedH = Math.min(ph, maxHeight);
+      const top = Math.max(
+        margin,
+        Math.min(
+          placeAbove ? r.top - gap - usedH : r.bottom + gap,
+          window.innerHeight - usedH - margin,
+        ),
+      );
+      let left = align === "end" ? r.right - pw : r.left;
+      left = Math.max(margin, Math.min(left, window.innerWidth - pw - margin));
+      setPos({ top, left, maxHeight });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    if (ro) {
+      ro.observe(anchor);
+      if (popover) ro.observe(popover);
+    }
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+      ro?.disconnect();
+    };
+  }, [open, anchor, popover, placement, align]);
+  return pos;
+}
+
 export function TranslatePage({
   data,
   locale,
@@ -170,7 +239,10 @@ export function TranslatePage({
   const en = uiLang === "en";
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const historyWrapRef = useRef<HTMLDivElement>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const [historyPopEl, setHistoryPopEl] = useState<HTMLDivElement | null>(null);
+  const optionsTriggerRef = useRef<HTMLSpanElement>(null);
+  const [optionsPopEl, setOptionsPopEl] = useState<HTMLDivElement | null>(null);
   const imageLoad = useRef(0);
   const activeRequest = useRef<{
     id: string;
@@ -179,11 +251,13 @@ export function TranslatePage({
   const retryingIndices = useRef<Set<number>>(new Set());
   const retryControllers = useRef<Map<number, AbortController>>(new Map());
   const composing = useRef(false);
-  const confirmation = useRef<(() => void) | undefined>(undefined);
   // Strictly in-memory confirmation per page load (never persisted to storage/URL).
   const cloudImageConfirmedRef = useRef(false);
   const renderTrace = useRef<string | undefined>(undefined);
   const cropPointer = useRef<number | undefined>(undefined);
+  const prevOcrInstalledRef = useRef<boolean>(Boolean(data.ocr.installed));
+  const prevOcrOpStateRef = useRef<string | undefined>(undefined);
+  const stageStartedAtRef = useRef<number | null>(null);
 
   // Source, translation & recent 5 history strictly stay in component memory only.
   const [sourceText, setSourceText] = useState("");
@@ -208,16 +282,28 @@ export function TranslatePage({
     undefined,
   );
   const [stageProgress, setStageProgress] = useState<StageProgress | null>(null);
+  const [stageElapsedMs, setStageElapsedMs] = useState<number>(0);
   const [ocrMs, setOcrMs] = useState<number | undefined>(undefined);
   const [translating, setTranslating] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [retryingSet, setRetryingSet] = useState<Set<number>>(() => new Set());
+  const [retryDeadlines, setRetryDeadlines] = useState<Record<number, number>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [history, setHistory] = useState<TranslationHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [exportingImage, setExportingImage] = useState(false);
+  const [ocrInstallError, setOcrInstallError] = useState<string | null>(null);
+  const [pendingCloudConfirm, setPendingCloudConfirm] = useState<{
+    opts?: ImageTranslateOptions;
+    textCandidate: string;
+    previousResult: DesktopTranslateResponse;
+  } | null>(null);
 
   const [image, setImage] = useState<{
     src: string;
     aspect: number;
+    naturalWidth: number;
     trace: string;
     decoded: HTMLImageElement;
   } | null>(null);
@@ -229,6 +315,31 @@ export function TranslatePage({
 
   const hasCloudChannel = (data.channels || []).some(
     (c) => c.enabled && (c.has_key || c.kind === "llm"),
+  );
+  const ocrOp = useMemo(
+    () => pickOperation(data.operations, { kind: "ocr_install" }),
+    [data.operations],
+  );
+  const ocrInstalling = ocrOp?.state === "running";
+  const showOcrPanel =
+    !data.ocr.installed ||
+    ocrInstalling ||
+    Boolean(ocrInstallError) ||
+    (ocrOp?.state === "failed" ||
+      ocrOp?.state === "interrupted" ||
+      ocrOp?.state === "cancelled");
+
+  const historyPos = useFloatingPosition(
+    historyOpen,
+    historyTriggerRef.current,
+    historyPopEl,
+    { placement: "top", align: "start" },
+  );
+  const optionsPos = useFloatingPosition(
+    optionsOpen,
+    optionsTriggerRef.current,
+    optionsPopEl,
+    { placement: "bottom", align: "end" },
   );
 
   // Load C4 limits from /api/v1/capabilities once, falling back to 8000 / 256 / 64000.
@@ -251,12 +362,19 @@ export function TranslatePage({
   useEffect(() => {
     if (!historyOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
-      if (!historyWrapRef.current?.contains(ev.target as Node)) {
+      const target = ev.target as Node;
+      if (
+        !historyTriggerRef.current?.contains(target) &&
+        !historyPopEl?.contains(target)
+      ) {
         setHistoryOpen(false);
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setHistoryOpen(false);
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        setHistoryOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -264,7 +382,86 @@ export function TranslatePage({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [historyOpen]);
+  }, [historyOpen, historyPopEl]);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (
+        !optionsTriggerRef.current?.contains(target) &&
+        !optionsPopEl?.contains(target)
+      ) {
+        setOptionsOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        setOptionsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [optionsOpen, optionsPopEl]);
+
+  // 本地驱动启动模型阶段已用秒数（避免有云端渠道后端不发心跳时秒数冻结）。
+  useEffect(() => {
+    if (!stageProgress || !translating) {
+      stageStartedAtRef.current = null;
+      return;
+    }
+    if (stageStartedAtRef.current === null) {
+      const seed =
+        typeof stageProgress.elapsed_ms === "number" &&
+        Number.isFinite(stageProgress.elapsed_ms) &&
+        stageProgress.elapsed_ms >= 0
+          ? stageProgress.elapsed_ms
+          : 0;
+      stageStartedAtRef.current = Date.now() - seed;
+      setStageElapsedMs(seed);
+    }
+    const timer = setInterval(() => {
+      if (stageStartedAtRef.current !== null) {
+        setStageElapsedMs(Math.max(0, Date.now() - stageStartedAtRef.current));
+      }
+    }, 200);
+    return () => clearInterval(timer);
+  }, [stageProgress, translating]);
+
+  // 仅在存在未到期的限流倒计时时启动定时器，归零即停（空闲零写入/零定时器）。
+  const hasActiveCooldown = useMemo(() => {
+    const now = Date.now();
+    return Object.values(retryDeadlines).some((deadline) => deadline > now);
+  }, [retryDeadlines]);
+
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setRetryDeadlines((prev) => {
+        const keys = Object.keys(prev);
+        const remaining: Record<number, number> = {};
+        let changed = false;
+        for (const k of keys) {
+          const idx = Number(k);
+          if (prev[idx] > now) {
+            remaining[idx] = prev[idx];
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? remaining : prev;
+      });
+    }, 250);
+    return () => clearInterval(timer);
+  }, [hasActiveCooldown]);
 
   const inputStats = useMemo(
     () => evaluateTranslateInput(sourceText, { preserveLines, limits }),
@@ -323,7 +520,7 @@ export function TranslatePage({
   const cancelTranslation = (clearBanner = false, markCancelled = false) => {
     activeRequest.current?.controller.abort();
     activeRequest.current = undefined;
-    confirmation.current = undefined;
+    setPendingCloudConfirm(null);
     cancelRetries();
     setTranslating(false);
     setCancelled(markCancelled);
@@ -352,6 +549,7 @@ export function TranslatePage({
     setTranslatedSnapshot(null);
     setDetectedSourceLang(undefined);
     setOcrMs(undefined);
+    setRetryDeadlines({});
     setSourceText("");
     setRawInputBackup(null);
     setImageView("translated");
@@ -398,6 +596,7 @@ export function TranslatePage({
       setImage({
         src,
         aspect: decoded.naturalWidth / decoded.naturalHeight,
+        naturalWidth: decoded.naturalWidth,
         trace,
         decoded,
       });
@@ -433,7 +632,6 @@ export function TranslatePage({
       imageLoad.current++;
       activeRequest.current?.controller.abort();
       cancelRetries();
-      confirmation.current = undefined;
       feedbackStore.clearBanner("translate");
     },
     [],
@@ -567,37 +765,60 @@ export function TranslatePage({
       },
     );
 
-  const handleInstallOcr = () =>
-    runTracked(
+  const handleInstallOcr = () => {
+    if (ocrInstalling || store.isBusy("translate:ocr-install")) return;
+    return runTracked(
       { key: "translate:ocr-install", scope: "translate", lang: uiLang },
       async () => {
+        const sizeLabel = formatOcrSizeLabel(data.ocr.download_bytes, uiLang, formatBytes);
         const ok = await confirmAction({
           message: en
-            ? `Download and install local RapidOCR (~${formatBytes(data.ocr.download_bytes, uiLang)})?`
-            : `确认下载并安装本地离线 OCR 引擎（RapidOCR PP-OCRv4，约 ${formatBytes(data.ocr.download_bytes, uiLang)}）？`,
+            ? `Download and install local RapidOCR (${sizeLabel})?`
+            : `确认下载并安装本地离线 OCR 引擎（RapidOCR PP-OCRv4，${sizeLabel}）？`,
           lang: uiLang,
         });
         if (!ok) return;
-        await api("/api/v1/ocr/install", {});
-        await onRefresh();
-        feedbackStore.setBanner("translate", {
-          tone: "info",
-          message: en
-            ? "Downloading local OCR runtime in background…"
-            : "正在后台下载本地 OCR 运行时，可在「任务记录」查看进度。",
-        });
+        setOcrInstallError(null);
+        try {
+          await api("/api/v1/ocr/install", { source: "translate" });
+          await onRefresh();
+        } catch (err) {
+          if (
+            err instanceof ApiError &&
+            err.message === "installation_in_progress" &&
+            err.conflictKind
+          ) {
+            const kindLabel = formatOperationKind(err.conflictKind, uiLang);
+            setOcrInstallError(
+              en
+                ? `${kindLabel} is already in progress. Try again when it finishes.`
+                : `正在${kindLabel}，完成后再试。`,
+            );
+          } else {
+            setOcrInstallError(resolveError(err, uiLang).message);
+          }
+        }
       },
     );
+  };
+
+  const handleCancelOcr = () => {
+    if (!ocrOp || ocrOp.state !== "running") return;
+    return runTracked(
+      { key: "translate:ocr-cancel", scope: "translate", lang: uiLang },
+      async () => {
+        try {
+          await api("/api/v1/tasks/cancel", { id: ocrOp.id });
+          await onRefresh();
+        } catch (err) {
+          setOcrInstallError(resolveError(err, uiLang).message);
+        }
+      },
+    );
+  };
 
   const showOcrMissingBanner = () => {
-    feedbackStore.setBanner("translate", {
-      tone: "warning",
-      message: en
-        ? "Local OCR runtime is not installed. Install it to recognize and translate images or screenshots."
-        : "尚未安装本地 OCR 引擎，安装后才能识别并翻译图片或截图。",
-      actionLabel: en ? "Install OCR" : "安装 OCR",
-      onAction: () => void handleInstallOcr(),
-    });
+    setOcrInstallError(null);
   };
 
   const recordHistory = (
@@ -830,32 +1051,22 @@ export function TranslatePage({
       }
 
       const firstFailure = mergedSegments.find((segment) => segment.error)?.error;
+      setRetryDeadlines({});
       if (res.cloud_confirmation_required) {
-        const confirm = () => {
-          if (confirmation.current !== confirm) return;
-          cloudImageConfirmedRef.current = true;
-          void executeImageTranslate({
-            ...opts,
-            overrideText: textCandidate,
-            confirmCloudImage: true,
-            previousResult: res,
-          });
-        };
-        confirmation.current = confirm;
-        feedbackStore.setBanner("translate", {
-          tone: "warning",
-          message: en
-            ? "Allow recognized text to be sent to your configured cloud service? (Asked once per launch.)"
-            : "允许将需要云端翻译的识别文字发给已配置的云端服务吗？（本次运行仅询问一次）",
-          actionLabel: en ? "Allow cloud translation" : "允许云端翻译",
-          onAction: confirm,
+        setPendingCloudConfirm({
+          opts,
+          textCandidate,
+          previousResult: res,
         });
       } else if (
         firstFailure &&
         !mergedSegments.some((segment) => segment.translation)
       ) {
-        feedbackStore.reportError("translate", firstFailure, uiLang);
+        setPendingCloudConfirm(null);
+        // 全部失败由译文区与顶部派生状态条就地显示，不依赖一次性 banner。
+        feedbackStore.clearBanner("translate");
       } else if (res.fallback_reason) {
+        setPendingCloudConfirm(null);
         const fb = resolveError(res.fallback_reason, uiLang);
         feedbackStore.setBanner("translate", {
           tone: "info",
@@ -864,6 +1075,7 @@ export function TranslatePage({
             : `本地模型暂不可用（${fb.message}），已回退云端完成翻译。`,
         });
       } else {
+        setPendingCloudConfirm(null);
         feedbackStore.clearBanner("translate");
       }
       void onRefresh().catch(() => {});
@@ -918,6 +1130,7 @@ export function TranslatePage({
 
     cancelTranslation(true);
     setOcrMs(undefined);
+    setRetryDeadlines({});
     setSegments(plan.items);
 
     const nextSnapshot: TranslatedSnapshot = {
@@ -975,6 +1188,22 @@ export function TranslatePage({
           } else if (ev.type === "segment") {
             working = applyStreamEvent(working, ev);
             setSegments(working);
+            if (
+              ev.error &&
+              typeof ev.retry_after_seconds === "number" &&
+              Number.isFinite(ev.retry_after_seconds) &&
+              ev.retry_after_seconds > 0
+            ) {
+              const deadline = Date.now() + Math.ceil(ev.retry_after_seconds) * 1000;
+              setRetryDeadlines((prev) => ({ ...prev, [ev.index]: deadline }));
+            } else if (!ev.error) {
+              setRetryDeadlines((prev) => {
+                if (!(ev.index in prev)) return prev;
+                const next = { ...prev };
+                delete next[ev.index];
+                return next;
+              });
+            }
             const segDetected = normalizeDetectedSourceLang(ev.detected_source_lang);
             if (segDetected) {
               backendDetected = segDetected;
@@ -1024,6 +1253,9 @@ export function TranslatePage({
 
   const retrySegment = async (seg: StreamSegmentItem) => {
     if (retryingIndices.current.has(seg.index)) return;
+    if (isStale) return;
+    const deadline = retryDeadlines[seg.index];
+    if (formatRemainingSeconds(deadline, Date.now()) > 0) return;
     retryingIndices.current.add(seg.index);
     setRetryingSet(new Set(retryingIndices.current));
 
@@ -1056,6 +1288,22 @@ export function TranslatePage({
         (ev) => {
           if (ev.type === "segment") {
             setSegments((prev) => applyStreamEvent(prev, ev));
+            if (
+              ev.error &&
+              typeof ev.retry_after_seconds === "number" &&
+              Number.isFinite(ev.retry_after_seconds) &&
+              ev.retry_after_seconds > 0
+            ) {
+              const nextDeadline = Date.now() + Math.ceil(ev.retry_after_seconds) * 1000;
+              setRetryDeadlines((prev) => ({ ...prev, [ev.index]: nextDeadline }));
+            } else if (!ev.error) {
+              setRetryDeadlines((prev) => {
+                if (!(ev.index in prev)) return prev;
+                const next = { ...prev };
+                delete next[ev.index];
+                return next;
+              });
+            }
             const segDetected = normalizeDetectedSourceLang(ev.detected_source_lang);
             if (segDetected) {
               backendDetected = segDetected;
@@ -1102,6 +1350,54 @@ export function TranslatePage({
     }
     void executeImageTranslate({ decoded: image.decoded });
   }, [image]);
+
+  // OCR 安装完成后自动刷新状态，并在有待识别图片时自动接续识别并翻译。
+  useEffect(() => {
+    const prevInstalled = prevOcrInstalledRef.current;
+    const nextInstalled = Boolean(data.ocr.installed);
+    prevOcrInstalledRef.current = nextInstalled;
+
+    const prevOpState = prevOcrOpStateRef.current;
+    prevOcrOpStateRef.current = ocrOp?.state;
+
+    if (prevOpState === "running" && ocrOp?.state === "success" && !nextInstalled) {
+      void onRefresh().catch(() => {});
+    }
+    if (nextInstalled) {
+      setOcrInstallError(null);
+    }
+    if (!prevInstalled && nextInstalled && image && segments.length === 0 && !translating) {
+      void executeImageTranslate({ decoded: image.decoded });
+    }
+  }, [data.ocr.installed, ocrOp?.state, image, segments.length, translating]);
+
+  // 当云端渠道被移除/停用导致当前选中的 cloud-only 不可用时，回退 local-first。
+  useEffect(() => {
+    if (!hasCloudChannel && routing === "cloud-only") {
+      setRouting("local-first");
+    }
+  }, [hasCloudChannel, routing]);
+
+  const handleConfirmCloudImage = () => {
+    if (!pendingCloudConfirm) return;
+    const { opts, textCandidate, previousResult } = pendingCloudConfirm;
+    cloudImageConfirmedRef.current = true;
+    setPendingCloudConfirm(null);
+    void executeImageTranslate({
+      ...opts,
+      overrideText: textCandidate,
+      confirmCloudImage: true,
+      previousResult,
+    });
+  };
+
+  const handleRetryAllFailed = () => {
+    if (image && segments.length > 0) {
+      void executeImageTranslate({ decoded: image.decoded });
+      return;
+    }
+    void executeTextStream();
+  };
 
   const updateText = (value: string) => {
     setSourceText(value);
@@ -1323,9 +1619,14 @@ export function TranslatePage({
 
   const formatLimitSummary = () => {
     if (inputStats.segments.length === 0) {
+      const formatCount = (value: number | null | undefined, zhUnit: string) => {
+        const label = formatStoreCount(value, uiLang);
+        if (label === "未知" || label === "Unknown") return label;
+        return en ? label : `${label} ${zhUnit}`;
+      };
       return en
-        ? `Store: ${data.translation_store?.pack_entries ?? 0} dict · ${data.translation_store?.revisions ?? 0} rev · ${data.translation_store?.model_entries ?? 0} cache`
-        : `词库 ${data.translation_store?.pack_entries ?? 0} 条 · 修订 ${data.translation_store?.revisions ?? 0} 条 · 缓存 ${data.translation_store?.model_entries ?? 0} 条`;
+        ? `Store: dict ${formatCount(data.translation_store?.pack_entries, "条")} · rev ${formatCount(data.translation_store?.revisions, "条")} · cache ${formatCount(data.translation_store?.model_entries, "条")}`
+        : `词库 ${formatCount(data.translation_store?.pack_entries, "条")} · 修订 ${formatCount(data.translation_store?.revisions, "条")} · 缓存 ${formatCount(data.translation_store?.model_entries, "条")}`;
     }
     const segPart =
       inputStats.nearLimit.segments || inputStats.exceeded.segments
@@ -1391,11 +1692,124 @@ export function TranslatePage({
 
   const stageLabel = () => {
     if (!stageProgress) return "";
-    const sec =
-      typeof stageProgress.elapsed_ms === "number"
-        ? ` ${(stageProgress.elapsed_ms / 1000).toFixed(1)}s`
-        : "";
+    const sec = ` ${(stageElapsedMs / 1000).toFixed(1)}s`;
     return en ? `Starting local model…${sec}` : `正在启动本地模型…${sec}`;
+  };
+
+  const failedSegments = segments.filter((seg) => Boolean(seg.error));
+  const failedSegmentCount = failedSegments.length;
+  const hasAnyTranslation = segments.some(
+    (seg) =>
+      Boolean(seg.translation) &&
+      seg.source_kind !== "verbatim" &&
+      seg.channel !== "verbatim",
+  );
+  const allSegmentsFailed =
+    !translating &&
+    !pendingCloudConfirm &&
+    segments.length > 0 &&
+    failedSegmentCount > 0 &&
+    !hasAnyTranslation &&
+    !segments.some((seg) => seg.status === "loading" || seg.status === "pending");
+  const firstFailedError = failedSegments[0]?.error;
+
+  const routingLabel =
+    routing === "local-only"
+      ? en
+        ? "Local only"
+        : "仅本地"
+      : routing === "cloud-only"
+        ? en
+          ? "Cloud only"
+          : "仅云端"
+        : en
+          ? "Route order"
+          : "按路由表";
+  const optionsSummary = preserveLines
+    ? `${routingLabel} · ${en ? "Lines" : "逐行"}`
+    : `${routingLabel} · ${en ? "Smart" : "合并"}`;
+
+  const handleExportImage = async () => {
+    if (!image || imageTranslations.length === 0 || exportingImage) return;
+    setExportingImage(true);
+    try {
+      await exportTranslatedImagePng(image.src, imageTranslations);
+    } catch (err) {
+      feedbackStore.setBanner("translate", {
+        tone: "error",
+        message:
+          err instanceof Error && err.message === "image_export_failed"
+            ? en
+              ? "Could not export the translated image."
+              : "无法导出译图 PNG。"
+            : resolveError(err, uiLang).message,
+      });
+    } finally {
+      setExportingImage(false);
+    }
+  };
+
+  const renderSegmentErrorRow = (seg: StreamSegmentItem) => {
+    if (seg.error === "cloud_image_confirmation_required") {
+      return (
+        <div class="mg-para-error-row" data-tone="warning">
+          <span class="mg-para-error-text is-warning">
+            {en
+              ? "Waiting for confirmation to send recognized text to cloud."
+              : "等待确认允许将识别文字发送至云端。"}
+          </span>
+        </div>
+      );
+    }
+    const isRetrying = retryingSet.has(seg.index);
+    const remainingSec = formatRemainingSeconds(retryDeadlines[seg.index], nowMs);
+    const retryable = isRetryableWarningError(seg.error);
+    const rateLimited = isRateLimitError(seg.error);
+    const errorText = rateLimited
+      ? remainingSec > 0
+        ? en
+          ? `Rate limited. Retry in ${remainingSec}s.`
+          : `服务限流，${remainingSec} 秒后可重试`
+        : en
+          ? "Rate limited. Please retry."
+          : "服务限流，请重试"
+      : resolveError(seg.error || "translation_failed", uiLang).message;
+    const retryDisabled = isStale || remainingSec > 0;
+    const retryTitle = isStale
+      ? en
+        ? "Source changed — click Translate to update"
+        : "原文已改，请点翻译更新"
+      : remainingSec > 0
+        ? en
+          ? `Available in ${remainingSec}s`
+          : `${remainingSec} 秒后可重试`
+        : undefined;
+    const retryText =
+      remainingSec > 0
+        ? en
+          ? `Retry (${remainingSec}s)`
+          : `重试 (${remainingSec}s)`
+        : en
+          ? "Retry"
+          : "重试这段";
+    return (
+      <div class="mg-para-error-row" data-tone={retryable ? "warning" : "error"}>
+        <span class={retryable ? "mg-para-error-text is-warning" : "mg-para-error-text is-error"}>
+          {errorText}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<IconRefresh size={13} />}
+          busy={isRetrying}
+          disabled={retryDisabled}
+          title={retryTitle}
+          onClick={() => void retrySegment(seg)}
+        >
+          {retryText}
+        </Button>
+      </div>
+    );
   };
 
   const renderModeSwitcherAndCopy = () => {
@@ -1412,18 +1826,18 @@ export function TranslatePage({
           ariaLabel={en ? "Display mode" : "展示模式"}
         />
         <div class="mg-studio-head-right">
-          {stageProgress ? (
-            <span class="hint mg-stage-hint">{stageLabel()}</span>
-          ) : null}
-          {isStale ? (
-            <span class="mg-stale-badge">
-              {en ? "Source changed — click Translate" : "原文已改，点翻译更新"}
-            </span>
-          ) : null}
           {ocrMs ? <span class="hint">OCR {ocrMs}ms</span> : null}
           <CopyButton
             text={fullTranslatedText}
-            label={en ? "Copy" : "复制译文"}
+            label={
+              isStale
+                ? en
+                  ? "Copy old"
+                  : "复制旧译文"
+                : en
+                  ? "Copy"
+                  : "复制译文"
+            }
             size="sm"
             lang={uiLang}
           />
@@ -1482,25 +1896,7 @@ export function TranslatePage({
                   <span>{en ? "Translating…" : "翻译中…"}</span>
                 </div>
               ) : seg.error ? (
-                <div class="mg-para-error-row">
-                  <span class="field-error">
-                    {resolveError(seg.error, uiLang).message}
-                    {seg.retry_after_seconds
-                      ? en
-                        ? ` (retry in ~${seg.retry_after_seconds}s)`
-                        : `（建议 ${seg.retry_after_seconds} 秒后重试）`
-                      : ""}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<IconRefresh size={13} />}
-                    busy={isRetrying}
-                    onClick={() => void retrySegment(seg)}
-                  >
-                    {en ? "Retry" : "重试这段"}
-                  </Button>
-                </div>
+                renderSegmentErrorRow(seg)
               ) : (
                 <span class="hint">{en ? "Cancelled" : "未完成"}</span>
               )}
@@ -1528,7 +1924,7 @@ export function TranslatePage({
         }
       }}
     >
-      {/* Unified Translator Control Bar */}
+      {/* Unified Translator Control Bar (single line even at 861px width) */}
       <div class="mg-translator-bar">
         <div class="mg-translator-bar-left">
           <div class="mg-lang-pill">
@@ -1545,7 +1941,7 @@ export function TranslatePage({
             >
               <IconSwap size={14} />
             </button>
-            <div style={{ width: "136px" }}>
+            <div style={{ width: "128px" }}>
               <Select
                 value={targetLang}
                 options={sharedRules.targetLanguages.map((item) => ({
@@ -1560,61 +1956,25 @@ export function TranslatePage({
               />
             </div>
           </div>
-
-          <SegmentedControl
-            value={routing}
-            onChange={(value) => {
-              if (value === routing) return;
-              cancelTranslation(false);
-              setRouting(value);
-            }}
-            options={[
-              { value: "local-first", label: en ? "Route order" : "按路由表" },
-              { value: "local-only", label: en ? "Local only" : "仅本地" },
-              { value: "cloud-only", label: en ? "Cloud only" : "仅云端" },
-            ]}
-            ariaLabel={en ? "Routing for this translation" : "本次翻译的路由"}
-          />
-
-          {data.deployments.length > 1 ? (
-            <div style={{ width: "156px" }}>
-              <Select
-                value={selectedDeployment}
-                options={[
-                  {
-                    value: "",
-                    label: en ? `Default (${data.settings.model})` : "默认实例",
-                  },
-                  ...data.deployments
-                    .filter((d) => !d.default)
-                    .map((d) => ({
-                      value: d.id,
-                      label: d.id,
-                    })),
-                ]}
-                onValueChange={(value) => {
-                  if (value === selectedDeployment) return;
-                  cancelTranslation(false);
-                  setSelectedDeployment(value);
-                }}
-              />
-            </div>
-          ) : null}
-
-          <SegmentedControl
-            value={preserveLines ? "lines" : "smart"}
-            onChange={(m) => handleTogglePreserveLines(m === "lines")}
-            options={[
-              { value: "smart", label: en ? "Smart Merge" : "智能合并段落" },
-              { value: "lines", label: en ? "Line-by-line" : "逐行翻译" },
-            ]}
-          />
         </div>
 
         <div class="mg-translator-bar-right">
+          <span ref={optionsTriggerRef} class="mg-options-trigger-wrap">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconSliders size={14} />}
+              aria-expanded={optionsOpen ? "true" : "false"}
+              aria-haspopup="dialog"
+              title={en ? "Translation options" : "翻译选项"}
+              onClick={() => setOptionsOpen((open) => !open)}
+            >
+              {optionsSummary}
+            </Button>
+          </span>
           {isDesktopMode && data.ocr.platform_capture ? (
             <Button
-              variant="primary"
+              variant="secondary"
               size="sm"
               icon={<IconCamera size={14} />}
               busy={store.isBusy("translate:capture")}
@@ -1641,30 +2001,200 @@ export function TranslatePage({
           >
             {en ? "Image" : "选择图片"}
           </Button>
-          {!data.ocr.installed ? (
-            <Button
-              size="sm"
-              icon={<IconDownload size={14} />}
-              busy={store.isBusy("translate:ocr-install")}
-              onClick={handleInstallOcr}
-            >
-              {en ? "Install OCR" : "安装 OCR"}
-            </Button>
-          ) : null}
-          {routing !== "local-only" && !hasCloudChannel ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => onNavigate("channels")}
-            >
-              {en ? "Add cloud channel" : "添加云端渠道"}
-            </Button>
-          ) : null}
         </div>
       </div>
 
-      {/* Single inline banner below toolbar so it never covers toolbar buttons (item 10) */}
+      {optionsOpen
+        ? createPortal(
+            <div
+              ref={setOptionsPopEl}
+              class="ui-popover mg-options-popover"
+              data-open=""
+              role="dialog"
+              aria-label={en ? "Translation options" : "翻译选项"}
+              style={
+                optionsPos
+                  ? {
+                      top: `${optionsPos.top}px`,
+                      left: `${optionsPos.left}px`,
+                      maxHeight: `${optionsPos.maxHeight}px`,
+                    }
+                  : { visibility: "hidden" }
+              }
+            >
+              <div class="mg-options-group">
+                <div class="mg-options-label">
+                  {en ? "Routing" : "路由策略"}
+                </div>
+                <SegmentedControl
+                  value={routing}
+                  onChange={(value) => {
+                    if (value === routing) return;
+                    cancelTranslation(false);
+                    setRouting(value);
+                  }}
+                  options={[
+                    { value: "local-first", label: en ? "Route order" : "按路由表" },
+                    { value: "local-only", label: en ? "Local only" : "仅本地" },
+                    {
+                      value: "cloud-only",
+                      label: en ? "Cloud only" : "仅云端",
+                      disabled: !hasCloudChannel,
+                    },
+                  ]}
+                  ariaLabel={en ? "Routing for this translation" : "本次翻译的路由"}
+                />
+                {!hasCloudChannel ? (
+                  <p class="mg-options-hint">
+                    {en
+                      ? "Cloud only is disabled because no cloud channel is configured."
+                      : "未配置可用云端渠道，「仅云端」暂不可用。"}
+                  </p>
+                ) : null}
+              </div>
+
+              {data.deployments.length > 1 ? (
+                <div class="mg-options-group">
+                  <div class="mg-options-label">
+                    {en ? "Local instance" : "本地实例"}
+                  </div>
+                  <Select
+                    value={selectedDeployment}
+                    options={[
+                      {
+                        value: "",
+                        label: en ? `Default (${data.settings.model})` : "默认实例",
+                      },
+                      ...data.deployments
+                        .filter((d) => !d.default)
+                        .map((d) => ({
+                          value: d.id,
+                          label: d.id,
+                        })),
+                    ]}
+                    onValueChange={(value) => {
+                      if (value === selectedDeployment) return;
+                      cancelTranslation(false);
+                      setSelectedDeployment(value);
+                    }}
+                  />
+                </div>
+              ) : null}
+
+              <div class="mg-options-group">
+                <div class="mg-options-label">
+                  {en ? "Paragraphs" : "段落处理"}
+                </div>
+                <SegmentedControl
+                  value={preserveLines ? "lines" : "smart"}
+                  onChange={(m) => handleTogglePreserveLines(m === "lines")}
+                  options={[
+                    { value: "smart", label: en ? "Smart Merge" : "智能合并段落" },
+                    { value: "lines", label: en ? "Line-by-line" : "逐行翻译" },
+                  ]}
+                />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
+      {/* State-derived persistent inline notices (survive route switches) */}
       <div class="mg-translate-banner-slot">
+        {showOcrPanel ? (
+          ocrOp &&
+          (ocrOp.state === "running" ||
+            ocrOp.state === "failed" ||
+            ocrOp.state === "interrupted" ||
+            ocrOp.state === "cancelled") ? (
+            <OperationProgress
+              op={ocrOp}
+              kindLabel={formatOperationKind("ocr_install", uiLang)}
+              compact
+              lang={uiLang}
+              busyCancel={store.isBusy("translate:ocr-cancel")}
+              busyRetry={store.isBusy("translate:ocr-install")}
+              onCancel={ocrOp.state === "running" ? () => void handleCancelOcr() : undefined}
+              onRetry={
+                ocrOp.state !== "running" ? () => void handleInstallOcr() : undefined
+              }
+            />
+          ) : (
+            <div
+              class={`mg-inline-state ${ocrInstallError ? "is-error" : "is-warning"}`}
+              role={ocrInstallError ? "alert" : "status"}
+            >
+              <span>
+                {ocrInstallError
+                  ? ocrInstallError
+                  : en
+                    ? "Local OCR runtime is not installed. Install it to recognize and translate images or screenshots."
+                    : "尚未安装本地 OCR 引擎，安装后才能识别并翻译图片或截图。"}
+              </span>
+              <Button
+                size="sm"
+                icon={<IconDownload size={14} />}
+                busy={store.isBusy("translate:ocr-install")}
+                disabled={ocrInstalling}
+                onClick={() => void handleInstallOcr()}
+              >
+                {ocrInstallError
+                  ? en
+                    ? "Retry install"
+                    : "重试安装"
+                  : en
+                    ? "Install OCR"
+                    : "安装 OCR"}
+              </Button>
+            </div>
+          )
+        ) : null}
+
+        {pendingCloudConfirm ? (
+          <div class="mg-inline-state is-warning" role="status">
+            <span>
+              {en
+                ? "Allow recognized text to be sent to your configured cloud service? (Asked once per launch.)"
+                : "允许将需要云端翻译的识别文字发给已配置的云端服务吗？（本次运行仅询问一次）"}
+            </span>
+            <Button size="sm" onClick={handleConfirmCloudImage}>
+              {en ? "Allow cloud translation" : "允许云端翻译"}
+            </Button>
+          </div>
+        ) : null}
+
+        {!hasCloudChannel && routing !== "local-only" && !showOcrPanel ? (
+          <div class="mg-inline-state is-info" role="status">
+            <span>
+              {en
+                ? "No cloud channel configured. Translations use the local model only."
+                : "尚未配置云端渠道，当前仅使用本地模型翻译。"}
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate("channels")}>
+              {en ? "Add cloud channel" : "添加云端渠道"}
+            </Button>
+          </div>
+        ) : null}
+
+        {allSegmentsFailed ? (
+          <div class="mg-inline-state is-error" role="alert">
+            <span>
+              {firstFailedError
+                ? resolveError(firstFailedError, uiLang).message
+                : en
+                  ? "All paragraphs failed to translate."
+                  : "全部段落翻译失败，请重试。"}
+            </span>
+            <Button
+              size="sm"
+              icon={<IconRefresh size={13} />}
+              onClick={handleRetryAllFailed}
+            >
+              {en ? "Retry all" : "重试全部"}
+            </Button>
+          </div>
+        ) : null}
+
         <FeedbackBanner scope="translate" lang={uiLang} inline />
       </div>
 
@@ -1672,20 +2202,44 @@ export function TranslatePage({
         <div class="mg-image-workbench">
           <div class="mg-image-preview">
             <div class="mg-studio-head">
-              <SegmentedControl
-                value={imageTranslations.length ? imageView : "original"}
-                onChange={(view: ImageView) => setImageView(view)}
-                options={[
-                  { value: "original", label: en ? "Original" : "原图" },
-                  {
-                    value: "translated",
-                    label: en ? "Translated" : "译图",
-                    disabled: !imageTranslations.length,
-                  },
-                ]}
-                ariaLabel={en ? "Image view" : "图片预览模式"}
-              />
+              <div class="mg-image-head-left">
+                <SegmentedControl
+                  value={imageTranslations.length ? imageView : "original"}
+                  onChange={(view: ImageView) => setImageView(view)}
+                  options={[
+                    { value: "original", label: en ? "Original" : "原图" },
+                    {
+                      value: "translated",
+                      label: en ? "Translated" : "译图",
+                      disabled: !imageTranslations.length,
+                    },
+                  ]}
+                  ariaLabel={en ? "Image view" : "图片预览模式"}
+                />
+                {failedSegmentCount > 0 ? (
+                  <span class="mg-image-untranslated-tag">
+                    {en
+                      ? `${failedSegmentCount} untranslated`
+                      : `还有 ${failedSegmentCount} 段未译出`}
+                  </span>
+                ) : null}
+              </div>
               <div class="actions mg-image-actions">
+                <CopyButton
+                  text={fullTranslatedText}
+                  label={en ? "Copy all" : "复制全部译文"}
+                  size="sm"
+                  lang={uiLang}
+                />
+                <Button
+                  size="sm"
+                  icon={<IconDownload size={14} />}
+                  disabled={!imageTranslations.length}
+                  busy={exportingImage}
+                  onClick={() => void handleExportImage()}
+                >
+                  {en ? "Save PNG" : "保存译图"}
+                </Button>
                 {isDesktopMode && (
                   <Button size="sm" onClick={() => void openImagePreview()}>
                     {previewLabel}
@@ -1782,7 +2336,14 @@ export function TranslatePage({
                   src={image.src}
                   overlays={imageTranslations}
                   active={imageView === "translated"}
+                  naturalWidth={image.naturalWidth}
                   lang={uiLang}
+                  onError={(message) =>
+                    feedbackStore.setBanner("translate", {
+                      tone: "error",
+                      message,
+                    })
+                  }
                 />
                 {cropBox && (
                   <div
@@ -1797,6 +2358,11 @@ export function TranslatePage({
                   />
                 )}
               </div>
+            </div>
+            <div class="mg-image-gesture-hint">
+              {en
+                ? "Drag to select region · Click text to copy · Hold Alt to peek original"
+                : "拖拽框选区域 · 点击译文复制 · 按住 Alt 看原图"}
             </div>
           </div>
 
@@ -1821,7 +2387,36 @@ export function TranslatePage({
               aria-labelledby="mg-image-translation-title"
               aria-busy={translating}
             >
-              {fullTranslatedText || (
+              {segments.length > 0 ? (
+                <div class="mg-image-para-list">
+                  {segments.map((seg) => {
+                    const isRetrying = retryingSet.has(seg.index);
+                    const isBusy = seg.status === "loading" || isRetrying;
+                    if (seg.translation) {
+                      return (
+                        <div key={seg.index} class="mg-image-para-item">
+                          <p class="mg-image-para-trans">{seg.translation}</p>
+                        </div>
+                      );
+                    }
+                    if (isBusy) {
+                      return (
+                        <div key={seg.index} class="mg-image-para-item">
+                          <span class="hint">{en ? "Translating…" : "翻译中…"}</span>
+                        </div>
+                      );
+                    }
+                    if (seg.error) {
+                      return (
+                        <div key={seg.index} class="mg-image-para-item">
+                          {renderSegmentErrorRow(seg)}
+                        </div>
+                      );
+                    }
+                    return null;
+                  })}
+                </div>
+              ) : (
                 <span class="hint">
                   {translating
                     ? en
@@ -1832,14 +2427,6 @@ export function TranslatePage({
                       : "识别并翻译后，译文显示在这里。"}
                 </span>
               )}
-              {fullTranslatedText &&
-                segments.some((segment) => segment.error) && (
-                  <div class="hint">
-                    {en
-                      ? "Some paragraphs could not be translated."
-                      : "部分段落翻译失败。"}
-                  </div>
-                )}
             </div>
           </section>
 
@@ -1936,8 +2523,9 @@ export function TranslatePage({
                   {formatLimitSummary()}
                 </span>
                 {history.length > 0 ? (
-                  <div class="mg-history-wrap" ref={historyWrapRef}>
+                  <div class="mg-history-wrap">
                     <button
+                      ref={historyTriggerRef}
                       type="button"
                       class="mg-history-trigger"
                       aria-expanded={historyOpen}
@@ -1947,39 +2535,56 @@ export function TranslatePage({
                       <IconClock size={13} />
                       <span>{en ? "Recent" : "最近"}</span>
                     </button>
-                    {historyOpen ? (
-                      <div class="mg-history-popover" role="menu">
-                        <div class="mg-history-head">
-                          <span>
-                            {en ? "Recent (in memory)" : "最近翻译（仅内存）"}
-                          </span>
-                          <button
-                            type="button"
-                            class="mg-history-clear"
-                            onClick={() => {
-                              setHistory([]);
-                              setHistoryOpen(false);
-                            }}
+                    {historyOpen
+                      ? createPortal(
+                          <div
+                            ref={setHistoryPopEl}
+                            class="ui-popover mg-history-popover"
+                            data-open=""
+                            role="menu"
+                            style={
+                              historyPos
+                                ? {
+                                    top: `${historyPos.top}px`,
+                                    left: `${historyPos.left}px`,
+                                    maxHeight: `${historyPos.maxHeight}px`,
+                                  }
+                                : { visibility: "hidden" }
+                            }
                           >
-                            {en ? "Clear" : "清空"}
-                          </button>
-                        </div>
-                        {history.map((entry) => (
-                          <button
-                            key={entry.id}
-                            type="button"
-                            role="menuitem"
-                            class="mg-history-item"
-                            onClick={() => restoreHistoryEntry(entry)}
-                          >
-                            <span class="mg-history-src">{entry.source}</span>
-                            <span class="mg-history-trans">
-                              {entry.translation}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
+                            <div class="mg-history-head">
+                              <span>
+                                {en ? "Recent (in memory)" : "最近翻译（仅内存）"}
+                              </span>
+                              <button
+                                type="button"
+                                class="mg-history-clear"
+                                onClick={() => {
+                                  setHistory([]);
+                                  setHistoryOpen(false);
+                                }}
+                              >
+                                {en ? "Clear" : "清空"}
+                              </button>
+                            </div>
+                            {history.map((entry) => (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                role="menuitem"
+                                class="mg-history-item"
+                                onClick={() => restoreHistoryEntry(entry)}
+                              >
+                                <span class="mg-history-src">{entry.source}</span>
+                                <span class="mg-history-trans">
+                                  {entry.translation}
+                                </span>
+                              </button>
+                            ))}
+                          </div>,
+                          document.body,
+                        )
+                      : null}
                   </div>
                 ) : null}
               </div>
@@ -2029,6 +2634,15 @@ export function TranslatePage({
             aria-busy={translating}
           >
             <div class="mg-studio-head">{renderModeSwitcherAndCopy()}</div>
+            <div class="mg-result-status-slot" aria-live="polite">
+              {stageProgress ? (
+                <span class="hint mg-stage-hint">{stageLabel()}</span>
+              ) : isStale ? (
+                <span class="mg-stale-badge">
+                  {en ? "Source changed — click Translate" : "原文已改，点翻译更新"}
+                </span>
+              ) : null}
+            </div>
             {segments.length > 0 ? (
               renderParagraphStream()
             ) : (

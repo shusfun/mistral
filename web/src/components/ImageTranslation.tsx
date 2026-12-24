@@ -24,6 +24,10 @@ import {
   inpaintPatchesToBuffer,
   type InpaintPatch,
 } from "../image-overlay-inpaint";
+import {
+  computeEffectiveOverlayScale,
+  computeOverlayMinFontPx,
+} from "../translate-input";
 
 export interface ImageOverlay {
   box: [number, number, number, number];
@@ -138,12 +142,20 @@ function estimateLineHeightPx(
   return Math.max(1, (line.box[3] - line.box[1]) * stageH);
 }
 
-function useImagePixelBuffer(src: string | undefined): PixelBuffer | null {
-  const [buffer, setBuffer] = useState<PixelBuffer | null>(null);
+function useImagePixelBuffer(src: string | undefined): {
+  buffer: PixelBuffer | null;
+  naturalWidth: number;
+  naturalHeight: number;
+} {
+  const [loaded, setLoaded] = useState<{
+    buffer: PixelBuffer | null;
+    naturalWidth: number;
+    naturalHeight: number;
+  }>({ buffer: null, naturalWidth: 0, naturalHeight: 0 });
 
   useEffect(() => {
     if (!src || typeof Image === "undefined" || typeof document === "undefined") {
-      setBuffer(null);
+      setLoaded({ buffer: null, naturalWidth: 0, naturalHeight: 0 });
       return;
     }
     let cancelled = false;
@@ -155,7 +167,7 @@ function useImagePixelBuffer(src: string | undefined): PixelBuffer | null {
       const nw = img.naturalWidth;
       const nh = img.naturalHeight;
       if (nw <= 0 || nh <= 0) {
-        setBuffer(null);
+        setLoaded({ buffer: null, naturalWidth: 0, naturalHeight: 0 });
         return;
       }
       const scale = Math.min(1, MAX_INPAINT_SIDE / Math.max(nw, nh));
@@ -167,20 +179,24 @@ function useImagePixelBuffer(src: string | undefined): PixelBuffer | null {
         canvas.height = ch;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) {
-          setBuffer(null);
+          setLoaded({ buffer: null, naturalWidth: nw, naturalHeight: nh });
           return;
         }
         ctx.drawImage(img, 0, 0, cw, ch);
         const data = ctx.getImageData(0, 0, cw, ch).data;
         if (!cancelled) {
-          setBuffer({ data, width: cw, height: ch });
+          setLoaded({
+            buffer: { data, width: cw, height: ch },
+            naturalWidth: nw,
+            naturalHeight: nh,
+          });
         }
       } catch {
-        if (!cancelled) setBuffer(null);
+        if (!cancelled) setLoaded({ buffer: null, naturalWidth: nw, naturalHeight: nh });
       }
     };
     img.onerror = () => {
-      if (!cancelled) setBuffer(null);
+      if (!cancelled) setLoaded({ buffer: null, naturalWidth: 0, naturalHeight: 0 });
     };
     img.src = src;
     return () => {
@@ -188,7 +204,459 @@ function useImagePixelBuffer(src: string | undefined): PixelBuffer | null {
     };
   }, [src]);
 
-  return buffer;
+  return loaded;
+}
+
+function buildInpaintPatches(
+  overlays: ImageOverlay[],
+  width: number,
+  height: number,
+): InpaintPatch[] {
+  const patches: InpaintPatch[] = [];
+  for (const ov of overlays) {
+    const lines = ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
+    const blocks = groupAdjacentEraseBlocks(lines, width, height);
+    for (const blk of blocks) {
+      patches.push({
+        box: blk.box,
+        quad: blk.quad,
+        angle: blk.angle,
+      });
+    }
+  }
+  return patches;
+}
+
+function wrapTextLinesForCanvas(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string[] {
+  const paragraphs = text.split(/\r\n?|\n/);
+  const lines: string[] = [];
+  const safeMaxW = Math.max(1, maxWidth);
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push("");
+      continue;
+    }
+    let current = "";
+    const chars = Array.from(para);
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = current + ch;
+      if (current && ctx.measureText(next).width > safeMaxW) {
+        // Prefer breaking at last whitespace inside ASCII words when possible.
+        const wsIdx = current.lastIndexOf(" ");
+        if (wsIdx > 0 && !/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(ch)) {
+          lines.push(current.slice(0, wsIdx));
+          const rest = current.slice(wsIdx + 1) + ch;
+          current = rest.trimStart();
+        } else {
+          lines.push(current);
+          current = ch === " " ? "" : ch;
+        }
+      } else {
+        current = next;
+      }
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+function truncateLineToWidth(
+  ctx: CanvasRenderingContext2D,
+  line: string,
+  maxWidth: number,
+): string {
+  if (ctx.measureText(line).width <= maxWidth) return line;
+  const ellipsis = "…";
+  const chars = Array.from(line);
+  let out = "";
+  for (const ch of chars) {
+    if (ctx.measureText(out + ch + ellipsis).width > maxWidth) break;
+    out += ch;
+  }
+  return out + ellipsis;
+}
+
+export async function renderTranslatedImageToCanvas(
+  src: string,
+  overlays: ImageOverlay[],
+): Promise<HTMLCanvasElement> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.decoding = "async";
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error("image_load_failed"));
+    img.src = src;
+  });
+
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (w <= 0 || h <= 0) throw new Error("image_load_failed");
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas_unavailable");
+  ctx.drawImage(img, 0, 0, w, h);
+
+  if (overlays.length === 0) return canvas;
+
+  const sampleScale = Math.min(1, MAX_INPAINT_SIDE / Math.max(w, h));
+  const sw = Math.max(1, Math.round(w * sampleScale));
+  const sh = Math.max(1, Math.round(h * sampleScale));
+  let pixelBuffer: PixelBuffer | null = null;
+  try {
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = sw;
+    sampleCanvas.height = sh;
+    const sctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (sctx) {
+      sctx.drawImage(img, 0, 0, sw, sh);
+      pixelBuffer = { data: sctx.getImageData(0, 0, sw, sh).data, width: sw, height: sh };
+    }
+  } catch {
+    pixelBuffer = null;
+  }
+
+  if (pixelBuffer) {
+    const patches = buildInpaintPatches(overlays, pixelBuffer.width, pixelBuffer.height);
+    if (patches.length > 0) {
+      const rgba = inpaintPatchesToBuffer(pixelBuffer, patches, {
+        pad: 2,
+        sampleDistances: [1, 2, 3],
+        denoiseRadius: 2,
+        featherPx: 2,
+      });
+      const patchCanvas = document.createElement("canvas");
+      patchCanvas.width = pixelBuffer.width;
+      patchCanvas.height = pixelBuffer.height;
+      const pctx = patchCanvas.getContext("2d");
+      if (pctx) {
+        pctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), pixelBuffer.width, pixelBuffer.height), 0, 0);
+        ctx.drawImage(patchCanvas, 0, 0, w, h);
+      }
+    }
+  }
+
+  const fontFamily =
+    (typeof window !== "undefined"
+      ? window.getComputedStyle(document.body).fontFamily
+      : "") || '"Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+  const padX = Math.max(1, Math.round(3));
+  const padY = Math.max(1, Math.round(2));
+
+  const items = overlays.map((ov, index) => {
+    const effectiveLines: OverlayLineGeom[] =
+      ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
+    const sampled = pixelBuffer
+      ? sampleParagraphColors(pixelBuffer, effectiveLines, ov.box)
+      : { paragraph: defaultSampledColors(), perLine: effectiveLines.map(() => defaultSampledColors()) };
+    const angle = getParagraphAngleRad(effectiveLines, w, h);
+    const align = inferParagraphAlignment(
+      effectiveLines,
+      w,
+      h,
+      pixelBuffer,
+      sampled.paragraph.background,
+    );
+    const oriented =
+      angle === 0
+        ? null
+        : computeOrientedRect(
+            effectiveLines.map((ln) => lineToPixelQuad(ln, w, h)),
+            angle,
+            w,
+            h,
+          );
+    const origW = oriented ? oriented.wPx : (ov.box[2] - ov.box[0]) * w;
+    const origH = oriented ? oriented.hPx : (ov.box[3] - ov.box[1]) * h;
+    const lineHeights = effectiveLines.map((ln) => estimateLineHeightPx(ln, w, h));
+    const medLineH = median(lineHeights) || origH / Math.max(1, ov.sourceLines);
+    const estimatedSource = medLineH * SOURCE_FONT_SCALE;
+    const minFont = computeOverlayMinFontPx(estimatedSource, w, w, 1, MIN_FONT_RATIO, MIN_FONT_PX);
+    const startFont = Math.max(minFont, estimatedSource);
+    const weight: 400 | 600 | 700 = pixelBuffer
+      ? estimateFontWeight(
+          pixelBuffer,
+          effectiveLines[0],
+          sampled.paragraph.background,
+          sampled.paragraph.text,
+        ).weight
+      : 400;
+    const singleLine = effectiveLines.length <= 1;
+    const hPx = singleLine
+      ? estimateLineHeightPx(effectiveLines[0], w, h)
+      : (ov.box[3] - ov.box[1]) * h;
+    return {
+      index,
+      box: ov.box,
+      ov,
+      siblingBoxes: overlays.filter((_, i) => i !== index).map((o) => o.box),
+      sampled,
+      angle,
+      align,
+      oriented,
+      origW,
+      origH,
+      minFont,
+      startFont,
+      weight,
+      singleLine,
+      lineCount: effectiveLines.length,
+      lineHeightPx: hPx,
+      leftXPx: ov.box[0] * w,
+      centerXPx: ((ov.box[0] + ov.box[2]) * 0.5) * w,
+      centerYPx: ((ov.box[1] + ov.box[3]) * 0.5) * h,
+    };
+  });
+
+  // Column weight smoothing matching ImageOverlayLayer.
+  const singleItems = items.filter((it) => it.singleLine);
+  const smoothedWeights =
+    singleItems.length >= 2 ? smoothColumnWeights(singleItems) : {};
+
+  // Natural fit font size for single-line sibling row unification.
+  const naturalFit = new Map<number, number>();
+  const setCanvasFont = (fontPx: number, weight: 400 | 600 | 700) => {
+    ctx.font = `${weight} ${fontPx}px ${fontFamily}`;
+  };
+  for (const it of items) {
+    if (!it.singleLine) continue;
+    const appliedWeight = smoothedWeights[it.index] ?? it.weight;
+    const measureW =
+      it.align === "center" || it.angle !== 0
+        ? it.origW
+        : (() => {
+            const exp = computeMaxBoxExpansion(it.ov.box, it.siblingBoxes);
+            const maxRightW = (exp.maxX1 - it.ov.box[0]) * w;
+            return Math.max(it.origW, Math.min(maxRightW, it.origW * 1.5));
+          })();
+    const fitsSingle = (fontPx: number) => {
+      setCanvasFont(fontPx, appliedWeight);
+      return ctx.measureText(it.ov.text).width <= Math.max(1, measureW - padX * 2) + 1;
+    };
+    if (fitsSingle(it.startFont)) {
+      naturalFit.set(it.index, it.startFont);
+    } else if (fitsSingle(it.minFont)) {
+      let lo = it.minFont;
+      let hi = it.startFont;
+      for (let i = 0; i < 10 && hi - lo > 0.2; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (fitsSingle(mid)) lo = mid;
+        else hi = mid;
+      }
+      naturalFit.set(it.index, lo);
+    } else {
+      naturalFit.set(it.index, it.minFont);
+    }
+  }
+
+  const groupOverrides = new Map<number, { fontSize: number; centerYPx: number }>();
+  if (items.length >= 2) {
+    const rowGroups = groupSiblingLabelIndices(items).filter((g) => g.length >= 2);
+    const byIdx = new Map(items.map((it) => [it.index, it]));
+    for (const grp of rowGroups) {
+      const groupMin = Math.max(...grp.map((i) => byIdx.get(i)!.minFont));
+      const unifiedSize = Math.max(groupMin, Math.min(...grp.map((i) => naturalFit.get(i) ?? byIdx.get(i)!.minFont)));
+      const baselineY = median(grp.map((i) => byIdx.get(i)!.centerYPx));
+      for (const i of grp) {
+        groupOverrides.set(i, { fontSize: unifiedSize, centerYPx: baselineY });
+      }
+    }
+  }
+
+  for (const it of items) {
+    const appliedWeight = smoothedWeights[it.index] ?? it.weight;
+    const grp = groupOverrides.get(it.index);
+    const fitsIn = (widthPx: number, heightPx: number, fontPx: number, nowrap = false) => {
+      setCanvasFont(fontPx, appliedWeight);
+      const availW = Math.max(1, widthPx - padX * 2);
+      const availH = Math.max(1, heightPx - (nowrap ? 0 : padY * 2));
+      if (nowrap) {
+        return ctx.measureText(it.ov.text).width <= availW + 1 && fontPx * 1.1 <= availH + 1;
+      }
+      const wrapped = wrapTextLinesForCanvas(ctx, it.ov.text, availW);
+      return wrapped.length * fontPx * LINE_HEIGHT_RATIO <= availH + 1;
+    };
+
+    let finalW = it.origW;
+    let finalH = it.origH;
+    let finalFont = it.startFont;
+    let renderNowrap = false;
+    let didTruncate = false;
+
+    if (it.singleLine && grp) {
+      finalFont = Math.max(it.minFont, grp.fontSize);
+      renderNowrap = true;
+      if (!fitsIn(it.origW, it.origH, finalFont, true) && it.angle === 0) {
+        const expRight = computeMaxBoxExpansion(it.ov.box, it.siblingBoxes);
+        const maxRightW = (expRight.maxX1 - it.ov.box[0]) * w;
+        if (maxRightW > it.origW + 1 && fitsIn(maxRightW, it.origH, finalFont, true)) {
+          let lo = it.origW;
+          let hi = maxRightW;
+          for (let i = 0; i < 8 && hi - lo > 2; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (fitsIn(mid, it.origH, finalFont, true)) hi = mid;
+            else lo = mid;
+          }
+          finalW = hi;
+        } else {
+          finalW = Math.max(it.origW, maxRightW);
+          didTruncate = !fitsIn(finalW, it.origH, finalFont, true);
+        }
+      } else if (it.angle !== 0) {
+        didTruncate = !fitsIn(it.origW, it.origH, finalFont, true);
+      }
+    } else if (it.singleLine && fitsIn(it.origW, it.origH, it.startFont, true)) {
+      finalFont = it.startFont;
+      renderNowrap = true;
+    } else if (it.singleLine && fitsIn(it.origW, it.origH, it.minFont, true)) {
+      finalFont = naturalFit.get(it.index) ?? it.minFont;
+      renderNowrap = true;
+    } else if (fitsIn(it.origW, it.origH, it.startFont)) {
+      finalFont = it.startFont;
+    } else if (fitsIn(it.origW, it.origH, it.minFont)) {
+      let lo = it.minFont;
+      let hi = it.startFont;
+      for (let i = 0; i < 10 && hi - lo > 0.2; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (fitsIn(it.origW, it.origH, mid)) lo = mid;
+        else hi = mid;
+      }
+      finalFont = lo;
+    } else {
+      finalFont = it.minFont;
+      if (it.angle === 0) {
+        const expRight = computeMaxBoxExpansion(it.ov.box, it.siblingBoxes);
+        const maxRightW = (expRight.maxX1 - it.ov.box[0]) * w;
+        const maxBottomFor = (widthPx: number) => {
+          const expanded: [number, number, number, number] = [
+            it.ov.box[0],
+            it.ov.box[1],
+            Math.min(1, it.ov.box[0] + widthPx / w),
+            it.ov.box[3],
+          ];
+          return (computeMaxBoxExpansion(expanded, it.siblingBoxes).maxY1 - it.ov.box[1]) * h;
+        };
+        const origMaxBottomH = maxBottomFor(it.origW);
+        const rightMaxBottomH = maxBottomFor(maxRightW);
+        const candidates = it.singleLine
+          ? [
+              { w: maxRightW, h: it.origH },
+              { w: it.origW, h: origMaxBottomH },
+              { w: maxRightW, h: rightMaxBottomH },
+            ]
+          : [
+              { w: it.origW, h: origMaxBottomH },
+              { w: maxRightW, h: it.origH },
+              { w: maxRightW, h: rightMaxBottomH },
+            ];
+        let found = false;
+        for (const cand of candidates) {
+          if (cand.w <= it.origW + 1 && cand.h <= it.origH + 1) continue;
+          const tryNowrap = it.singleLine && cand.h <= it.origH + 1;
+          if (fitsIn(cand.w, cand.h, it.minFont, tryNowrap)) {
+            finalW = cand.w;
+            finalH = cand.h;
+            renderNowrap = tryNowrap;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          finalW = Math.max(it.origW, it.singleLine ? maxRightW : it.origW);
+          finalH = Math.max(it.origH, maxBottomFor(finalW));
+          didTruncate = !fitsIn(finalW, finalH, it.minFont);
+        }
+      } else {
+        didTruncate = true;
+      }
+    }
+
+    const centeredSingleLine = it.singleLine && (renderNowrap || finalH <= it.origH + 4);
+    const lh = centeredSingleLine ? finalFont * 1.1 : finalFont * LINE_HEIGHT_RATIO;
+    setCanvasFont(finalFont, appliedWeight);
+    ctx.fillStyle = it.sampled.paragraph.textCss;
+    ctx.textBaseline = centeredSingleLine ? "middle" : "top";
+    ctx.textAlign = it.align === "center" ? "center" : it.align === "right" ? "right" : "left";
+
+    const availW = Math.max(1, finalW - padX * 2);
+    const availH = Math.max(1, finalH - (centeredSingleLine ? 0 : padY * 2));
+    let linesToDraw = renderNowrap
+      ? [it.ov.text]
+      : wrapTextLinesForCanvas(ctx, it.ov.text, availW);
+    if (didTruncate) {
+      const maxLines = renderNowrap ? 1 : Math.max(1, Math.floor(availH / lh));
+      if (linesToDraw.length > maxLines) {
+        linesToDraw = linesToDraw.slice(0, maxLines);
+        linesToDraw[maxLines - 1] = truncateLineToWidth(ctx, linesToDraw[maxLines - 1], availW);
+      } else if (renderNowrap) {
+        linesToDraw = [truncateLineToWidth(ctx, linesToDraw[0] || "", availW)];
+      }
+    }
+
+    ctx.save();
+    let originX = it.ov.box[0] * w;
+    let originY =
+      it.angle === 0 && centeredSingleLine && grp
+        ? grp.centerYPx - finalH * 0.5
+        : it.ov.box[1] * h;
+    if (it.oriented) {
+      ctx.translate(it.oriented.cxPx, it.oriented.cyPx);
+      ctx.rotate(it.oriented.angle);
+      originX = -finalW * 0.5;
+      originY = -finalH * 0.5;
+    } else {
+      ctx.translate(originX, originY);
+      originX = 0;
+      originY = 0;
+    }
+    const anchorX =
+      it.align === "center"
+        ? originX + finalW * 0.5
+        : it.align === "right"
+          ? originX + finalW - padX
+          : originX + padX;
+    if (centeredSingleLine && linesToDraw.length === 1) {
+      ctx.fillText(linesToDraw[0], anchorX, originY + finalH * 0.5);
+    } else {
+      linesToDraw.forEach((ln, idx) => {
+        ctx.fillText(ln, anchorX, originY + padY + idx * lh);
+      });
+    }
+    ctx.restore();
+  }
+
+  return canvas;
+}
+
+export async function exportTranslatedImagePng(
+  src: string,
+  overlays: ImageOverlay[],
+  filename = `mistral-translated-${Date.now()}.png`,
+): Promise<void> {
+  const canvas = await renderTranslatedImageToCanvas(src, overlays);
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), "image/png"),
+  );
+  if (!blob) throw new Error("image_export_failed");
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function useHoldAltPeek(enabled: boolean): boolean {
@@ -245,6 +713,7 @@ interface OverlaySegmentProps extends ImageOverlay {
   index: number;
   siblingBoxes: [number, number, number, number][];
   pixelBuffer: PixelBuffer | null;
+  naturalWidth?: number;
   stageSize: { width: number; height: number };
   referenceScale: number;
   groupFontSize?: number;
@@ -265,6 +734,7 @@ export function ImageTranslation({
   index,
   siblingBoxes,
   pixelBuffer,
+  naturalWidth,
   stageSize,
   referenceScale = 1,
   groupFontSize,
@@ -292,8 +762,13 @@ export function ImageTranslation({
 
   const stageW = stageSize.width || pixelBuffer?.width || 1000;
   const stageH = stageSize.height || pixelBuffer?.height || 600;
-  const padX = Math.max(1, Math.round(3 * referenceScale));
-  const padY = Math.max(1, Math.round(2 * referenceScale));
+  const effectiveScale = computeEffectiveOverlayScale(
+    stageW,
+    naturalWidth || pixelBuffer?.width,
+    referenceScale,
+  );
+  const padX = Math.max(1, Math.round(3 * effectiveScale));
+  const padY = Math.max(1, Math.round(2 * effectiveScale));
 
   const paraAngle = useMemo(
     () => getParagraphAngleRad(effectiveLines, stageW, stageH),
@@ -347,7 +822,14 @@ export function ImageTranslation({
     const lineHeights = effectiveLines.map((ln) => estimateLineHeightPx(ln, w, h));
     const medLineH = median(lineHeights) || origH / Math.max(1, sourceLines);
     const estimatedSource = medLineH * SOURCE_FONT_SCALE;
-    const minFont = Math.max(estimatedSource * MIN_FONT_RATIO, MIN_FONT_PX * referenceScale);
+    const minFont = computeOverlayMinFontPx(
+      estimatedSource,
+      w,
+      naturalWidth || pixelBuffer?.width,
+      referenceScale,
+      MIN_FONT_RATIO,
+      MIN_FONT_PX,
+    );
     const startFont = Math.max(minFont, estimatedSource);
 
     label.style.fontWeight = String(appliedFontWeight);
@@ -604,6 +1086,8 @@ export function ImageTranslation({
     siblingBoxes,
     sourceLines,
     referenceScale,
+    naturalWidth,
+    pixelBuffer?.width,
     stageSize.width,
     stageSize.height,
     paraAngle,
@@ -669,18 +1153,7 @@ function useInpaintOverlayUrl(
     if (!active || !pixelBuffer || overlays.length === 0) {
       return { patches: [] as InpaintPatch[], key: "" };
     }
-    const patches: InpaintPatch[] = [];
-    for (const ov of overlays) {
-      const lines = ov.lines && ov.lines.length > 0 ? ov.lines : [{ box: ov.box }];
-      const blocks = groupAdjacentEraseBlocks(lines, pixelBuffer.width, pixelBuffer.height);
-      for (const blk of blocks) {
-        patches.push({
-          box: blk.box,
-          quad: blk.quad,
-          angle: blk.angle,
-        });
-      }
-    }
+    const patches = buildInpaintPatches(overlays, pixelBuffer.width, pixelBuffer.height);
     return { patches, key: JSON.stringify(patches) };
   }, [active, pixelBuffer, overlays]);
 
@@ -753,13 +1226,17 @@ export function ImageOverlayLayer({
   overlays,
   active,
   referenceScale = 1,
+  naturalWidth,
   lang,
+  onError,
 }: {
   src: string;
   overlays: ImageOverlay[];
   active: boolean;
   referenceScale?: number;
+  naturalWidth?: number;
   lang?: string | null;
+  onError?: (message: string) => void;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -778,7 +1255,10 @@ export function ImageOverlayLayer({
   } | null>(null);
 
   const en = normalizeUiLang(lang) === "en";
-  const pixelBuffer = useImagePixelBuffer(active ? src : undefined);
+  const { buffer: pixelBuffer, naturalWidth: loadedNaturalWidth } = useImagePixelBuffer(
+    active ? src : undefined,
+  );
+  const resolvedNaturalWidth = naturalWidth || loadedNaturalWidth || pixelBuffer?.width || 0;
   const inpaintUrl = useInpaintOverlayUrl(pixelBuffer, overlays, active);
   const peeking = useHoldAltPeek(active && overlays.length > 0);
 
@@ -954,7 +1434,9 @@ export function ImageOverlayLayer({
             setCopiedState(null);
           }, COPY_BADGE_DURATION_MS);
         } catch {
-          toast(en ? "Copy failed." : "复制失败。", "error");
+          const msg = en ? "Copy failed." : "复制失败。";
+          if (onError) onError(msg);
+          else toast(msg, "error");
         }
       })();
     };
@@ -969,7 +1451,7 @@ export function ImageOverlayLayer({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerCancel);
     };
-  }, [overlays, en]);
+  }, [overlays, en, onError]);
 
   const handleSegmentPointerDown = (index: number, event: PointerEvent) => {
     if (event.button !== 0 || !event.isPrimary || peeking) return;
@@ -1009,6 +1491,7 @@ export function ImageOverlayLayer({
               .filter((_, i) => i !== index)
               .map((o) => o.box)}
             pixelBuffer={pixelBuffer}
+            naturalWidth={resolvedNaturalWidth}
             stageSize={stageSize}
             referenceScale={referenceScale}
             groupFontSize={groupOverrides[index]?.fontSize}

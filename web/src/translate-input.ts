@@ -469,3 +469,92 @@ export function createStreamId(): string {
   }
   return `tw-${Date.now().toString(36)}-${streamSeq}-${Math.random().toString(36).slice(2, 10)}`.slice(0, 64);
 }
+
+const RETRYABLE_WARNING_ERROR_CODES = new Set([
+  "cloud_rate_limited",
+  "rate_limited",
+  "http_429",
+  "timeout",
+  "cloud_connection_failed",
+  "engine_connection_failed",
+  "http_502",
+  "http_503",
+  "http_504",
+]);
+
+export function isRetryableWarningError(code?: string | null): boolean {
+  if (!code || typeof code !== "string") return false;
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) return false;
+  return RETRYABLE_WARNING_ERROR_CODES.has(normalized);
+}
+
+export function isRateLimitError(code?: string | null): boolean {
+  if (!code || typeof code !== "string") return false;
+  const normalized = code.trim().toLowerCase();
+  return (
+    normalized === "cloud_rate_limited" ||
+    normalized === "rate_limited" ||
+    normalized === "http_429"
+  );
+}
+
+export function formatRemainingSeconds(
+  deadlineMs: number | undefined,
+  nowMs: number,
+): number {
+  if (typeof deadlineMs !== "number" || !Number.isFinite(deadlineMs)) return 0;
+  if (!Number.isFinite(nowMs)) return 0;
+  return Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+}
+
+export function formatOcrSizeLabel(
+  downloadBytes: number | null | undefined,
+  uiLang: "zh-CN" | "en",
+  formatBytesFn: (bytes: number, lang: "zh-CN" | "en") => string,
+): string {
+  if (typeof downloadBytes !== "number" || !Number.isFinite(downloadBytes) || downloadBytes <= 0) {
+    return uiLang === "en" ? "size unknown" : "大小未知";
+  }
+  return uiLang === "en"
+    ? `~${formatBytesFn(downloadBytes, uiLang)}`
+    : `约 ${formatBytesFn(downloadBytes, uiLang)}`;
+}
+
+export function formatStoreCount(
+  value: number | null | undefined,
+  uiLang: "zh-CN" | "en",
+): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return uiLang === "en" ? "Unknown" : "未知";
+  }
+  return String(Math.floor(value));
+}
+
+export function computeEffectiveOverlayScale(
+  stageWidth: number,
+  naturalWidth: number | undefined,
+  referenceScale = 1,
+): number {
+  const safeRef = Number.isFinite(referenceScale) && referenceScale > 0 ? referenceScale : 1;
+  const safeStage = Number.isFinite(stageWidth) && stageWidth > 0 ? stageWidth : 0;
+  const safeNatural =
+    typeof naturalWidth === "number" && Number.isFinite(naturalWidth) && naturalWidth > 0
+      ? naturalWidth
+      : 0;
+  const displayScale = safeStage > 0 && safeNatural > 0 ? Math.min(1, safeStage / safeNatural) : 1;
+  return displayScale * safeRef;
+}
+
+export function computeOverlayMinFontPx(
+  estimatedSourcePx: number,
+  stageWidth: number,
+  naturalWidth: number | undefined,
+  referenceScale = 1,
+  minFontRatio = 0.7,
+  minFontPx = 10,
+): number {
+  const safeEstimated = Number.isFinite(estimatedSourcePx) && estimatedSourcePx > 0 ? estimatedSourcePx : 0;
+  const effectiveScale = computeEffectiveOverlayScale(stageWidth, naturalWidth, referenceScale);
+  return Math.max(safeEstimated * minFontRatio, Math.max(4, minFontPx * effectiveScale));
+}

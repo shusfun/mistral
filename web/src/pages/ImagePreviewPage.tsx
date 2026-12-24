@@ -2,16 +2,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { flushUiTraces, getWailsRuntime, nativeCommand, recordUiTrace } from "../api";
 import {
   ImageOverlayLayer,
+  exportTranslatedImagePng,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
 import {
   applyTheme,
   Button,
+  CopyButton,
+  IconClose,
+  IconDownload,
   IconMinus,
   IconPlus,
   SegmentedControl,
   ToastViewport,
+  toast,
 } from "@shared/design-system";
 
 interface PreviewSnapshot {
@@ -167,7 +172,32 @@ function ImageViewer({ image }: { image: PreviewImage }) {
   const [camera, setCamera] = useState<{ zoom: number | null; offset: Point }>({ zoom: null, offset: center });
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState(image.view);
+  const [exporting, setExporting] = useState(false);
   const en = image.lang === "en";
+  const allTranslatedText = image.overlays
+    .map((ov) => ov.text)
+    .filter(Boolean)
+    .join("\n\n");
+  const handleExport = async () => {
+    if (!image.overlays.length || exporting) return;
+    setExporting(true);
+    try {
+      await exportTranslatedImagePng(image.src, image.overlays);
+    } catch {
+      toast(en ? "Could not export the translated image." : "无法导出译图 PNG。", "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+  const handleClose = () => {
+    void getWailsRuntime().then((runtime) => {
+      if (runtime?.Window?.Close) {
+        runtime.Window.Close();
+      } else {
+        window.close();
+      }
+    });
+  };
   const fit = Math.min(1, size.width / image.width, size.height / image.height);
   const artworkScale = Math.max(fit, Math.min(1, 2048 / Math.max(image.width, image.height)));
   const zoom = camera.zoom ?? fit;
@@ -271,6 +301,33 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             onClick={() => zoomTo((previous) => previous * zoomStep)}
           />
         </div>
+        <div class="mg-viewer-actions">
+          <CopyButton
+            text={allTranslatedText}
+            label={en ? "Copy all" : "复制全部译文"}
+            size="sm"
+            lang={en ? "en" : "zh-CN"}
+          />
+          <Button
+            size="sm"
+            icon={<IconDownload size={14} />}
+            disabled={!image.overlays.length}
+            busy={exporting}
+            onClick={() => void handleExport()}
+          >
+            {en ? "Save PNG" : "保存译图"}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<IconClose size={14} />}
+            title={en ? "Close (Esc)" : "关闭 (Esc)"}
+            aria-label={en ? "Close preview (Esc)" : "关闭预览 (Esc)"}
+            onClick={handleClose}
+          >
+            {en ? "Close (Esc)" : "关闭 (Esc)"}
+          </Button>
+        </div>
       </header>
       <div
         ref={viewport}
@@ -308,6 +365,7 @@ function ImageViewer({ image }: { image: PreviewImage }) {
               overlays={image.overlays}
               active={view === "translated"}
               referenceScale={artworkScale / fit}
+              naturalWidth={image.width}
               lang={image.lang}
             />
           </div>

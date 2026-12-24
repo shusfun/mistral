@@ -292,6 +292,7 @@ export function App() {
           status: StatusResponse["status"];
           operations: OperationItem[];
           deployments: StatusResponse["deployments"];
+          ocr?: StatusResponse["ocr"];
           extension_version?: string;
           extension?: StatusResponse["extension"];
           channels?: StatusResponse["channels"];
@@ -299,7 +300,6 @@ export function App() {
           route_health?: StatusResponse["route_health"];
           cold_start_fastlane?: boolean;
           cache_fallback_any?: boolean;
-          ocr?: StatusResponse["ocr"];
         };
         setData((prev) => {
           if (!prev) return prev;
