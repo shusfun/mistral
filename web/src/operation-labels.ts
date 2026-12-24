@@ -1,0 +1,205 @@
+import { formatBytes, normalizeUiLang } from "@shared/design-system/errors";
+import type { OperationItem } from "./types";
+
+export interface OperationLabelPair {
+  zh: string;
+  en: string;
+}
+
+export const OPERATION_KIND_LABELS: Record<string, OperationLabelPair> = {
+  install: { zh: "下载与安装", en: "Install" },
+  prepare: { zh: "部署准备与启动", en: "Prepare deployment" },
+  import: { zh: "本地模型导入", en: "Import model" },
+  ocr_install: { zh: "安装 OCR 引擎", en: "Install OCR engine" },
+  update: { zh: "更新 mistral", en: "Update mistral" },
+  fallback_cpu: { zh: "切换至 CPU", en: "Switch to CPU" },
+  start: { zh: "启动实例", en: "Start instance" },
+  stop: { zh: "停止实例", en: "Stop instance" },
+  restart: { zh: "重启实例", en: "Restart instance" },
+};
+
+export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
+  checking: { zh: "正在检查", en: "Checking" },
+  switching_source: { zh: "正在切换更新源", en: "Switching update source" },
+  retrying: { zh: "正在重试连接", en: "Retrying connection" },
+  downloading: { zh: "正在下载", en: "Downloading" },
+  verifying: { zh: "正在校验完整性", en: "Verifying integrity" },
+  extracting: { zh: "正在解压", en: "Extracting" },
+  importing: { zh: "正在导入文件", en: "Importing files" },
+  queued: { zh: "排队中", en: "Queued" },
+  preparing: { zh: "正在准备", en: "Preparing" },
+  preparing_model: { zh: "正在准备模型", en: "Preparing model" },
+  preparing_engine: { zh: "正在准备推理引擎", en: "Preparing engine" },
+  saving_deployment: { zh: "正在保存部署配置", en: "Saving deployment" },
+  starting: { zh: "正在启动", en: "Starting" },
+  ready_to_restart: { zh: "已就绪，等待重启", en: "Ready to restart" },
+  update_ready: { zh: "更新包已就绪，等待重启", en: "Update ready, awaiting restart" },
+  ready: { zh: "已就绪", en: "Ready" },
+};
+
+export const OPERATION_STATE_LABELS: Record<string, OperationLabelPair> = {
+  running: { zh: "进行中", en: "Running" },
+  pending_restart: { zh: "待重启生效", en: "Pending restart" },
+  success: { zh: "已完成", en: "Completed" },
+  failed: { zh: "失败", en: "Failed" },
+  cancelled: { zh: "已取消", en: "Cancelled" },
+  interrupted: { zh: "已中断", en: "Interrupted" },
+};
+
+export function formatOperationKind(
+  kind?: string | null,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (!kind) return en ? "Background task" : "后台任务";
+  const hit = OPERATION_KIND_LABELS[kind];
+  if (hit) return en ? hit.en : hit.zh;
+  return en ? "Background task" : "后台任务";
+}
+
+export function formatOperationStep(
+  step?: string | null,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (!step) return en ? "Working…" : "处理中";
+  const hit = OPERATION_STEP_LABELS[step];
+  if (hit) return en ? hit.en : hit.zh;
+  // 未知 step 一律显示中文「处理中」/英文「Working…」，不裸露英文标识。
+  return en ? "Working…" : "处理中";
+}
+
+export function formatOperationState(
+  state?: string | null,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (!state) return en ? "Working…" : "处理中";
+  const hit = OPERATION_STATE_LABELS[state];
+  if (hit) return en ? hit.en : hit.zh;
+  return en ? "Working…" : "处理中";
+}
+
+export interface OperationProgressInfo {
+  stepLabel: string;
+  progressText: string;
+  percent: number | null;
+  indeterminate: boolean;
+  isFileCount: boolean;
+}
+
+export function formatOperationProgress(
+  op: Pick<OperationItem, "kind" | "state" | "step" | "progress" | "total">,
+  lang?: string | null,
+): OperationProgressInfo {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const isFileCount = op.kind === "import" || op.step === "importing";
+  const stepLabel = formatOperationStep(op.step, uiLang);
+
+  const safeProgress = Number.isFinite(op.progress) && op.progress > 0 ? op.progress : 0;
+  const safeTotal = Number.isFinite(op.total) && op.total > 0 ? op.total : 0;
+
+  if (safeTotal > 0) {
+    const percent = Math.min(100, Math.round((safeProgress / safeTotal) * 100));
+    if (isFileCount) {
+      return {
+        stepLabel,
+        progressText: en
+          ? `${safeProgress} / ${safeTotal} file(s) (${percent}%)`
+          : `${safeProgress} / ${safeTotal} 个文件（${percent}%）`,
+        percent,
+        indeterminate: false,
+        isFileCount: true,
+      };
+    }
+    return {
+      stepLabel,
+      progressText: `${formatBytes(safeProgress, uiLang)} / ${formatBytes(safeTotal, uiLang)}（${percent}%）`,
+      percent,
+      indeterminate: false,
+      isFileCount: false,
+    };
+  }
+
+  if (safeProgress > 0) {
+    return {
+      stepLabel,
+      progressText: isFileCount
+        ? en
+          ? `${safeProgress} file(s)`
+          : `${safeProgress} 个文件`
+        : formatBytes(safeProgress, uiLang),
+      percent: null,
+      indeterminate: true,
+      isFileCount,
+    };
+  }
+
+  return {
+    stepLabel,
+    progressText: "",
+    percent: null,
+    indeterminate: op.state === "running",
+    isFileCount,
+  };
+}
+
+export interface PickOperationFilter {
+  kind: string | readonly string[];
+  assetId?: string;
+  assetKind?: string;
+  deploymentId?: string;
+  source?: string;
+}
+
+function opTimestamp(op: OperationItem): number {
+  const ms = Date.parse(op.updated_at || "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isActiveState(state: OperationItem["state"]): boolean {
+  return state === "running" || state === "pending_restart";
+}
+
+export function pickOperation(
+  ops: readonly OperationItem[] | undefined | null,
+  filter: PickOperationFilter,
+): OperationItem | undefined {
+  if (!ops?.length) return undefined;
+  const kinds = Array.isArray(filter.kind) ? filter.kind : [filter.kind];
+  const matches = ops.filter((op) => {
+    if (!kinds.includes(op.kind)) return false;
+    if (filter.assetId !== undefined && op.asset_id !== filter.assetId) {
+      return false;
+    }
+    if (filter.assetKind !== undefined && op.asset_kind !== filter.assetKind) {
+      return false;
+    }
+    if (
+      filter.deploymentId !== undefined &&
+      op.deployment_id !== filter.deploymentId
+    ) {
+      return false;
+    }
+    if (filter.source !== undefined && op.source !== filter.source) {
+      return false;
+    }
+    return true;
+  });
+  if (!matches.length) return undefined;
+
+  let best = matches[0];
+  let bestTime = opTimestamp(best);
+  for (let i = 1; i < matches.length; i++) {
+    const candidate = matches[i];
+    const t = opTimestamp(candidate);
+    if (t > bestTime) {
+      best = candidate;
+      bestTime = t;
+    } else if (t === bestTime && isActiveState(candidate.state) && !isActiveState(best.state)) {
+      best = candidate;
+    }
+  }
+  return best;
+}

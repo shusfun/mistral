@@ -3,26 +3,24 @@ import {
   Button,
   DataList,
   FeedbackBanner,
-  IconChevronRight,
   IconListChecks,
   IconRefresh,
   IconSquare,
   SettingGroup,
-  formatBytes,
-  resolveError,
   runTracked,
   toast,
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
 import {
   formatOpKind,
   formatRuntimeState,
-  formatStep,
   t,
   toUiLang,
   type ManagerLocale,
 } from "../i18n";
+import { formatOperationKind, formatOperationState } from "../operation-labels";
 import type { OperationItem, RouteId } from "../types";
 import { PageHeader } from "../ui/primitives";
 import { EmptyState } from "../ui/primitives";
@@ -89,25 +87,6 @@ export function ActivityPage({
         toast(en ? "Retrying task…" : "已重新发起任务…", "info");
       },
     );
-
-  // M-10 & M-28: Format file-count progress vs byte progress cleanly
-  const formatOpProgressText = (op: OperationItem): string => {
-    const stepText = formatStep(locale, op.step);
-    const isFileCount = op.kind === "import" || op.step === "importing";
-    if (op.total > 0) {
-      if (isFileCount) {
-        return en
-          ? `${stepText ? stepText + " · " : ""}${op.progress} / ${op.total} file(s)`
-          : `${stepText ? stepText + " · " : ""}${op.progress} / ${op.total} 个文件`;
-      }
-      const pct = Math.min(100, Math.round((op.progress / op.total) * 100));
-      return `${stepText ? stepText + " · " : ""}${formatBytes(op.progress, uiLang)} / ${formatBytes(op.total, uiLang)} (${pct}%)`;
-    }
-    if (op.state === "running") {
-      return stepText || (en ? "Working…" : "正在处理…");
-    }
-    return stepText;
-  };
 
   const canRetry = (op: OperationItem) =>
     (op.state === "failed" ||
@@ -184,20 +163,18 @@ export function ActivityPage({
             const badgeTone =
               op.state === "running"
                 ? "info"
-                : op.state === "success"
-                  ? "success"
-                  : op.state === "failed"
-                    ? "error"
-                    : "neutral";
-            const badgeText = formatRuntimeState(locale, op.state);
-            const progressLabel = formatOpProgressText(op);
-            const pct =
-              op.total > 0
-                ? Math.min(
-                    100,
-                    Math.max(2, Math.round((op.progress / op.total) * 100)),
-                  )
-                : 0;
+                : op.state === "pending_restart"
+                  ? "warning"
+                  : op.state === "success"
+                    ? "success"
+                    : op.state === "failed"
+                      ? "error"
+                      : "neutral";
+            const badgeText =
+              op.state === "pending_restart"
+                ? formatOperationState(op.state, uiLang)
+                : formatRuntimeState(locale, op.state);
+            const opKindLabel = formatOperationKind(op.kind, uiLang) || formatOpKind(locale, op.kind);
 
             return (
               <div style={{ width: "100%" }}>
@@ -212,7 +189,7 @@ export function ActivityPage({
                       }}
                     >
                       <strong>
-                        {formatOpKind(locale, op.kind)}
+                        {opKindLabel}
                         {op.asset_id
                           ? ` · ${op.asset_id}`
                           : op.deployment_id
@@ -223,11 +200,9 @@ export function ActivityPage({
                     </div>
                     <p class="hint" style={{ margin: "4px 0 0" }}>
                       {[
-                        progressLabel,
                         op.repository
                           ? `${en ? "Repo" : "仓库"}: ${op.repository}`
                           : "",
-                        op.detail || "",
                         new Date(op.updated_at).toLocaleString(),
                       ]
                         .filter(Boolean)
@@ -269,43 +244,13 @@ export function ActivityPage({
                   </div>
                 </div>
 
-                {op.state === "running" ? (
-                  <div class="mg-progress-track">
-                    <div
-                      class={`mg-progress-fill${op.total <= 0 ? " indeterminate" : ""}`}
-                      style={op.total > 0 ? { width: `${pct}%` } : undefined}
-                    />
-                  </div>
-                ) : null}
-
-                {op.state === "cancelled" ? (
-                  <p class="hint" style={{ marginTop: "6px" }}>
-                    {en
-                      ? "Cancelled. Previously installed assets remain intact."
-                      : "已取消，先前安装的模型与运行时保持完整。"}
-                  </p>
-                ) : op.error ? (
-                  <div
-                    class="feedback-banner"
-                    data-tone={op.state === "interrupted" ? "warning" : "error"}
-                    style={{ marginTop: "8px", marginBottom: 0 }}
-                  >
-                    <div>
-                      <span>{resolveError(op.error, uiLang).message}</span>
-                    </div>
-                    {op.error.includes(":") ? (
-                      <details class="feedback-details">
-                        <summary>
-                          <span>{en ? "Technical details" : "展开原始原因"}</span>
-                          <IconChevronRight size={14} class="ds-chevron" />
-                        </summary>
-                        <div class="ds-disclosure-body">
-                          <pre>{op.error}</pre>
-                        </div>
-                      </details>
-                    ) : null}
-                  </div>
-                ) : null}
+                <OperationProgress
+                  op={op}
+                  kindLabel={opKindLabel}
+                  compact
+                  hideHeader
+                  lang={uiLang}
+                />
               </div>
             );
           }}

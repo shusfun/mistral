@@ -1082,9 +1082,33 @@ export function createInPageOverlay(
     const body = document.createElement("p");
     body.className = "popover-reason";
     body.textContent = params.message;
+    const diag = document.createElement("details");
+    diag.className = "popover-diag";
+    const diagSummary = document.createElement("summary");
+    diagSummary.textContent = isEn ? "Diagnostic details" : "诊断信息";
+    const diagBody = document.createElement("div");
+    diagBody.className = "popover-diag-row";
     const code = document.createElement("code");
     code.className = "popover-code";
     code.textContent = params.code;
+    const copyDiag = document.createElement("button");
+    copyDiag.type = "button";
+    copyDiag.className = "btn popover-diag-copy";
+    copyDiag.textContent = isEn ? "Copy" : "复制";
+    copyDiag.onclick = async () => {
+      const payload = `${params.code}\n${params.message}`;
+      try {
+        await navigator.clipboard.writeText(payload);
+        copyDiag.textContent = isEn ? "Copied" : "已复制";
+      } catch {
+        copyDiag.textContent = isEn ? "Copy failed" : "复制失败";
+      }
+      window.setTimeout(() => {
+        copyDiag.textContent = isEn ? "Copy" : "复制";
+      }, 1600);
+    };
+    diagBody.append(code, copyDiag);
+    diag.append(diagSummary, diagBody);
     const actions = document.createElement("div");
     actions.className = "popover-actions";
     const retry = document.createElement("button");
@@ -1107,7 +1131,7 @@ export function createInPageOverlay(
       };
       actions.append(fixBtn);
     }
-    popoverEl.append(head, body, code, actions);
+    popoverEl.append(head, body, diag, actions);
     positionPopoverNear(params.rect);
     retry.focus();
   }

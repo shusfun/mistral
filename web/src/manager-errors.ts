@@ -57,4 +57,98 @@ Object.assign(ERROR_DICTIONARY, {
   // 客户端配对
   invalid_client_type: { zh: "不认识的客户端类型。", en: "Unknown client type." },
   invalid_client_id: { zh: "客户端标识无效，请在客户端里重新发起配对。", en: "Invalid client ID. Start pairing again from the client." },
+  pairing_not_pending: {
+    zh: "该配对请求已处理或已过期，请刷新列表。",
+    en: "This pairing request is no longer pending. Refresh the list.",
+  },
+  too_many_pending_pairings: {
+    zh: "待审批配对请求过多，请先处理或拒绝现有请求。",
+    en: "Too many pending pairing requests. Approve or reject existing ones first.",
+  },
+
+  // 后端接口与内部状态补齐
+  channel_stale: {
+    zh: "渠道配置已被更新，请刷新后重试。",
+    en: "Channel configuration changed in the meantime. Refresh and try again.",
+  },
+  cleanup_failed: {
+    zh: "清理旧文件失败，请检查文件是否被占用或重试。",
+    en: "Failed to clean up old files. Check if files are in use and try again.",
+  },
+  confirmation_required: {
+    zh: "此操作需要确认后才能继续。",
+    en: "Confirmation is required before proceeding.",
+  },
+  credential_store_unsupported: {
+    zh: "当前系统不支持安全凭据存储，无法保存密钥。",
+    en: "Secure credential storage is not supported on this system.",
+  },
+  directory_missing: {
+    zh: "找不到指定的目录，请检查路径是否存在。",
+    en: "The specified directory does not exist. Check the path and retry.",
+  },
+  duplicate_segment_index: {
+    zh: "请求里包含重复的段落编号，请重试。",
+    en: "The request contains duplicate segment indices. Please retry.",
+  },
+  empty_source: {
+    zh: "源文本为空，请填写内容后再试。",
+    en: "Source text is empty. Enter text and try again.",
+  },
+  forbidden: {
+    zh: "当前请求没有执行此操作的权限。",
+    en: "This request is not permitted to perform the action.",
+  },
+  invalid_cache_budget: {
+    zh: "缓存容量上限无效，请输入合法的大小数值。",
+    en: "Invalid cache budget. Enter a valid size limit.",
+  },
+  invalid_request: {
+    zh: "请求格式或参数无效，请检查后重试。",
+    en: "Invalid request format or parameters. Check and try again.",
+  },
+  invalid_route: {
+    zh: "指定的路由配置无效，请刷新页面后重试。",
+    en: "Invalid route configuration. Refresh and try again.",
+  },
+  invalid_segment_index: {
+    zh: "段落编号无效，请重试。",
+    en: "Invalid segment index. Please retry.",
+  },
+  legacy_cleanup_forbidden: {
+    zh: "不允许清理该目录，仅支持删除旧版残留数据目录。",
+    en: "Cleanup is restricted to recognized legacy data directories.",
+  },
+  method_not_allowed: {
+    zh: "接口不支持当前的请求方式。",
+    en: "HTTP method is not allowed for this endpoint.",
+  },
+  paged_attention_memory_unsupported: {
+    zh: "当前后端或设备不支持 PagedAttention 显存参数，请关闭或改用默认设置。",
+    en: "PagedAttention memory settings are not supported on this backend or device.",
+  },
+  platform_browser_open_unavailable: {
+    zh: "当前环境无法自动打开系统浏览器，请手动复制地址访问。",
+    en: "Could not open the system browser automatically. Copy and open the URL manually.",
+  },
+  rate_limited: {
+    zh: "请求过于频繁，请稍后再试。",
+    en: "Too many requests. Please try again shortly.",
+  },
+  single_text_model: {
+    zh: "当前为单文本模型，请使用对应的推理接口。",
+    en: "This model accepts single text input only.",
+  },
+  state_file_empty: {
+    zh: "状态文件为空，已跳过读取。",
+    en: "State file is empty.",
+  },
+  stream_id_conflict: {
+    zh: "流式请求标识冲突，请重新发起翻译。",
+    en: "Stream identifier conflict. Please start a new translation.",
+  },
+  translation_model_not_ready: {
+    zh: "翻译模型尚未就绪，请等待加载完成或检查部署状态。",
+    en: "Translation model is not ready yet. Wait for loading or check deployments.",
+  },
 });

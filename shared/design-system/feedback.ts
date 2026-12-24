@@ -13,6 +13,22 @@ export interface FeedbackMessage {
   actionHref?: string;
   onAction?: () => void;
   createdAt?: number;
+  dedupeKey?: string;
+  durationMs?: number;
+}
+
+export interface ToastOptions {
+  durationMs?: number;
+  dedupeKey?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+interface ToastTimerState {
+  timer?: ReturnType<typeof setTimeout>;
+  remainingMs: number;
+  startedAt?: number;
+  paused: boolean;
 }
 
 export interface BannerObjectInput {
@@ -47,7 +63,7 @@ class FeedbackStore {
   private banners = new Map<string, FeedbackMessage>();
   private bannerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private toasts: FeedbackMessage[] = [];
-  private toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private toastTimers = new Map<number, ToastTimerState>();
   private busyObjects = new Map<string, Set<string>>();
   private confirmQueue: ConfirmRequest[] = [];
   private listeners = new Set<Listener>();
@@ -78,6 +94,26 @@ class FeedbackStore {
       this.bannerTimers.delete(scope);
     }
     if (this.banners.delete(scope)) this.notify();
+  }
+
+  clearBannersExcept(keepScopes: readonly string[]) {
+    let changed = false;
+    for (const scope of [...this.banners.keys()]) {
+      const keep = keepScopes.some(
+        (prefix) =>
+          scope === prefix ||
+          scope.startsWith(`${prefix}-`) ||
+          scope.startsWith(`${prefix}:`),
+      );
+      if (keep) continue;
+      const timer = this.bannerTimers.get(scope);
+      if (timer) {
+        clearTimeout(timer);
+        this.bannerTimers.delete(scope);
+      }
+      if (this.banners.delete(scope)) changed = true;
+    }
+    if (changed) this.notify();
   }
 
   setBanner(scope: string, input: BannerObjectInput): FeedbackMessage;
@@ -186,41 +222,137 @@ class FeedbackStore {
     });
   }
 
+  private clearToastTimer(id: number) {
+    const state = this.toastTimers.get(id);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+    }
+    this.toastTimers.delete(id);
+  }
+
+  private scheduleToastTimer(id: number, durationMs: number) {
+    this.clearToastTimer(id);
+    if (durationMs <= 0) return;
+    const state: ToastTimerState = {
+      remainingMs: durationMs,
+      startedAt: Date.now(),
+      paused: false,
+    };
+    state.timer = setTimeout(() => {
+      this.dismissToast(id);
+    }, durationMs);
+    this.toastTimers.set(id, state);
+  }
+
   pushToast(
     message: string,
     tone: FeedbackTone = "success",
-    durationMs = 4500,
+    durationOrOptions?: number | ToastOptions,
   ): FeedbackMessage {
+    const opts: ToastOptions =
+      typeof durationOrOptions === "number"
+        ? { durationMs: durationOrOptions }
+        : durationOrOptions || {};
+    const defaultDuration = tone === "error" ? 8000 : 4500;
+    const durationMs =
+      opts.durationMs === undefined ? defaultDuration : opts.durationMs;
+
+    if (opts.dedupeKey) {
+      const existingIdx = this.toasts.findIndex(
+        (t) => t.dedupeKey === opts.dedupeKey,
+      );
+      if (existingIdx >= 0) {
+        const existing = this.toasts[existingIdx];
+        const existingId = existing.id as number;
+        const updated: FeedbackMessage = {
+          ...existing,
+          tone,
+          message,
+          actionLabel: opts.actionLabel,
+          onAction: opts.onAction,
+          createdAt: Date.now(),
+          durationMs,
+        };
+        const next = [...this.toasts];
+        next[existingIdx] = updated;
+        this.toasts = next;
+        this.scheduleToastTimer(existingId, durationMs);
+        this.notify();
+        return updated;
+      }
+    }
+
     const item: FeedbackMessage = {
       id: nextMessageId++,
       scope: "toast",
       tone,
       message,
+      actionLabel: opts.actionLabel,
+      onAction: opts.onAction,
       createdAt: Date.now(),
+      dedupeKey: opts.dedupeKey,
+      durationMs,
     };
-    this.toasts = [...this.toasts.slice(-3), item];
-    if (durationMs > 0 && tone !== "error") {
-      const toastId = item.id as number;
-      this.toastTimers.set(
-        toastId,
-        setTimeout(() => {
-          this.dismissToast(toastId);
-        }, durationMs),
-      );
+    const combined = [...this.toasts, item];
+    if (combined.length > 4) {
+      const evicted = combined.slice(0, combined.length - 4);
+      for (const old of evicted) {
+        if (typeof old.id === "number") this.clearToastTimer(old.id);
+      }
+      this.toasts = combined.slice(-4);
+    } else {
+      this.toasts = combined;
     }
+    this.scheduleToastTimer(item.id as number, durationMs);
     this.notify();
     return item;
   }
 
-  dismissToast(id: number) {
-    const timer = this.toastTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.toastTimers.delete(id);
+  pauseToast(id: number) {
+    const state = this.toastTimers.get(id);
+    if (!state || state.paused) return;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
     }
+    if (state.startedAt !== undefined) {
+      const elapsed = Math.max(0, Date.now() - state.startedAt);
+      state.remainingMs = Math.max(0, state.remainingMs - elapsed);
+      state.startedAt = undefined;
+    }
+    state.paused = true;
+  }
+
+  resumeToast(id: number) {
+    const state = this.toastTimers.get(id);
+    if (!state || !state.paused) return;
+    state.paused = false;
+    if (state.remainingMs <= 0) {
+      this.dismissToast(id);
+      return;
+    }
+    state.startedAt = Date.now();
+    state.timer = setTimeout(() => {
+      this.dismissToast(id);
+    }, state.remainingMs);
+  }
+
+  dismissToast(id: number) {
+    this.clearToastTimer(id);
     const before = this.toasts.length;
     this.toasts = this.toasts.filter((t) => t.id !== id);
     if (this.toasts.length !== before) this.notify();
+  }
+
+  clearToasts() {
+    for (const id of [...this.toastTimers.keys()]) {
+      this.clearToastTimer(id);
+    }
+    if (this.toasts.length) {
+      this.toasts = [];
+      this.notify();
+    }
   }
 
   // --- Object-level & Action-level Busy Tracking ---
@@ -445,9 +577,9 @@ export function confirmAction(
 export function toast(
   message: string,
   tone: FeedbackTone = "success",
-  durationMs = 4500,
+  durationOrOptions?: number | ToastOptions,
 ) {
-  return feedbackStore.pushToast(message, tone, durationMs);
+  return feedbackStore.pushToast(message, tone, durationOrOptions);
 }
 
 export function applyTheme(theme?: string | null) {

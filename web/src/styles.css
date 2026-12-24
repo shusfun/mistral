@@ -645,6 +645,142 @@ section.panel.mg-section {
   opacity: 0.35;
 }
 
+.op-progress {
+  display: grid;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel);
+  font-size: var(--font-sm);
+}
+
+.op-progress.compact {
+  padding: 6px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.op-progress[data-state="failed"] {
+  border-inline-start: 3px solid var(--color-danger);
+  background: var(--color-danger-soft);
+}
+
+.op-progress.compact[data-state="failed"] {
+  padding: 8px 12px;
+  margin-top: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+}
+
+.op-progress[data-state="interrupted"],
+.op-progress[data-state="pending_restart"] {
+  border-inline-start: 3px solid var(--color-warning);
+  background: var(--color-warning-soft);
+}
+
+.op-progress.compact[data-state="interrupted"],
+.op-progress.compact[data-state="pending_restart"] {
+  padding: 8px 12px;
+  margin-top: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+}
+
+.op-progress[data-state="success"] {
+  border-inline-start: 3px solid var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.op-progress.compact[data-state="success"] {
+  padding: 4px 0 0;
+  border: 0;
+  background: transparent;
+}
+
+.op-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.op-progress-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 2px;
+}
+
+.op-progress-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.op-progress-meta {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.op-progress-detail {
+  overflow-wrap: anywhere;
+}
+
+.op-progress-success-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--color-text);
+}
+
+.op-progress-ok-icon {
+  color: var(--color-success);
+  flex: none;
+}
+
+.op-progress-error-text {
+  font-size: var(--font-sm);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.op-progress .mg-progress-track {
+  margin-top: 0;
+}
+
+.op-progress .feedback-details {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  margin: 0;
+}
+
+.op-progress .feedback-details > summary {
+  display: inline-flex;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 2px 0;
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-muted);
+  border-bottom: 0;
+}
+
+.op-progress .feedback-details .ds-disclosure-body {
+  padding: 6px 0 0;
+}
+
 /* ---------- 4. 管理台原语 ---------- */
 .ui-page-head {
   display: flex;

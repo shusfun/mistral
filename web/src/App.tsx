@@ -3,7 +3,6 @@ import {
   Badge,
   Button,
   ConfirmHost,
-  FloatingFeedback,
   IconBox,
   IconDatabase,
   IconCpu,
@@ -16,6 +15,7 @@ import {
   StateBlock,
   ToastViewport,
   applyTheme,
+  feedbackStore,
   resolveError,
   toast,
 } from "@shared/design-system";
@@ -72,6 +72,20 @@ const VALID_ROUTES = new Set<RouteId>([
   "updates",
 ]);
 
+const GLOBAL_BANNER_SCOPES = ["lang-modal", "login-modal", "pairing-dialog"] as const;
+const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
+  overview: ["overview"],
+  translate: ["translate"],
+  instances: ["deployments", "dep-editor"],
+  models: ["models"],
+  channels: ["channels"],
+  cache: ["cache"],
+  device: ["device"],
+  connection: ["connection"],
+  activity: ["activity"],
+  updates: ["updates"],
+};
+
 function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
   const cleaned = hash.replace(/^#/, "").split("?")[0].trim();
   if (!cleaned || cleaned.startsWith("exchange=")) {
@@ -122,6 +136,7 @@ export function App() {
   const sseRef = useRef<EventSource | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
+  const prevRouteRef = useRef<RouteId>(routeState.route);
 
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -141,6 +156,13 @@ export function App() {
   }, [authPrompt]);
 
   useEffect(() => {
+    if (prevRouteRef.current !== routeState.route) {
+      prevRouteRef.current = routeState.route;
+      feedbackStore.clearBannersExcept([
+        ...GLOBAL_BANNER_SCOPES,
+        ...ROUTE_BANNER_SCOPES[routeState.route],
+      ]);
+    }
     setVisitedRoutes((prev) => {
       if (prev.has(routeState.route)) return prev;
       const next = new Set(prev);
@@ -464,7 +486,7 @@ export function App() {
 
 
   return (
-    <FloatingFeedback>
+    <>
       <Titlebar locale={locale} platform={data?.platform || ""} />
 
       <div class="mg-shell">
@@ -753,7 +775,7 @@ export function App() {
       ) : null}
 
       <ConfirmHost lang={uiLang} />
-      <ToastViewport />
-    </FloatingFeedback>
+      <ToastViewport lang={uiLang} />
+    </>
   );
 }

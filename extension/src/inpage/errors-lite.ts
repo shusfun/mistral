@@ -292,7 +292,562 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     zh: "站点地址仅支持 http:// 或 https:// 网址。",
     en: "Site URL must use http:// or https://.",
   },
+
+  // E1 新错误码
+  cloud_upstream_forbidden: {
+    zh: "该渠道拒绝访问这个模型，请换一个模型，或联系服务商开通。",
+    en: "This channel denied access to the model. Switch models or contact your provider.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_quota_exhausted: {
+    zh: "余额或额度已用尽，请充值或更换其他渠道。",
+    en: "Quota or balance exhausted. Top up your account or switch channels.",
+    action: ACTION_CHANNELS,
+  },
+  deepl_quota_exceeded: {
+    zh: "DeepL 字符额度已用尽，请升级套餐或换用其他渠道。",
+    en: "DeepL character quota exceeded. Upgrade your plan or switch channels.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_param_unsupported: {
+    zh: "该模型不支持当前请求参数，自动适配后仍失败，请检查模型或协议设置。",
+    en: "This model rejected an unsupported parameter even after auto-adaptation. Check the model or protocol settings.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_bad_request: {
+    zh: "渠道拒绝了请求参数，请核对模型名称与接口兼容性。",
+    en: "The channel rejected the request parameters. Check the model name and endpoint compatibility.",
+    action: ACTION_CHANNELS,
+  },
+
+  // 渠道、路由与上游补齐
+  cloud_rate_limited: {
+    zh: "服务限流了，稍后会自动重试。",
+    en: "The service is rate limiting requests. It will be retried shortly.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_connection_failed: {
+    zh: "连不上服务，请检查地址和网络。",
+    en: "Could not reach the service. Check the address and your network.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_not_configured: {
+    zh: "尚未配置云端翻译渠道，请在 mistral 渠道页添加。",
+    en: "No cloud translation channel is configured. Add one in mistral Channels.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_image_confirmation_required: {
+    zh: "将图片发送到云端渠道前需要确认隐私提示。",
+    en: "Confirm the privacy notice before sending images to a cloud channel.",
+    action: ACTION_MANAGER,
+  },
+  invalid_endpoint: {
+    zh: "服务地址格式不正确，请检查网址后重试。",
+    en: "Invalid service endpoint URL. Check the address and try again.",
+    action: ACTION_CHANNELS,
+  },
+  invalid_api_key: {
+    zh: "API Key 格式不对，请重新粘贴。",
+    en: "The API key looks malformed. Paste it again.",
+    action: ACTION_CHANNELS,
+  },
+  invalid_protocol: {
+    zh: "不支持这个协议。",
+    en: "This protocol is not supported.",
+    action: ACTION_CHANNELS,
+  },
+  unsupported_protocol: {
+    zh: "服务不认识这些协议，请手动选择协议或检查地址。",
+    en: "The service did not accept any supported protocol. Pick one manually or check the address.",
+    action: ACTION_CHANNELS,
+  },
+  model_required: {
+    zh: "请选择或输入模型名称。",
+    en: "Choose or enter a model name.",
+    action: ACTION_CHANNELS,
+  },
+  models_fetch_failed: {
+    zh: "拉不到模型列表，可以直接输入模型 ID。",
+    en: "Could not fetch the model list. You can type a model ID instead.",
+    action: ACTION_CHANNELS,
+  },
+  models_not_supported: {
+    zh: "这个服务不提供模型列表，请直接输入模型 ID。",
+    en: "This service does not list its models. Type a model ID instead.",
+    action: ACTION_CHANNELS,
+  },
+  channel_stale: {
+    zh: "渠道配置已被更新，请刷新后重试。",
+    en: "Channel configuration changed. Refresh and try again.",
+    action: ACTION_CHANNELS,
+  },
+  empty_response: {
+    zh: "翻译服务返回了空内容。",
+    en: "Provider returned an empty response.",
+    action: ACTION_MANAGER,
+  },
+  invalid_response: {
+    zh: "翻译服务返回的数据格式异常。",
+    en: "Provider returned an unexpected response format.",
+    action: ACTION_MANAGER,
+  },
+  invalid_routing: {
+    zh: "路由配置无效，请在 mistral 渠道页检查。",
+    en: "Invalid routing configuration. Check mistral Channels.",
+    action: ACTION_CHANNELS,
+  },
+  invalid_route: {
+    zh: "指定的路由配置无效，请刷新后重试。",
+    en: "Invalid route configuration. Refresh and try again.",
+    action: ACTION_CHANNELS,
+  },
+  empty_source: {
+    zh: "源文本为空，请填写内容后再试。",
+    en: "Source text is empty. Enter text and try again.",
+  },
+  duplicate_segment_index: {
+    zh: "请求里包含重复的段落编号，请重试。",
+    en: "The request contains duplicate segment indices. Please retry.",
+  },
+  invalid_segment_index: {
+    zh: "段落编号无效，请重试。",
+    en: "Invalid segment index. Please retry.",
+  },
+  stream_id_conflict: {
+    zh: "流式请求标识冲突，请重新发起翻译。",
+    en: "Stream identifier conflict. Please start a new translation.",
+  },
+  translation_model_not_ready: {
+    zh: "翻译模型尚未就绪，请等待加载完成或检查部署状态。",
+    en: "Translation model is not ready yet. Wait for loading or check deployments.",
+    action: ACTION_INSTANCES,
+  },
+  single_text_model: {
+    zh: "当前为单文本模型，请使用对应的推理接口。",
+    en: "This model accepts single text input only.",
+    action: ACTION_INSTANCES,
+  },
+
+  // 本地管理器与连接鉴权补齐
+  manager_updating: {
+    zh: "本地管理器正在更新并重启，请稍候数秒后再试。",
+    en: "Local mistral manager is updating and restarting. Retry shortly.",
+  },
+  manager_stopped: {
+    zh: "本地管理器已停止运行，请重新启动 mistral。",
+    en: "Local mistral manager has stopped. Relaunch mistral.",
+    action: ACTION_PAIR,
+  },
+  manager_connection_failed: {
+    zh: "连不上本地管理器 mistral，请确认它正在运行。",
+    en: "Could not reach local mistral manager. Make sure it is running.",
+    action: ACTION_PAIR,
+  },
+  manager_identity_mismatch: {
+    zh: "目标端口响应的不是预期的 mistral 实例，请检查端口配置。",
+    en: "The target port did not respond as the expected mistral instance.",
+    action: ACTION_PAIR,
+  },
+  loopback_required: {
+    zh: "本地管理器仅接受本机回环地址连接。",
+    en: "Local manager accepts loopback connections only.",
+    action: ACTION_PAIR,
+  },
+  host_rejected: {
+    zh: "请求 Host 被本地管理器拒绝，请检查访问地址。",
+    en: "Request Host was rejected by local mistral manager.",
+    action: ACTION_PAIR,
+  },
+  forbidden: {
+    zh: "当前请求没有执行此操作的权限。",
+    en: "This request is not permitted to perform the action.",
+    action: ACTION_PAIR,
+  },
+  invalid_token: {
+    zh: "本地管理器拒绝了访问凭证，请重新配对。",
+    en: "Local manager rejected the access token. Pair again.",
+    action: ACTION_PAIR,
+  },
+  invalid_exchange_code: {
+    zh: "一次性登录票据无效或已过期，请从托盘重新打开。",
+    en: "One-time sign-in code is invalid or expired. Reopen from the system tray.",
+    action: ACTION_MANAGER,
+  },
+  invalid_client_id: {
+    zh: "客户端标识无效，请重新发起配对。",
+    en: "Invalid client ID. Start pairing again.",
+    action: ACTION_PAIR,
+  },
+  invalid_client_type: {
+    zh: "不认识的客户端类型。",
+    en: "Unknown client type.",
+    action: ACTION_PAIR,
+  },
+  pairing_not_pending: {
+    zh: "该配对请求已处理或已过期，请刷新后重试。",
+    en: "This pairing request is no longer pending. Refresh and try again.",
+    action: ACTION_PAIR,
+  },
+  too_many_pending_pairings: {
+    zh: "待审批配对请求过多，请先在 mistral 处理现有请求。",
+    en: "Too many pending pairing requests. Handle existing ones in mistral first.",
+    action: ACTION_MANAGER,
+  },
+  rate_limited: {
+    zh: "请求过于频繁，请稍后再试。",
+    en: "Too many requests. Please try again shortly.",
+  },
+  method_not_allowed: {
+    zh: "接口不支持当前的请求方式。",
+    en: "HTTP method is not allowed for this endpoint.",
+  },
+  endpoint_unknown: {
+    zh: "未知的管理器接口，请检查扩展与管理器版本是否匹配。",
+    en: "Unknown manager endpoint. Check version compatibility.",
+    action: ACTION_MANAGER,
+  },
+  invalid_json: {
+    zh: "请求数据格式无效，请重试。",
+    en: "Invalid JSON request body. Please retry.",
+  },
+  invalid_request: {
+    zh: "请求格式或参数无效，请检查后重试。",
+    en: "Invalid request format or parameters. Check and try again.",
+  },
+  invalid_ui_events: {
+    zh: "诊断事件格式无效，已跳过上报。",
+    en: "Invalid diagnostic event payload.",
+  },
+  confirmation_required: {
+    zh: "此操作需要在 mistral 中确认后才能继续。",
+    en: "Confirmation is required in mistral before proceeding.",
+    action: ACTION_MANAGER,
+  },
+  desktop_action_required: {
+    zh: "此操作请在 mistral 桌面窗口中完成。",
+    en: "Please complete this action in the mistral desktop window.",
+    action: ACTION_MANAGER,
+  },
+  desktop_inprocess_only: {
+    zh: "此操作仅限 mistral 桌面端进程内使用。",
+    en: "This action is only available inside the mistral desktop app.",
+    action: ACTION_MANAGER,
+  },
+  platform_browser_open_unavailable: {
+    zh: "当前环境无法自动打开系统浏览器，请手动访问管理页。",
+    en: "Could not open the system browser automatically.",
+  },
+  platform_unsupported: {
+    zh: "当前操作系统暂不支持此功能。",
+    en: "This feature is not supported on the current platform.",
+  },
+
+  // 本地引擎、部署与模型资产补齐
+  engine_connection_failed: {
+    zh: "无法连接到本地推理引擎，请在 mistral 查看部署状态。",
+    en: "Could not connect to the local inference engine. Check mistral deployments.",
+    action: ACTION_INSTANCES,
+  },
+  engine_missing: {
+    zh: "尚未安装本地推理引擎，请在 mistral 下载。",
+    en: "Local inference engine is missing. Download it in mistral.",
+    action: ACTION_INSTANCES,
+  },
+  engine_binary_missing: {
+    zh: "本地推理引擎可执行文件缺失，请重新安装引擎。",
+    en: "Local inference engine binary is missing. Reinstall the engine in mistral.",
+    action: ACTION_INSTANCES,
+  },
+  engine_not_ready: {
+    zh: "本地推理引擎尚未就绪，请稍候重试。",
+    en: "Local inference engine is not ready yet. Retry shortly.",
+    action: ACTION_INSTANCES,
+  },
+  deployment_busy: {
+    zh: "该部署实例正忙，请等待当前任务完成。",
+    en: "This deployment is busy. Wait for the current operation to finish.",
+    action: ACTION_INSTANCES,
+  },
+  deployment_id_reserved: {
+    zh: "该部署 ID 为保留名称，请换一个名称。",
+    en: "This deployment ID is reserved. Choose another name.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_deployment_id: {
+    zh: "部署 ID 格式无效，请检查后重试。",
+    en: "Invalid deployment ID format.",
+    action: ACTION_INSTANCES,
+  },
+  stop_before_switch: {
+    zh: "切换前请先停止正在运行的本地模型实例。",
+    en: "Stop the running local model instance before switching.",
+    action: ACTION_INSTANCES,
+  },
+  previous_engine_missing: {
+    zh: "没有可回滚的上一版本推理引擎。",
+    en: "No previous runtime version is available to roll back to.",
+    action: ACTION_INSTANCES,
+  },
+  previous_model_missing: {
+    zh: "没有可回滚的上一版本模型。",
+    en: "No previous model version is available to roll back to.",
+    action: ACTION_INSTANCES,
+  },
+  asset_missing: {
+    zh: "找不到所需的资产文件，请在 mistral 重新下载。",
+    en: "Required asset file is missing. Download it again in mistral.",
+    action: ACTION_INSTANCES,
+  },
+  asset_signature_invalid: {
+    zh: "下载文件签名校验未通过，已停止安装。",
+    en: "Asset signature verification failed. Installation aborted.",
+    action: ACTION_MANAGER,
+  },
+  official_digest_missing: {
+    zh: "缺少官方完整性摘要，无法安全安装该文件。",
+    en: "Official integrity digest is missing; cannot install safely.",
+    action: ACTION_MANAGER,
+  },
+  manifest_invalid: {
+    zh: "更新或资产清单格式无效，请稍后重试。",
+    en: "Asset or update manifest is invalid. Retry later.",
+    action: ACTION_MANAGER,
+  },
+  supplement_repository_required: {
+    zh: "需要配置签名补充构建仓库地址。",
+    en: "A signed supplement repository is required.",
+    action: ACTION_MANAGER,
+  },
+  download_connection_failed: {
+    zh: "下载连接中断，请检查网络或镜像设置后重试。",
+    en: "Download connection failed. Check your network or mirror settings.",
+    action: ACTION_MANAGER,
+  },
+  installation_in_progress: {
+    zh: "已有安装任务正在运行，请等待完成。",
+    en: "An installation is already in progress. Wait for it to finish.",
+    action: ACTION_MANAGER,
+  },
+  task_in_progress: {
+    zh: "已有后台任务正在运行，请等待完成后重试。",
+    en: "Another background task is already running. Retry after it finishes.",
+    action: ACTION_MANAGER,
+  },
+  operation_failed: {
+    zh: "后台任务未能完成，请重试。",
+    en: "Background task failed. Please retry.",
+    action: ACTION_MANAGER,
+  },
+  invalid_asset: {
+    zh: "所选资产无效，请刷新列表后重试。",
+    en: "Invalid asset selection. Refresh the list and retry.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_backend: {
+    zh: "不支持指定的硬件加速后端。",
+    en: "Unsupported acceleration backend.",
+    action: ACTION_INSTANCES,
+  },
+  backend_invalid: {
+    zh: "不支持指定的硬件加速后端。",
+    en: "Unsupported acceleration backend.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_kind: {
+    zh: "不支持的资产或任务类型。",
+    en: "Unsupported asset or task type.",
+    action: ACTION_MANAGER,
+  },
+  invalid_language: {
+    zh: "不支持的界面或目标语言代码。",
+    en: "Unsupported language code.",
+    action: ACTION_MANAGER,
+  },
+  invalid_theme: {
+    zh: "不支持的主题设置。",
+    en: "Unsupported theme setting.",
+    action: ACTION_MANAGER,
+  },
+  invalid_idle_minutes: {
+    zh: "空闲自动卸载时间无效。",
+    en: "Invalid idle unload timeout value.",
+    action: ACTION_MANAGER,
+  },
+  invalid_mirror: {
+    zh: "镜像地址格式无效，请检查后重试。",
+    en: "Invalid mirror URL format.",
+    action: ACTION_MANAGER,
+  },
+  invalid_repository: {
+    zh: "仓库名称或地址无效。",
+    en: "Invalid repository identifier or URL.",
+    action: ACTION_MANAGER,
+  },
+  invalid_tuning: {
+    zh: "推理参数配置无效，请检查数值范围。",
+    en: "Invalid inference tuning parameters.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_isq: {
+    zh: "不支持的量化档位（ISQ）设置。",
+    en: "Unsupported ISQ quantization setting.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_kv_cache: {
+    zh: "不支持的 KV 缓存类型。",
+    en: "Unsupported KV cache setting.",
+    action: ACTION_INSTANCES,
+  },
+  paged_attention_memory_unsupported: {
+    zh: "当前后端不支持 PagedAttention 显存参数。",
+    en: "PagedAttention memory settings are not supported on this backend.",
+    action: ACTION_INSTANCES,
+  },
+  model_unknown: {
+    zh: "找不到指定的模型，请刷新列表。",
+    en: "Model not found. Refresh the list.",
+    action: ACTION_INSTANCES,
+  },
+  model_in_use: {
+    zh: "该模型正被部署使用，请先停止或删除相关部署。",
+    en: "This model is in use by a deployment. Stop or remove it first.",
+    action: ACTION_INSTANCES,
+  },
+  model_files_missing: {
+    zh: "模型目录缺少必要文件，请重新下载或导入。",
+    en: "Required model files are missing. Re-download or re-import.",
+    action: ACTION_INSTANCES,
+  },
+  model_weights_missing: {
+    zh: "找不到模型权重文件，请检查目录。",
+    en: "Model weight files are missing. Check the directory.",
+    action: ACTION_INSTANCES,
+  },
+  model_support_files_missing: {
+    zh: "缺少分词器或配置文件等模型附属文件。",
+    en: "Tokenizer or config files required by the model are missing.",
+    action: ACTION_INSTANCES,
+  },
+  model_format_unsupported: {
+    zh: "不支持该模型文件格式。",
+    en: "Unsupported model file format.",
+    action: ACTION_INSTANCES,
+  },
+  model_index_invalid: {
+    zh: "模型分片索引文件无效或已损坏。",
+    en: "Model shard index file is invalid or corrupted.",
+    action: ACTION_INSTANCES,
+  },
+  model_symlink_unsupported: {
+    zh: "模型导入不支持符号链接，请使用实际文件。",
+    en: "Symbolic links are not supported during model import.",
+    action: ACTION_INSTANCES,
+  },
+  invalid_model_path: {
+    zh: "模型路径无效，请检查目录是否存在。",
+    en: "Invalid model path. Verify the directory exists.",
+    action: ACTION_INSTANCES,
+  },
+  directory_missing: {
+    zh: "找不到指定的目录。",
+    en: "Specified directory does not exist.",
+    action: ACTION_MANAGER,
+  },
+  process_supervision_failed: {
+    zh: "本地推理进程托管异常，请在 mistral 查看日志。",
+    en: "Local engine process supervision failed. Check logs in mistral.",
+    action: ACTION_INSTANCES,
+  },
+
+  // OCR、存储、凭据与系统补齐
+  ocr_not_installed: {
+    zh: "尚未安装本地 OCR 引擎，请在 mistral 安装后再试。",
+    en: "Local OCR engine is not installed. Install it in mistral first.",
+    action: ACTION_MANAGER,
+  },
+  ocr_empty_text: {
+    zh: "图片中未识别到可翻译的文字。",
+    en: "No translatable text was detected in the image.",
+  },
+  ocr_failed: {
+    zh: "本地 OCR 识别失败，请重试或在 mistral 排查。",
+    en: "Local OCR failed. Retry or inspect mistral.",
+    action: ACTION_MANAGER,
+  },
+  storage_unavailable: {
+    zh: "翻译缓存暂时不可用，请稍后再试。",
+    en: "Translation cache is unavailable right now. Retry shortly.",
+    action: ACTION_MANAGER,
+  },
+  invalid_cache_budget: {
+    zh: "缓存容量上限无效。",
+    en: "Invalid cache budget value.",
+    action: ACTION_MANAGER,
+  },
+  invalid_clear_target: {
+    zh: "要清理的范围不明确，请重试。",
+    en: "Invalid cache clear target. Please retry.",
+    action: ACTION_MANAGER,
+  },
+  invalid_revision_key: {
+    zh: "修订标识无效或已过期，请刷新列表后重试。",
+    en: "The revision key is invalid or expired. Refresh and retry.",
+    action: ACTION_MANAGER,
+  },
+  cleanup_failed: {
+    zh: "清理旧文件失败，请检查文件是否被占用。",
+    en: "Failed to clean up old files. Check if files are in use.",
+    action: ACTION_MANAGER,
+  },
+  legacy_cleanup_forbidden: {
+    zh: "不允许清理该目录，仅支持删除旧版残留数据目录。",
+    en: "Cleanup is restricted to recognized legacy data directories.",
+    action: ACTION_MANAGER,
+  },
+  data_dir_locked: {
+    zh: "数据目录被另一个 mistral 实例占用。",
+    en: "Data directory is locked by another mistral instance.",
+    action: ACTION_MANAGER,
+  },
+  settings_write_failed: {
+    zh: "保存设置失败，请检查磁盘空间和写入权限。",
+    en: "Failed to save settings. Check disk space and permissions.",
+    action: ACTION_MANAGER,
+  },
+  state_file_empty: {
+    zh: "状态文件为空，已跳过读取。",
+    en: "State file is empty.",
+  },
+  credential_decrypt_failed: {
+    zh: "无法解密已保存的凭据，请重新填写密钥。",
+    en: "Could not decrypt stored credentials. Re-enter your key.",
+    action: ACTION_CHANNELS,
+  },
+  credential_store_failed: {
+    zh: "无法保存到系统钥匙串，请检查系统权限。",
+    en: "Could not save credentials to the system keychain.",
+    action: ACTION_MANAGER,
+  },
+  credential_store_unsupported: {
+    zh: "当前系统不支持安全凭据存储。",
+    en: "Secure credential storage is not supported on this system.",
+    action: ACTION_MANAGER,
+  },
+  autostart_failed: {
+    zh: "开机自启设置写入失败，请检查系统权限。",
+    en: "Failed to update login auto-start registration.",
+    action: ACTION_MANAGER,
+  },
 };
+
+const CANCEL_CODES = new Set([
+  "CANCELLED",
+  "cancelled",
+  "user_cancelled",
+  "dialog_cancelled",
+  "IMPORT_CANCELLED",
+  "AbortError",
+]);
 
 export interface ResolvedPageError {
   code: string;
@@ -318,7 +873,7 @@ export function resolvePageError(
         ? err
         : "FAILED";
   const code = raw.trim();
-  if (code === "CANCELLED" || /abort|cancel/i.test(code)) {
+  if (CANCEL_CODES.has(code)) {
     return {
       code: "CANCELLED",
       message: en ? "Operation cancelled." : "操作已取消。",
@@ -342,10 +897,48 @@ export function resolvePageError(
         : {}),
     };
   }
-  const m = /^(LOCAL_HTTP_|HTTP_|DEEPL_HTTP_|http_)(\d{3})$/.exec(code);
+  const m =
+    /^(local_http_|LOCAL_HTTP_|HTTP_|DEEPL_HTTP_|http_|PACK_HTTP_|RELEASE_HTTP_)(\d{3})$/.exec(
+      code,
+    );
   if (m) {
     const prefix = m[1];
     const status = Number(m[2]);
+    if (prefix === "local_http_") {
+      return {
+        code,
+        message: en
+          ? `Local mistral encountered an error (HTTP ${status}). Restart mistral and try again.`
+          : `本地 mistral 出错了（HTTP ${status}），请重启 mistral 后重试。`,
+        isCancelled: false,
+        action: {
+          kind: ACTION_MANAGER.kind,
+          route: ACTION_MANAGER.route,
+          label: en ? ACTION_MANAGER.enLabel : ACTION_MANAGER.zhLabel,
+        },
+      };
+    }
+    const targetZh =
+      prefix === "LOCAL_HTTP_"
+        ? "本地管理器"
+        : prefix === "PACK_HTTP_"
+          ? "词库服务器"
+          : prefix === "RELEASE_HTTP_"
+            ? "更新源"
+            : prefix === "DEEPL_HTTP_"
+              ? "DeepL 服务"
+              : "翻译服务";
+    const targetEn =
+      prefix === "LOCAL_HTTP_"
+        ? "Local manager"
+        : prefix === "PACK_HTTP_"
+          ? "Dictionary server"
+          : prefix === "RELEASE_HTTP_"
+            ? "Update server"
+            : prefix === "DEEPL_HTTP_"
+              ? "DeepL API"
+              : "Translation provider";
+
     if (prefix === "LOCAL_HTTP_" && (status === 401 || status === 403)) {
       return {
         code: "MANAGER_UNPAIRED",
@@ -366,8 +959,50 @@ export function resolvePageError(
       return {
         code,
         message: en
-          ? `Upstream rejected authentication or access (HTTP ${status}).`
-          : `上游服务拒绝鉴权或访问（HTTP ${status}），请检查渠道密钥。`,
+          ? `${targetEn} rejected authentication or access (HTTP ${status}). Check your key and permissions.`
+          : `${targetZh}拒绝鉴权或访问（HTTP ${status}），请检查渠道密钥或权限。`,
+        isCancelled: false,
+        action: {
+          kind: ACTION_CHANNELS.kind,
+          route: ACTION_CHANNELS.route,
+          label: en ? ACTION_CHANNELS.enLabel : ACTION_CHANNELS.zhLabel,
+        },
+      };
+    }
+    if (status === 404) {
+      return {
+        code,
+        message: en
+          ? `${targetEn} returned 404 Not Found. Check the configured URL or model name.`
+          : `${targetZh}返回 404 未找到，请检查地址、模型或仓库名称。`,
+        isCancelled: false,
+        action: {
+          kind: ACTION_CHANNELS.kind,
+          route: ACTION_CHANNELS.route,
+          label: en ? ACTION_CHANNELS.enLabel : ACTION_CHANNELS.zhLabel,
+        },
+      };
+    }
+    if (status === 413) {
+      return {
+        code,
+        message: en
+          ? `${targetEn} rejected the request as too large (HTTP 413).`
+          : `${targetZh}提示单次请求内容过大（HTTP 413）。`,
+        isCancelled: false,
+        action: {
+          kind: ACTION_MANAGER.kind,
+          route: ACTION_MANAGER.route,
+          label: en ? ACTION_MANAGER.enLabel : ACTION_MANAGER.zhLabel,
+        },
+      };
+    }
+    if (status === 400 || status === 422) {
+      return {
+        code,
+        message: en
+          ? `${targetEn} rejected the request parameters (HTTP ${status}). Check model and endpoint settings.`
+          : `${targetZh}拒绝了请求参数（HTTP ${status}），请核对模型名称与接口兼容性。`,
         isCancelled: false,
         action: {
           kind: ACTION_CHANNELS.kind,
@@ -380,8 +1015,8 @@ export function resolvePageError(
       return {
         code,
         message: en
-          ? "Rate limit reached (HTTP 429). Please retry shortly."
-          : "触发请求频率或配额限制（HTTP 429），请稍后重试。",
+          ? `${targetEn} reached its rate limit (HTTP 429). Please retry shortly.`
+          : `${targetZh}触发请求频率或配额限制（HTTP 429），请稍后重试。`,
         isCancelled: false,
         action: {
           kind: ACTION_CHANNELS.kind,
@@ -390,11 +1025,25 @@ export function resolvePageError(
         },
       };
     }
+    if (status >= 500) {
+      return {
+        code,
+        message: en
+          ? `${targetEn} encountered a server error (HTTP ${status}). Please retry shortly.`
+          : `${targetZh}暂时不可用或内部异常（HTTP ${status}），请稍后重试。`,
+        isCancelled: false,
+        action: {
+          kind: ACTION_MANAGER.kind,
+          route: ACTION_MANAGER.route,
+          label: en ? ACTION_MANAGER.enLabel : ACTION_MANAGER.zhLabel,
+        },
+      };
+    }
     return {
       code,
       message: en
-        ? `Service error (HTTP ${status}).`
-        : `翻译服务异常（HTTP ${status}）。`,
+        ? `${targetEn} returned unexpected HTTP status ${status}.`
+        : `${targetZh}返回异常状态（HTTP ${status}）。`,
       isCancelled: false,
       action: {
         kind: ACTION_MANAGER.kind,

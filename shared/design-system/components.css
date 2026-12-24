@@ -1563,17 +1563,107 @@ button.modal-close:active .ds-icon {
   display: grid;
   gap: 8px;
   max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast-stack[data-avoid-overlay="drawer"] {
+  right: auto;
+  left: 18px;
+  bottom: 18px;
+}
+
+.toast-stack[data-avoid-overlay="modal"],
+.toast-stack[data-avoid-overlay="both"] {
+  right: auto;
+  left: 18px;
+  top: calc(var(--titlebar-height, 0px) + 16px);
+  bottom: auto;
+}
+
+.toast-stack[data-avoid-overlay="drawer-behind"] {
+  z-index: 8800;
 }
 
 .toast {
-  padding: 10px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
   border: 1px solid var(--color-border-strong);
   border-inline-start: 3px solid var(--color-accent);
   border-radius: var(--radius-md);
   background: var(--color-raised);
   box-shadow: var(--material-shadow-strong);
   font-size: var(--font-sm);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
   animation: ds-page-enter 160ms var(--ease-out) both;
+}
+
+.toast-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.toast-message {
+  min-width: 0;
+}
+
+.toast-action {
+  flex: none;
+}
+
+button.toast-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: -2px -2px -2px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+button.toast-close:is(:hover, :focus-visible) {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+button.toast-close .ds-icon {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+button.toast-close:is(:hover, :focus-visible) .ds-icon {
+  transform: rotate(90deg);
+}
+
+button.toast-close:active .ds-icon {
+  transform: rotate(90deg) scale(0.85);
+}
+
+button[data-copy-state="unavailable"],
+button[data-copy-state="failed"] {
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.toast-close .ds-icon {
+    transition: none;
+  }
 }
 
 .toast[data-tone="success"] {

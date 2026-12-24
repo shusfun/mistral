@@ -217,11 +217,7 @@ export function ManagerSection({
           stopPolling(true);
           setPairing(null);
           setPairOutcome("expired");
-          feedbackStore.reportError(
-            "manager",
-            new Error(resolvePageError("PAIRING_EXPIRED", lang).message),
-            lang,
-          );
+          feedbackStore.reportError("manager", new Error("PAIRING_EXPIRED"), lang);
           return;
         }
         try {
