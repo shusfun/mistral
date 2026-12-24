@@ -28,6 +28,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /manage", a.manage)
 	mux.HandleFunc("GET /manage/", a.manage)
 	mux.HandleFunc("POST /api/v1/session", a.session)
+	mux.HandleFunc("POST /api/v1/session/code", a.sessionCode)
 	mux.HandleFunc("POST /api/v1/session/exchange", a.sessionExchange)
 	mux.HandleFunc("POST /api/v1/manager/quit", a.auth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]bool{"ok": true})
@@ -80,6 +81,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/extension/pair/revoke", a.auth(a.extensionPairRevoke))
 	mux.HandleFunc("POST /api/v1/extension/heartbeat", a.auth(a.extensionHeartbeat))
 	mux.HandleFunc("POST /api/v1/extension/open-dir", a.auth(func(w http.ResponseWriter, _ *http.Request) {
+		if a.root().isPluginMode() {
+			fail(w, http.StatusConflict, "plugin_managed_extension")
+			return
+		}
 		if err := OpenFolderInFileManager(a.ExtensionDirectory()); err != nil {
 			fail(w, 500, err.Error())
 			return
@@ -444,6 +449,14 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	if st := a.root().ensureTranslationStore(); st != nil {
 		storeStat = st.Status()
 	}
+	pluginMode := a.root().isPluginMode()
+	endpoint := "http://" + a.addr
+	if pluginMode && r != nil && r.Host != "" {
+		if _, port, splitErr := net.SplitHostPort(r.Host); splitErr == nil && port != "" {
+			// Behind WakeProxy, r.Host carries the public listener address while a.addr is an ephemeral backend port.
+			endpoint = "http://" + r.Host
+		}
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":                s,
 		"settings":              c,
@@ -462,9 +475,10 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"model_revision":        revision,
 		"deployment_revision":   fingerprint,
 		"deployments":           views,
-		"endpoint":              "http://" + a.addr,
+		"endpoint":              endpoint,
 		"selected_backend":      selectedBackend,
 		"update_result":         updateResult,
+		"plugin_mode":           pluginMode,
 	})
 }
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
@@ -553,6 +567,10 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_cache_budget")
 		return
 	}
+	if v.LaunchAtLogin != nil && a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_lifecycle")
+		return
+	}
 	if v.Mirrors != nil {
 		for _, m := range *v.Mirrors {
 			u, e := url.Parse(m)
@@ -601,6 +619,10 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.IdleMinutes != nil {
 		a.config.IdleMinutes = *v.IdleMinutes
+	}
+	if v.LaunchAtLogin != nil && a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_lifecycle")
+		return
 	}
 	if v.Mirrors != nil {
 		a.config.Mirrors = *v.Mirrors
@@ -694,6 +716,9 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	root := a.root()
+	root.activeSSE.Add(1)
+	defer root.activeSSE.Add(-1)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

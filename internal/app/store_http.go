@@ -369,6 +369,10 @@ func measureDirBytesBounded(dir string) int64 {
 }
 
 func (a *App) legacyStorageStatusHandler(w http.ResponseWriter, _ *http.Request) {
+	if a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_storage")
+		return
+	}
 	legacyPath, exists := legacyManagerDirPath(a.root().dataDir)
 	var bytes int64
 	if exists {
@@ -382,6 +386,10 @@ func (a *App) legacyStorageStatusHandler(w http.ResponseWriter, _ *http.Request)
 }
 
 func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request) {
+	if a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_storage")
+		return
+	}
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}

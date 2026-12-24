@@ -181,6 +181,9 @@ func (a *App) ExtensionDirectory() string {
 	root := a.root()
 	root.mu.Lock()
 	defer root.mu.Unlock()
+	if root.pluginMode {
+		return ""
+	}
 	if root.extensionInstallDir != "" {
 		return root.extensionInstallDir
 	}
@@ -539,9 +542,12 @@ func (a *App) extensionStatusSnapshot() map[string]any {
 	seen := root.lastExtensionSeen
 	extVer := root.lastExtensionVersion
 	dir := root.extensionInstallDir
+	pluginMode := root.pluginMode
 	bundleVer := root.extensionBundleVer
 	root.mu.Unlock()
-	if dir == "" {
+	if pluginMode {
+		dir = ""
+	} else if dir == "" {
 		dir = resolveExtensionInstallDir(root.dataDir)
 	}
 	if bundleVer == "" {

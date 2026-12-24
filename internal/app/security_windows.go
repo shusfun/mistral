@@ -11,7 +11,7 @@ import (
 	"unsafe"
 )
 
-func protectSecret(plain string) (string, error) {
+func protectSecretForMode(plain string, _ bool) (string, error) {
 	if plain == "" {
 		return "", nil
 	}
@@ -34,7 +34,7 @@ func protectSecret(plain string) (string, error) {
 	return "dpapi:" + base64.StdEncoding.EncodeToString(copied), nil
 }
 
-func unprotectSecret(stored string) (string, error) {
+func unprotectSecretForMode(stored string, _ bool) (string, error) {
 	if stored == "" {
 		return "", nil
 	}
@@ -102,4 +102,30 @@ func lockFileExclusive(path string) (func(), error) {
 		_ = windows.UnlockFileEx(h, 0, 1, 0, &unlockOl)
 		_ = windows.CloseHandle(h)
 	}, nil
+}
+
+// restrictFileToCurrentUser sets a protected DACL granting full access only to the current process user SID.
+func restrictFileToCurrentUser(path string) error {
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sddl := "D:P(A;;FA;;;" + tu.User.Sid.String() + ")"
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
 }

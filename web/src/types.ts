@@ -250,6 +250,7 @@ export interface StatusResponse {
   endpoint: string;
   selected_backend: string;
   update_result?: Record<string, unknown>;
+  plugin_mode?: boolean;
 }
 
 export interface GPUDetail {

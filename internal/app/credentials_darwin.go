@@ -7,12 +7,10 @@ package app
 #include <Security/Security.h>
 #include <stdlib.h>
 #include <string.h>
-static OSStatus readCredential(const char *account, UInt32 accountLen, UInt32 *len, void **data) {
-    const char *service = "com.shusfun.mistral.credentials";
+static OSStatus readCredential(const char *service, const char *account, UInt32 accountLen, UInt32 *len, void **data) {
     return SecKeychainFindGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
 }
-static OSStatus writeCredential(const char *account, UInt32 accountLen, const char *data, UInt32 len) {
-    const char *service = "com.shusfun.mistral.credentials";
+static OSStatus writeCredential(const char *service, const char *account, UInt32 accountLen, const char *data, UInt32 len) {
     return SecKeychainAddGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
 }
 */
@@ -26,24 +24,30 @@ import (
 	"unsafe"
 )
 
-func protectSecret(plain string) (string, error) {
+func protectSecretForMode(plain string, pluginMode bool) (string, error) {
 	if plain == "" {
 		return "", nil
 	}
+	svc := "com.shusfun.mistral.credentials"
+	if pluginMode {
+		svc = "com.shusfun.mistral.plugin.credentials"
+	}
+	cService := C.CString(svc)
+	defer C.free(unsafe.Pointer(cService))
 	sum := sha256.Sum256([]byte(plain))
 	account := hex.EncodeToString(sum[:])
 	name := C.CString(account)
 	defer C.free(unsafe.Pointer(name))
 	secret := C.CString(plain)
 	defer C.free(unsafe.Pointer(secret))
-	status := C.writeCredential(name, C.UInt32(len(account)), secret, C.UInt32(len(plain)))
+	status := C.writeCredential(cService, name, C.UInt32(len(account)), secret, C.UInt32(len(plain)))
 	if status != C.errSecSuccess && status != C.errSecDuplicateItem {
 		return "", errors.New("credential_store_failed")
 	}
 	return "keychain:" + account, nil
 }
 
-func unprotectSecret(stored string) (string, error) {
+func unprotectSecretForMode(stored string, pluginMode bool) (string, error) {
 	if stored == "" {
 		return "", nil
 	}
@@ -57,11 +61,17 @@ func unprotectSecret(stored string) (string, error) {
 	if len(account) != 64 {
 		return "", errors.New("credential_decrypt_failed")
 	}
+	svc := "com.shusfun.mistral.credentials"
+	if pluginMode {
+		svc = "com.shusfun.mistral.plugin.credentials"
+	}
+	cService := C.CString(svc)
+	defer C.free(unsafe.Pointer(cService))
 	name := C.CString(account)
 	defer C.free(unsafe.Pointer(name))
 	var size C.UInt32
 	var data unsafe.Pointer
-	if C.readCredential(name, C.UInt32(len(account)), &size, &data) != C.errSecSuccess {
+	if C.readCredential(cService, name, C.UInt32(len(account)), &size, &data) != C.errSecSuccess {
 		return "", errors.New("credential_decrypt_failed")
 	}
 	defer C.SecKeychainItemFreeContent(nil, data)

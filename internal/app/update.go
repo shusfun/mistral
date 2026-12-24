@@ -34,6 +34,9 @@ func (a *App) manifest(ctx context.Context) (update.Manifest, error) {
 
 // UpdateManifest is shared by native and HTTP update entry points.
 func (a *App) UpdateManifest(ctx context.Context) (update.Manifest, error) {
+	if a.isPluginMode() {
+		return update.Manifest{}, fmt.Errorf("plugin_managed_updates")
+	}
 	if UpdateRepository == "" {
 		return update.Manifest{}, fmt.Errorf("update_repository_unconfigured")
 	}

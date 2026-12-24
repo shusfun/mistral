@@ -77,13 +77,13 @@ func TestParseCLIMistralPortAndLoopback(t *testing.T) {
 		}
 	}
 
-	t.Run("uses MISTRAL_PORT when addr not specified", func(t *testing.T) {
+	t.Run("ignores MISTRAL_PORT in standalone mode", func(t *testing.T) {
 		cfg, err := parseCLI([]string{"--no-open"}, envPort("21000"), nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.addr != "127.0.0.1:21000" {
-			t.Fatalf("addr = %q, want 127.0.0.1:21000", cfg.addr)
+		if cfg.addr != defaultListenAddr {
+			t.Fatalf("addr = %q, want %q", cfg.addr, defaultListenAddr)
 		}
 	})
 
@@ -133,8 +133,8 @@ func TestParseCLIMistralPortAndLoopback(t *testing.T) {
 	})
 
 	for _, bad := range []string{"abc", "-1", "65536", "0.0.0.0:19820", "19820x"} {
-		t.Run("rejects invalid MISTRAL_PORT "+bad, func(t *testing.T) {
-			if _, err := parseCLI(nil, envPort(bad), nil); err == nil {
+		t.Run("rejects invalid MISTRAL_PORT in plugin mode "+bad, func(t *testing.T) {
+			if _, err := parseCLI([]string{"--plugin-mode", "--data-dir", "/tmp/d"}, envPort(bad), nil); err == nil {
 				t.Fatalf("expected error for MISTRAL_PORT=%q", bad)
 			}
 		})

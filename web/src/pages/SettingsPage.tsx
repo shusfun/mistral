@@ -55,6 +55,7 @@ export function SettingsPage({
   const en = uiLang === "en";
 
   const cfg = data.settings;
+  const pluginMode = Boolean(data.plugin_mode);
   const [freshCheck, setFreshCheck] = useState<UpdateCheckView | null>(null);
   const [legacyDir, setLegacyDir] = useState<{
     exists: boolean;
@@ -63,6 +64,7 @@ export function SettingsPage({
   } | null>(null);
 
   const refreshLegacyDir = async () => {
+    if (pluginMode) return;
     try {
       const s = await api<{ exists: boolean; path: string; bytes: number }>(
         "/api/v1/storage/legacy",
@@ -74,8 +76,10 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    void refreshLegacyDir();
-  }, []);
+    if (!pluginMode) {
+      void refreshLegacyDir();
+    }
+  }, [pluginMode]);
 
   useEffect(() => {
     if (!trayUpdateCheck) return;
@@ -239,7 +243,7 @@ export function SettingsPage({
               auto_start: autoStart,
               idle_minutes: Number(idleMinutes) || 0,
               max_running_deployments: Number(maxRunning) || 0,
-              launch_at_login: launchAtLogin,
+              ...(pluginMode ? {} : { launch_at_login: launchAtLogin }),
               screenshot_hotkey: screenshotHotkey.trim(),
               mirrors,
               allowed_extensions,
@@ -409,29 +413,35 @@ export function SettingsPage({
           <span class="hint">{data.platform}</span>
         </div>
 
-        <div class="actions" style={{ margin: 0 }}>
-          <Button
-            size="sm"
-            icon={<IconRefresh size={13} />}
-            busy={store.isBusy("updates:check")}
-            onClick={handleCheckUpdate}
-          >
-            {en ? "Check Updates" : "检查新版本"}
-          </Button>
-          {freshCheck?.available ? (
+        {!pluginMode ? (
+          <div class="actions" style={{ margin: 0 }}>
             <Button
               size="sm"
-              variant="primary"
-              icon={<IconDownload size={13} />}
-              busy={store.isBusy("updates:install")}
-              onClick={() => void handleInstallUpdate(false)}
+              icon={<IconRefresh size={13} />}
+              busy={store.isBusy("updates:check")}
+              onClick={handleCheckUpdate}
             >
-              {en
-                ? `Install v${freshCheck.manifest?.version?.replace(/^v/, "")}`
-                : `下载安装 v${freshCheck.manifest?.version?.replace(/^v/, "")}`}
+              {en ? "Check Updates" : "检查新版本"}
             </Button>
-          ) : null}
-        </div>
+            {freshCheck?.available ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<IconDownload size={13} />}
+                busy={store.isBusy("updates:install")}
+                onClick={() => void handleInstallUpdate(false)}
+              >
+                {en
+                  ? `Install v${freshCheck.manifest?.version?.replace(/^v/, "")}`
+                  : `下载安装 v${freshCheck.manifest?.version?.replace(/^v/, "")}`}
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <Badge tone="neutral">
+            {en ? "Updates managed by Berth" : "由 Berth 宿主托管更新"}
+          </Badge>
+        )}
       </div>
 
       <FeedbackBanner scope="updates-check" lang={uiLang} />
@@ -781,14 +791,16 @@ export function SettingsPage({
           <Switch checked={autoStart} onChange={(c) => setAutoStart(c)} />
         </SettingRow>
 
-        <SettingRow
-          title={en ? "Launch Minimized at Login" : "开机登录时静默启动到系统托盘"}
-        >
-          <Switch
-            checked={launchAtLogin}
-            onChange={(c) => setLaunchAtLogin(c)}
-          />
-        </SettingRow>
+        {!pluginMode ? (
+          <SettingRow
+            title={en ? "Launch Minimized at Login" : "开机登录时静默启动到系统托盘"}
+          >
+            <Switch
+              checked={launchAtLogin}
+              onChange={(c) => setLaunchAtLogin(c)}
+            />
+          </SettingRow>
+        ) : null}
 
         <SettingRow
           title={
@@ -911,7 +923,7 @@ export function SettingsPage({
           </div>
         </SettingRow>
 
-        {legacyDir?.exists ? (
+        {!pluginMode && legacyDir?.exists ? (
           <SettingRow
             title={
               en

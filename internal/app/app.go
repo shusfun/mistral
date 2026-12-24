@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -155,8 +156,11 @@ type App struct {
 	dataLock                 *DataDirLock
 	exchangeCodes            map[string]exchangeTicket
 	recoveredFromBackup      bool
+	freshState               bool
 	updating                 bool
 	pluginMode               bool
+	pluginBootstrapKey       string
+	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
 	ocr                      *OCRSupervisor
@@ -183,6 +187,10 @@ func randomToken() string {
 }
 
 func loadPersistedFile(path string) (persistedState, error) {
+	return loadPersistedFileForMode(path, false)
+}
+
+func loadPersistedFileForMode(path string, pluginMode bool) (persistedState, error) {
 	var out persistedState
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -194,20 +202,20 @@ func loadPersistedFile(path string) (persistedState, error) {
 	if err := json.Unmarshal(b, &out); err != nil {
 		return out, err
 	}
-	tok, err := unprotectSecret(out.Config.Token)
+	tok, err := unprotectSecretForMode(out.Config.Token, pluginMode)
 	if err != nil {
 		return out, err
 	}
-	cloudKey, err := unprotectSecret(out.Config.CloudAPIKey)
+	cloudKey, err := unprotectSecretForMode(out.Config.CloudAPIKey, pluginMode)
 	if err != nil {
 		return out, err
 	}
-	deeplKey, err := unprotectSecret(out.Config.DeepLKey)
+	deeplKey, err := unprotectSecretForMode(out.Config.DeepLKey, pluginMode)
 	if err != nil {
 		return out, err
 	}
 	for i := range out.Config.ExtensionTokens {
-		et, err := unprotectSecret(out.Config.ExtensionTokens[i].Token)
+		et, err := unprotectSecretForMode(out.Config.ExtensionTokens[i].Token, pluginMode)
 		if err != nil {
 			return out, err
 		}
@@ -220,6 +228,15 @@ func loadPersistedFile(path string) (persistedState, error) {
 }
 
 func New(addr, dir string) (*App, error) {
+	return newApp(addr, dir, false)
+}
+
+// NewPlugin constructs an App already isolated in plugin mode before loading or persisting credentials.
+func NewPlugin(addr, dir string) (*App, error) {
+	return newApp(addr, dir, true)
+}
+
+func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("loopback_required")
@@ -230,6 +247,10 @@ func New(addr, dir string) (*App, error) {
 	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
+	}
+	defaultIdle := 30
+	if pluginMode {
+		defaultIdle = pluginDefaultIdleMinutes
 	}
 	a := &App{
 		addr:          addr,
@@ -242,20 +263,23 @@ func New(addr, dir string) (*App, error) {
 		closed:        make(chan struct{}),
 		client:        &http.Client{},
 		state:         State{State: "stopped", UpdatedAt: time.Now().UTC()},
+		pluginMode:    pluginMode,
 	}
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
 	a.resourceQueue = make(chan struct{}, 1)
-	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: 30, TranslateRouting: "local-first"}
+	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: defaultIdle, TranslateRouting: "local-first"}
 
-	d, err := loadPersistedFile(a.statePath)
+	d, err := loadPersistedFileForMode(a.statePath, pluginMode)
 	if err == nil {
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
-	} else if !os.IsNotExist(err) {
+	} else if os.IsNotExist(err) {
+		a.freshState = true
+	} else {
 		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
-		bak, bakErr := loadPersistedFile(a.statePath + ".bak")
+		bak, bakErr := loadPersistedFileForMode(a.statePath+".bak", pluginMode)
 		if bakErr != nil {
 			return nil, fmt.Errorf("state_corrupt: %w", err)
 		}
@@ -301,6 +325,11 @@ func New(addr, dir string) (*App, error) {
 	if err = a.save(); err != nil {
 		return nil, err
 	}
+	if pluginMode {
+		if err = a.ensurePluginBootstrapKey(); err != nil {
+			return nil, err
+		}
+	}
 	return a, nil
 }
 
@@ -328,25 +357,26 @@ func (a *App) save() error {
 	defer a.persist.Unlock()
 	a.mu.Lock()
 	cfgCopy := a.config
+	pluginMode := a.pluginMode
 	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), a.config.ExtensionTokens...)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
 	a.mu.Unlock()
 
-	protTok, err := protectSecret(cfgCopy.Token)
+	protTok, err := protectSecretForMode(cfgCopy.Token, pluginMode)
 	if err != nil {
 		return err
 	}
-	protCloud, err := protectSecret(cfgCopy.CloudAPIKey)
+	protCloud, err := protectSecretForMode(cfgCopy.CloudAPIKey, pluginMode)
 	if err != nil {
 		return err
 	}
-	protDeepL, err := protectSecret(cfgCopy.DeepLKey)
+	protDeepL, err := protectSecretForMode(cfgCopy.DeepLKey, pluginMode)
 	if err != nil {
 		return err
 	}
 	for i := range cfgCopy.ExtensionTokens {
-		pt, err := protectSecret(cfgCopy.ExtensionTokens[i].Token)
+		pt, err := protectSecretForMode(cfgCopy.ExtensionTokens[i].Token, pluginMode)
 		if err != nil {
 			return err
 		}
@@ -404,11 +434,22 @@ func (a *App) token() string        { a.mu.Lock(); defer a.mu.Unlock(); return a
 func (a *App) stateSnapshot() State { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
 // SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
-// disabling self-update endpoints so updates are handled by the host.
+// isolating host resources, disabling self-update endpoints, and managing the
+// ephemeral loopback bootstrap key for one-time management page login.
 func (a *App) SetPluginMode(v bool) {
 	a.mu.Lock()
 	a.pluginMode = v
+	if v && a.freshState && a.config.IdleMinutes == 30 {
+		a.config.IdleMinutes = pluginDefaultIdleMinutes
+	}
 	a.mu.Unlock()
+	if v {
+		if err := a.ensurePluginBootstrapKey(); err != nil {
+			slog.Warn("plugin.bootstrap_key_failed", "error", err)
+		}
+	} else {
+		a.removePluginBootstrapKey()
+	}
 }
 
 func (a *App) isPluginMode() bool {
@@ -430,12 +471,19 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 	if !ready {
 		status = 503
 	}
+	activeOps := a.activeOperationCount()
+	activeReqs := a.activeRequestCount()
+	activeSSE := a.root().activeSSE.Load()
 	resp := map[string]any{
 		"ok":                ready,
 		"service":           "mistral",
 		"version":           Version,
 		"extension_version": a.ExtensionBundleVersion(),
 		"instance":          a.instance(),
+		"busy":              activeOps > 0 || activeReqs > 0 || activeSSE > 0,
+		"active_operations": activeOps,
+		"active_requests":   activeReqs,
+		"active_sse":        activeSSE,
 	}
 	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
 	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {
@@ -494,6 +542,7 @@ func (a *App) ServeListener(l net.Listener) error {
 
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
+		a.removePluginBootstrapKey()
 		close(a.closed)
 		for _, child := range a.children() {
 			child.stopEngine()
@@ -610,6 +659,29 @@ func (a *App) operationTrace(id string) string {
 }
 
 func (a *App) String() string { return fmt.Sprintf("mistral %s", Version) }
+
+func (a *App) activeOperationCount() int {
+	a.mu.Lock()
+	total := 0
+	for _, op := range a.operations {
+		if op.State == "running" {
+			total++
+		}
+	}
+	a.mu.Unlock()
+	if a.parent == nil {
+		for _, child := range a.children() {
+			child.mu.Lock()
+			for _, op := range child.operations {
+				if op.State == "running" {
+					total++
+				}
+			}
+			child.mu.Unlock()
+		}
+	}
+	return total
+}
 
 func (a *App) activeRequestCount() int {
 	a.mu.Lock()

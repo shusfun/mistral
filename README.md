@@ -34,14 +34,17 @@ Go / Wails v3.1.0 桌面本地模型与网页翻译工作台，通过独立的 [
 
 ## 作为 Berth 插件安装
 
-除了独立安装版，本仓库也提供 [Berth](https://github.com/shusfun/berth) 外部插件打包入口（`berth/berth-plugin.json`、`berth/page/index.html`、`cmd/berth-sidecar` 与 `--plugin-mode`）：
+除了独立安装版，本仓库也提供 [Berth](https://github.com/shusTeam/berth) 外部插件打包入口（`berth/berth-plugin.json`、`berth/page/index.html`、`cmd/berth-sidecar` 与 `--plugin-mode`）：
 
-- **插件隔离模式（`--plugin-mode`）**：强制无窗口运行、必须显式传入 `--data-dir`、跳过内置浏览器扩展同步、跳过品牌快捷方式迁移、跳过托盘/GUI 与自更新检查（更新交由 Berth 托管）；支持通过 `MISTRAL_PORT` 指定端口（`--addr` 优先），仍强制仅监听回环地址。
-- **与单独安装版共存**：插件服务优先申请 `127.0.0.1:19820`，若单独安装版已占用该端口则自动退让到其他回环端口运行，两者数据目录彼此隔离；浏览器扩展默认连接 `19820`，仍指向单独安装版。
+- **插件隔离模式（`--plugin-mode`）**：强制无窗口运行、必须显式传入 `--data-dir`、跳过内置浏览器扩展同步、跳过品牌快捷方式迁移、跳过托盘/GUI 与自更新，并拦截 `launch_at_login`、扩展目录打开与旧版 `mistral-gui` 目录扫描/清理；仅在插件模式下读取 `MISTRAL_PORT`（`--addr` 优先，仍强制仅监听回环地址）；macOS 钥匙串使用独立 service 名（`com.shusfun.mistral.plugin.credentials`）。
+- **管理页免登通道**：插件模式启动时在 `--data-dir` 内生成临时引导密钥 `plugin-manage.key`（POSIX `0600` / Windows 当前用户独占 DACL，退出时删除）；sidecar 只读方法 `mistral.open_manage` 持该密钥向 `POST /api/v1/session/code` 换取 60 秒一次性 `#exchange=<code>` 路径后由宿主打开管理页。
+- **与单独安装版共存**：插件版不再首选 `19820`，由 Berth 分配独立回环端口（在插件页显示），避免唤醒代理在独立安装版之前占用 `19820`；两者数据目录彼此隔离，浏览器扩展默认仍连接 `127.0.0.1:19820`（单独安装版）。
 - **打包与安装**：
-  - Windows：`pwsh -File scripts/berth-plugin-pack.ps1`
-  - macOS：`sh scripts/berth-plugin-pack.sh`
-  - 若环境变量 `BERTH_PLUGIN_SIGNING_DIR`（含 `root.key`、`publisher.key`）已设置且 `PATH` 中存在 `berth`，脚本会自动调用 `berth plugin pack` 生成签名包；否则只产出未签名 stage 目录，可通过 `berth plugin add <stage目录>` 作为本地开发插件安装。
+  - Windows：`pwsh -File scripts/berth-plugin-pack.ps1`（支持 `-SkipWebBuild`、`-Version`、`-SupplementRepository`、`-UpdatePublicKey`）
+  - macOS：`sh scripts/berth-plugin-pack.sh`（支持 `SKIP_WEB_BUILD=1`、`VERSION`、`SUPPLEMENT_REPOSITORY`、`UPDATE_PUBLIC_KEY`）
+  - 打包脚本构建前清空 stage 目录，默认带 `-tags production`、注入清单中的 `version` 与 `repo`（作为 `SupplementRepository` 供 OCR 与补充推理引擎下载，保留 `UpdateRepository` 为空）、并在设置 `UPDATE_PUBLIC_KEY` 时启用下载签名校验；同时在打包前构建/校验 `internal/app/static/index.html`。
+  - 默认流为 `github:<owner>/<repo>`（由清单 `repo` 转小写推出），可通过 `BERTH_PLUGIN_STREAM` 覆盖；透传 `BERTH_PLUGIN_SEQUENCE`、`BERTH_PLUGIN_PREVIOUS`、`BERTH_PLUGIN_EXPIRES`（`github:` 与 `https://` 流必须提供 sequence 或 previous，默认有效期 90 天）。
+  - 支持两阶段打包：`BERTH_PLUGIN_UNSIGNED=1`（或 `-Unsigned`）调 `berth plugin pack --unsigned --manifest berth/berth-plugin.json` 产出无私钥平台产物；汇总签名阶段调 `berth plugin sign --manifest berth/berth-plugin.json --artifacts ... --stream ... --root-key-file ... --publisher-key-file ...`。若设置了 `BERTH_PLUGIN_SIGNING_DIR` 但缺密钥或找不到 `berth`，脚本非 0 退出。
 
 ## 本地构建与开发
 

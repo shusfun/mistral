@@ -307,25 +307,27 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             : "轻译浏览器扩展加载与配对"
         }
         actions={
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<IconExternalLink size={13} />}
-            onClick={() =>
-              void runTracked(
-                { key: "conn:open-ext-dir", scope: "connection", lang: uiLang },
-                async () => {
-                  if (isDesktopMode) {
-                    await nativeCommand("open-extension-dir");
-                  } else {
-                    await api("/api/v1/extension/open-dir", {});
-                  }
-                },
-              )
-            }
-          >
-            {en ? "Open Extension Folder" : "打开扩展目录"}
-          </Button>
+          !data.plugin_mode ? (
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<IconExternalLink size={13} />}
+              onClick={() =>
+                void runTracked(
+                  { key: "conn:open-ext-dir", scope: "connection", lang: uiLang },
+                  async () => {
+                    if (isDesktopMode) {
+                      await nativeCommand("open-extension-dir");
+                    } else {
+                      await api("/api/v1/extension/open-dir", {});
+                    }
+                  },
+                )
+              }
+            >
+              {en ? "Open Extension Folder" : "打开扩展目录"}
+            </Button>
+          ) : undefined
         }
         padded
       >

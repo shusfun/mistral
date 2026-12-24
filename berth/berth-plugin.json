@@ -19,9 +19,10 @@
   },
   "sidecar": {
     "command": "bin/mistral-berth-sidecar",
+    "args": ["--data-dir", "{work_dir}/data"],
     "mode": "oneshot",
-    "methods": ["mistral.status"],
-    "read_methods": ["mistral.status"],
+    "methods": ["mistral.status", "mistral.open_manage"],
+    "read_methods": ["mistral.status", "mistral.open_manage"],
     "timeout_sec": 15
   },
   "services": [
@@ -38,7 +39,6 @@
       ],
       "port_env": "MISTRAL_PORT",
       "port": {
-        "preferred": 19820,
         "policy": "yield"
       },
       "health": {
@@ -54,7 +54,7 @@
       },
       "protection": "none",
       "lease_kind": "service",
-      "est_mem_mb": 512
+      "est_mem_mb": 2560
     }
   ]
 }

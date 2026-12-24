@@ -4,8 +4,9 @@ set -eu
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 STAGE_DIR="${STAGE_DIR:-$REPO_ROOT/dist/berth-plugin/stage/mistral}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist/berth-plugin/out}"
-STREAM="${BERTH_PLUGIN_STREAM:-local:mistral}"
 GOOS_TARGET="${GOOS_TARGET:-darwin}"
+SKIP_WEB_BUILD="${SKIP_WEB_BUILD:-0}"
+UNSIGNED="${BERTH_PLUGIN_UNSIGNED:-0}"
 
 if [ -z "${GOARCH_TARGET:-}" ]; then
   MACHINE="$(uname -m)"
@@ -21,50 +22,148 @@ fi
 
 MANIFEST_PATH="$REPO_ROOT/berth/berth-plugin.json"
 PAGE_PATH="$REPO_ROOT/berth/page/index.html"
+STATIC_INDEX="$REPO_ROOT/internal/app/static/index.html"
 test -f "$MANIFEST_PATH"
 test -f "$PAGE_PATH"
 
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/page"
+read_manifest_field() {
+  field="$1"
+  if command -v node >/dev/null 2>&1; then
+    node -e "const m = require(process.argv[1]); console.log(m[process.argv[2]] || '');" "$MANIFEST_PATH" "$field"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get(sys.argv[2], ''))" "$MANIFEST_PATH" "$field"
+  else
+    echo "缺少 node 或 python3 以读取清单字段: $field" >&2
+    exit 1
+  fi
+}
+
+MANIFEST_VERSION="$(read_manifest_field version)"
+MANIFEST_REPO="$(read_manifest_field repo)"
+if [ -z "$MANIFEST_VERSION" ] || [ -z "$MANIFEST_REPO" ]; then
+  echo "berth-plugin.json 缺少 version 或 repo" >&2
+  exit 1
+fi
+
+DEFAULT_STREAM="github:$(printf '%s' "$MANIFEST_REPO" | tr '[:upper:]' '[:lower:]')"
+STREAM="$(printf '%s' "${BERTH_PLUGIN_STREAM:-$DEFAULT_STREAM}" | tr '[:upper:]' '[:lower:]')"
+VERSION="${VERSION:-$MANIFEST_VERSION}"
+SUPPLEMENT_REPOSITORY="${SUPPLEMENT_REPOSITORY:-$MANIFEST_REPO}"
+UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
+if [ -z "$UPDATE_PUBLIC_KEY" ]; then
+  echo "警告: 未设置 UPDATE_PUBLIC_KEY；补充推理引擎与 OCR 下载将跳过 Ed25519 签名校验。" >&2
+fi
 
 cd "$REPO_ROOT"
 
-if [ "$GOOS_TARGET" = "darwin" ]; then
+if [ "$SKIP_WEB_BUILD" != "1" ]; then
+  if command -v npm >/dev/null 2>&1; then
+    echo "Building bundled web interface..."
+    if [ ! -d "$REPO_ROOT/web/node_modules" ]; then
+      npm --prefix "$REPO_ROOT/web" ci
+    fi
+    npm --prefix "$REPO_ROOT/web" run check
+    npm --prefix "$REPO_ROOT/web" run build
+  else
+    echo "未检测到 npm，跳过 web 构建（需确保 internal/app/static/index.html 已预构建）。" >&2
+  fi
+fi
+
+if [ ! -s "$STATIC_INDEX" ]; then
+  echo "缺少或为空的前端静态产物: $STATIC_INDEX" >&2
+  exit 1
+fi
+
+# Clean stage directory before building (guard against dangerous paths).
+case "$STAGE_DIR" in
+  ""|"/"|"$REPO_ROOT")
+    echo "拒绝清空不安全的 STAGE_DIR: $STAGE_DIR" >&2
+    exit 1
+    ;;
+esac
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/page"
+
+EXT=""
+GUI_LDFLAG=""
+if [ "$GOOS_TARGET" = "windows" ]; then
+  EXT=".exe"
+  GUI_LDFLAG="-H windowsgui"
+  CGO_MISTRAL=0
+elif [ "$GOOS_TARGET" = "darwin" ]; then
   CGO_MISTRAL=1
 else
   CGO_MISTRAL=0
 fi
 
-echo "Building mistral ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=$CGO_MISTRAL)"
+APP_PKG="github.com/shusfun/mistral/internal/app"
+# Note: UpdateRepository intentionally remains empty in plugin mode (updates managed by Berth).
+MISTRAL_LDFLAGS="-s -w ${GUI_LDFLAG} -X ${APP_PKG}.Version=${VERSION} -X ${APP_PKG}.SupplementRepository=${SUPPLEMENT_REPOSITORY} -X ${APP_PKG}.UpdatePublicKey=${UPDATE_PUBLIC_KEY}"
+
+echo "Building mistral ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=$CGO_MISTRAL, version=$VERSION, supplement=$SUPPLEMENT_REPOSITORY)"
 CGO_ENABLED="$CGO_MISTRAL" GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" \
-  go build -trimpath -ldflags="-s -w" -o "$STAGE_DIR/bin/mistral" ./cmd/mistral
+  go build -tags production -trimpath -ldflags="$MISTRAL_LDFLAGS" -o "$STAGE_DIR/bin/mistral$EXT" ./cmd/mistral
 
 echo "Building mistral-berth-sidecar ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=0)"
 CGO_ENABLED=0 GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" \
-  go build -trimpath -ldflags="-s -w" -o "$STAGE_DIR/bin/mistral-berth-sidecar" ./cmd/berth-sidecar
+  go build -trimpath -ldflags="-s -w" -o "$STAGE_DIR/bin/mistral-berth-sidecar$EXT" ./cmd/berth-sidecar
 
-chmod +x "$STAGE_DIR/bin/mistral" "$STAGE_DIR/bin/mistral-berth-sidecar"
+if [ "$GOOS_TARGET" != "windows" ]; then
+  chmod +x "$STAGE_DIR/bin/mistral$EXT" "$STAGE_DIR/bin/mistral-berth-sidecar$EXT"
+fi
 cp -f "$MANIFEST_PATH" "$STAGE_DIR/berth-plugin.json"
 cp -f "$PAGE_PATH" "$STAGE_DIR/page/index.html"
 
 echo "Stage ready: $STAGE_DIR"
 
-if [ -n "${BERTH_PLUGIN_SIGNING_DIR:-}" ] && command -v berth >/dev/null 2>&1; then
+# Centralized Berth CLI pack invocation (K3 final CLI contract):
+#   Phase 1 (unsigned): berth plugin pack --unsigned --manifest "$MANIFEST_PATH" --stage "$GOOS_TARGET/$GOARCH_TARGET=$STAGE_DIR" --out "$OUT_DIR"
+#   Phase 2 (sign):     berth plugin sign --manifest "$MANIFEST_PATH" --artifacts <dir>... --stream "$STREAM" --root-key-file <f> --publisher-key-file <f> --out <dir> [--sequence N | --previous <dir>] [--expires <d>]
+#   Single-step:        berth plugin pack --manifest "$MANIFEST_PATH" --stage "$GOOS_TARGET/$GOARCH_TARGET=$STAGE_DIR" --stream "$STREAM" --root-key-file <f> --publisher-key-file <f> --out "$OUT_DIR" [--sequence N | --previous <dir>] [--expires <d>]
+invoke_berth_pack() {
+  mode="$1"
+  root_key_file="${2:-}"
+  publisher_key_file="${3:-}"
+  mkdir -p "$OUT_DIR"
+  set -- plugin pack --manifest "$MANIFEST_PATH" --stage "$GOOS_TARGET/$GOARCH_TARGET=$STAGE_DIR" --out "$OUT_DIR"
+  if [ "$mode" = "unsigned" ]; then
+    set -- "$@" --unsigned
+  else
+    set -- "$@" --stream "$STREAM" --root-key-file "$root_key_file" --publisher-key-file "$publisher_key_file"
+    if [ -n "${BERTH_PLUGIN_SEQUENCE:-}" ]; then
+      set -- "$@" --sequence "$BERTH_PLUGIN_SEQUENCE"
+    fi
+    if [ -n "${BERTH_PLUGIN_PREVIOUS:-}" ]; then
+      set -- "$@" --previous "$BERTH_PLUGIN_PREVIOUS"
+    fi
+    if [ -n "${BERTH_PLUGIN_EXPIRES:-}" ]; then
+      set -- "$@" --expires "$BERTH_PLUGIN_EXPIRES"
+    fi
+  fi
+  berth "$@"
+}
+
+if [ "$UNSIGNED" = "1" ]; then
+  if ! command -v berth >/dev/null 2>&1; then
+    echo "错误: 已请求 BERTH_PLUGIN_UNSIGNED=1，但 PATH 上未找到 berth CLI。" >&2
+    exit 1
+  fi
+  invoke_berth_pack unsigned
+  echo "Unsigned artifact ready: $OUT_DIR"
+elif [ -n "${BERTH_PLUGIN_SIGNING_DIR:-}" ]; then
+  if ! command -v berth >/dev/null 2>&1; then
+    echo "错误: 已设置 BERTH_PLUGIN_SIGNING_DIR，但 PATH 上未找到 berth CLI。" >&2
+    exit 1
+  fi
   ROOT_KEY="$BERTH_PLUGIN_SIGNING_DIR/root.key"
   PUB_KEY="$BERTH_PLUGIN_SIGNING_DIR/publisher.key"
   if [ ! -f "$ROOT_KEY" ] || [ ! -f "$PUB_KEY" ]; then
-    echo "BERTH_PLUGIN_SIGNING_DIR 缺少 root.key 或 publisher.key: $BERTH_PLUGIN_SIGNING_DIR" >&2
+    echo "错误: BERTH_PLUGIN_SIGNING_DIR 缺少 root.key 或 publisher.key: $BERTH_PLUGIN_SIGNING_DIR" >&2
     exit 1
   fi
-  mkdir -p "$OUT_DIR"
-  berth plugin pack \
-    --manifest "$STAGE_DIR/berth-plugin.json" \
-    --stage "$GOOS_TARGET/$GOARCH_TARGET=$STAGE_DIR" \
-    --stream "$STREAM" \
-    --root-key "$ROOT_KEY" \
-    --publisher-key "$PUB_KEY" \
-    --out "$OUT_DIR"
-  echo "Signed bundle ready: $OUT_DIR"
+  invoke_berth_pack signed "$ROOT_KEY" "$PUB_KEY"
+  echo "Signed bundle ready: $OUT_DIR (stream=$STREAM)"
 else
-  echo "未签名 stage 已产出（未同时检测到 BERTH_PLUGIN_SIGNING_DIR 与 PATH 上的 berth）。"
+  echo "未签名 stage 已产出（未设置 BERTH_PLUGIN_SIGNING_DIR 或 BERTH_PLUGIN_UNSIGNED=1）。"
   echo "本地开发安装: berth plugin add \"$STAGE_DIR\""
 fi

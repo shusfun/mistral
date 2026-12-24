@@ -32,6 +32,7 @@ type cliConfig struct {
 }
 
 func isPluginModeArg(args []string) bool {
+	enabled := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -44,16 +45,17 @@ func isPluginModeArg(args []string) bool {
 			continue
 		}
 		if arg == "-plugin-mode" || arg == "--plugin-mode" {
-			return true
+			enabled = true
+			continue
 		}
 		for _, prefix := range []string{"-plugin-mode=", "--plugin-mode="} {
 			if strings.HasPrefix(arg, prefix) {
 				v, err := strconv.ParseBool(strings.TrimPrefix(arg, prefix))
-				return err == nil && v
+				enabled = err == nil && v
 			}
 		}
 	}
-	return false
+	return enabled
 }
 
 func parseCLI(args []string, getenv func(string) string, stderr io.Writer) (cliConfig, error) {
@@ -84,7 +86,7 @@ func parseCLI(args []string, getenv func(string) string, stderr io.Writer) (cliC
 	})
 
 	finalAddr := strings.TrimSpace(*addr)
-	if !addrExplicit {
+	if *pluginMode && !addrExplicit {
 		if portRaw := strings.TrimSpace(getenv("MISTRAL_PORT")); portRaw != "" {
 			port, err := strconv.Atoi(portRaw)
 			if err != nil || port < 0 || port > 65535 {
@@ -152,6 +154,9 @@ func main() {
 	}
 
 	cfg, err := parseCLI(os.Args[1:], os.Getenv, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		os.Exit(0)
+	}
 	if err != nil {
 		slog.Error("invalid_args", "error", err)
 		os.Exit(2)
@@ -182,15 +187,17 @@ func main() {
 	}
 	defer listener.Close()
 
-	a, err := app.New(cfg.addr, cfg.dataDir)
+	var a *app.App
+	if cfg.pluginMode {
+		a, err = app.NewPlugin(cfg.addr, cfg.dataDir)
+	} else {
+		a, err = app.New(cfg.addr, cfg.dataDir)
+	}
 	if err != nil {
 		slog.Error("初始化 mistral 失败", "error", err)
 		os.Exit(1)
 	}
 	a.AttachLock(dataLock)
-	if cfg.pluginMode {
-		a.SetPluginMode(true)
-	}
 	logFile := a.EnableLogging()
 	defer logFile.Close()
 	if !cfg.pluginMode {

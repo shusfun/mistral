@@ -451,24 +451,26 @@ export function OverviewPage({
         padded
         actions={
           <div class="actions" style={{ margin: 0 }}>
-            <Button
-              size="sm"
-              variant={data.extension?.paired ? "secondary" : "primary"}
-              onClick={() =>
-                void runTracked(
-                  { key: "overview:open-ext-dir", scope: "overview", lang: uiLang },
-                  async () => {
-                    if (isDesktopMode) {
-                      await nativeCommand("open-extension-dir");
-                    } else {
-                      await api("/api/v1/extension/open-dir", {});
-                    }
-                  },
-                )
-              }
-            >
-              {en ? "Open Extension Folder" : "打开扩展目录"}
-            </Button>
+            {!data.plugin_mode ? (
+              <Button
+                size="sm"
+                variant={data.extension?.paired ? "secondary" : "primary"}
+                onClick={() =>
+                  void runTracked(
+                    { key: "overview:open-ext-dir", scope: "overview", lang: uiLang },
+                    async () => {
+                      if (isDesktopMode) {
+                        await nativeCommand("open-extension-dir");
+                      } else {
+                        await api("/api/v1/extension/open-dir", {});
+                      }
+                    },
+                  )
+                }
+              >
+                {en ? "Open Extension Folder" : "打开扩展目录"}
+              </Button>
+            ) : null}
             <Button size="sm" onClick={() => onNavigate("connection")}>
               {en ? "Dictionaries & Pairing" : "词库与配对管理"}
             </Button>

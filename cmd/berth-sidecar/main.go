@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +25,12 @@ const (
 	codeMethodNotFound = -32601
 	codeInternalError  = -32603
 
-	envServiceInferURL = "BERTH_SVC_INFER_URL"
-	healthTimeout      = 3 * time.Second
-	maxHealthBodyBytes = 1 << 20
+	envServiceInferURL       = "BERTH_SVC_INFER_URL"
+	pluginBootstrapKeyFile   = "plugin-manage.key"
+	pluginBootstrapKeyHeader = "X-Mistral-Bootstrap-Key"
+	healthTimeout            = 3 * time.Second
+	maxHealthBodyBytes       = 1 << 20
+	maxBootstrapKeyBytes     = 4096
 )
 
 type rpcIncoming struct {
@@ -53,20 +59,55 @@ type statusResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
+type openManageResult struct {
+	OK    bool   `json:"ok"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 type sidecar struct {
-	getenv func(string) string
-	client *http.Client
-	outMu  sync.Mutex
+	getenv  func(string) string
+	client  *http.Client
+	dataDir string
+	outMu   sync.Mutex
+}
+
+func noRedirectClient(base *http.Client) *http.Client {
+	if base == nil {
+		return &http.Client{
+			Timeout: healthTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	clone := *base
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &clone
 }
 
 func newSidecar(getenv func(string) string, client *http.Client) *sidecar {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	if client == nil {
-		client = &http.Client{Timeout: healthTimeout}
+	return &sidecar{getenv: getenv, client: noRedirectClient(client)}
+}
+
+func validateLoopbackServiceURL(rawURL string) (string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("invalid_service_url")
 	}
-	return &sidecar{getenv: getenv, client: client}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host != "localhost" {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", errors.New("invalid_service_url")
+		}
+	}
+	return strings.TrimRight(rawURL, "/"), nil
 }
 
 func (s *sidecar) serve(ctx context.Context, input io.Reader, output io.Writer) error {
@@ -129,9 +170,70 @@ func (s *sidecar) dispatch(ctx context.Context, method string) (any, *rpcErrorBo
 			return nil, &rpcErrorBody{Code: codeInternalError, Message: err.Error()}
 		}
 		return res, nil
+	case "mistral.open_manage":
+		res, err := s.openManage(ctx)
+		if err != nil {
+			return nil, &rpcErrorBody{Code: codeInternalError, Message: err.Error()}
+		}
+		return res, nil
 	default:
 		return nil, &rpcErrorBody{Code: codeMethodNotFound, Message: fmt.Sprintf("method not found: %s", method)}
 	}
+}
+
+func (s *sidecar) openManage(ctx context.Context) (openManageResult, error) {
+	rawURL := strings.TrimSpace(s.getenv(envServiceInferURL))
+	if rawURL == "" {
+		return openManageResult{OK: false, Error: "service_not_running"}, nil
+	}
+	baseURL, err := validateLoopbackServiceURL(rawURL)
+	if err != nil {
+		return openManageResult{OK: false, Error: "invalid_service_url"}, nil
+	}
+	if strings.TrimSpace(s.dataDir) == "" {
+		return openManageResult{OK: false, Error: "data_dir_missing"}, nil
+	}
+	keyPath := filepath.Join(s.dataDir, pluginBootstrapKeyFile)
+	keyFile, err := os.Open(keyPath)
+	if err != nil {
+		return openManageResult{OK: false, Error: "bootstrap_key_missing"}, nil
+	}
+	keyBytes, readErr := io.ReadAll(io.LimitReader(keyFile, maxBootstrapKeyBytes))
+	_ = keyFile.Close()
+	if readErr != nil {
+		return openManageResult{OK: false, Error: "bootstrap_key_unreadable"}, nil
+	}
+	key := strings.TrimSpace(string(keyBytes))
+	if len(key) < 32 {
+		return openManageResult{OK: false, Error: "bootstrap_key_invalid"}, nil
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, baseURL+"/api/v1/session/code", nil)
+	if err != nil {
+		return openManageResult{OK: false, Error: err.Error()}, nil
+	}
+	req.Header.Set(pluginBootstrapKeyHeader, key)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return openManageResult{OK: false, Error: "session_code_unreachable"}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return openManageResult{OK: false, Error: fmt.Sprintf("session_code_status_%d", resp.StatusCode)}, nil
+	}
+	var payload struct {
+		Code string `json:"code"`
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload); err != nil {
+		return openManageResult{OK: false, Error: "session_code_invalid_response"}, nil
+	}
+	if len(payload.Code) != 64 || payload.Path != "/manage/#exchange="+payload.Code {
+		return openManageResult{OK: false, Error: "session_code_invalid_response"}, nil
+	}
+	return openManageResult{OK: true, Path: payload.Path}, nil
 }
 
 func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
@@ -139,11 +241,10 @@ func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
 	if rawURL == "" {
 		return statusResult{Running: false}, nil
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	baseURL, err := validateLoopbackServiceURL(rawURL)
+	if err != nil {
 		return statusResult{Running: false, URL: rawURL, Error: "invalid_service_url"}, nil
 	}
-	baseURL := strings.TrimRight(rawURL, "/")
 	reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 
@@ -207,7 +308,18 @@ func (s *sidecar) writeJSONLine(w io.Writer, msg rpcResponse) {
 }
 
 func main() {
+	fs := flag.NewFlagSet("mistral-berth-sidecar", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	dataDir := fs.String("data-dir", "", "mistral plugin data directory")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "mistral-berth-sidecar: invalid args: %v\n", err)
+		os.Exit(2)
+	}
 	sc := newSidecar(os.Getenv, nil)
+	sc.dataDir = strings.TrimSpace(*dataDir)
 	if err := sc.serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "mistral-berth-sidecar: transport error: %v\n", err)
 		os.Exit(1)

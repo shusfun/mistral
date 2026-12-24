@@ -1108,6 +1108,22 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "最新 Release 中未找到适配当前系统的更新包资产。",
     en: "Latest release does not contain an update package for this platform.",
   },
+  plugin_managed_updates: {
+    zh: "当前运行在 Berth 插件模式，更新由 Berth 宿主统一托管。",
+    en: "Updates are managed by the Berth host in plugin mode.",
+  },
+  plugin_managed_lifecycle: {
+    zh: "当前运行在 Berth 插件模式，开机自启等生命周期由 Berth 宿主托管。",
+    en: "Launch-at-login lifecycle is managed by the Berth host in plugin mode.",
+  },
+  plugin_managed_extension: {
+    zh: "当前运行在 Berth 插件模式，不管理独立安装版的浏览器扩展目录。",
+    en: "Standalone browser extension directory is disabled in plugin mode.",
+  },
+  plugin_managed_storage: {
+    zh: "当前运行在 Berth 插件模式，禁止访问或清理独立安装版旧数据目录。",
+    en: "Legacy standalone storage access is disabled in plugin mode.",
+  },
   macos_app_required: {
     zh: "macOS 自更新要求先将应用拖入可写的 Applications 目录运行。",
     en: "Move mistral.app to a writable Applications folder before self-updating on macOS.",
