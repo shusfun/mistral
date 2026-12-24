@@ -1433,6 +1433,46 @@ button.ui-icon-btn.ghost,
   font-size: var(--font-xs);
 }
 
+.gl-glossary-group .setting-group-head {
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.gl-glossary-group .setting-group-head > div:first-child {
+  min-width: 0;
+}
+
+.gl-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.gl-filter-bar {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.gl-search-box {
+  flex: 1 1 180px;
+  min-width: 160px;
+  max-width: 240px;
+}
+
+.gl-batch-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .gl-pagination-page {
   font-size: var(--font-xs);
   color: var(--color-muted);
@@ -3662,8 +3702,16 @@ textarea.mg-image-source-text:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
+.stats-refreshing {
+  opacity: 0.65;
+  transition: opacity 150ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stats-chevron {
+    transition: none;
+  }
+  .stats-refreshing {
     transition: none;
   }
 }

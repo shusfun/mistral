@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	cloudBatchMaxSegments = 8
-	cloudBatchMaxChars    = 1500
-	cloudBatchSingleLimit = 300
+	cloudBatchMaxSegments   = 8
+	cloudBatchMaxChars      = 1500
+	cloudBatchSingleLimit   = 300
+	cloudBatchBgMaxSegments = 12
+	cloudBatchBgMaxChars    = 2400
 )
 
 type batchPlanItem struct {
@@ -55,6 +57,12 @@ func planCloudBatches(items []batchPlanItem) [][]int {
 	var batches [][]int
 	for _, p := range prios {
 		idxs := byPrio[p]
+		maxSegs := cloudBatchMaxSegments
+		maxChars := cloudBatchMaxChars
+		if p > 0 {
+			maxSegs = cloudBatchBgMaxSegments
+			maxChars = cloudBatchBgMaxChars
+		}
 		var cur []int
 		curChars := 0
 		flush := func() {
@@ -72,7 +80,7 @@ func planCloudBatches(items []batchPlanItem) [][]int {
 				batches = append(batches, []int{idx})
 				continue
 			}
-			if len(cur) >= cloudBatchMaxSegments || (len(cur) > 0 && curChars+r > cloudBatchMaxChars) {
+			if len(cur) >= maxSegs || (len(cur) > 0 && curChars+r > maxChars) {
 				flush()
 			}
 			cur = append(cur, idx)
@@ -262,23 +270,22 @@ func parseAndValidateBatchResponseWithTerms(raw string, sources []string, target
 		delimStart, delimEnd = sourceDelimiters(r)
 	}
 	validCount := 0
+	baseMatcher := getStaticTermMatcher(baseTerms)
 	for _, it := range unique {
 		if misordered[it.idx] {
 			res.reasons[it.idx] = "misordered"
 			continue
 		}
 		segText := unescapeBatchSegmentText(it.text, delimStart, delimEnd)
-		var segTerms []string
+		var extraKeep []string
 		if len(glossaryLists) > it.idx {
-			segTerms = mergeTermsWithGlossary(baseTerms, glossaryLists[it.idx])
-		} else {
-			segTerms = baseTerms
+			extraKeep = extractKeepOriginalTerms(glossaryLists[it.idx])
 		}
-		if looksLikeNonTranslationWithTerms(sources[it.idx], segText, targetLang, segTerms) {
+		if looksLikeNonTranslationWithExtra(sources[it.idx], segText, targetLang, baseMatcher, extraKeep) {
 			res.reasons[it.idx] = errCodeCloudNonTranslation
 			continue
 		}
-		if !ValidTranslatedSegment(sources[it.idx], segText) {
+		if !validTranslatedSegmentPlaceholders(sources[it.idx], segText) {
 			res.reasons[it.idx] = "invalid_response"
 			continue
 		}
@@ -359,10 +366,11 @@ func (a *App) translateCloudBatchOpts(ctx context.Context, ch Channel, modelOver
 		return cloudBatchResult{err: &protocolHTTPError{Code: "model_required", Permanent: true}}
 	}
 	custom := root.customProtectedTerms()
+	baseMatcher := getStaticTermMatcher(custom)
 	protLists := make([][]string, len(sources))
 	totalChars := 0
 	for i, s := range sources {
-		protLists[i] = matchedProtectedTerms(s, custom)
+		protLists[i] = matchedProtectedTermsWithExtra(s, baseMatcher, nil)
 		totalChars += utf8.RuneCountInString(s)
 	}
 	mergedProtected := mergeProtectedTerms(protLists)

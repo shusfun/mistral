@@ -32,6 +32,65 @@ var validManagerRoutes = map[string]bool{
 	"updates":    true,
 }
 
+func normalizeManagerRouteAlias(raw string) string {
+	route := strings.TrimSpace(raw)
+	route = strings.TrimPrefix(route, "#")
+	if route == "settings" {
+		return "updates"
+	}
+	return route
+}
+
+func extractOriginHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+func (a *App) requestLogAuthMeta(r *http.Request) (authKind, clientType string) {
+	expected := a.token()
+	token := ""
+	usedCookie := false
+	if value := r.Header.Get("Authorization"); strings.HasPrefix(value, "Bearer ") {
+		token = strings.TrimPrefix(value, "Bearer ")
+	}
+	if token == "" {
+		if c, e := r.Cookie("mistral_session"); e == nil && c.Value != "" {
+			token = c.Value
+			usedCookie = true
+		}
+	}
+	if expected == "" || token == "" {
+		return "none", "none"
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+		if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
+			if r.Header.Get("X-Mistral-UI") != "1" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+				origin := r.Header.Get("Origin")
+				if u, ok := parseStrictOrigin(origin); !ok || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, r.Host) {
+					return "none", "none"
+				}
+			}
+		}
+		if r.Header.Get("X-Mistral-UI") == "1" || usedCookie {
+			return "admin", "manager"
+		}
+		return "admin", "api"
+	}
+	if !usedCookie {
+		if g, ok := a.findClientGrantByBearer(r, token); ok {
+			return "extension", g.ClientType
+		}
+	}
+	return "none", "none"
+}
+
 var ssePingInterval = 15 * time.Second
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, allowUnknown bool, v any) (int, string) {
@@ -129,7 +188,7 @@ func (a *App) Handler() http.Handler {
 				return
 			}
 		}
-		route := strings.TrimSpace(body.Route)
+		route := normalizeManagerRouteAlias(body.Route)
 		if route != "" && !validManagerRoutes[route] {
 			fail(w, 400, "invalid_route")
 			return
@@ -393,7 +452,26 @@ func (a *App) Handler() http.Handler {
 		}
 		started := time.Now()
 		defer func() {
-			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", time.Since(started).Milliseconds())
+			durMs := time.Since(started).Milliseconds()
+			if rw.status >= 400 {
+				authKind, clientType := a.requestLogAuthMeta(r)
+				slog.Info("http.request",
+					"traceId", trace[3:35],
+					"spanId", trace[36:52],
+					"requestId", requestID,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", rw.status,
+					"durationMs", durMs,
+					"authKind", authKind,
+					"clientType", clientType,
+					"inProcess", isDesktopInProcessRequest(r),
+					"originHost", extractOriginHost(r.Header.Get("Origin")),
+					"ua", truncateRunes(r.UserAgent(), 64),
+				)
+				return
+			}
+			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", durMs)
 		}()
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {

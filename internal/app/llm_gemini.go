@@ -61,10 +61,14 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey string, prompt Tra
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
-			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
+		base := opts.baseMatcher
+		if base == nil {
+			base = getStaticTermMatcher(opts.protectedTerms)
 		}
-		if !ValidTranslatedSegment(source, out.text) {
+		if looksLikeNonTranslationWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep) {
+			return chatUsageResult{}, newNonTranslationErrorWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep, out, opts.isLocal)
+		}
+		if !validTranslatedSegmentPlaceholders(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
 		}
 	}

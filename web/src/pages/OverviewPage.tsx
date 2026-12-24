@@ -52,6 +52,7 @@ import {
   formatRouteRepairTarget,
   formatSourceKindLabel,
   formatThrottleText,
+  formatTodayStatsMetric,
   hasActiveRouteCooldown,
   readRecentCollapsed,
   resolveOverviewHeaderState,
@@ -529,6 +530,13 @@ export function OverviewPage({
       ? "Glossary idle"
       : "术语整理空闲";
 
+  const todayMetric = formatTodayStatsMetric(todayStats, {
+    en,
+    curateText,
+    formatNum: formatCount,
+    unknownText: t(locale, "unknown"),
+  });
+
   // 6 格实时指标（3×2）
   const metricItems = [
     {
@@ -609,19 +617,9 @@ export function OverviewPage({
             : `运行实例 ${activeDeployments}/${data.deployments.length} · ${data.settings.auto_start ? "自动启动已开" : "按需手动启动"}`,
         }
       : {
-          label: en ? "Translated today" : "今日翻译",
-          value: todayStats
-            ? en
-              ? `${formatCount(todayStats.total_segments, en)} seg`
-              : `${formatCount(todayStats.total_segments, en)} 段`
-            : t(locale, "unknown"),
-          sub: todayStats
-            ? en
-              ? `${todayRequests !== null ? `${formatCount(todayRequests, en)} req` : "Requests unknown"} · ${curateText}`
-              : `${todayRequests !== null ? `${formatCount(todayRequests, en)} 次请求` : "请求数未知"} · ${curateText}`
-            : en
-              ? "Loading today stats"
-              : "正在读取今日统计",
+          label: todayMetric.label,
+          value: todayMetric.value,
+          sub: todayMetric.sub,
         },
     {
       label: en ? "Cache hit rate" : "缓存命中率",
@@ -680,9 +678,13 @@ export function OverviewPage({
               .filter(Boolean)
               .join(" · ")
           : mode === "local" && todayStats
-            ? en
-              ? `Today ${formatCount(todayStats.total_segments, en)} seg · All routes healthy`
-              : `今日 ${formatCount(todayStats.total_segments, en)} 段 · 全部路由正常`
+            ? todayStats.total_segments === 0 && todayRequests !== null && todayRequests > 0
+              ? en
+                ? `Today ${formatCount(todayRequests, en)} req (non-segment) · All routes healthy`
+                : `今日 ${formatCount(todayRequests, en)} 次请求（仅非翻译段落） · 全部路由正常`
+              : en
+                ? `Today ${formatCount(todayStats.total_segments, en)} seg · All routes healthy`
+                : `今日 ${formatCount(todayStats.total_segments, en)} 段 · 全部路由正常`
             : en
               ? "All routes healthy"
               : "全部路由正常",

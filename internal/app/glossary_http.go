@@ -495,7 +495,7 @@ func (a *App) glossaryCurateRunHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Mode string `json:"mode"` // "" | "curate" | "review_pending"
+		Mode string `json:"mode"` // "" | "curate" | "review_pending" | "audit_active"
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -522,7 +522,7 @@ func (a *App) glossaryCurateRunHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Mode = strings.TrimSpace(req.Mode)
-	if req.Mode != "" && req.Mode != "curate" && req.Mode != "review_pending" {
+	if req.Mode != "" && req.Mode != "curate" && req.Mode != "review_pending" && req.Mode != "audit_active" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -530,6 +530,7 @@ func (a *App) glossaryCurateRunHandler(w http.ResponseWriter, r *http.Request) {
 	op, started := root.triggerGlossaryCurateOperationOpts(r.Header.Get("traceparent"), CurateRunOptions{
 		Manual:        true,
 		ReviewPending: req.Mode == "review_pending",
+		AuditActive:   req.Mode == "audit_active",
 	})
 	if !started {
 		fail(w, 409, "glossary_curate_running")

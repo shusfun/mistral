@@ -12,7 +12,10 @@ import {
   formatStatsErrorLabel,
   formatStatsRate,
   formatStatsRouteName,
+  isNonSegmentRequestRow,
+  pickPrimaryRoute,
   sortClientStats,
+  sortRouteStats,
   summarizeStatsWindow,
 } from "../stats-view";
 import { formatLiveSyncLabel } from "../overview-view";
@@ -72,7 +75,6 @@ export function StatsCard({
     const targetWindow = windowRef.current;
     if (showLoading) {
       setLoading(true);
-      setStats(null);
       setErrorText("");
     }
     api<StatsResponse>(`/api/v1/stats?window=${encodeURIComponent(targetWindow)}`, undefined, {
@@ -209,9 +211,13 @@ export function StatsCard({
       header: en ? "Success" : "成功率",
       align: "end",
       render: (rt) =>
-        rt.route_id === "cache" || rt.route_id === "term" || rt.route_id === "verbatim"
-          ? "–"
-          : formatStatsRate(rt.success_rate, en),
+        isNonSegmentRequestRow(rt) ? (
+          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>–</span>
+        ) : rt.route_id === "cache" || rt.route_id === "term" || rt.route_id === "verbatim" ? (
+          "–"
+        ) : (
+          formatStatsRate(rt.success_rate, en)
+        ),
     },
     {
       key: "latency",
@@ -275,11 +281,14 @@ export function StatsCard({
       key: "success_rate",
       header: en ? "Success" : "成功率",
       align: "end",
-      render: (c) => (
-        <span class={c.failure_count > 0 ? "stats-rate-warn" : undefined}>
-          {formatStatsRate(c.success_rate, en)}
-        </span>
-      ),
+      render: (c) =>
+        isNonSegmentRequestRow(c) ? (
+          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>–</span>
+        ) : (
+          <span class={c.failure_count > 0 ? "stats-rate-warn" : undefined}>
+            {formatStatsRate(c.success_rate, en)}
+          </span>
+        ),
     },
     {
       key: "latency",
@@ -300,18 +309,24 @@ export function StatsCard({
     {
       key: "primary_route",
       header: en ? "Primary channel" : "主要渠道",
-      render: (c) => (
-        <span class="stats-route-cell">
-          <span class="stats-route-name" title={formatStatsRouteName(c.primary_route_id, c.primary_route_label, en)}>
-            {formatStatsRouteName(c.primary_route_id, c.primary_route_label, en)}
-          </span>
-          {c.primary_model ? (
-            <span class="ui-muted stats-model-sub" title={c.primary_model}>
-              {c.primary_model}
+      render: (c) => {
+        const primary = pickPrimaryRoute(c.routes);
+        const routeId = primary?.route_id || c.primary_route_id;
+        const routeLabel = primary?.route_label || c.primary_route_label;
+        const model = primary?.model || c.primary_model;
+        return (
+          <span class="stats-route-cell">
+            <span class="stats-route-name" title={formatStatsRouteName(routeId, routeLabel, en)}>
+              {formatStatsRouteName(routeId, routeLabel, en)}
             </span>
-          ) : null}
-        </span>
-      ),
+            {model ? (
+              <span class="ui-muted stats-model-sub" title={model}>
+                {model}
+              </span>
+            ) : null}
+          </span>
+        );
+      },
     },
   ];
 
@@ -347,7 +362,7 @@ export function StatsCard({
         </div>
         <DataTable
           columns={routeColumns}
-          rows={c.routes}
+          rows={sortRouteStats(c.routes)}
           rowKey={(rt) => `${rt.route_id}:${rt.model}`}
           label={en ? "Route breakdown" : "渠道明细"}
           maxHeight="280px"
@@ -382,21 +397,29 @@ export function StatsCard({
       }
       description={
         summary.hasData
-          ? en
-            ? `${formatCount(summary.totalSegments, en)} segments${
-                summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} requests` : ""
-              } · ${formatCount(summary.totalChars, en)} chars${
-                summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, en)} fallbacks` : ""
-              }${
-                summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, en)} term missed` : ""
-              }`
-            : `共 ${formatCount(summary.totalSegments, en)} 段${
-                summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} 次请求` : ""
-              } · ${formatCount(summary.totalChars, en)} 字符${
-                summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, en)} 次` : ""
-              }${
-                summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, en)}` : ""
-              }`
+          ? summary.totalSegments <= 0 && (summary.totalRequests ?? 0) > 0
+            ? en
+              ? `Non-segment requests only · ${formatCount(summary.totalRequests ?? 0, en)} requests${
+                  summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, en)} chars` : ""
+                }`
+              : `仅非翻译段落请求 · ${formatCount(summary.totalRequests ?? 0, en)} 次请求${
+                  summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, en)} 字符` : ""
+                }`
+            : en
+              ? `${formatCount(summary.totalSegments, en)} segments${
+                  summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} requests` : ""
+                } · ${formatCount(summary.totalChars, en)} chars${
+                  summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, en)} fallbacks` : ""
+                }${
+                  summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, en)} term missed` : ""
+                }`
+              : `共 ${formatCount(summary.totalSegments, en)} 段${
+                  summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} 次请求` : ""
+                } · ${formatCount(summary.totalChars, en)} 字符${
+                  summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, en)} 次` : ""
+                }${
+                  summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, en)}` : ""
+                }`
           : en
             ? "Grouped by client and channel. Kept for the last 48 hours."
             : "按客户端与渠道汇总，保留最近 48 小时。"
@@ -424,18 +447,22 @@ export function StatsCard({
           {errorText}
         </div>
       ) : !summary.hasData ? (
-        <EmptyState compact title={formatStatsEmptyMessage(windowKey, en)} />
+        <div class={loading ? "stats-refreshing" : undefined} aria-busy={loading ? "true" : undefined}>
+          <EmptyState compact title={formatStatsEmptyMessage(windowKey, en)} />
+        </div>
       ) : (
-        <DataTable
-          columns={clientColumns}
-          rows={clients}
-          rowKey={(c) => c.client_key}
-          label={en ? "Translation stats by client" : "按客户端的翻译统计"}
-          isExpanded={(c) => expandedKey === c.client_key}
-          renderExpanded={renderClientDetail}
-          onRowClick={(c) => toggleExpand(c.client_key)}
-          rowClassName={() => "stats-clickable-row"}
-        />
+        <div class={loading ? "stats-refreshing" : undefined} aria-busy={loading ? "true" : undefined}>
+          <DataTable
+            columns={clientColumns}
+            rows={clients}
+            rowKey={(c) => c.client_key}
+            label={en ? "Translation stats by client" : "按客户端的翻译统计"}
+            isExpanded={(c) => expandedKey === c.client_key}
+            renderExpanded={renderClientDetail}
+            onRowClick={(c) => toggleExpand(c.client_key)}
+            rowClassName={() => "stats-clickable-row"}
+          />
+        </div>
       )}
     </Section>
   );

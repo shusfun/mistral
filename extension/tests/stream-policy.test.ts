@@ -6,9 +6,10 @@ import {
   MODEL_WINDOW,
   pickModelWindow,
   shouldRetryDisconnect,
+  VIEWPORT_FAST_LANE_SLOTS,
 } from "../src/inpage/stream-policy";
 
-test("E-12: viewport segments are capped by MODEL_WINDOW", () => {
+test("E-12 / v0.2.12: viewport segments respect MODEL_WINDOW and fast-lane cap", () => {
   const items = Array.from({ length: 80 }, (_, i) => ({ id: i }));
   const { picked } = pickModelWindow({
     queue: items,
@@ -19,14 +20,25 @@ test("E-12: viewport segments are capped by MODEL_WINDOW", () => {
   });
   assert.equal(picked.length, MODEL_WINDOW - 10);
 
-  const full = pickModelWindow({
+  // Full standard window reserves VIEWPORT_FAST_LANE_SLOTS for newly visible p=0 items.
+  const fullWithFastLane = pickModelWindow({
     queue: items,
     queuedCount: MODEL_WINDOW,
     getPriority: () => 0,
     isConnected: () => true,
     windowSize: MODEL_WINDOW,
   });
-  assert.equal(full.picked.length, 0);
+  assert.equal(fullWithFastLane.picked.length, VIEWPORT_FAST_LANE_SLOTS);
+
+  // Once fast-lane quota is exhausted, no more items are admitted.
+  const saturated = pickModelWindow({
+    queue: items,
+    queuedCount: MODEL_WINDOW + VIEWPORT_FAST_LANE_SLOTS,
+    getPriority: () => 0,
+    isConnected: () => true,
+    windowSize: MODEL_WINDOW,
+  });
+  assert.equal(saturated.picked.length, 0);
 });
 
 test("E-12: EXTENSION_DISCONNECTED retries at most 3 times with backoff", () => {

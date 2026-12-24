@@ -40,11 +40,18 @@ import {
 } from "./inpage/origin";
 import {
   addBoundedDirtyRoot,
+  buildPageMemoryKey,
+  classifyRuntimeContextError,
+  dedupeAncestorRoots,
+  DIRTY_DISPATCH_DEBOUNCE_MS,
   disconnectBackoffMs,
+  isFatalPageError,
   MAX_DIRTY_ROOTS,
+  MAX_LOOKUP_TRANSIENT_RETRIES,
   MODEL_REFILL,
   MODEL_WINDOW,
   pickModelWindow,
+  remainingRetryDelayMs,
   shouldRetryDisconnect,
 } from "./inpage/stream-policy";
 import { rebuildParagraphs } from "@shared/paragraph-rebuild";
@@ -56,28 +63,7 @@ declare global {
   }
 }
 
-const FATAL_PAGE_ERRORS = new Set([
-  "MANAGER_OFFLINE",
-  "MANAGER_UPDATING",
-  "MANAGER_UNPAIRED",
-  "origin_rejected",
-  "KEY_REQUIRED",
-  "cloud_key_required",
-  "cloud_auth_rejected",
-  "DEEPL_KEY_REQUIRED",
-  "deepl_key_required",
-  "deepl_auth_rejected",
-  "LOCAL_MODEL_NOT_INSTALLED",
-  "model_not_installed",
-  "install_engine_and_model_first",
-  "LOCAL_RUNTIME_STOPPED",
-  "runtime_stopped",
-  "LOCAL_RUNTIME_COOLDOWN",
-  "runtime_cooldown",
-  "local_route_disabled",
-  "no_available_route",
-  "channel_not_found",
-]);
+let expectedReload = false;
 
 if (window.__qingyi3?.runtime.id !== chrome.runtime.id) {
   window.__qingyi3 = { runtime: chrome.runtime };
@@ -105,17 +91,31 @@ async function send(
   type: string,
   payload: Record<string, unknown> = {},
 ): Promise<any> {
+  if (!chrome.runtime?.id || expectedReload) {
+    throw new Error("EXTENSION_RELOADED");
+  }
   let r: any;
   try {
     r = await chrome.runtime.sendMessage({ type, ...payload });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "";
-    if (/Receiving end does not exist|message port closed/i.test(msg)) {
-      throw new Error("EXTENSION_DISCONNECTED");
+    const mapped = classifyRuntimeContextError(
+      err,
+      Boolean(chrome.runtime?.id),
+      expectedReload,
+    );
+    if (mapped) {
+      throw new Error(mapped);
     }
     throw err;
   }
-  if (!r?.ok) throw Error(r?.error || "EXTENSION_DISCONNECTED");
+  if (!r?.ok) {
+    const mapped = classifyRuntimeContextError(
+      r?.error,
+      Boolean(chrome.runtime?.id),
+      expectedReload,
+    );
+    throw new Error(r?.error || mapped || "EXTENSION_DISCONNECTED");
+  }
   return r.data;
 }
 
@@ -159,6 +159,33 @@ async function launch() {
   const pageMemory = new ByteLRU<string>(4 * MiB);
   // Where each remembered translation came from, so mode toggles keep the hover details.
   const originMemory = new ByteLRU<TranslationOrigin>(256 * 1024);
+  let lastRouteKey = "";
+
+  function currentRouteKey(): string {
+    const routing = info.siteRule?.routing || info.routing || "";
+    const model = info.siteRule?.model || info.model || "";
+    const fp = info.routeFingerprint || "";
+    return `${routing}|${model}|${fp}`;
+  }
+
+  function syncRouteMemory() {
+    const next = currentRouteKey();
+    if (lastRouteKey && next !== lastRouteKey) {
+      pageMemory.clear();
+      originMemory.clear();
+    }
+    lastRouteKey = next;
+  }
+  syncRouteMemory();
+
+  function memKeyFor(source: string): string {
+    return buildPageMemoryKey({
+      sourceLang: document.documentElement.lang || "auto",
+      targetLang: info.targetLang || "zh-CN",
+      routeKey: currentRouteKey(),
+      source,
+    });
+  }
 
   type Unit = {
     kind: "element" | "inline-run" | "attribute";
@@ -181,19 +208,99 @@ async function launch() {
     queued?: { streamId: string; index: number; priority: number };
     failed?: boolean;
     disconnectRetries?: number;
+    lookupRetries?: number;
     version: number;
     isConnected(): boolean;
   };
 
   let unitsByElement = new WeakMap<Element, Unit[]>();
+  let textPartsByNode = new WeakMap<Text, TextPart>();
   const allUnits = new Set<Unit>();
   const pendingUnits = new Set<Unit>();
   const queuedUnits = new Set<Unit>();
   const modelQueue = new Map<Unit, number>();
+  // In-flight singleflight map keyed by memKey so identical sources are never requested concurrently.
+  const inFlightBySource = new Map<
+    string,
+    {
+      primary: Unit;
+      waiters: { unit: Unit; version: number; trace: Trace }[];
+    }
+  >();
   let runtimeLoading = false;
   const dirtyRoots = new Set<Node>();
   const observedRoots = new Set<Node>();
   const streamHandlers = new Map<string, (ev: StreamEvent) => void>();
+
+  let retryNotBefore = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const visibleElements = new WeakSet<Element>();
+  let viewportObserver: IntersectionObserver | undefined;
+  if (typeof IntersectionObserver !== "undefined") {
+    viewportObserver = new IntersectionObserver(
+      (entries) => {
+        let sawNewlyVisible = false;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            visibleElements.add(entry.target);
+            sawNewlyVisible = true;
+          } else {
+            visibleElements.delete(entry.target);
+          }
+        }
+        if (sawNewlyVisible && active) {
+          scheduleQueuedPriorityRefresh();
+          if (pendingUnits.size > 0) scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+        }
+      },
+      { rootMargin: "0px" },
+    );
+  }
+
+  function observeUnitVisibility(el: Element) {
+    try {
+      viewportObserver?.observe(el);
+    } catch {
+      // ignore detached or non-observable elements
+    }
+  }
+
+  function releaseInFlight(memKey: string) {
+    inFlightBySource.delete(memKey);
+  }
+
+  function fanoutInFlightSuccess(
+    memKey: string,
+    value: string,
+    origin?: TranslationOrigin,
+  ) {
+    const entry = inFlightBySource.get(memKey);
+    if (!entry) return;
+    inFlightBySource.delete(memKey);
+    for (const w of entry.waiters) {
+      if (w.unit.translation !== undefined || !w.unit.isConnected()) continue;
+      if (renderUnit(w.unit, value, w.version, w.trace, origin)) {
+        hits++;
+      }
+    }
+  }
+
+  function fanoutInFlightFailure(memKey: string, code: string) {
+    const entry = inFlightBySource.get(memKey);
+    if (!entry) return;
+    inFlightBySource.delete(memKey);
+    for (const w of entry.waiters) {
+      if (w.unit.translation !== undefined || !w.unit.isConnected()) continue;
+      w.unit.dispatched = false;
+      clearMark(w.unit);
+      if (code === "RETRY_WAIT") {
+        pendingUnits.add(w.unit);
+      } else {
+        markUnitFailed(w.unit, code);
+      }
+    }
+  }
 
   const traceQueue: {
     trace: Trace;
@@ -297,7 +404,7 @@ async function launch() {
           targetLang,
           trace: t,
         });
-        const memKey = `${targetLang}\x00${normalizeSource(source)}`;
+        const memKey = memKeyFor(source);
         pageMemory.set(
           memKey,
           translation,
@@ -367,6 +474,7 @@ async function launch() {
   }
 
   function computeViewportPriority(el: Element): 0 | 1 | 2 {
+    if (visibleElements.has(el)) return 0;
     let r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0 && el.getClientRects().length === 0) {
       // display: contents elements have no box of their own; measure what they render.
@@ -441,12 +549,31 @@ async function launch() {
     pendingUnits.add(unit);
   }
 
-  function scheduleDispatch() {
-    if (!active || dispatchTimer || pendingUnits.size === 0) return;
+  function scheduleRetryAfter(delayMs: number, token: number) {
+    const safeDelay = Math.max(0, delayMs);
+    retryNotBefore = Math.max(retryNotBefore, Date.now() + safeDelay);
+    clearTimeout(retryTimer);
+    const wait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (token === generation && active && pendingUnits.size > 0) {
+        kick();
+      }
+    }, wait);
+  }
+
+  function scheduleDispatch(delayMs = DIRTY_DISPATCH_DEBOUNCE_MS) {
+    if (!active || pendingUnits.size === 0) return;
+    const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    if (retryWait > 0) {
+      scheduleRetryAfter(retryWait, generation);
+      return;
+    }
+    if (dispatchTimer) return;
     dispatchTimer = setTimeout(() => {
       dispatchTimer = undefined;
       kick();
-    }, 16);
+    }, delayMs);
   }
 
   function collectAttributesOnElement(
@@ -593,6 +720,10 @@ async function launch() {
         allUnits.add(unit);
         discoveredCount++;
         registerUnitOnElement(el, unit);
+        for (const p of g.parts) {
+          textPartsByNode.set(p.node, p);
+        }
+        observeUnitVisibility(el);
         enqueueUnit(unit, forceViewport);
       }
     }
@@ -600,8 +731,16 @@ async function launch() {
     return descendInto;
   }
 
-  function scan(root: Node, forceViewport = false) {
-    if (!active || !root.isConnected) return;
+  function scan(
+    root: Node,
+    forceViewport = false,
+    deferDispatch = false,
+    onDone?: () => void,
+  ) {
+    if (!active || !root.isConnected) {
+      onDone?.();
+      return;
+    }
     const t = trace ? childTrace(trace) : undefined;
     const start = performance.now();
     const token = generation;
@@ -612,6 +751,7 @@ async function launch() {
     const step = () => {
       if (!active || token !== generation) {
         scanning--;
+        onDone?.();
         return;
       }
       const budget = performance.now() + 10;
@@ -625,7 +765,7 @@ async function launch() {
         }
       }
       if (pending.length) {
-        if (pendingUnits.size >= 64) scheduleDispatch();
+        if (!deferDispatch && pendingUnits.size >= 64) scheduleDispatch(16);
         setTimeout(step, 0);
       } else {
         scanning--;
@@ -640,8 +780,11 @@ async function launch() {
           durationMs: performance.now() - start,
           items: discoveredCount,
         });
-        if (pendingUnits.size > 0) {
-          kick();
+        if (onDone) {
+          onDone();
+        } else if (pendingUnits.size > 0) {
+          if (deferDispatch) scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+          else kick();
         } else if (!running) {
           complete();
         }
@@ -740,12 +883,8 @@ async function launch() {
             "error",
             true,
             resolved.action?.label,
-            resolved.action?.kind === "open-settings"
-              ? () => {
-                  void send("OPEN_SETTINGS", {
-                    section: resolved.action!.route || "manager",
-                  }).catch(() => {});
-                }
+            resolved.action
+              ? () => runErrorAction(resolved.action)
               : undefined,
           );
         }
@@ -759,6 +898,22 @@ async function launch() {
           true,
         );
       });
+  }
+
+  function runErrorAction(
+    action: { kind: "open-settings" | "open-manager" | "reload-page"; route?: string } | undefined,
+  ) {
+    if (action?.kind === "reload-page") {
+      window.location.reload();
+      return;
+    }
+    if (action?.kind === "open-settings") {
+      void send("OPEN_SETTINGS", {
+        section: action.route || "manager",
+      }).catch(() => {});
+    } else {
+      openManagerWithFeedback(action?.route || "");
+    }
   }
 
   function showErrorMark(unit: Unit) {
@@ -778,15 +933,7 @@ async function launch() {
           code: resolved.code,
           actionLabel: resolved.action?.label,
           onAction: resolved.action
-            ? () => {
-                if (resolved.action!.kind === "open-settings") {
-                  void send("OPEN_SETTINGS", {
-                    section: resolved.action!.route || "manager",
-                  }).catch(() => {});
-                } else {
-                  openManagerWithFeedback(resolved.action!.route || "");
-                }
-              }
+            ? () => runErrorAction(resolved.action)
             : undefined,
           onRetry: () => retryUnit(unit),
         });
@@ -851,7 +998,7 @@ async function launch() {
     }
 
     const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
-    const memKey = `${targetLangAttr}\x00${normalizeSource(unit.source)}`;
+    const memKey = memKeyFor(unit.source);
     pageMemory.set(memKey, value, unit.source.length + value.length + 64);
     if (origin && origin.kind !== "memory") {
       originMemory.set(memKey, origin, 128);
@@ -1048,10 +1195,15 @@ async function launch() {
   function kick() {
     if (!active || !trace || pendingUnits.size === 0) return;
 
-    const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
+    const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    if (retryWait > 0) {
+      scheduleRetryAfter(retryWait, generation);
+      return;
+    }
+
     const readyForRpc: Unit[] = [];
 
-    // 1. Instant in-page memory cache reuse (mode switches / re-translate)
+    // 1. Instant in-page memory cache reuse & in-flight source singleflight deduplication
     for (const u of Array.from(pendingUnits)) {
       pendingUnits.delete(u);
       if (!u.isConnected()) {
@@ -1065,7 +1217,7 @@ async function launch() {
         continue;
       }
       u.priority = computeViewportPriority(u.el);
-      const memKey = `${targetLangAttr}\x00${normalizeSource(u.source)}`;
+      const memKey = memKeyFor(u.source);
       const memHit = pageMemory.get(memKey);
       if (
         memHit &&
@@ -1074,8 +1226,19 @@ async function launch() {
         hits++;
         continue;
       }
+      const inflight = inFlightBySource.get(memKey);
+      if (inflight) {
+        u.dispatched = true;
+        showPendingMark(u);
+        inflight.waiters.push({ unit: u, version: u.version, trace });
+        if (u.priority < inflight.primary.priority) {
+          inflight.primary.priority = u.priority;
+        }
+        continue;
+      }
       u.dispatched = true;
       showPendingMark(u);
+      inFlightBySource.set(memKey, { primary: u, waiters: [] });
       readyForRpc.push(u);
     }
 
@@ -1090,6 +1253,7 @@ async function launch() {
 
     for (let offset = 0; offset < readyForRpc.length; offset += 256) {
       const batch = readyForRpc.slice(offset, offset + 256);
+      const batchMemKeys = batch.map((u) => memKeyFor(u.source));
       const versions = batch.map((u) => u.version);
       const token = generation;
       const batchTrace = childTrace(trace, { batchId: crypto.randomUUID() });
@@ -1109,17 +1273,10 @@ async function launch() {
         const misses: { unitIdx: number }[] = [];
         batch.forEach((u, idx) => {
           const val = cached.translations?.[idx];
-          if (
-            val &&
-            renderUnit(
-              u,
-              val,
-              versions[idx],
-              batchTrace,
-              originFromLookupSource(cached.sources?.[idx]),
-            )
-          ) {
+          const origin = originFromLookupSource(cached.sources?.[idx]);
+          if (val && renderUnit(u, val, versions[idx], batchTrace, origin)) {
             hits++;
+            fanoutInFlightSuccess(batchMemKeys[idx], val, origin);
           } else {
             misses.push({ unitIdx: idx });
           }
@@ -1139,11 +1296,27 @@ async function launch() {
           if (token !== generation) return;
           const code =
             err instanceof Error ? err.message : "TRANSLATION_FAILED";
-          if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+
+          if (code === "EXTENSION_RELOADED") {
+            for (const mk of batchMemKeys) releaseInFlight(mk);
+            for (const u of batch) {
+              if (u.translation === undefined) {
+                u.dispatched = false;
+                clearMark(u);
+              }
+            }
+            pause("error", "EXTENSION_RELOADED");
+            return;
+          }
+
+          if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id && !expectedReload) {
             const retryable: Unit[] = [];
             let maxAttempt = 0;
-            for (const u of batch) {
-              if (u.translation !== undefined) continue;
+            batch.forEach((u, idx) => {
+              if (u.translation !== undefined) {
+                releaseInFlight(batchMemKeys[idx]);
+                return;
+              }
               const prev = u.disconnectRetries ?? 0;
               if (shouldRetryDisconnect(prev)) {
                 u.disconnectRetries = prev + 1;
@@ -1151,30 +1324,71 @@ async function launch() {
                 u.dispatched = false;
                 pendingUnits.add(u);
                 retryable.push(u);
+                fanoutInFlightFailure(batchMemKeys[idx], "RETRY_WAIT");
               } else {
                 markUnitFailed(u, "EXTENSION_DISCONNECTED");
+                fanoutInFlightFailure(batchMemKeys[idx], "EXTENSION_DISCONNECTED");
+              }
+            });
+            if (retryable.length > 0) {
+              scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+            } else {
+              updateProgress();
+            }
+            return;
+          }
+
+          if (isFatalPageError(code)) {
+            for (const mk of batchMemKeys) releaseInFlight(mk);
+            for (const u of batch) {
+              if (u.translation === undefined) {
+                u.dispatched = false;
+                clearMark(u);
               }
             }
-            if (retryable.length > 0) {
-              setTimeout(() => {
-                if (token === generation && active) kick();
-              }, disconnectBackoffMs(maxAttempt));
+            pause("error", code);
+            return;
+          }
+
+          // Non-fatal per-batch LOOKUP errors (timeout, single-batch 5xx, transient stream error)
+          // must NOT pause() the whole page and kill healthy sibling batches.
+          let maxAttempt = 0;
+          batch.forEach((u, idx) => {
+            if (u.translation !== undefined) {
+              releaseInFlight(batchMemKeys[idx]);
               return;
             }
-          }
-          for (const u of batch) {
-            if (u.translation === undefined) {
+            const prev = u.lookupRetries ?? 0;
+            if (prev < MAX_LOOKUP_TRANSIENT_RETRIES) {
+              u.lookupRetries = prev + 1;
+              maxAttempt = Math.max(maxAttempt, u.lookupRetries);
               u.dispatched = false;
-              clearMark(u);
+              pendingUnits.add(u);
+              fanoutInFlightFailure(batchMemKeys[idx], "RETRY_WAIT");
+            } else {
+              markUnitFailed(u, code);
+              fanoutInFlightFailure(batchMemKeys[idx], code);
             }
+          });
+          if (maxAttempt > 0) {
+            scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+          } else {
+            updateProgress();
           }
-          pause("error", code);
         })
         .finally(() => {
           running = Math.max(0, running - 1);
           if (active && token === generation) {
-            if (pendingUnits.size > 0) kick();
-            else complete();
+            if (pendingUnits.size > 0) {
+              const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+              if (retryWait > 0) {
+                scheduleRetryAfter(retryWait, token);
+              } else {
+                scheduleDispatch(0);
+              }
+            } else {
+              complete();
+            }
           }
         });
     }
@@ -1226,15 +1440,52 @@ async function launch() {
     streamHandlers.set(streamId, (ev: StreamEvent) => {
       if (token !== generation) return;
       if (ev.type === "stage") {
-        updateProgress(
-          isEn ? "Loading local model…" : "本地模型加载权重中…",
+        const baseHint =
           ev.stage === "loading_weights"
             ? isEn
               ? "Reading GGUF / safetensors into device memory"
               : "正在载入模型权重至显存/内存"
-            : "",
+            : "";
+        const timingParts: string[] = [];
+        if (typeof ev.elapsed_ms === "number" && ev.elapsed_ms >= 0) {
+          timingParts.push(
+            isEn
+              ? `elapsed ${(ev.elapsed_ms / 1000).toFixed(1)}s`
+              : `已等待 ${(ev.elapsed_ms / 1000).toFixed(1)}s`,
+          );
+        }
+        if (typeof ev.estimated_ms === "number" && ev.estimated_ms > 0) {
+          timingParts.push(
+            isEn
+              ? `est. ${(ev.estimated_ms / 1000).toFixed(0)}s`
+              : `预计 ${(ev.estimated_ms / 1000).toFixed(0)}s`,
+          );
+        }
+        const hint = [baseHint, timingParts.join(" · ")].filter(Boolean).join(" · ");
+        updateProgress(
+          isEn ? "Loading local model…" : "本地模型加载权重中…",
+          hint,
           "neutral",
         );
+        return;
+      }
+      if (ev.type === "cancelled" || ev.type === "failed") {
+        const code = ev.type === "failed" ? ev.error || "translation_failed" : "CANCELLED";
+        for (const { u } of picked) {
+          if (u.translation === undefined && !u.failed && u.isConnected()) {
+            leaveManagerQueue(u);
+            const mk = memKeyFor(u.source);
+            if (ev.type === "failed") {
+              markUnitFailed(u, code);
+              fanoutInFlightFailure(mk, code);
+            } else {
+              releaseInFlight(mk);
+              u.dispatched = false;
+              clearMark(u);
+            }
+          }
+        }
+        updateProgress();
         return;
       }
       if (ev.type === "segment") {
@@ -1242,14 +1493,11 @@ async function launch() {
         if (!u) return;
         runtimeLoading = false;
         leaveManagerQueue(u);
+        const mk = memKeyFor(u.source);
         if (ev.translation) {
-          renderUnit(
-            u,
-            ev.translation,
-            versions[ev.index],
-            streamTrace,
-            originFromSegment(ev),
-          );
+          const origin = originFromSegment(ev);
+          renderUnit(u, ev.translation, versions[ev.index], streamTrace, origin);
+          fanoutInFlightSuccess(mk, ev.translation, origin);
           updateProgress(
             isEn ? "Translating…" : "正在逐段回填…",
             "",
@@ -1257,10 +1505,11 @@ async function launch() {
           );
         } else {
           const code = ev.error || "translation_failed";
-          if (FATAL_PAGE_ERRORS.has(code)) {
+          if (isFatalPageError(code)) {
             // Cancel stream immediately on fatal errors instead of waiting for the batch to finish (E-12).
             fatalError = code;
             for (const { u: item } of picked) {
+              releaseInFlight(memKeyFor(item.source));
               if (item.translation === undefined) {
                 item.dispatched = false;
                 clearMark(item);
@@ -1270,6 +1519,7 @@ async function launch() {
             return;
           }
           markUnitFailed(u, code);
+          fanoutInFlightFailure(mk, code);
           updateProgress();
         }
         if (queuedUnits.size <= MODEL_REFILL) pumpModelQueue();
@@ -1294,6 +1544,9 @@ async function launch() {
           if (u.translation === undefined && !u.failed && u.isConnected()) {
             leaveManagerQueue(u);
             markUnitFailed(u, "STREAM_INTERRUPTED");
+            fanoutInFlightFailure(memKeyFor(u.source), "STREAM_INTERRUPTED");
+          } else {
+            releaseInFlight(memKeyFor(u.source));
           }
         }
         updateProgress();
@@ -1301,11 +1554,15 @@ async function launch() {
       .catch((err) => {
         if (token !== generation || fatalError) return;
         const code = err instanceof Error ? err.message : "translation_failed";
-        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id && !expectedReload) {
           const retryable: Unit[] = [];
           let maxAttempt = 0;
           for (const { u } of picked) {
-            if (u.translation !== undefined) continue;
+            const mk = memKeyFor(u.source);
+            if (u.translation !== undefined) {
+              releaseInFlight(mk);
+              continue;
+            }
             const prev = u.disconnectRetries ?? 0;
             if (shouldRetryDisconnect(prev)) {
               u.disconnectRetries = prev + 1;
@@ -1313,18 +1570,21 @@ async function launch() {
               u.dispatched = false;
               pendingUnits.add(u);
               retryable.push(u);
+              fanoutInFlightFailure(mk, "RETRY_WAIT");
             } else {
               markUnitFailed(u, "EXTENSION_DISCONNECTED");
+              fanoutInFlightFailure(mk, "EXTENSION_DISCONNECTED");
             }
           }
           if (retryable.length > 0) {
-            setTimeout(() => {
-              if (token === generation && active) kick();
-            }, disconnectBackoffMs(maxAttempt));
-            return;
+            scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+          } else {
+            updateProgress();
           }
+          return;
         }
         for (const { u } of picked) {
+          releaseInFlight(memKeyFor(u.source));
           if (u.translation === undefined) {
             u.dispatched = false;
             clearMark(u);
@@ -1339,7 +1599,14 @@ async function launch() {
         }
         running = Math.max(0, running - 1);
         if (active && token === generation) {
-          if (pendingUnits.size > 0) kick();
+          if (pendingUnits.size > 0) {
+            const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+            if (retryWait > 0) {
+              scheduleRetryAfter(retryWait, token);
+            } else {
+              scheduleDispatch(0);
+            }
+          }
           pumpModelQueue();
           complete();
         }
@@ -1382,21 +1649,16 @@ async function launch() {
         } else if (m.type === "attributes") {
           addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
         } else if (m.type === "characterData") {
-          const existingList = unitsByElement.get(targetEl);
-          if (
-            !existingList ||
-            existingList.some((u) =>
-              u.parts.some(
-                (p) => p.node === m.target && p.node.data !== p.current,
-              ),
-            )
-          ) {
-            addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
+          const textNode = m.target as Text;
+          const ownPart = textPartsByNode.get(textNode);
+          if (ownPart && ownPart.node.data === ownPart.current) {
+            continue;
           }
+          addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
         }
       }
       if (dirtyRoots.size && !scanTimer) {
-        scanTimer = setTimeout(drainDirtyRoots, 160);
+        scanTimer = setTimeout(drainDirtyRoots, DIRTY_DISPATCH_DEBOUNCE_MS);
       }
     });
     observeRoot(document.documentElement);
@@ -1408,13 +1670,32 @@ async function launch() {
       dirtyRoots.clear();
       return;
     }
-    const budget = performance.now() + 8;
-    while (dirtyRoots.size && performance.now() < budget) {
-      const root = dirtyRoots.values().next().value!;
-      dirtyRoots.delete(root);
-      scan(root);
+    const deduped = dedupeAncestorRoots(dirtyRoots);
+    dirtyRoots.clear();
+    if (!deduped.length) return;
+
+    const batch = deduped.slice(0, 64);
+    for (let i = 64; i < deduped.length; i++) {
+      addBoundedDirtyRoot(dirtyRoots, deduped[i], MAX_DIRTY_ROOTS);
     }
-    if (dirtyRoots.size) scanTimer = setTimeout(drainDirtyRoots, 50);
+
+    let remaining = batch.length;
+    const onRootDone = () => {
+      remaining--;
+      if (remaining > 0) return;
+      if (dirtyRoots.size && !scanTimer) {
+        scanTimer = setTimeout(drainDirtyRoots, 50);
+      }
+      if (pendingUnits.size > 0) {
+        scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+      } else if (!running && !scanning) {
+        complete();
+      }
+    };
+
+    for (const root of batch) {
+      scan(root, false, true, onRootDone);
+    }
   }
 
   function pause(
@@ -1446,6 +1727,7 @@ async function launch() {
     pendingUnits.clear();
     modelQueue.clear();
     queuedUnits.clear();
+    inFlightBySource.clear();
     dirtyRoots.clear();
     streamHandlers.clear();
     observer?.disconnect();
@@ -1455,6 +1737,9 @@ async function launch() {
     scanTimer = undefined;
     clearTimeout(dispatchTimer);
     dispatchTimer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    retryNotBefore = 0;
 
     if (kind === "restart" || kind === "navigation") return;
 
@@ -1527,6 +1812,10 @@ async function launch() {
           : undefined,
         !resolved.isCancelled
           ? () => {
+              if (action?.kind === "reload-page") {
+                window.location.reload();
+                return;
+              }
               if (action?.kind === "open-settings") {
                 void send("OPEN_SETTINGS", {
                   section: action.route || "manager",
@@ -1570,6 +1859,7 @@ async function launch() {
         if (active) pause("restart");
         restoreAll();
         info = await send("PUBLIC");
+        syncRouteMemory();
         if (info.never && !userInitiated) return;
 
         overlay.setTheme(info.theme || "system");
@@ -1594,6 +1884,7 @@ async function launch() {
         allUnits.clear();
         pendingUnits.clear();
         unitsByElement = new WeakMap();
+        textPartsByNode = new WeakMap();
 
         emit(trace, "operation.start", { outcome: "started" });
         if (!skipInitialScan) {
@@ -1601,7 +1892,7 @@ async function launch() {
           const scanRoot = info.siteRule?.articleOnly
             ? detectMainArticleRoot(document)
             : document.body;
-          if (scanRoot) scan(scanRoot);
+          if (scanRoot) scan(scanRoot, false, false);
           updateProgress(
             overlay.getLang() === "en" ? "Scanning page" : "正在扫描页面",
             "",
@@ -2017,8 +2308,13 @@ async function launch() {
       case "config-updated":
         if (active) {
           info = await send("PUBLIC");
+          syncRouteMemory();
           pause("config-updated");
         }
+        return;
+      case "extension-reloading":
+        expectedReload = true;
+        pause("error", "EXTENSION_RELOADED");
         return;
       case "notify-error":
         if (isTopFrame && m.code) {

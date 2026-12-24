@@ -314,31 +314,45 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 	fallbackAny := root.config.CacheFallbackAny
 	root.mu.Unlock()
 	scopes, _, target := root.resolveRoutePlan(routing, req.Model)
+	clientType := root.statsClientFromRequest(r).Type
+	baseMatcher := getStaticTermMatcher(root.customProtectedTerms())
+
+	glossaryStart := time.Now()
+	metas := make([]segmentMeta, len(req.Items))
 	itemScopes := make([][]string, len(req.Items))
+	hasCustomScopes := false
 	for i, it := range req.Items {
-		if suffix := glossaryScopeDigest(root.matchGlossary(it.TargetLang, it.Source)); suffix != "" {
-			itemScopes[i] = itemScopesWithGlossarySuffix(scopes, suffix)
+		m := root.computeSegmentMeta(it.TargetLang, it.Source, baseMatcher, false)
+		metas[i] = m
+		if m.glossaryDigest != "" {
+			itemScopes[i] = itemScopesWithGlossarySuffix(scopes, m.glossaryDigest)
+			hasCustomScopes = true
 		}
 	}
-	res, err := st.LookupBatch(r.Context(), req.Items, store.LookupOptions{
+	glossaryMs := time.Since(glossaryStart).Milliseconds()
+
+	dbStart := time.Now()
+	lookupOpts := store.LookupOptions{
 		Scopes:         scopes,
-		ItemScopes:     itemScopes,
 		FallbackAny:    fallbackAny,
 		DictionaryOnly: req.DictionaryOnly,
 		MinCacheTier:   root.minCacheTierForRouting(routing),
-	})
+	}
+	if hasCustomScopes {
+		lookupOpts.ItemScopes = itemScopes
+	}
+	res, err := st.LookupBatch(r.Context(), req.Items, lookupOpts)
+	dbLookupMs := time.Since(dbStart).Milliseconds()
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
 
 	// Segments that are only terms or identifiers are answered as written, without waking a model.
-	customTerms := root.customProtectedTerms()
+	keepsStart := time.Now()
 	for i, item := range req.Items {
 		if res.Translations[i] == nil {
-			mg := root.matchGlossary(item.TargetLang, item.Source)
-			merged := mergeTermsWithGlossary(customTerms, mg)
-			if keepsOriginal(item.Source, merged) {
+			if keepsOriginalWithExtra(item.Source, baseMatcher, metas[i].extraKeepTerms) {
 				kept := item.Source
 				res.Translations[i] = &kept
 				res.Sources[i] = "term"
@@ -346,6 +360,7 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	keepsOriginalMs := time.Since(keepsStart).Milliseconds()
 
 	runtimeState := "stopped"
 	if target != nil {
@@ -361,18 +376,27 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	slog.Info(
-		"translation.stage",
+	totalMs := time.Since(started).Milliseconds()
+	logAttrs := []any{
 		"traceId", traceRoot(trace),
 		"phase", "translate.lookup",
 		"outcome", "success",
+		"clientType", clientType,
 		"items", len(req.Items),
 		"hits", res.Hits,
 		"runtimeState", runtimeState,
-		"durationMs", time.Since(started).Milliseconds(),
+		"glossaryMs", glossaryMs,
+		"keepsOriginalMs", keepsOriginalMs,
+		"dbLookupMs", dbLookupMs,
+		"durationMs", totalMs,
 		"code.file.path", "internal/app/translate_stream.go",
 		"code.function.name", "translateLookup",
-	)
+	}
+	if totalMs >= 100 {
+		slog.Warn("translation.stage", logAttrs...)
+	} else {
+		slog.Info("translation.stage", logAttrs...)
+	}
 
 	root.recordStatLookupBatch(r, req.Items, res)
 	writeJSON(w, 200, map[string]any{
@@ -625,7 +649,42 @@ type appInflightTable struct {
 	calls map[string]*inflightTranslation
 }
 
-var inflightRegistry sync.Map // map[*App]*appInflightTable
+var (
+	inflightRegistry sync.Map // map[*App]*appInflightTable
+	flightWGRegistry sync.Map // map[*App]*sync.WaitGroup
+)
+
+func getAppFlightWG(root *App) *sync.WaitGroup {
+	if v, ok := flightWGRegistry.Load(root); ok {
+		return v.(*sync.WaitGroup)
+	}
+	wg := &sync.WaitGroup{}
+	actual, _ := flightWGRegistry.LoadOrStore(root, wg)
+	return actual.(*sync.WaitGroup)
+}
+
+// waitStreamFlights waits up to timeout for background stream flight goroutines to exit.
+// Returns true if all flights finished before timeout.
+func waitStreamFlights(root *App, timeout time.Duration) bool {
+	v, ok := flightWGRegistry.Load(root)
+	if !ok {
+		return true
+	}
+	wg := v.(*sync.WaitGroup)
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
 
 func getAppInflight(root *App) *appInflightTable {
 	if v, ok := inflightRegistry.Load(root); ok {
@@ -798,18 +857,22 @@ func (a *App) RunTranslateStreamDirect(ctx context.Context, body []byte, trace s
 func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
 	trace := r.Header.Get("traceparent")
+	clientType := root.statsClientFromRequest(r).Type
 
 	if root.isUpdating() {
+		slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "manager_updating", "clientType", clientType, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		fail(w, 503, "manager_updating")
 		return
 	}
 	var req StreamTranslateRequest
 	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
+		slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", code, "clientType", clientType, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		fail(w, status, code)
 		return
 	}
 	status, code, cfg, verbatimIdx, srcLang, tgtLang, routing := root.validateTranslateStreamRequest(&req)
 	if status != 0 {
+		slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", code, "clientType", clientType, "streamId", req.StreamID, "segments", len(req.Segments), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		fail(w, status, code)
 		return
 	}
@@ -822,6 +885,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, exists := root.streamQueues[req.StreamID]; exists {
 			root.streamMu.Unlock()
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "stream_id_conflict", "clientType", clientType, "streamId", req.StreamID, "segments", len(req.Segments), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 			fail(w, 409, "stream_id_conflict")
 			return
 		}
@@ -856,6 +920,34 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req StreamTranslateRequest, cfg Config, verbatimIdx map[int]bool, srcLang, tgtLang, routing, trace, callerID string, sendEvent func(map[string]any) bool) string {
 	root := a.root()
 	started := time.Now()
+	clientType := root.statsClientFromRequest(r).Type
+	flightWG := getAppFlightWG(root)
+
+	var firstEventRecorded atomic.Bool
+	var firstEventMs atomic.Int64
+	firstEventMs.Store(-1)
+	rawSendEvent := sendEvent
+	sendEvent = func(payload map[string]any) bool {
+		if t, _ := payload["type"].(string); t == "segment" || t == "stage" || t == "error" {
+			if firstEventRecorded.CompareAndSwap(false, true) {
+				firstEventMs.Store(time.Since(started).Milliseconds())
+			}
+		}
+		return rawSendEvent(payload)
+	}
+
+	slog.Info(
+		"translation.stage",
+		"traceId", traceRoot(trace),
+		"phase", "translate.stream",
+		"outcome", "started",
+		"clientType", clientType,
+		"segments", len(req.Segments),
+		"streamId", req.StreamID,
+		"code.file.path", "internal/app/translate_stream.go",
+		"code.function.name", "translateStream",
+	)
+
 	var streamEntry *streamPlaces
 	if req.StreamID != "" {
 		root.streamMu.Lock()
@@ -864,6 +956,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 		}
 		if _, exists := root.streamQueues[req.StreamID]; exists {
 			root.streamMu.Unlock()
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "stream_id_conflict", "clientType", clientType, "streamId", req.StreamID, "segments", len(req.Segments), "firstEventMs", firstEventMs.Load(), "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 			return "stream_id_conflict"
 		}
 		streamEntry = &streamPlaces{owner: callerID}
@@ -927,13 +1020,22 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			"completed": completedCount,
 			"failed":    0,
 		})
+		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "success", "clientType", clientType, "streamId", req.StreamID, "completed", completedCount, "failed", 0, "firstEventMs", firstEventMs.Load(), "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		return ""
+	}
+
+	// Precompute per-segment glossary and keep_original metadata ONCE and carry it through the pipeline.
+	baseMatcher := getStaticTermMatcher(root.customProtectedTerms())
+	metaByIndex := make(map[int]segmentMeta, len(nonVerbatimSegs))
+	for _, seg := range nonVerbatimSegs {
+		metaByIndex[seg.Index] = root.computeSegmentMeta(tgtLang, seg.Source, baseMatcher, false)
 	}
 
 	// Fast check cache first in case another tab/stream just populated any segment
 	if st != nil {
 		lookupItems := make([]store.LookupItem, len(nonVerbatimSegs))
 		itemScopes := make([][]string, len(nonVerbatimSegs))
+		hasCustomScopes := false
 		for i, seg := range nonVerbatimSegs {
 			lookupItems[i] = store.LookupItem{
 				Source:     seg.Source,
@@ -941,16 +1043,20 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				TargetLang: tgtLang,
 				Domain:     req.Domain,
 			}
-			if suffix := glossaryScopeDigest(root.matchGlossary(tgtLang, seg.Source)); suffix != "" {
+			if suffix := metaByIndex[seg.Index].glossaryDigest; suffix != "" {
 				itemScopes[i] = itemScopesWithGlossarySuffix(scopes, suffix)
+				hasCustomScopes = true
 			}
 		}
-		if cached, err := st.LookupBatch(streamCtx, lookupItems, store.LookupOptions{
+		lookupOpts := store.LookupOptions{
 			Scopes:       scopes,
-			ItemScopes:   itemScopes,
 			FallbackAny:  cfg.CacheFallbackAny,
 			MinCacheTier: root.minCacheTierForRouting(routing),
-		}); err == nil {
+		}
+		if hasCustomScopes {
+			lookupOpts.ItemScopes = itemScopes
+		}
+		if cached, err := st.LookupBatch(streamCtx, lookupItems, lookupOpts); err == nil {
 			for i, seg := range nonVerbatimSegs {
 				if cached.Translations[i] != nil {
 					root.recordStatLookupHit(r, seg.Source, cached.Sources[i])
@@ -973,12 +1079,10 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 		pendingSegs = append(pendingSegs, nonVerbatimSegs...)
 	}
 
-	customTerms := root.customProtectedTerms()
 	modelSegs := pendingSegs[:0]
 	for _, seg := range pendingSegs {
-		mg := root.matchGlossary(tgtLang, seg.Source)
-		merged := mergeTermsWithGlossary(customTerms, mg)
-		if keepsOriginal(seg.Source, merged) {
+		meta := metaByIndex[seg.Index]
+		if keepsOriginalWithExtra(seg.Source, baseMatcher, meta.extraKeepTerms) {
 			root.recordStatTerm(r, seg.Source)
 			completedCount++
 			_ = sendEvent(map[string]any{
@@ -1000,6 +1104,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			"completed": completedCount,
 			"failed":    0,
 		})
+		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "success", "clientType", clientType, "streamId", req.StreamID, "completed", completedCount, "failed", 0, "firstEventMs", firstEventMs.Load(), "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		return ""
 	}
 
@@ -1082,7 +1187,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			"elapsed_ms":   elapsedMs,
 			"estimated_ms": snap.EstimatedMs,
 		})
+		flightWG.Add(1)
 		go func() {
+			defer flightWG.Done()
 			defer close(ch)
 			err := target.ensureEngine(streamCtx, trace)
 			if err != nil {
@@ -1495,9 +1602,8 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 
 	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
 		segStat := root.newSegmentStat(r, g.leader.Source, len(g.members))
-		matchedGlossary := root.matchGlossary(tgtLang, g.leader.Source)
-		segSuffix := glossaryScopeDigest(matchedGlossary)
-		return executeGroupFrom(ctx, g, 0, g.leader.Priority, place, rw, segStat, matchedGlossary, segSuffix, nil, "", "", "")
+		meta := metaByIndex[g.leader.Index]
+		return executeGroupFrom(ctx, g, 0, g.leader.Priority, place, rw, segStat, meta.glossaryMatches, meta.glossaryDigest, nil, "", "", "")
 	}
 
 	inflightTbl := getAppInflight(root)
@@ -1747,15 +1853,15 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			for j, k := range pb {
 				gi := batchCandidates[k]
 				g := groups[gi]
-				mg := root.matchGlossary(tgtLang, g.leader.Source)
+				meta := metaByIndex[g.leader.Index]
 				m := &cloudBatchMember{
 					gi:              gi,
 					g:               g,
 					rw:              routeWaiters[gi],
 					flight:          flights[gi],
 					segStat:         root.newSegmentStat(r, g.leader.Source, len(g.members)),
-					matchedGlossary: mg,
-					segSuffix:       glossaryScopeDigest(mg),
+					matchedGlossary: meta.glossaryMatches,
+					segSuffix:       meta.glossaryDigest,
 					detachCh:        make(chan struct{}),
 					doneCh:          make(chan streamTranslateResult, 1),
 				}
@@ -1810,7 +1916,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			chSem := bj.chLim.sem
 			for _, m := range job.members {
 				m := m
+				flightWG.Add(1)
 				go func() {
+					defer flightWG.Done()
 					defer m.flight.flightCancel()
 					var res streamTranslateResult
 					select {
@@ -1828,7 +1936,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				}()
 			}
 
+			flightWG.Add(1)
 			go func() {
+				defer flightWG.Done()
 				defer job.cancelCtx()
 				if err := chSem.wait(bj.ctx, job.waiter); err != nil {
 					if bj.isProbe {
@@ -1840,8 +1950,8 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					job.waiter = nil
 					var remaining []*cloudBatchMember
 					for _, m := range job.members {
-						m.rw.set(nil, nil)
 						if !m.detached && !m.cancelled {
+							m.rw.set(nil, nil)
 							remaining = append(remaining, m)
 						}
 					}
@@ -1858,8 +1968,8 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				job.waiter = nil
 				var active []*cloudBatchMember
 				for _, m := range job.members {
-					m.rw.set(nil, nil)
 					if !m.detached && !m.cancelled {
+						m.rw.set(nil, nil)
 						active = append(active, m)
 					}
 				}
@@ -1969,6 +2079,69 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					chSem.release()
 				}
 
+				sendSingleRetryResult := func(m *cloudBatchMember) error {
+					cTr, cDetected, cErr := runCloudRoute(m.flight.flightCtx, rt, m.g.leader, m.g.leader.Priority, m.rw, m.matchedGlossary, m.segStat)
+					if cErr == nil {
+						m.segStat.ok(rt.id, rt.model)
+						if len(m.matchedGlossary) > 0 {
+							if missed := countGlossaryMisses(cTr, m.matchedGlossary); missed > 0 {
+								m.segStat.termMissed(rt.id, rt.model, missed)
+							}
+						}
+						scopeUsed := rt.scope
+						if m.segSuffix != "" {
+							scopeUsed = rt.scope + m.segSuffix
+						}
+						m.doneCh <- streamTranslateResult{
+							tr:                 cTr,
+							channel:            "cloud",
+							routeID:            rt.id,
+							modelName:          rt.model,
+							scopeUsed:          scopeUsed,
+							detectedSourceLang: cDetected,
+						}
+						return nil
+					}
+					m.segStat.fail(rt.id, rt.model, cErr)
+					m.doneCh <- streamTranslateResult{err: cErr, channel: "cloud", routeID: rt.id, retryAfterSecs: routeRetryAfterSeconds(root, rt.id, cErr)}
+					return cErr
+				}
+
+				if bRes.parsed.wholeFailed && bj.isProbe {
+					// Avoid spawning N concurrent retries against a half-open route that just failed its batch probe:
+					// retry serially and short-circuit remaining members to fallback routes on the first failure.
+					var retryMembers []*cloudBatchMember
+					for k, m := range active {
+						if !bRes.parsed.valid[k] {
+							slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.batch_segment_retry", "outcome", "retry", "route_id", rt.id, "index", m.g.leader.Index, "reason", bRes.parsed.reasons[k], "serialProbeFallback", true, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+							retryMembers = append(retryMembers, m)
+						}
+					}
+					if len(retryMembers) > 0 {
+						flightWG.Add(1)
+						go func() {
+							defer flightWG.Done()
+							var firstErr error
+							var ra int
+							for idx, m := range retryMembers {
+								if firstErr != nil {
+									m.segStat.fail(rt.id, rt.model, firstErr)
+									m.doneCh <- streamTranslateResult{err: firstErr, channel: "cloud", routeID: rt.id, retryAfterSecs: ra}
+									continue
+								}
+								if err := sendSingleRetryResult(m); err != nil {
+									firstErr = err
+									ra = routeRetryAfterSeconds(root, rt.id, err)
+									if idx+1 < len(retryMembers) {
+										slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.batch_probe_short_circuit", "outcome", "fallback", "route_id", rt.id, "remaining", len(retryMembers)-idx-1, "error", err.Error(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+									}
+								}
+							}
+						}()
+					}
+					return
+				}
+
 				for k, m := range active {
 					if bRes.parsed.valid[k] {
 						tr := bRes.parsed.translations[k]
@@ -1994,31 +2167,10 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					// Only failed segments retry on the single-segment path (including H1 strict retry).
 					slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.batch_segment_retry", "outcome", "retry", "route_id", rt.id, "index", m.g.leader.Index, "reason", bRes.parsed.reasons[k], "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 					m := m
+					flightWG.Add(1)
 					go func() {
-						cTr, cDetected, cErr := runCloudRoute(m.flight.flightCtx, rt, m.g.leader, m.g.leader.Priority, m.rw, m.matchedGlossary, m.segStat)
-						if cErr == nil {
-							m.segStat.ok(rt.id, rt.model)
-							if len(m.matchedGlossary) > 0 {
-								if missed := countGlossaryMisses(cTr, m.matchedGlossary); missed > 0 {
-									m.segStat.termMissed(rt.id, rt.model, missed)
-								}
-							}
-							scopeUsed := rt.scope
-							if m.segSuffix != "" {
-								scopeUsed = rt.scope + m.segSuffix
-							}
-							m.doneCh <- streamTranslateResult{
-								tr:                 cTr,
-								channel:            "cloud",
-								routeID:            rt.id,
-								modelName:          rt.model,
-								scopeUsed:          scopeUsed,
-								detectedSourceLang: cDetected,
-							}
-							return
-						}
-						m.segStat.fail(rt.id, rt.model, cErr)
-						m.doneCh <- streamTranslateResult{err: cErr, channel: "cloud", routeID: rt.id, retryAfterSecs: routeRetryAfterSeconds(root, rt.id, cErr)}
+						defer flightWG.Done()
+						_ = sendSingleRetryResult(m)
 					}()
 				}
 			}()
@@ -2029,7 +2181,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			g := groups[sl.idx]
 			place := places[sl.idx]
 			rw := routeWaiters[sl.idx]
+			flightWG.Add(1)
 			go func() {
+				defer flightWG.Done()
 				defer sl.flightCancel()
 				res := executeGroup(sl.flightCtx, g, &place, rw)
 				if place != nil && localSem != nil {
@@ -2046,44 +2200,23 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			go func() {
 				defer wg.Done()
 				if streamCtx.Err() != nil {
-					if !fl.joined {
-						inflightTbl.mu.Lock()
-						fl.call.mu.Lock()
-						fl.call.waiters--
-						lastWaiter := fl.call.waiters == 0
-						wasCoalesced := fl.call.waiters >= 1
-						fl.call.mu.Unlock()
-						deleted := false
-						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
-							delete(inflightTbl.calls, fl.flightKey)
-							deleted = true
-						}
-						inflightTbl.mu.Unlock()
-						if deleted || wasCoalesced {
-							root.markLiveDirty()
-						}
-						if lastWaiter {
-							fl.call.cancel()
-						}
-					} else {
-						inflightTbl.mu.Lock()
-						fl.call.mu.Lock()
-						fl.call.waiters--
-						lastWaiter := fl.call.waiters == 0
-						wasCoalesced := fl.call.waiters >= 1
-						fl.call.mu.Unlock()
-						deleted := false
-						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
-							delete(inflightTbl.calls, fl.flightKey)
-							deleted = true
-						}
-						inflightTbl.mu.Unlock()
-						if deleted || wasCoalesced {
-							root.markLiveDirty()
-						}
-						if lastWaiter {
-							fl.call.cancel()
-						}
+					inflightTbl.mu.Lock()
+					fl.call.mu.Lock()
+					fl.call.waiters--
+					lastWaiter := fl.call.waiters == 0
+					wasCoalesced := fl.call.waiters >= 1
+					fl.call.mu.Unlock()
+					deleted := false
+					if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
+						delete(inflightTbl.calls, fl.flightKey)
+						deleted = true
+					}
+					inflightTbl.mu.Unlock()
+					if deleted || wasCoalesced {
+						root.markLiveDirty()
+					}
+					if lastWaiter {
+						fl.call.cancel()
 					}
 					return
 				}
@@ -2139,7 +2272,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 
 					leaderPlace := place
 					place = nil
+					flightWG.Add(1)
 					go func() {
+						defer flightWG.Done()
 						defer flightCancel()
 						res := executeGroup(flightCtx, g, &leaderPlace, rw)
 						if leaderPlace != nil && localSem != nil {
@@ -2167,7 +2302,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				"reason": "superseded",
 			})
 		}
-		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "cancelled", "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "cancelled", "clientType", clientType, "streamId", req.StreamID, "firstEventMs", firstEventMs.Load(), "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
 		return ""
 	}
 
@@ -2176,8 +2311,11 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 		"traceId", traceRoot(trace),
 		"phase", "translate.stream",
 		"outcome", "success",
+		"clientType", clientType,
+		"streamId", req.StreamID,
 		"completed", completedCount,
 		"failed", failedCount,
+		"firstEventMs", firstEventMs.Load(),
 		"durationMs", time.Since(started).Milliseconds(),
 		"code.file.path", "internal/app/translate_stream.go",
 		"code.function.name", "translateStream",

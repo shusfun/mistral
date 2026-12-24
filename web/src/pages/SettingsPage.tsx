@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
@@ -126,7 +126,8 @@ export function SettingsPage({
   const [allowedExtText, setAllowedExtText] = useState((cfg.allowed_extensions || []).join("\n"));
 
   // 翻译默认值
-  const [defaultTargetLang, setDefaultTargetLang] = useState(cfg.default_target_lang || "zh-CN");
+  const savedDefaultTargetLang = cfg.default_target_lang || "zh-CN";
+  const [defaultTargetLang, setDefaultTargetLang] = useState(savedDefaultTargetLang);
   const [protectedTermsText, setProtectedTermsText] = useState((cfg.protected_terms ?? []).join("\n"));
 
   const lines = (text: string) =>
@@ -134,6 +135,91 @@ export function SettingsPage({
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
+
+  const syncedTranslateRef = useRef({
+    defaultTargetLang: savedDefaultTargetLang,
+    protectedTerms: lines((cfg.protected_terms ?? []).join("\n")).join("\n"),
+  });
+  const syncedPrefsRef = useRef({
+    theme: cfg.theme ?? "system",
+    locale,
+    autoStart: cfg.auto_start,
+    idleMinutes: cfg.idle_minutes ?? 30,
+    maxRunning: cfg.max_running_deployments ?? 0,
+    launchAtLogin: Boolean(cfg.launch_at_login),
+    screenshotHotkey: (cfg.screenshot_hotkey || "").trim(),
+    mirrors: lines((cfg.mirrors || []).join("\n")).join("\n"),
+    allowedExt: lines((cfg.allowed_extensions || []).join("\n")).join("\n"),
+  });
+
+  useEffect(() => {
+    const nextProtected = (cfg.protected_terms ?? []).join("\n");
+    const nextProtectedNorm = lines(nextProtected).join("\n");
+    const prev = syncedTranslateRef.current;
+    const isClean =
+      defaultTargetLang === prev.defaultTargetLang &&
+      lines(protectedTermsText).join("\n") === prev.protectedTerms;
+    if (isClean) {
+      setDefaultTargetLang(savedDefaultTargetLang);
+      setProtectedTermsText(nextProtected);
+    }
+    syncedTranslateRef.current = {
+      defaultTargetLang: savedDefaultTargetLang,
+      protectedTerms: nextProtectedNorm,
+    };
+  }, [savedDefaultTargetLang, (cfg.protected_terms ?? []).join("\n")]);
+
+  useEffect(() => {
+    const nextTheme = cfg.theme ?? "system";
+    const nextAutoStart = cfg.auto_start;
+    const nextIdle = cfg.idle_minutes ?? 30;
+    const nextMaxRunning = cfg.max_running_deployments ?? 0;
+    const nextLaunch = Boolean(cfg.launch_at_login);
+    const nextHotkey = cfg.screenshot_hotkey || "";
+    const nextMirrors = (cfg.mirrors || []).join("\n");
+    const nextAllowedExt = (cfg.allowed_extensions || []).join("\n");
+    const prev = syncedPrefsRef.current;
+    const isClean =
+      autoStart === prev.autoStart &&
+      (Number(idleMinutes) || 0) === prev.idleMinutes &&
+      (Number(maxRunning) || 0) === prev.maxRunning &&
+      launchAtLogin === prev.launchAtLogin &&
+      screenshotHotkey.trim() === prev.screenshotHotkey &&
+      lines(mirrorsText).join("\n") === prev.mirrors &&
+      lines(allowedExtText).join("\n") === prev.allowedExt;
+    if (isClean) {
+      if (!themePreview) setTheme(nextTheme);
+      setLangChoice(locale);
+      setAutoStart(nextAutoStart);
+      setIdleMinutes(nextIdle);
+      setMaxRunning(nextMaxRunning);
+      setLaunchAtLogin(nextLaunch);
+      setScreenshotHotkey(nextHotkey);
+      setMirrorsText(nextMirrors);
+      setAllowedExtText(nextAllowedExt);
+    }
+    syncedPrefsRef.current = {
+      theme: nextTheme,
+      locale,
+      autoStart: nextAutoStart,
+      idleMinutes: nextIdle,
+      maxRunning: nextMaxRunning,
+      launchAtLogin: nextLaunch,
+      screenshotHotkey: nextHotkey.trim(),
+      mirrors: lines(nextMirrors).join("\n"),
+      allowedExt: lines(nextAllowedExt).join("\n"),
+    };
+  }, [
+    cfg.theme,
+    locale,
+    cfg.auto_start,
+    cfg.idle_minutes,
+    cfg.max_running_deployments,
+    cfg.launch_at_login,
+    cfg.screenshot_hotkey,
+    (cfg.mirrors || []).join("\n"),
+    (cfg.allowed_extensions || []).join("\n"),
+  ]);
 
   const updateOp = pickOperation(data.operations, { kind: "update" });
   const ocrOp = pickOperation(data.operations, { kind: "ocr_install" });
@@ -672,7 +758,7 @@ export function SettingsPage({
       </SettingGroup>
 
       <GlossarySection
-        targetLang={defaultTargetLang}
+        targetLang={savedDefaultTargetLang}
         operations={data.operations}
         uiLang={uiLang}
         active={active}

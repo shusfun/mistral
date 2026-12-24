@@ -162,13 +162,27 @@ export function ChannelsPage({
     channels: data.channels,
   });
   const firstPush = useRef(true);
+  const staleWhileHiddenRef = useRef(false);
+  const prevActiveRef = useRef(active);
   useEffect(() => {
     if (firstPush.current) {
       firstPush.current = false;
       return;
     }
+    if (!active) {
+      staleWhileHiddenRef.current = true;
+      return;
+    }
     void load({ silent: true });
   }, [pushSignature]);
+
+  useEffect(() => {
+    if (!prevActiveRef.current && active && staleWhileHiddenRef.current) {
+      staleWhileHiddenRef.current = false;
+      void load({ silent: true });
+    }
+    prevActiveRef.current = active;
+  }, [active]);
 
   const health: Record<string, RouteHealth> = { ...(state?.health || {}), ...(data.route_health || {}) };
   const initialNow = Date.now();

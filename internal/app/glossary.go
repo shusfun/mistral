@@ -17,10 +17,12 @@ type glossaryCompiledEntry struct {
 }
 
 type glossaryLangIndex struct {
-	// Ordered longest phrase first, then longest lastToken length.
-	entries   []glossaryCompiledEntry
-	byFirst   map[string][]int
-	maxTokens int
+	// Ordered longest phrase first, then longest char length, then ID asc.
+	entries       []glossaryCompiledEntry
+	singleByExact map[string][]int
+	singleByStem  map[string][]int
+	multiByFirst  map[string][]int
+	maxTokens     int
 }
 
 type wordSpan struct {
@@ -42,7 +44,11 @@ func isASCIIAlphaNum(b byte) bool {
 }
 
 func tokenizeWords(text string) []wordSpan {
-	var out []wordSpan
+	est := len(text)/6 + 1
+	if est > 64 {
+		est = 64
+	}
+	out := make([]wordSpan, 0, est)
 	n := len(text)
 	i := 0
 	for i < n {
@@ -57,10 +63,14 @@ func tokenizeWords(text string) []wordSpan {
 		}
 		start := i
 		hasAlpha := isASCIIAlpha(text[i])
+		hasUpper := text[i] >= 'A' && text[i] <= 'Z'
 		for i < n {
 			b := text[i]
 			if isASCIIAlpha(b) {
 				hasAlpha = true
+				if b >= 'A' && b <= 'Z' {
+					hasUpper = true
+				}
 				i++
 				continue
 			}
@@ -97,10 +107,14 @@ func tokenizeWords(text string) []wordSpan {
 		if end <= start {
 			continue
 		}
+		tok := text[start:end]
+		if hasUpper {
+			tok = strings.ToLower(tok)
+		}
 		out = append(out, wordSpan{
 			start: start,
 			end:   end,
-			lower: strings.ToLower(text[start:end]),
+			lower: tok,
 		})
 	}
 	return out
@@ -112,6 +126,7 @@ func isVowel(b byte) bool {
 
 // matchEnglishInflection checks whether word matches base with case-insensitive exact match
 // or simple English inflection (plural -s/-es/-ies, verb -ing/-ed including silent-e drop and doubled consonant).
+// Zero heap allocations.
 func matchEnglishInflection(base, word string) bool {
 	if base == word {
 		return true
@@ -124,54 +139,54 @@ func matchEnglishInflection(base, word string) bool {
 	// If base contains non-alpha (e.g. hyphenated), only match exact or simple +s.
 	for i := 0; i < bl; i++ {
 		if base[i] < 'a' || base[i] > 'z' {
-			return word == base+"s"
+			return wl == bl+1 && word[bl] == 's' && strings.HasPrefix(word, base)
 		}
 	}
 	// Plural: +s
-	if wl == bl+1 && strings.HasPrefix(word, base) && word[bl] == 's' {
+	if wl == bl+1 && word[bl] == 's' && strings.HasPrefix(word, base) {
 		return true
 	}
 	// Plural: +es
-	if wl == bl+2 && strings.HasPrefix(word, base) && strings.HasSuffix(word, "es") {
+	if wl == bl+2 && word[bl] == 'e' && word[bl+1] == 's' && strings.HasPrefix(word, base) {
 		last := base[bl-1]
 		if last == 's' || last == 'x' || last == 'z' || last == 'o' ||
-			strings.HasSuffix(base, "ch") || strings.HasSuffix(base, "sh") {
+			(bl >= 2 && base[bl-1] == 'h' && (base[bl-2] == 'c' || base[bl-2] == 's')) {
 			return true
 		}
 	}
-	// Plural: consonant + y -> ies
-	if base[bl-1] == 'y' && bl >= 3 && !isVowel(base[bl-2]) {
+	// Plural: consonant + y -> ies / ied
+	if base[bl-1] == 'y' && bl >= 3 && !isVowel(base[bl-2]) && wl == bl+2 {
 		stem := base[:bl-1]
-		if word == stem+"ies" || word == stem+"ied" {
+		if strings.HasPrefix(word, stem) && word[bl-1] == 'i' && word[bl] == 'e' && (word[bl+1] == 's' || word[bl+1] == 'd') {
 			return true
 		}
 	}
 	// Verb -ed / -d
-	if strings.HasSuffix(word, "ed") {
-		if word == base+"ed" {
+	if wl >= 3 && word[wl-2] == 'e' && word[wl-1] == 'd' {
+		if wl == bl+2 && strings.HasPrefix(word, base) {
 			return true
 		}
-		if base[bl-1] == 'e' && word == base+"d" {
+		if wl == bl+1 && base[bl-1] == 'e' && strings.HasPrefix(word, base) {
 			return true
 		}
 		// Doubled final consonant: stop -> stopped, plan -> planned
-		if bl >= 3 && !isVowel(base[bl-1]) && isVowel(base[bl-2]) && !isVowel(base[bl-3]) &&
-			word == base+string(base[bl-1])+"ed" {
+		if wl == bl+3 && bl >= 3 && !isVowel(base[bl-1]) && isVowel(base[bl-2]) && !isVowel(base[bl-3]) &&
+			word[bl] == base[bl-1] && strings.HasPrefix(word, base) {
 			return true
 		}
 	}
 	// Verb -ing
-	if strings.HasSuffix(word, "ing") {
-		if word == base+"ing" {
+	if wl >= 4 && word[wl-3] == 'i' && word[wl-2] == 'n' && word[wl-1] == 'g' {
+		if wl == bl+3 && strings.HasPrefix(word, base) {
 			return true
 		}
 		// Silent-e drop: route -> routing, cache -> caching
-		if base[bl-1] == 'e' && bl >= 3 && word == base[:bl-1]+"ing" {
+		if wl == bl+2 && base[bl-1] == 'e' && bl >= 3 && strings.HasPrefix(word, base[:bl-1]) {
 			return true
 		}
 		// Doubled final consonant: run -> running, stop -> stopping
-		if bl >= 3 && !isVowel(base[bl-1]) && isVowel(base[bl-2]) && !isVowel(base[bl-3]) &&
-			word == base+string(base[bl-1])+"ing" {
+		if wl == bl+4 && bl >= 3 && !isVowel(base[bl-1]) && isVowel(base[bl-2]) && !isVowel(base[bl-3]) &&
+			word[bl] == base[bl-1] && strings.HasPrefix(word, base) {
 			return true
 		}
 	}
@@ -213,10 +228,43 @@ func buildGlossaryLangIndex(entries []store.GlossaryEntry) *glossaryLangIndex {
 		}
 		return compiled[i].entry.ID < compiled[j].entry.ID
 	})
-	return &glossaryLangIndex{
-		entries:   compiled,
-		maxTokens: maxTokens,
+
+	singleByExact := make(map[string][]int, len(compiled))
+	singleByStem := make(map[string][]int, len(compiled)/2+1)
+	multiByFirst := make(map[string][]int, len(compiled)/3+1)
+	for i, ce := range compiled {
+		if len(ce.tokens) == 1 {
+			base := ce.lastToken
+			singleByExact[base] = append(singleByExact[base], i)
+			bl := len(base)
+			if bl >= 3 {
+				if base[bl-1] == 'y' && !isVowel(base[bl-2]) {
+					stem := base[:bl-1]
+					singleByStem[stem] = append(singleByStem[stem], i)
+				} else if base[bl-1] == 'e' {
+					stem := base[:bl-1]
+					singleByStem[stem] = append(singleByStem[stem], i)
+				}
+			}
+		} else {
+			first := ce.tokens[0]
+			multiByFirst[first] = append(multiByFirst[first], i)
+		}
 	}
+
+	return &glossaryLangIndex{
+		entries:       compiled,
+		singleByExact: singleByExact,
+		singleByStem:  singleByStem,
+		multiByFirst:  multiByFirst,
+		maxTokens:     maxTokens,
+	}
+}
+
+type glossaryCandidate struct {
+	entryIdx int
+	pos      int
+	tLen     int
 }
 
 func (idx *glossaryLangIndex) match(source string) []store.GlossaryEntry {
@@ -224,47 +272,45 @@ func (idx *glossaryLangIndex) match(source string) []store.GlossaryEntry {
 		return nil
 	}
 	words := tokenizeWords(source)
-	if len(words) == 0 {
+	nWords := len(words)
+	if nWords == 0 {
 		return nil
 	}
-	used := make([]bool, len(words))
-	seen := make(map[string]bool)
-	var out []store.GlossaryEntry
 
-	for _, ce := range idx.entries {
-		tLen := len(ce.tokens)
-		if tLen > len(words) {
-			continue
+	var candBuf [16]glossaryCandidate
+	cands := candBuf[:0]
+	checkSingle := func(list []int, pos int, w string) {
+		for _, ei := range list {
+			if matchEnglishInflection(idx.entries[ei].lastToken, w) {
+				cands = append(cands, glossaryCandidate{entryIdx: ei, pos: pos, tLen: 1})
+			}
 		}
-		matchedThis := false
-		for pos := 0; pos+tLen <= len(words); pos++ {
-			overlap := false
-			for k := 0; k < tLen; k++ {
-				if used[pos+k] {
-					overlap = true
-					break
+	}
+
+	for pos := 0; pos < nWords; pos++ {
+		w := words[pos].lower
+		wl := len(w)
+
+		// 1. Multi-word phrases indexed by first token (longest first).
+		if mlist := idx.multiByFirst[w]; len(mlist) > 0 {
+			for _, ei := range mlist {
+				ce := &idx.entries[ei]
+				tLen := len(ce.tokens)
+				if pos+tLen > nWords {
+					continue
 				}
-			}
-			if overlap {
-				continue
-			}
-			ok := true
-			for k := 0; k < tLen-1; k++ {
-				if words[pos+k].lower != ce.tokens[k] {
+				ok := true
+				for k := 1; k < tLen-1; k++ {
+					if words[pos+k].lower != ce.tokens[k] {
+						ok = false
+						break
+					}
+				}
+				if ok && !matchEnglishInflection(ce.lastToken, words[pos+tLen-1].lower) {
 					ok = false
-					break
 				}
-			}
-			if ok {
-				// Last token allows simple English inflection (plural / -ing / -ed).
-				if !matchEnglishInflection(ce.lastToken, words[pos+tLen-1].lower) {
-					ok = false
-				}
-			}
-			if ok {
-				for k := 0; k < tLen; k++ {
-					// Ensure multi-word phrase tokens are only separated by whitespace/light punctuation (no sentence break).
-					if k > 0 {
+				if ok {
+					for k := 1; k < tLen; k++ {
 						gap := source[words[pos+k-1].end:words[pos+k].start]
 						if strings.ContainsAny(gap, ".,;:!?()[]{}\n\r") {
 							ok = false
@@ -272,16 +318,115 @@ func (idx *glossaryLangIndex) match(source string) []store.GlossaryEntry {
 						}
 					}
 				}
+				if ok {
+					cands = append(cands, glossaryCandidate{entryIdx: ei, pos: pos, tLen: tLen})
+				}
 			}
-			if !ok {
-				continue
-			}
-			for k := 0; k < tLen; k++ {
-				used[pos+k] = true
-			}
-			matchedThis = true
 		}
-		if matchedThis && !seen[ce.entry.ENNorm] {
+
+		// 2. Single-word exact match.
+		if list := idx.singleByExact[w]; len(list) > 0 {
+			checkSingle(list, pos, w)
+		}
+
+		// 3. Single-word zero-alloc inflection stem lookups.
+		if wl >= 3 && w[wl-1] == 's' {
+			// plural +s
+			if list := idx.singleByExact[w[:wl-1]]; len(list) > 0 {
+				checkSingle(list, pos, w)
+			}
+			// plural +es
+			if wl >= 4 && w[wl-2] == 'e' {
+				if list := idx.singleByExact[w[:wl-2]]; len(list) > 0 {
+					checkSingle(list, pos, w)
+				}
+				// consonant+y -> ies
+				if wl >= 5 && w[wl-3] == 'i' {
+					if list := idx.singleByStem[w[:wl-3]]; len(list) > 0 {
+						checkSingle(list, pos, w)
+					}
+				}
+			}
+		}
+		if wl >= 4 && w[wl-2] == 'e' && w[wl-1] == 'd' {
+			// verb +d (base ends in e)
+			if list := idx.singleByExact[w[:wl-1]]; len(list) > 0 {
+				checkSingle(list, pos, w)
+			}
+			// verb +ed
+			if list := idx.singleByExact[w[:wl-2]]; len(list) > 0 {
+				checkSingle(list, pos, w)
+			}
+			// consonant+y -> ied
+			if wl >= 5 && w[wl-3] == 'i' {
+				if list := idx.singleByStem[w[:wl-3]]; len(list) > 0 {
+					checkSingle(list, pos, w)
+				}
+			}
+			// doubled consonant + ed: stopped -> stop
+			if wl >= 6 && w[wl-3] == w[wl-4] {
+				if list := idx.singleByExact[w[:wl-3]]; len(list) > 0 {
+					checkSingle(list, pos, w)
+				}
+			}
+		}
+		if wl >= 5 && w[wl-3] == 'i' && w[wl-2] == 'n' && w[wl-1] == 'g' {
+			stem := w[:wl-3]
+			// verb +ing
+			if list := idx.singleByExact[stem]; len(list) > 0 {
+				checkSingle(list, pos, w)
+			}
+			// silent-e drop: routing -> rout -> route
+			if list := idx.singleByStem[stem]; len(list) > 0 {
+				checkSingle(list, pos, w)
+			}
+			// doubled consonant + ing: running -> run
+			if wl >= 7 && w[wl-4] == w[wl-5] {
+				if list := idx.singleByExact[w[:wl-4]]; len(list) > 0 {
+					checkSingle(list, pos, w)
+				}
+			}
+		}
+	}
+
+	if len(cands) == 0 {
+		return nil
+	}
+
+	if len(cands) > 1 {
+		sort.Slice(cands, func(i, j int) bool {
+			if cands[i].entryIdx != cands[j].entryIdx {
+				return cands[i].entryIdx < cands[j].entryIdx
+			}
+			return cands[i].pos < cands[j].pos
+		})
+	}
+
+	var usedBuf [64]bool
+	var used []bool
+	if nWords <= len(usedBuf) {
+		used = usedBuf[:nWords]
+	} else {
+		used = make([]bool, nWords)
+	}
+	seen := make(map[string]bool, len(cands))
+	out := make([]store.GlossaryEntry, 0, len(cands))
+	for _, c := range cands {
+		overlap := false
+		for k := 0; k < c.tLen; k++ {
+			if used[c.pos+k] {
+				overlap = true
+				break
+			}
+		}
+		if overlap {
+			continue
+		}
+		for k := 0; k < c.tLen; k++ {
+			used[c.pos+k] = true
+		}
+		ce := idx.entries[c.entryIdx]
+		if !seen[ce.entry.ENNorm] {
 			seen[ce.entry.ENNorm] = true
 			out = append(out, ce.entry)
 		}

@@ -76,6 +76,9 @@ export interface GlossaryBatchView {
   calls_used: number;
   status: "done" | "undone" | "skipped" | "failed";
   reason?: string;
+  channel_id?: string;
+  channel_label?: string;
+  model?: string;
   created_at: number;
   undone_at?: number;
 }
@@ -287,6 +290,48 @@ export function formatCurateSaveStatus(status: CurateSaveStatus, en: boolean): s
   }
 }
 
+/**
+ * 解析术语整理「测试」目标渠道与模型：
+ * 用户明确选了 channel_id 时，绝不回退拼入其他渠道的默认模型；仅跟随默认渠道时才使用全局默认。
+ */
+export function resolveCurateTestTarget(
+  curateCfg: Pick<GlossaryCurateConfigView, "channel_id" | "model">,
+  curateModels: readonly CurateModelOptionView[] | undefined,
+): { channelId: string; model: string } {
+  const models = curateModels || [];
+  const chosenChannel = (curateCfg.channel_id || "").trim();
+  const chosenModel = (curateCfg.model || "").trim();
+  if (chosenChannel) {
+    if (chosenModel) {
+      return { channelId: chosenChannel, model: chosenModel };
+    }
+    const ownDefault = models.find(
+      (m) => m.channel_id === chosenChannel && m.is_default && (m.model || "").trim(),
+    );
+    const ownFirst = models.find((m) => m.channel_id === chosenChannel && (m.model || "").trim());
+    return {
+      channelId: chosenChannel,
+      model: (ownDefault?.model || ownFirst?.model || "").trim(),
+    };
+  }
+  const defaultOption = models.find((m) => m.is_default) || models[0] || null;
+  if (!defaultOption) {
+    return { channelId: "", model: "" };
+  }
+  return {
+    channelId: (defaultOption.channel_id || "").trim(),
+    model: (defaultOption.model || "").trim(),
+  };
+}
+
+export function formatCurateBatchModel(batch: GlossaryBatchView): string {
+  const channelLabel = (batch.channel_label || "").trim();
+  const model = (batch.model || "").trim();
+  if (channelLabel && model) return `${channelLabel} · ${model}`;
+  if (model) return model;
+  return "";
+}
+
 export function formatCurateSkipReason(reason: string | undefined, en: boolean): string {
   const key = (reason || "").trim();
   const map: Record<string, [string, string]> = {
@@ -298,9 +343,11 @@ export function formatCurateSkipReason(reason: string | undefined, en: boolean):
     curate_model_unavailable: ["整理模型不可用", "Curation model unavailable"],
     no_candidates: ["未发现新的高频候选术语", "No new candidate terms"],
     no_pending: ["没有待确认术语", "No pending terms"],
+    no_active_auto: ["没有可清洗的自动术语", "No auto terms to audit"],
     outside_window: ["不在指定运行时段", "Outside scheduled window"],
     disabled: ["定时整理已关闭", "Scheduled curation disabled"],
     manual_only: ["设为仅手动整理", "Manual only"],
+    manual_mode: ["设为仅手动整理", "Manual only"],
   };
   const pair = map[key];
   if (pair) return en ? pair[1] : pair[0];
@@ -329,6 +376,22 @@ export function formatCurateBatchSummary(
     return {
       tone: "muted",
       text: en ? "Undone" : "已撤销",
+    };
+  }
+  if (batch.status === "done" && batch.reason === "audit_active") {
+    if (batch.updated_count > 0 || batch.rejected_count > 0) {
+      return {
+        tone: "ok",
+        text: en
+          ? `AI audited active terms: updated ${batch.updated_count}, removed ${batch.rejected_count}, ${batch.calls_used} call(s)`
+          : `AI 清洗已生效术语：修订 ${batch.updated_count} 条、清理脏词 ${batch.rejected_count} 条、用掉 ${batch.calls_used} 次调用`,
+      };
+    }
+    return {
+      tone: "ok",
+      text: en
+        ? `AI audited active terms: no noisy terms found, ${batch.calls_used} call(s)`
+        : `AI 清洗已生效术语：未发现脏词、用掉 ${batch.calls_used} 次调用`,
     };
   }
   if (

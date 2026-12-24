@@ -7,7 +7,7 @@ export function normalizePageLang(lang?: string | null): PageUiLang {
 }
 
 export interface PageErrorAction {
-  kind: "open-settings" | "open-manager";
+  kind: "open-settings" | "open-manager" | "reload-page";
   route?: string;
   zhLabel: string;
   enLabel: string;
@@ -45,6 +45,18 @@ const ACTION_MANAGER: PageErrorAction = {
   zhLabel: "打开管理器排查",
   enLabel: "Open mistral",
 };
+
+const ACTION_RELOAD: PageErrorAction = {
+  kind: "reload-page",
+  zhLabel: "刷新页面",
+  enLabel: "Refresh page",
+};
+
+export function isContextInvalidatedMessage(msg: string): boolean {
+  return /Extension context invalidated|Receiving end does not exist|message port closed/i.test(
+    msg,
+  );
+}
 
 const PAGE_ERRORS: Record<string, PageErrorSpec> = {
   CANCELLED: { zh: "操作已取消。", en: "Operation cancelled." },
@@ -279,6 +291,11 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Unexpected provider response format.",
     action: ACTION_MANAGER,
   },
+  EXTENSION_RELOADED: {
+    zh: "扩展已更新，请刷新当前页面以恢复翻译",
+    en: "Extension updated. Refresh this page to continue translating.",
+    action: ACTION_RELOAD,
+  },
   EXTENSION_DISCONNECTED: {
     zh: "扩展后台已断开或正在重连；若未继续请刷新页面。",
     en: "Extension worker disconnected; refresh page if needed.",
@@ -344,6 +361,16 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
   cloud_connection_failed: {
     zh: "连不上服务，请检查地址和网络。",
     en: "Could not reach the service. Check the address and your network.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_timeout: {
+    zh: "云端服务响应超时，请稍后重试或检查网络。",
+    en: "The cloud service timed out. Please retry or check your network.",
+    action: ACTION_CHANNELS,
+  },
+  cloud_response_truncated: {
+    zh: "云端返回内容超过大小限制被截断，请稍后重试或减小单次请求量。",
+    en: "The cloud response exceeded the size limit and was truncated. Please retry with a smaller request.",
     action: ACTION_CHANNELS,
   },
   cloud_not_configured: {
@@ -963,7 +990,7 @@ export interface ResolvedPageError {
   message: string;
   isCancelled: boolean;
   action?: {
-    kind: "open-settings" | "open-manager";
+    kind: "open-settings" | "open-manager" | "reload-page";
     route?: string;
     label: string;
   };
@@ -1004,6 +1031,18 @@ export function resolvePageError(
             },
           }
         : {}),
+    };
+  }
+  if (isContextInvalidatedMessage(code)) {
+    const spec = PAGE_ERRORS.EXTENSION_RELOADED;
+    return {
+      code: "EXTENSION_RELOADED",
+      message: en ? spec.en : spec.zh,
+      isCancelled: false,
+      action: {
+        kind: ACTION_RELOAD.kind,
+        label: en ? ACTION_RELOAD.enLabel : ACTION_RELOAD.zhLabel,
+      },
     };
   }
   const m =
@@ -1189,6 +1228,9 @@ export function shortErrorTitle(
   }
   if (/^(cloud_rate_limited|rate_limited)$/i.test(code)) {
     return en ? "Rate limited" : "服务限流";
+  }
+  if (/^EXTENSION_RELOADED$/i.test(code)) {
+    return en ? "Extension updated" : "扩展已更新";
   }
   if (/^TIMEOUT$/i.test(code)) {
     return en ? "Timed out" : "请求超时";

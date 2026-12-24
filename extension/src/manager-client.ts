@@ -10,6 +10,10 @@ import {
 export const CLIENT_API_VERSION = 1;
 export const MIN_MANAGER_API_VERSION = 1;
 
+export const LOOKUP_TIMEOUT_MS = 8_000;
+export const STREAM_CONNECT_TIMEOUT_MS = 15_000;
+export const STREAM_IDLE_TIMEOUT_MS = 60_000;
+
 // Legal management console routes mirrored from web/src/App.tsx (contract C7).
 export const ALLOWED_MANAGER_ROUTES = new Set<string>([
   "overview",
@@ -76,6 +80,7 @@ export interface ManagerHeartbeat {
 
 export interface ManagerCapabilities {
   limits: TranslationLimits;
+  ok?: boolean;
 }
 
 export type ApiCompatibility =
@@ -194,6 +199,19 @@ export type StreamEvent =
       type: "done";
       completed: number;
       failed: number;
+      cancelled?: boolean;
+    }
+  | {
+      type: "cancelled";
+      completed?: number;
+      failed?: number;
+      reason?: string;
+    }
+  | {
+      type: "failed";
+      completed?: number;
+      failed?: number;
+      error?: string;
     };
 
 export interface LegacyCacheStatus {
@@ -235,14 +253,67 @@ export function mapBusinessErrorCode(bodyCode?: string): string | undefined {
   return code;
 }
 
-export function mapManagerErrorCode(status: number, bodyCode?: string): string {
+export function mapManagerErrorCode(
+  status: number,
+  bodyCode?: string,
+  options?: { isHeartbeat?: boolean },
+): string {
   // Always prioritize explicit business error codes before HTTP status fallbacks (E-04).
   const mapped = mapBusinessErrorCode(bodyCode);
   if (mapped) return mapped;
-  if (status === 401 || status === 403) {
+  // Only clear pairing on explicit invalid_token or heartbeat 401; ordinary 401/403 must not wipe pairing.
+  if (options?.isHeartbeat && status === 401) {
     return "MANAGER_UNPAIRED";
   }
   return `LOCAL_HTTP_${status}`;
+}
+
+function createLinkedAbortController(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const resetTimer = (nextMs: number) => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (nextMs > 0 && Number.isFinite(nextMs)) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, nextMs);
+    } else {
+      timer = undefined;
+    }
+  };
+
+  resetTimer(timeoutMs);
+
+  return {
+    controller,
+    didTimeout: () => timedOut,
+    resetTimer,
+    cleanup: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    },
+  };
 }
 
 async function mapFetchError(
@@ -250,7 +321,9 @@ async function mapFetchError(
   fetchImpl: typeof fetch,
   err: unknown,
   signal?: AbortSignal,
+  timedOut = false,
 ): Promise<Error> {
+  if (timedOut) return new Error("TIMEOUT");
   if (signal?.aborted) return new Error("CANCELLED");
   if (err instanceof Error && err.message.startsWith("MANAGER_")) return err;
   const health = await probeManagerHealth(localUrl, fetchImpl);
@@ -298,10 +371,11 @@ export async function fetchManagerCapabilities(
   localUrl: string,
   token: string,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = 2500,
 ): Promise<ManagerCapabilities> {
-  if (!token) return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+  if (!token) return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 2500);
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const resp = await fetchImpl(`${localUrl}/api/v1/capabilities`, {
       method: "GET",
@@ -310,12 +384,16 @@ export async function fetchManagerCapabilities(
       signal: ac.signal,
     });
     if (!resp.ok) {
-      return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+      return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
     }
-    const data = await resp.json().catch(() => ({}));
-    return { limits: normalizeLimits(data?.limits) };
+    const data = await resp.json().catch(() => null);
+    if (!data || typeof data !== "object") {
+      return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
+    }
+    // Compatible with O(1) lightweight response containing only { limits } (and optional empty features).
+    return { limits: normalizeLimits((data as { limits?: unknown }).limits), ok: true };
   } catch {
-    return { limits: { ...DEFAULT_TRANSLATION_LIMITS } };
+    return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
   } finally {
     clearTimeout(timer);
   }
@@ -414,7 +492,11 @@ export async function sendManagerHeartbeat(
   }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(
+      mapManagerErrorCode(resp.status, data?.error?.code, {
+        isHeartbeat: true,
+      }),
+    );
   }
   return {
     ...(data as ManagerHeartbeat),
@@ -433,27 +515,41 @@ export async function lookupManagerBatch(
   },
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<ManagerLookupResponse> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
+  const timeoutMs = options?.timeoutMs ?? LOOKUP_TIMEOUT_MS;
+  const linked = createLinkedAbortController(timeoutMs, options?.signal);
   try {
-    resp = await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        traceparent: traceparent(trace),
-      },
-      body: JSON.stringify(params),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err);
+    let resp: Response;
+    try {
+      resp = await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
+        method: "POST",
+        signal: linked.controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          traceparent: traceparent(trace),
+        },
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      throw await mapFetchError(
+        localUrl,
+        fetchImpl,
+        err,
+        options?.signal,
+        linked.didTimeout(),
+      );
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    }
+    return data as ManagerLookupResponse;
+  } finally {
+    linked.cleanup();
   }
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
-  }
-  return data as ManagerLookupResponse;
 }
 
 function normalizeStreamEvent(parsed: StreamEvent): StreamEvent {
@@ -484,61 +580,90 @@ export async function streamManagerTranslate(
   signal: AbortSignal,
   onEvent: (ev: StreamEvent) => void,
   fetchImpl: typeof fetch = fetch,
+  options?: { connectTimeoutMs?: number; idleTimeoutMs?: number },
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
-      method: "POST",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        traceparent: traceparent(trace),
-      },
-      body: JSON.stringify(params),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err, signal);
-  }
-  if (!resp.ok) {
-    const data = await resp.json().catch(() => ({}));
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
-  }
-  if (!resp.body) {
-    throw new Error("INVALID_PROVIDER_RESPONSE");
-  }
+  const connectTimeoutMs =
+    options?.connectTimeoutMs ?? STREAM_CONNECT_TIMEOUT_MS;
+  const idleTimeoutMs = options?.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
+  const linked = createLinkedAbortController(connectTimeoutMs, signal);
 
-  // Dedicated TextDecoder per stream so concurrent multi-byte UTF-8 chunks never corrupt each other (E-01).
-  const streamDecoder = new TextDecoder();
-  const reader = resp.body.getReader();
-  let buffer = "";
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += streamDecoder.decode(value, { stream: true });
-      let nl = buffer.indexOf("\n");
-      while (nl >= 0) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (line) {
-          const parsed = JSON.parse(line) as StreamEvent;
-          onEvent(normalizeStreamEvent(parsed));
+    let resp: Response;
+    try {
+      resp = await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
+        method: "POST",
+        signal: linked.controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          traceparent: traceparent(trace),
+        },
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      throw await mapFetchError(
+        localUrl,
+        fetchImpl,
+        err,
+        signal,
+        linked.didTimeout(),
+      );
+    }
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    }
+    if (!resp.body) {
+      throw new Error("INVALID_PROVIDER_RESPONSE");
+    }
+
+    // Response headers arrived: switch timer to per-chunk idle watchdog.
+    linked.resetTimer(idleTimeoutMs);
+
+    // Dedicated TextDecoder per stream so concurrent multi-byte UTF-8 chunks never corrupt each other (E-01).
+    const streamDecoder = new TextDecoder();
+    const reader = resp.body.getReader();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        // Any received chunk or heartbeat resets the idle watchdog.
+        linked.resetTimer(idleTimeoutMs);
+        buffer += streamDecoder.decode(value, { stream: true });
+        let nl = buffer.indexOf("\n");
+        while (nl >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (line && !line.startsWith(":")) {
+            const parsed = JSON.parse(line) as { type?: string };
+            if (parsed.type === "ping" || parsed.type === "heartbeat") {
+              nl = buffer.indexOf("\n");
+              continue;
+            }
+            onEvent(normalizeStreamEvent(parsed as StreamEvent));
+          }
+          nl = buffer.indexOf("\n");
         }
-        nl = buffer.indexOf("\n");
       }
+      buffer += streamDecoder.decode();
+      const tail = buffer.trim();
+      if (tail && !tail.startsWith(":")) {
+        const parsed = JSON.parse(tail) as { type?: string };
+        if (parsed.type !== "ping" && parsed.type !== "heartbeat") {
+          onEvent(normalizeStreamEvent(parsed as StreamEvent));
+        }
+      }
+    } catch (err) {
+      if (linked.didTimeout()) throw new Error("TIMEOUT");
+      if (signal.aborted) throw new Error("CANCELLED");
+      throw err;
+    } finally {
+      reader.releaseLock();
     }
-    buffer += streamDecoder.decode();
-    const tail = buffer.trim();
-    if (tail) {
-      onEvent(normalizeStreamEvent(JSON.parse(tail) as StreamEvent));
-    }
-  } catch (err) {
-    if (signal.aborted) throw new Error("CANCELLED");
-    throw err;
   } finally {
-    reader.releaseLock();
+    linked.cleanup();
   }
 }
 

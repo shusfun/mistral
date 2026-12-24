@@ -1,5 +1,5 @@
 import { resolveError } from "@shared/design-system/errors";
-import type { ClientStatsView, StatsResponse, StatsWindow } from "./types";
+import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "./types";
 
 // 与 web/src/components/PairingDialog.tsx:16-18 的 clientTypeLabel 保持一致，避免纯逻辑模块引入 JSX。
 function pairedClientTypeLabel(type: string | undefined, en: boolean): string {
@@ -92,10 +92,55 @@ export function formatStatsErrorLabel(code: string, lang: "zh-CN" | "en"): strin
   return resolved.message;
 }
 
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+const NON_REAL_ROUTE_IDS = new Set(["cache", "cache-template", "term", "verbatim"]);
+
+export function isNonSegmentRequestRow(
+  row: { total_segments: number; request_count?: number },
+): boolean {
+  return row.total_segments === 0 && (row.request_count ?? 0) > 0;
+}
+
+/**
+ * 与后端 stats.go 一致的确定性路由排序与主模型优先级：
+ * (success_count + failure_count DESC, request_count DESC, total_segments DESC, route_id ASC, model ASC)
+ */
+export function sortRouteStats(routes: readonly RouteStatsView[]): RouteStatsView[] {
+  return [...routes].sort((a, b) => {
+    const aActive = (a.success_count || 0) + (a.failure_count || 0);
+    const bActive = (b.success_count || 0) + (b.failure_count || 0);
+    if (bActive !== aActive) return bActive - aActive;
+    const aReq = typeof a.request_count === "number" && Number.isFinite(a.request_count) ? a.request_count : 0;
+    const bReq = typeof b.request_count === "number" && Number.isFinite(b.request_count) ? b.request_count : 0;
+    if (bReq !== aReq) return bReq - aReq;
+    if (b.total_segments !== a.total_segments) return b.total_segments - a.total_segments;
+    const routeCmp = compareAscii(a.route_id || "", b.route_id || "");
+    if (routeCmp !== 0) return routeCmp;
+    return compareAscii(a.model || "", b.model || "");
+  });
+}
+
+export function pickPrimaryRoute(routes: readonly RouteStatsView[]): RouteStatsView | null {
+  if (!routes || routes.length === 0) return null;
+  const sorted = sortRouteStats(routes);
+  const real = sorted.find((r) => !NON_REAL_ROUTE_IDS.has(r.route_id));
+  return real || sorted[0] || null;
+}
+
 export function sortClientStats(clients: readonly ClientStatsView[]): ClientStatsView[] {
   return [...clients].sort((a, b) => {
     if (b.total_segments !== a.total_segments) {
       return b.total_segments - a.total_segments;
+    }
+    const aReq = typeof a.request_count === "number" && Number.isFinite(a.request_count) ? a.request_count : 0;
+    const bReq = typeof b.request_count === "number" && Number.isFinite(b.request_count) ? b.request_count : 0;
+    if (bReq !== aReq) {
+      return bReq - aReq;
     }
     return a.client_key.localeCompare(b.client_key);
   });
@@ -114,18 +159,19 @@ export interface StatsWindowSummary {
 }
 
 export function summarizeStatsWindow(resp: StatsResponse | null | undefined): StatsWindowSummary {
-  if (!resp || !Array.isArray(resp.clients) || resp.clients.length === 0 || resp.total_segments <= 0) {
-    return {
-      hasData: false,
-      totalSegments: 0,
-      totalRequests: null,
-      totalSuccess: 0,
-      totalFailure: 0,
-      totalCacheHits: 0,
-      totalFallbacks: 0,
-      totalTermMissed: 0,
-      totalChars: 0,
-    };
+  const empty: StatsWindowSummary = {
+    hasData: false,
+    totalSegments: 0,
+    totalRequests: null,
+    totalSuccess: 0,
+    totalFailure: 0,
+    totalCacheHits: 0,
+    totalFallbacks: 0,
+    totalTermMissed: 0,
+    totalChars: 0,
+  };
+  if (!resp || !Array.isArray(resp.clients) || resp.clients.length === 0) {
+    return empty;
   }
   let totalSuccess = 0;
   let totalFailure = 0;
@@ -153,6 +199,9 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
       : hasClientRequests
         ? sumRequests
         : null;
+  if (resp.total_segments <= 0 && (totalRequests ?? 0) <= 0) {
+    return empty;
+  }
   return {
     hasData: true,
     totalSegments: resp.total_segments,

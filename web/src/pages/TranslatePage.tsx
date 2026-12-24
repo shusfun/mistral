@@ -275,9 +275,15 @@ export function TranslatePage({
     useState<ResultDisplayMode>("bilingual");
 
   const [limits, setLimits] = useState<TranslateLimits>(DEFAULT_TRANSLATE_LIMITS);
-  const [targetLang, setTargetLang] = useState(
-    () => data.settings.default_target_lang || "zh-CN",
-  );
+  const defaultTargetLang = data.settings.default_target_lang || "zh-CN";
+  const userChangedTargetLangRef = useRef(false);
+  const [targetLang, setTargetLang] = useState(defaultTargetLang);
+
+  useEffect(() => {
+    if (!userChangedTargetLangRef.current) {
+      setTargetLang(defaultTargetLang);
+    }
+  }, [defaultTargetLang]);
   const [routing, setRouting] = useState<
     "" | "local-only" | "cloud-only"
   >("");
@@ -1548,6 +1554,7 @@ export function TranslatePage({
       (targetLang.toLowerCase().startsWith("zh") ? "en" : "zh-CN");
     setSourceText(nextSource);
     setRawInputBackup(nextSource);
+    userChangedTargetLangRef.current = true;
     setTargetLang(nextTarget);
     setDetectedSourceLang(undefined);
     // Keep old right-hand result visible and dimmed (stale) until user clicks Translate.
@@ -1559,6 +1566,7 @@ export function TranslatePage({
     setHistoryOpen(false);
     setSourceText(entry.source);
     setRawInputBackup(entry.source);
+    userChangedTargetLangRef.current = true;
     setTargetLang(entry.targetLang);
     setDetectedSourceLang(entry.detectedSourceLang);
     const srcParas = rebuildParagraphs(entry.source, {
@@ -2103,6 +2111,7 @@ export function TranslatePage({
                 onValueChange={(value) => {
                   if (value === targetLang) return;
                   cancelTranslation(false);
+                  userChangedTargetLangRef.current = true;
                   setTargetLang(value);
                 }}
               />

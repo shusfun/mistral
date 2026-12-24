@@ -4,9 +4,9 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -89,26 +89,118 @@ func NormalizeDomain(raw string) string {
 	return d
 }
 
+const hexLower = "0123456789abcdef"
+
+// writeJSONString appends s encoded identically to encoding/json.Marshal (HTML escaping enabled).
+func writeJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexLower[b>>4], hexLower[b&0xF])
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, 0xef, 0xbf, 0xbd)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', hexLower[c&0xF])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	dst = append(dst, '"')
+	return dst
+}
+
+// hashJSONStrings produces the exact SHA-256 of json.Marshal([]string{...}) without reflection.
+func hashJSONStrings3(a, b, c string) []byte {
+	var stack [256]byte
+	buf := stack[:0]
+	buf = append(buf, '[')
+	buf = writeJSONString(buf, a)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, b)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, c)
+	buf = append(buf, ']')
+	sum := sha256.Sum256(buf)
+	return sum[:]
+}
+
+func hashJSONStrings5(a, b, c, d, e string) []byte {
+	var stack [256]byte
+	buf := stack[:0]
+	buf = append(buf, '[')
+	buf = writeJSONString(buf, a)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, b)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, c)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, d)
+	buf = append(buf, ',')
+	buf = writeJSONString(buf, e)
+	buf = append(buf, ']')
+	sum := sha256.Sum256(buf)
+	return sum[:]
+}
+
 func DictKey(source, sourceLang, targetLang, domain string) []byte {
-	payload, _ := json.Marshal([]string{
+	return hashJSONStrings5(
 		NormalizeSource(source),
 		NormalizeLang(sourceLang),
 		NormalizeLang(targetLang),
 		domain,
 		"",
-	})
-	sum := sha256.Sum256(payload)
-	return sum[:]
+	)
 }
 
 func ModelBaseKey(source, sourceLang, targetLang string) []byte {
-	payload, _ := json.Marshal([]string{
+	return hashJSONStrings3(
 		NormalizeSource(source),
 		NormalizeLang(sourceLang),
 		NormalizeLang(targetLang),
-	})
-	sum := sha256.Sum256(payload)
-	return sum[:]
+	)
 }
 
 func SHA256Hex(data []byte) string {
@@ -189,6 +281,27 @@ func (c *ByteLRU[V]) Delete(key string) {
 		delete(c.items, key)
 		c.used -= it.bytes
 		c.ll.Remove(elem)
+	}
+}
+
+func (c *ByteLRU[V]) DeleteFunc(fn func(key string, val V) bool) {
+	if fn == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for elem := c.ll.Front(); elem != nil; {
+		next := elem.Next()
+		it := elem.Value.(*lruItem[V])
+		if fn(it.key, it.value) {
+			delete(c.items, it.key)
+			c.used -= it.bytes
+			c.ll.Remove(elem)
+		}
+		elem = next
+	}
+	if c.used < 0 {
+		c.used = 0
 	}
 }
 

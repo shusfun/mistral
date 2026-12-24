@@ -89,6 +89,9 @@ type GlossaryBatch struct {
 	CallsUsed     int    `json:"calls_used"`
 	Status        string `json:"status"` // "done" | "undone" | "skipped" | "failed"
 	Reason        string `json:"reason,omitempty"`
+	ChannelID     string `json:"channel_id,omitempty"`
+	ChannelLabel  string `json:"channel_label,omitempty"`
+	Model         string `json:"model,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
 	UndoneAt      *int64 `json:"undone_at,omitempty"`
 }
@@ -121,6 +124,9 @@ type CurateBatchInput struct {
 	CursorMS      int64
 	Cursor        *CacheSampleCursor
 	Day           string
+	ChannelID     string
+	ChannelLabel  string
+	Model         string
 }
 
 type CurateBatchResult struct {
@@ -138,17 +144,45 @@ type PendingReviewAdoptItem struct {
 }
 
 type PendingReviewBatchInput struct {
-	OperationID string
-	TargetLang  string
-	Adopt       []PendingReviewAdoptItem
-	RejectIDs   []int64
-	CallsUsed   int
-	Day         string
+	OperationID  string
+	TargetLang   string
+	Adopt        []PendingReviewAdoptItem
+	RejectIDs    []int64
+	CallsUsed    int
+	Day          string
+	ChannelID    string
+	ChannelLabel string
+	Model        string
 }
 
 type PendingReviewBatchResult struct {
 	BatchID       string
 	AdoptedCount  int
+	RejectedCount int
+}
+
+type ActiveAuditUpdateItem struct {
+	ID           int64
+	Translation  string
+	KeepOriginal bool
+	Confidence   float64
+}
+
+type ActiveAuditBatchInput struct {
+	OperationID  string
+	TargetLang   string
+	Update       []ActiveAuditUpdateItem
+	RejectIDs    []int64
+	CallsUsed    int
+	Day          string
+	ChannelID    string
+	ChannelLabel string
+	Model        string
+}
+
+type ActiveAuditBatchResult struct {
+	BatchID       string
+	UpdatedCount  int
 	RejectedCount int
 }
 
@@ -296,13 +330,13 @@ const glossarySelectCols = `id, en, en_norm, target_lang, translation, keep_orig
 
 func (s *Store) CountGlossaryActiveOrPending() (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM glossary_entries WHERE status != 'rejected'`).Scan(&n)
+	err := s.readDB.QueryRow(`SELECT COUNT(*) FROM glossary_entries WHERE status != 'rejected'`).Scan(&n)
 	return n, err
 }
 
 func (s *Store) LoadActiveGlossary(targetLang string) ([]GlossaryEntry, error) {
 	lang := NormalizeTargetLang(targetLang)
-	rows, err := s.db.Query(
+	rows, err := s.readDB.Query(
 		`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE target_lang = ? AND status = 'active' ORDER BY LENGTH(en_norm) DESC, id ASC`,
 		lang,
 	)
@@ -335,7 +369,7 @@ func (s *Store) ListGlossary(filter GlossaryFilter) ([]GlossaryEntry, GlossaryCo
 		countArgs = append(countArgs, lang)
 	}
 	countQuery += ` GROUP BY status, source, keep_original`
-	cRows, err := s.db.Query(countQuery, countArgs...)
+	cRows, err := s.readDB.Query(countQuery, countArgs...)
 	if err != nil {
 		return nil, counts, err
 	}
@@ -400,7 +434,7 @@ func (s *Store) ListGlossary(filter GlossaryFilter) ([]GlossaryEntry, GlossaryCo
 		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	query += ` ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT 2000`
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.readDB.Query(query, args...)
 	if err != nil {
 		return nil, counts, err
 	}
@@ -909,7 +943,7 @@ func (s *Store) ImportSeedGlossary(targetLang string, items []CurateItemDecision
 
 func (s *Store) GetGlossaryCurateState() (GlossaryCurateState, error) {
 	var st GlossaryCurateState
-	err := s.db.QueryRow(
+	err := s.readDB.QueryRow(
 		`SELECT last_cache_created_at, last_run_at, daily_day, daily_calls, total_runs FROM glossary_curate_state WHERE id = 1`,
 	).Scan(&st.LastCacheCreatedAt, &st.LastRunAt, &st.DailyDay, &st.DailyCalls, &st.TotalRuns)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -919,6 +953,10 @@ func (s *Store) GetGlossaryCurateState() (GlossaryCurateState, error) {
 }
 
 func (s *Store) RecordGlossaryBatchMeta(operationID, targetLang, status, reason string, callsUsed int, day string, cursorMS int64) (string, error) {
+	return s.RecordGlossaryBatchMetaWithModel(operationID, targetLang, status, reason, callsUsed, cursorMS, day, "", "", "")
+}
+
+func (s *Store) RecordGlossaryBatchMetaWithModel(operationID, targetLang, status, reason string, callsUsed int, cursorMS int64, day string, channelID, channelLabel, model string) (string, error) {
 	now := time.Now().UnixMilli()
 	batchID := newBatchID()
 	tx, err := s.db.Begin()
@@ -927,9 +965,10 @@ func (s *Store) RecordGlossaryBatchMeta(operationID, targetLang, status, reason 
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(
-		`INSERT INTO glossary_batches(id, operation_id, target_lang, calls_used, status, reason, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		batchID, operationID, NormalizeTargetLang(targetLang), callsUsed, status, clipRunes(reason, 120), now,
+		`INSERT INTO glossary_batches(id, operation_id, target_lang, calls_used, status, reason, channel_id, channel_label, model, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		batchID, operationID, NormalizeTargetLang(targetLang), callsUsed, status, clipRunes(reason, 120),
+		strings.TrimSpace(channelID), strings.TrimSpace(channelLabel), strings.TrimSpace(model), now,
 	); err != nil {
 		return "", err
 	}
@@ -972,8 +1011,8 @@ func (s *Store) ListGlossaryBatches(limit int) ([]GlossaryBatch, error) {
 	if limit <= 0 || limit > MaxGlossaryBatches {
 		limit = 30
 	}
-	rows, err := s.db.Query(
-		`SELECT id, operation_id, target_lang, added_count, updated_count, pending_count, rejected_count, calls_used, status, reason, created_at, undone_at
+	rows, err := s.readDB.Query(
+		`SELECT id, operation_id, target_lang, added_count, updated_count, pending_count, rejected_count, calls_used, status, reason, channel_id, channel_label, model, created_at, undone_at
 		 FROM glossary_batches ORDER BY created_at DESC LIMIT ?`, limit,
 	)
 	if err != nil {
@@ -987,6 +1026,7 @@ func (s *Store) ListGlossaryBatches(limit int) ([]GlossaryBatch, error) {
 		if err := rows.Scan(
 			&b.ID, &b.OperationID, &b.TargetLang, &b.AddedCount, &b.UpdatedCount,
 			&b.PendingCount, &b.RejectedCount, &b.CallsUsed, &b.Status, &b.Reason,
+			&b.ChannelID, &b.ChannelLabel, &b.Model,
 			&b.CreatedAt, &undone,
 		); err != nil {
 			return nil, err
@@ -1163,9 +1203,10 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO glossary_batches(id, operation_id, target_lang, added_count, updated_count, pending_count, calls_used, status, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, 'done', ?)`,
-		batchID, in.OperationID, lang, res.AddedCount, res.UpdatedCount, res.PendingCount, in.CallsUsed, now,
+		`INSERT INTO glossary_batches(id, operation_id, target_lang, added_count, updated_count, pending_count, calls_used, status, channel_id, channel_label, model, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`,
+		batchID, in.OperationID, lang, res.AddedCount, res.UpdatedCount, res.PendingCount, in.CallsUsed,
+		strings.TrimSpace(in.ChannelID), strings.TrimSpace(in.ChannelLabel), strings.TrimSpace(in.Model), now,
 	); err != nil {
 		return CurateBatchResult{}, err
 	}
@@ -1410,9 +1451,10 @@ func (s *Store) ApplyPendingReviewBatch(ctx context.Context, in PendingReviewBat
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO glossary_batches(id, operation_id, target_lang, added_count, rejected_count, calls_used, status, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, 'done', ?)`,
-		batchID, in.OperationID, lang, res.AdoptedCount, res.RejectedCount, in.CallsUsed, now,
+		`INSERT INTO glossary_batches(id, operation_id, target_lang, added_count, rejected_count, calls_used, status, channel_id, channel_label, model, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`,
+		batchID, in.OperationID, lang, res.AdoptedCount, res.RejectedCount, in.CallsUsed,
+		strings.TrimSpace(in.ChannelID), strings.TrimSpace(in.ChannelLabel), strings.TrimSpace(in.Model), now,
 	); err != nil {
 		return PendingReviewBatchResult{}, err
 	}
@@ -1460,6 +1502,198 @@ func (s *Store) ApplyPendingReviewBatch(ctx context.Context, in PendingReviewBat
 	return res, nil
 }
 
+func (s *Store) ApplyActiveAuditBatch(in ActiveAuditBatchInput) (ActiveAuditBatchResult, error) {
+	lang := NormalizeTargetLang(in.TargetLang)
+	now := time.Now().UnixMilli()
+	batchID := newBatchID()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ActiveAuditBatchResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type changeRow struct {
+		entryID    int64
+		enNorm     string
+		action     string
+		beforeJSON string
+		afterJSON  string
+	}
+	var changes []changeRow
+	seen := make(map[int64]bool, len(in.Update)+len(in.RejectIDs))
+	res := ActiveAuditBatchResult{BatchID: batchID}
+
+	for _, item := range in.Update {
+		if item.ID <= 0 || seen[item.ID] {
+			continue
+		}
+		var trans string
+		keepOriginal := item.KeepOriginal
+		if keepOriginal {
+			trans = ""
+		} else {
+			trimmed := strings.TrimSpace(item.Translation)
+			if trimmed == "" {
+				continue
+			}
+			trans = clipRunes(strings.ReplaceAll(strings.ReplaceAll(trimmed, "\r", " "), "\n", " "), MaxGlossaryTransRunes)
+		}
+		seen[item.ID] = true
+
+		existing, findErr := scanGlossaryEntry(tx.QueryRow(
+			`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ? AND target_lang = ?`,
+			item.ID, lang,
+		))
+		if errors.Is(findErr, sql.ErrNoRows) {
+			continue
+		}
+		if findErr != nil {
+			return ActiveAuditBatchResult{}, findErr
+		}
+		if existing.Status != "active" || existing.Source != "auto" {
+			continue
+		}
+		keepInt := 0
+		if keepOriginal {
+			keepInt = 1
+		}
+		conf := existing.Confidence
+		if item.Confidence > 0 && item.Confidence <= 1 {
+			conf = item.Confidence
+		}
+		beforeB, err := json.Marshal(existing)
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		if _, err := tx.Exec(
+			`UPDATE glossary_entries
+			 SET translation = ?, keep_original = ?, confidence = ?, updated_at = ?
+			 WHERE id = ? AND status = 'active' AND source = 'auto'`,
+			trans, keepInt, conf, now, existing.ID,
+		); err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		after, err := scanGlossaryEntry(tx.QueryRow(`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ?`, existing.ID))
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		afterB, err := json.Marshal(after)
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		changes = append(changes, changeRow{
+			entryID:    existing.ID,
+			enNorm:     existing.ENNorm,
+			action:     "update",
+			beforeJSON: string(beforeB),
+			afterJSON:  string(afterB),
+		})
+		res.UpdatedCount++
+	}
+
+	for _, id := range in.RejectIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		existing, findErr := scanGlossaryEntry(tx.QueryRow(
+			`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ? AND target_lang = ?`,
+			id, lang,
+		))
+		if errors.Is(findErr, sql.ErrNoRows) {
+			continue
+		}
+		if findErr != nil {
+			return ActiveAuditBatchResult{}, findErr
+		}
+		if existing.Status != "active" || existing.Source != "auto" {
+			continue
+		}
+		beforeB, err := json.Marshal(existing)
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		if _, err := tx.Exec(
+			`UPDATE glossary_entries SET status = 'rejected', updated_at = ? WHERE id = ? AND status = 'active' AND source = 'auto'`,
+			now, existing.ID,
+		); err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		after, err := scanGlossaryEntry(tx.QueryRow(`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ?`, existing.ID))
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		afterB, err := json.Marshal(after)
+		if err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+		changes = append(changes, changeRow{
+			entryID:    existing.ID,
+			enNorm:     existing.ENNorm,
+			action:     "reject",
+			beforeJSON: string(beforeB),
+			afterJSON:  string(afterB),
+		})
+		res.RejectedCount++
+	}
+
+	if res.UpdatedCount == 0 && res.RejectedCount == 0 && in.CallsUsed <= 0 {
+		return ActiveAuditBatchResult{}, nil
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO glossary_batches(id, operation_id, target_lang, updated_count, rejected_count, calls_used, status, reason, channel_id, channel_label, model, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, 'done', 'audit_active', ?, ?, ?, ?)`,
+		batchID, in.OperationID, lang, res.UpdatedCount, res.RejectedCount, in.CallsUsed,
+		strings.TrimSpace(in.ChannelID), strings.TrimSpace(in.ChannelLabel), strings.TrimSpace(in.Model), now,
+	); err != nil {
+		return ActiveAuditBatchResult{}, err
+	}
+	for _, ch := range changes {
+		if _, err := tx.Exec(
+			`INSERT INTO glossary_changes(batch_id, entry_id, en_norm, target_lang, action, before_json, after_json, created_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			batchID, ch.entryID, ch.enNorm, lang, ch.action, ch.beforeJSON, ch.afterJSON, now,
+		); err != nil {
+			return ActiveAuditBatchResult{}, err
+		}
+	}
+
+	day := strings.TrimSpace(in.Day)
+	if day == "" && in.CallsUsed > 0 {
+		day = time.Now().Format("2006-01-02")
+	}
+	totalInc := 0
+	if in.CallsUsed > 0 {
+		totalInc = 1
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO glossary_curate_state(id, last_cache_created_at, last_run_at, daily_day, daily_calls, total_runs)
+		 VALUES(1, 0, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   last_run_at = excluded.last_run_at,
+		   daily_calls = CASE
+		     WHEN excluded.daily_day = '' THEN daily_calls
+		     WHEN daily_day = excluded.daily_day THEN daily_calls + excluded.daily_calls
+		     ELSE excluded.daily_calls
+		   END,
+		   daily_day = CASE WHEN excluded.daily_day = '' THEN daily_day ELSE excluded.daily_day END,
+		   total_runs = total_runs + excluded.total_runs`,
+		now, day, in.CallsUsed, totalInc,
+	); err != nil {
+		return ActiveAuditBatchResult{}, err
+	}
+	if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
+		return ActiveAuditBatchResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ActiveAuditBatchResult{}, err
+	}
+	s.dbWrites.Add(1)
+	return res, nil
+}
+
 func (s *Store) UndoGlossaryBatch(batchID string) (int, error) {
 	batchID = strings.TrimSpace(batchID)
 	if batchID == "" {
@@ -1473,7 +1707,8 @@ func (s *Store) UndoGlossaryBatch(batchID string) (int, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	var status string
-	if err := tx.QueryRow(`SELECT status FROM glossary_batches WHERE id = ?`, batchID).Scan(&status); err != nil {
+	var batchCreatedAt int64
+	if err := tx.QueryRow(`SELECT status, created_at FROM glossary_batches WHERE id = ?`, batchID).Scan(&status, &batchCreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrGlossaryBatchMissing
 		}
@@ -1513,10 +1748,19 @@ func (s *Store) UndoGlossaryBatch(batchID string) (int, error) {
 
 	reverted := 0
 	for _, c := range list {
-		// Never revert an entry that the user later converted to manual.
+		// Never overwrite an entry that the user later edited or recreated manually.
 		var curSource string
-		if err := tx.QueryRow(`SELECT source FROM glossary_entries WHERE id = ?`, c.entryID).Scan(&curSource); err == nil {
-			if curSource == "manual" && c.action != "reject" {
+		var curUpdatedAt int64
+		foundCur := false
+		if err := tx.QueryRow(`SELECT source, updated_at FROM glossary_entries WHERE id = ?`, c.entryID).Scan(&curSource, &curUpdatedAt); err == nil {
+			foundCur = true
+		} else if c.enNorm != "" && c.targetLang != "" {
+			if err := tx.QueryRow(`SELECT source, updated_at FROM glossary_entries WHERE en_norm = ? AND target_lang = ?`, c.enNorm, c.targetLang).Scan(&curSource, &curUpdatedAt); err == nil {
+				foundCur = true
+			}
+		}
+		if foundCur && curSource == "manual" {
+			if c.action != "reject" || curUpdatedAt > batchCreatedAt {
 				continue
 			}
 		}
@@ -1627,7 +1871,7 @@ func (s *Store) ReadNewCacheSamplesPage(ctx context.Context, cursor CacheSampleC
 		err  error
 	)
 	if len(cursor.BaseK) == 0 && cursor.Scope == "" {
-		rows, err = s.db.Query(
+		rows, err = s.readDB.Query(
 			`SELECT mc.block_id, mc.slot, mc.created_at, mc.base_k, mc.scope
 			 FROM model_cache mc
 			 WHERE mc.created_at > ?`+cloudFilter+`
@@ -1636,7 +1880,7 @@ func (s *Store) ReadNewCacheSamplesPage(ctx context.Context, cursor CacheSampleC
 			cursor.CreatedAt, limit,
 		)
 	} else {
-		rows, err = s.db.Query(
+		rows, err = s.readDB.Query(
 			`SELECT mc.block_id, mc.slot, mc.created_at, mc.base_k, mc.scope
 			 FROM model_cache mc
 			 WHERE (mc.created_at > ? OR (mc.created_at = ? AND (mc.base_k > ? OR (mc.base_k = ? AND mc.scope > ?))))`+cloudFilter+`
@@ -1708,7 +1952,7 @@ func (s *Store) ReadNewCacheSamples(sinceCreatedAt int64, targetLang string, lim
 		limit = 500
 	}
 	lang := NormalizeTargetLang(targetLang)
-	rows, err := s.db.Query(
+	rows, err := s.readDB.Query(
 		`SELECT block_id, slot, created_at FROM model_cache WHERE created_at > ? ORDER BY created_at ASC LIMIT ?`,
 		sinceCreatedAt, limit,
 	)

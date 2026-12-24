@@ -132,6 +132,7 @@ export function createInPageOverlay(
   let boxWidth = 301;
   let boxHeight = 85;
   let rafId = 0;
+  let fallbackTimerId: ReturnType<typeof setTimeout> | undefined;
   let pendingSnapshot: ProgressSnapshot | undefined;
 
   const host = document.createElement("qingyi-overlay");
@@ -409,6 +410,10 @@ export function createInPageOverlay(
 
   function flushProgressRender() {
     rafId = 0;
+    if (fallbackTimerId !== undefined) {
+      clearTimeout(fallbackTimerId);
+      fallbackTimerId = undefined;
+    }
     const snap = pendingSnapshot;
     if (!snap || !initial.isTopFrame) return;
     if (snap.forceShow || snap.tone === "error") {
@@ -487,6 +492,21 @@ export function createInPageOverlay(
     if (!initial.isTopFrame) return;
     if (!rafId) {
       rafId = requestAnimationFrame(flushProgressRender);
+    }
+    // Background tabs throttle rAF heavily; keep a lightweight timer fallback so status/errors still flush.
+    if (
+      typeof document !== "undefined" &&
+      document.hidden &&
+      fallbackTimerId === undefined
+    ) {
+      fallbackTimerId = setTimeout(() => {
+        fallbackTimerId = undefined;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        flushProgressRender();
+      }, 120);
     }
   }
 
@@ -1145,25 +1165,37 @@ export function createInPageOverlay(
     diag.append(diagSummary, diagBody);
     const actions = document.createElement("div");
     actions.className = "popover-actions";
+    const isReloaded = params.code === "EXTENSION_RELOADED";
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "btn primary";
-    retry.innerHTML = `${ICON_RETRY}<span>${isEn ? "Try again" : "重试这段"}</span>`;
-    retry.onclick = () => {
-      closePopover();
-      params.onRetry();
-    };
-    actions.append(retry);
-    if (params.actionLabel && params.onAction) {
-      const fixBtn = document.createElement("button");
-      fixBtn.type = "button";
-      fixBtn.className = "btn";
-      fixBtn.textContent = params.actionLabel;
-      fixBtn.onclick = () => {
+    if (isReloaded) {
+      retry.textContent =
+        params.actionLabel || (isEn ? "Refresh page" : "刷新页面");
+      retry.onclick = () => {
         closePopover();
-        params.onAction!();
+        if (params.onAction) params.onAction();
+        else window.location.reload();
       };
-      actions.append(fixBtn);
+      actions.append(retry);
+    } else {
+      retry.innerHTML = `${ICON_RETRY}<span>${isEn ? "Try again" : "重试这段"}</span>`;
+      retry.onclick = () => {
+        closePopover();
+        params.onRetry();
+      };
+      actions.append(retry);
+      if (params.actionLabel && params.onAction) {
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "btn";
+        fixBtn.textContent = params.actionLabel;
+        fixBtn.onclick = () => {
+          closePopover();
+          params.onAction!();
+        };
+        actions.append(fixBtn);
+      }
     }
     popoverEl.append(head, body, diag, actions);
     positionPopoverNear(params.rect);

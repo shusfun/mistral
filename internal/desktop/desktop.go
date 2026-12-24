@@ -67,8 +67,33 @@ type Service struct {
 	notificationOrder  []string
 	confirmations      map[string]chan bool
 	pendingScreenshot  map[string]any
+	pendingRoute       string
 	captureMu          sync.Mutex
 	imagePreview       imagePreviewState
+}
+
+func normalizeDesktopRoute(route string) string {
+	r := strings.TrimSpace(route)
+	r = strings.TrimPrefix(r, "#")
+	if r == "settings" {
+		return "updates"
+	}
+	return r
+}
+
+func (s *Service) shutdownResources() {
+	s.stopDesktopEvents()
+	s.cancelAllStreams()
+	if s.manager != nil {
+		s.manager.Close()
+	}
+}
+
+func (s *Service) quit() {
+	s.shutdownResources()
+	if s.host != nil {
+		s.host.Quit()
+	}
 }
 
 func (s *Service) emitEvent(name string, data ...any) {
@@ -138,20 +163,37 @@ func (s *Service) text(zh, en string) string {
 	return zh
 }
 func (s *Service) Show() {
+	ready := s.Ready()
 	if s.window != nil {
 		s.window.Show()
-		s.window.Restore()
-		s.window.Focus()
+		if s.window.IsMinimised() {
+			s.window.Restore()
+		}
+		if ready {
+			s.window.Focus()
+		}
 	}
-	if s.Ready() {
+	if ready {
 		s.startDesktopEvents()
 	}
 }
 
-// ShowRoute 唤起窗口并让管理台切到指定页面；route 已由 /api/v1/manager/show 按白名单校验。
+// ShowRoute 唤起窗口并让管理台切到指定页面；route 会规范化别名，未就绪时暂存待前端 ready 后下发。
 func (s *Service) ShowRoute(route string) {
+	norm := normalizeDesktopRoute(route)
 	s.Show()
-	s.host.Event.Emit("desktop:navigate", map[string]string{"route": route})
+	if norm == "" {
+		return
+	}
+	s.mu.Lock()
+	ready := s.ready
+	if !ready {
+		s.pendingRoute = norm
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	s.emitEvent("desktop:navigate", map[string]string{"route": norm})
 }
 func (s *Service) Ready() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ready }
 
@@ -211,8 +253,13 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 		s.ready = true
 		shot := s.pendingScreenshot
 		s.pendingScreenshot = nil
+		pendingRoute := s.pendingRoute
+		s.pendingRoute = ""
 		s.mu.Unlock()
 		s.startDesktopEvents()
+		if pendingRoute != "" {
+			s.emitEvent("desktop:navigate", map[string]string{"route": pendingRoute})
+		}
 		return shot, nil
 	case "translate-stream-start":
 		var req struct {
@@ -360,10 +407,7 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 	case "read-image-preview":
 		return s.readImagePreview(ctx)
 	case "quit":
-		s.stopDesktopEvents()
-		s.cancelAllStreams()
-		s.manager.Close()
-		s.host.Quit()
+		s.quit()
 		return nil, nil
 	default:
 		return nil, errors.New("desktop_command_unknown")
@@ -423,7 +467,7 @@ func Run(manager *app.App, hidden bool) error {
 			triggerUpdateCheck()
 		})
 		menu.AddSeparator()
-		menu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { manager.Close(); s.host.Quit() })
+		menu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { s.quit() })
 		return menu
 	}
 	tray.OnClick(s.Show)
@@ -440,7 +484,7 @@ func Run(manager *app.App, hidden bool) error {
 		managerMenu.Add(s.text("在浏览器中打开管理台", "Open manager in browser")).OnClick(func(*application.Context) { go manager.OpenBrowser() })
 		managerMenu.Add(s.text("截图翻译", "Screenshot translate")).OnClick(func(*application.Context) { go triggerScreenshot() })
 		managerMenu.Add(s.text("检查更新", "Check for updates")).OnClick(func(*application.Context) { triggerUpdateCheck() })
-		managerMenu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { manager.Close(); s.host.Quit() })
+		managerMenu.Add(s.text("退出", "Quit")).OnClick(func(*application.Context) { s.quit() })
 		s.host.Menu.Set(menu)
 	}
 	s.notifier.OnNotificationResponse(func(res notifications.NotificationResult) {
@@ -614,6 +658,8 @@ func (s *Service) InstallUpdate(ctx context.Context, trace, id string) error {
 	return nil
 }
 
+var prepareGuardFn = prepareGuard
+
 func (s *Service) RestartUpdate(ctx context.Context, trace string) error {
 	s.mu.Lock()
 	version := s.version
@@ -625,7 +671,8 @@ func (s *Service) RestartUpdate(ctx context.Context, trace string) error {
 	if u == nil {
 		return errors.New("updater_unavailable")
 	}
-	transaction, e := prepareGuard(s.manager, version, trace, !s.window.IsVisible())
+	visible := s.window != nil && s.window.IsVisible()
+	transaction, e := prepareGuardFn(s.manager, version, trace, !visible)
 	if e != nil {
 		return e
 	}
@@ -810,10 +857,14 @@ func (s *Service) notifyTask(id string) (bool, error) {
 	}
 	s.notificationOrder = append(s.notificationOrder, id)
 	s.notificationRoutes[id] = routeForOperation(op)
-	if s.window.IsFocused() && s.window.IsVisible() {
+	if s.window != nil && s.window.IsFocused() && s.window.IsVisible() {
 		s.notified[id] = false
 		s.manager.NativeTrace("notification.foreground", op.TraceID)
 		return false, nil
+	}
+	if s.notifier == nil {
+		s.notified[id] = true
+		return true, nil
 	}
 	allowed, err := s.notifier.CheckNotificationAuthorization()
 	if err != nil || !allowed {
@@ -823,6 +874,13 @@ func (s *Service) notifyTask(id string) (bool, error) {
 	body := s.text("任务已完成，可返回管理器查看。", "Task completed. Open the manager to review.")
 	if op.State == "failed" {
 		body = s.text("任务失败，请返回管理器查看原因。", "Task failed. Open the manager for details.")
+	}
+	if detail := strings.TrimSpace(op.Detail); detail != "" {
+		runes := []rune(detail)
+		if len(runes) > 120 {
+			detail = string(runes[:120]) + "…"
+		}
+		body = body + " " + detail
 	}
 	s.notified[id] = true
 	err = s.notifier.SendNotification(notifications.NotificationOptions{ID: op.ID, Title: "mistral", Body: body})

@@ -109,6 +109,7 @@ func parseExtensionOriginID(r *http.Request) (string, bool) {
 var extensionAllowedRoutes = map[string]bool{
 	"/healthz":                    true,
 	"/api/v1/status":              true,
+	"/api/v1/capabilities":        true,
 	"/api/v1/events":              true,
 	"/api/v1/manager/show":        true,
 	"/api/v1/translate":           true,

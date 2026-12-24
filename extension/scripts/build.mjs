@@ -24,9 +24,15 @@ if (devManagerUrlRaw) {
 }
 const out = path.resolve(root, devManagerUrl ? "dist-dev" : "dist");
 const goEmbedOut = path.resolve(root, "../internal/app/extdist");
-const defineFlags = devManagerUrl
-  ? { __MISTRAL_DEV_MANAGER_URL__: JSON.stringify(devManagerUrl) }
-  : {};
+const key = (await fs.readFile(path.join(root, "manifest-key.txt"), "utf8")).trim();
+const { version } = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+const bundleVersion = `${version}-${devManagerUrl ? "dev" : "prod"}`;
+const defineFlags = {
+  __MISTRAL_BUNDLE_VERSION__: JSON.stringify(bundleVersion),
+  ...(devManagerUrl
+    ? { __MISTRAL_DEV_MANAGER_URL__: JSON.stringify(devManagerUrl) }
+    : {}),
+};
 
 await fs.rm(out, { recursive: true, force: true });
 await fs.mkdir(out, { recursive: true });
@@ -39,9 +45,9 @@ await fs.cp(path.join(root, "static"), out, {
 await viteBuild({
   configFile: path.join(root, "vite.config.ts"),
   logLevel: "warn",
+  define: defineFlags,
   ...(devManagerUrl
     ? {
-        define: defineFlags,
         build: { outDir: out, emptyOutDir: false },
       }
     : {}),
@@ -71,9 +77,6 @@ for (const entry of ["background", "content", "shadow-hook"]) {
     legalComments: "eof",
   });
 }
-
-const key = (await fs.readFile(path.join(root, "manifest-key.txt"), "utf8")).trim();
-const { version } = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
 
 const manifest = {
   manifest_version: 3,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -53,10 +54,14 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID string, promp
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
-			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
+		base := opts.baseMatcher
+		if base == nil {
+			base = getStaticTermMatcher(opts.protectedTerms)
 		}
-		if !ValidTranslatedSegment(source, out.text) {
+		if looksLikeNonTranslationWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep) {
+			return chatUsageResult{}, newNonTranslationErrorWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep, out, opts.isLocal)
+		}
+		if !validTranslatedSegmentPlaceholders(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
 		}
 	}
@@ -97,10 +102,14 @@ func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID string, 
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
-			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
+		base := opts.baseMatcher
+		if base == nil {
+			base = getStaticTermMatcher(opts.protectedTerms)
 		}
-		if !ValidTranslatedSegment(source, out.text) {
+		if looksLikeNonTranslationWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep) {
+			return chatUsageResult{}, newNonTranslationErrorWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep, out, opts.isLocal)
+		}
+		if !validTranslatedSegmentPlaceholders(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
 		}
 	}
@@ -118,8 +127,11 @@ func extractOpenAIResponsesWithUsage(body []byte, sourceChars int) (chatUsageRes
 			} `json:"content"`
 		} `json:"output"`
 		Usage *struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
+			InputTokens        int64 `json:"input_tokens"`
+			OutputTokens       int64 `json:"output_tokens"`
+			InputTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -144,6 +156,10 @@ func extractOpenAIResponsesWithUsage(body []byte, sourceChars int) (chatUsageRes
 	if parsed.Usage != nil {
 		res.promptTokens = parsed.Usage.InputTokens
 		res.completionTokens = parsed.Usage.OutputTokens
+		if parsed.Usage.InputTokensDetails != nil && parsed.Usage.InputTokensDetails.CachedTokens > 0 {
+			res.cacheReadInputTokens = parsed.Usage.InputTokensDetails.CachedTokens
+			slog.Debug("llm.prompt_cache", "provider", "openai_responses", "cacheReadInputTokens", res.cacheReadInputTokens)
+		}
 	}
 	fillEstimatedUsage(&res, sourceChars)
 	return res, nil

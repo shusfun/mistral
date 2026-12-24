@@ -14,10 +14,38 @@ import (
 )
 
 type chatUsageResult struct {
-	text             string
-	promptTokens     int64
-	completionTokens int64
-	estimated        bool
+	text                     string
+	promptTokens             int64
+	completionTokens         int64
+	cacheReadInputTokens     int64
+	cacheCreationInputTokens int64
+	estimated                bool
+}
+
+// segmentMeta caches per-segment glossary and keep_original computations so the hot path
+// scans each segment exactly once and reuses the result across cache lookup, prompt building,
+// scope hashing, and validation.
+type segmentMeta struct {
+	glossaryMatches []store.GlossaryEntry
+	glossaryDigest  string
+	extraKeepTerms  []string
+	keepsOriginal   bool
+	hasKeepTerms    bool
+}
+
+func (a *App) computeSegmentMeta(targetLang, source string, baseMatcher *termMatcher, checkKeep bool) segmentMeta {
+	mg := a.matchGlossary(targetLang, source)
+	extra := extractKeepOriginalTerms(mg)
+	meta := segmentMeta{
+		glossaryMatches: mg,
+		glossaryDigest:  glossaryScopeDigest(mg),
+		extraKeepTerms:  extra,
+		hasKeepTerms:    len(extra) > 0,
+	}
+	if checkKeep {
+		meta.keepsOriginal = keepsOriginalWithExtra(source, baseMatcher, extra)
+	}
+	return meta
 }
 
 type chunkInvoker func(ctx context.Context, chunk string) (chatUsageResult, string, error)
@@ -31,8 +59,11 @@ func extractChatCompletionWithUsage(body []byte, sourceChars int) (chatUsageResu
 			Text string `json:"text"`
 		} `json:"choices"`
 		Usage *struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
+			PromptTokens        int64 `json:"prompt_tokens"`
+			CompletionTokens    int64 `json:"completion_tokens"`
+			PromptTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -52,6 +83,10 @@ func extractChatCompletionWithUsage(body []byte, sourceChars int) (chatUsageResu
 	if parsed.Usage != nil && (parsed.Usage.PromptTokens > 0 || parsed.Usage.CompletionTokens > 0) {
 		res.promptTokens = parsed.Usage.PromptTokens
 		res.completionTokens = parsed.Usage.CompletionTokens
+		if parsed.Usage.PromptTokensDetails != nil && parsed.Usage.PromptTokensDetails.CachedTokens > 0 {
+			res.cacheReadInputTokens = parsed.Usage.PromptTokensDetails.CachedTokens
+			slog.Debug("llm.prompt_cache", "provider", "openai_chat", "cacheReadInputTokens", res.cacheReadInputTokens)
+		}
 	} else {
 		fillEstimatedUsage(&res, sourceChars)
 	}
@@ -119,18 +154,19 @@ func (a *App) translateWithSplitOpts(ctx context.Context, channel, promptModel, 
 }
 
 func (a *App) translateWithSplitTermsOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, extraKeepTerms []string, invoke chunkInvoker) (string, string, error) {
-	custom := a.customProtectedTerms()
-	if len(extraKeepTerms) > 0 {
-		custom = mergeProtectedTerms([][]string{custom, extraKeepTerms})
-	}
-	if keepsOriginal(source, custom) {
+	base := getStaticTermMatcher(a.customProtectedTerms())
+	return a.translateWithSplitMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, base, extraKeepTerms, false, invoke)
+}
+
+func (a *App) translateWithSplitMatcherOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, base *termMatcher, extraKeepTerms []string, skipKeepCheck bool, invoke chunkInvoker) (string, string, error) {
+	if !skipKeepCheck && keepsOriginalWithExtra(source, base, extraKeepTerms) {
 		return source, "", nil
 	}
 	// Cloud channels do NOT replace code identifiers or protected terms with __QY9xxx__ placeholders;
 	// they preserve them via prompt instructions while keeping strict inline-placeholder validation.
 	if channel == "local" {
-		if shielded, terms := shieldTerms(source, custom); terms != nil {
-			out, proto, err := a.translateWholeTermsOpts(ctx, channel, promptModel, shielded, targetLang, trace, recordUsage, custom, invoke)
+		if shielded, terms := shieldTermsWithExtra(source, base, extraKeepTerms); terms != nil {
+			out, proto, err := a.translateWholeMatcherOpts(ctx, channel, promptModel, shielded, targetLang, trace, recordUsage, base, extraKeepTerms, invoke)
 			if err == nil {
 				return unshieldTerms(out, terms), proto, nil
 			}
@@ -141,19 +177,23 @@ func (a *App) translateWithSplitTermsOpts(ctx context.Context, channel, promptMo
 			slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.term_fallback", "outcome", "success", "channel", channel, "terms", len(terms), "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateWithSplit")
 		}
 	}
-	return a.translateShieldedTermsOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, custom, invoke)
+	return a.translateShieldedMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, base, extraKeepTerms, invoke)
 }
 
 func (a *App) translateShielded(ctx context.Context, channel, promptModel, source, targetLang, trace string, invoke chunkInvoker) (string, string, error) {
-	return a.translateShieldedTermsOpts(ctx, channel, promptModel, source, targetLang, trace, true, a.customProtectedTerms(), invoke)
+	return a.translateShieldedMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, true, getStaticTermMatcher(a.customProtectedTerms()), nil, invoke)
 }
 
 func (a *App) translateShieldedOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
-	return a.translateShieldedTermsOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, a.customProtectedTerms(), invoke)
+	return a.translateShieldedMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, getStaticTermMatcher(a.customProtectedTerms()), nil, invoke)
 }
 
 func (a *App) translateShieldedTermsOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, custom []string, invoke chunkInvoker) (string, string, error) {
-	out, proto, err := a.translateWholeTermsOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, custom, invoke)
+	return a.translateShieldedMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, getStaticTermMatcher(custom), nil, invoke)
+}
+
+func (a *App) translateShieldedMatcherOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, base *termMatcher, extraKeep []string, invoke chunkInvoker) (string, string, error) {
+	out, proto, err := a.translateWholeMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, base, extraKeep, invoke)
 	if err == nil || err.Error() != "invalid_response" || errors.Is(err, errLocalNonTranslation) || ctx.Err() != nil {
 		return out, proto, err
 	}
@@ -174,7 +214,7 @@ func (a *App) translateShieldedTermsOpts(ctx context.Context, channel, promptMod
 			return nil
 		}
 		start := strings.Index(text, trimmed)
-		translated, p, e := a.translateWholeTermsOpts(ctx, channel, promptModel, trimmed, targetLang, trace, recordUsage, custom, invoke)
+		translated, p, e := a.translateWholeMatcherOpts(ctx, channel, promptModel, trimmed, targetLang, trace, recordUsage, base, extraKeep, invoke)
 		if e != nil {
 			return e
 		}
@@ -195,7 +235,7 @@ func (a *App) translateShieldedTermsOpts(ctx context.Context, channel, promptMod
 	if e := piece(source[pos:]); e != nil {
 		return "", lastProto, e
 	}
-	if !ValidTranslatedSegment(source, joined.String()) {
+	if !validTranslatedSegmentPlaceholders(source, joined.String()) {
 		return "", lastProto, err
 	}
 	slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.placeholder_fallback", "outcome", "success", "channel", channel, "pieces", len(locs)+1, "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateWithSplit")
@@ -207,10 +247,14 @@ func (a *App) translateWhole(ctx context.Context, channel, promptModel, source, 
 }
 
 func (a *App) translateWholeOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, invoke chunkInvoker) (string, string, error) {
-	return a.translateWholeTermsOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, a.customProtectedTerms(), invoke)
+	return a.translateWholeMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, getStaticTermMatcher(a.customProtectedTerms()), nil, invoke)
 }
 
 func (a *App) translateWholeTermsOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, customTerms []string, invoke chunkInvoker) (string, string, error) {
+	return a.translateWholeMatcherOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, getStaticTermMatcher(customTerms), nil, invoke)
+}
+
+func (a *App) translateWholeMatcherOpts(ctx context.Context, channel, promptModel, source, targetLang, trace string, recordUsage bool, base *termMatcher, extraKeep []string, invoke chunkInvoker) (string, string, error) {
 	splitLimit := 900
 	if r, err := LoadTranslationRules(); err == nil && r.SplitLimit > 0 {
 		splitLimit = r.SplitLimit
@@ -277,10 +321,10 @@ func (a *App) translateWholeTermsOpts(ctx context.Context, channel, promptModel,
 			joined = strings.Join(outParts, "")
 		}
 	}
-	if looksLikeNonTranslationWithTerms(source, joined, targetLang, customTerms) {
-		return "", lastProto, newNonTranslationError(source, joined, targetLang, customTerms, chatUsageResult{}, channel == "local")
+	if looksLikeNonTranslationWithExtra(source, joined, targetLang, base, extraKeep) {
+		return "", lastProto, newNonTranslationErrorWithExtra(source, joined, targetLang, base, extraKeep, chatUsageResult{}, channel == "local")
 	}
-	if !ValidTranslatedSegment(source, joined) {
+	if !validTranslatedSegmentPlaceholders(source, joined) {
 		return "", lastProto, errors.New("invalid_response")
 	}
 	return joined, lastProto, nil
@@ -387,8 +431,10 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 		st = root.ensureTranslationStore()
 	}
 
-	mergedCustom := mergeTermsWithGlossary(root.customProtectedTerms(), matchedGlossary)
+	baseMatcher := getStaticTermMatcher(root.customProtectedTerms())
+	extraKeep := extractKeepOriginalTerms(matchedGlossary)
 	if ch.Kind == "deepl" {
+		mergedCustom := mergeTermsWithGlossary(root.customProtectedTerms(), matchedGlossary)
 		chars := utf8.RuneCountInString(source)
 		res, err := callDeepLSingleWithMetaTerms(ctx, ch.BaseURL, ch.APIKey, source, targetLang, trace, mergedCustom)
 		if st != nil {
@@ -428,21 +474,15 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 	}
 	var allAdaptations []string
 	var callsMade int
-	var extraKeep []string
-	for _, g := range matchedGlossary {
-		if g.KeepOriginal {
-			extraKeep = append(extraKeep, g.EN)
-		}
-	}
-	tr, proto, err := root.translateWithSplitTermsOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, extraKeep, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
+	tr, proto, err := root.translateWithSplitMatcherOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, baseMatcher, extraKeep, false, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
 		attempt := func(strict bool) (chatUsageResult, string, error) {
 			callsMade++
-			protected := matchedProtectedTerms(chunk, mergedCustom)
+			protected := matchedProtectedTermsWithExtra(chunk, baseMatcher, extraKeep)
 			prompt, pErr := BuildCloudTranslationPrompt(modelID, []string{chunk}, targetLang, protected, matchedGlossary, strict)
 			if pErr != nil {
 				return chatUsageResult{}, "", pErr
 			}
-			res, p, learned, cErr := root.callLLMChannelWithPromptOptsEx(callCtx, ch, modelID, prompt, chunk, targetLang, trace, persistDetected, false, false, mergedCustom)
+			res, p, learned, cErr := root.callLLMChannelWithPromptOptsTerms(callCtx, ch, modelID, prompt, chunk, targetLang, trace, persistDetected, false, false, nil, baseMatcher, extraKeep)
 			if len(learned) > 0 {
 				allAdaptations, _ = mergeAdaptationLists(allAdaptations, learned)
 			}

@@ -23,7 +23,7 @@ type HourlyStatRow struct {
 
 // LoadHourlyStats loads persisted hourly statistics with hour_unix >= sinceHourUnix.
 func (s *Store) LoadHourlyStats(sinceHourUnix int64) ([]HourlyStatRow, error) {
-	rows, err := s.db.Query(
+	rows, err := s.readDB.Query(
 		`SELECT hour_unix, client_key, client_type, client_id, route_id, model,
 		        success_count, failure_count, request_count, cache_hits, term_kept, term_missed, verbatim_count, fallback_count, chars,
 		        hist_json, errors_json

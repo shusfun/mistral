@@ -1,7 +1,7 @@
 // 概览页纯逻辑：模式判定、异常路由置前露出、冷却检测、指标格式化与「最近活动」折叠持久化。
 // 零 DOM / Preact 运行时依赖，供单测直接覆盖。
 import { LOCAL_ROUTE_ID, type ChannelView, type RouteHealth } from "./llm-types";
-import type { LiveRecentSegment, PrimaryRoute, RouteId } from "./types";
+import type { LiveRecentSegment, PrimaryRoute, RouteId, StatsResponse } from "./types";
 import type { Tone } from "./ui/primitives";
 
 export const RECENT_COLLAPSED_STORAGE_KEY = "mistral:overview:recent-collapsed";
@@ -355,6 +355,45 @@ export function formatRecentClientLabel(
     default:
       return en ? "Unknown" : "未知";
   }
+}
+
+/** 今日翻译/请求指标卡文案：仅有术语整理等非翻译段落请求时，不误导为「0 段」。 */
+export function formatTodayStatsMetric(
+  todayStats: Pick<StatsResponse, "total_segments" | "total_requests"> | null | undefined,
+  opts: {
+    en: boolean;
+    curateText: string;
+    formatNum: (n: number, en: boolean) => string;
+    unknownText: string;
+  },
+): { label: string; value: string; sub: string } {
+  const { en, curateText, formatNum, unknownText } = opts;
+  if (!todayStats) {
+    return {
+      label: en ? "Translated today" : "今日翻译",
+      value: unknownText,
+      sub: en ? "Loading today stats" : "正在读取今日统计",
+    };
+  }
+  const segs = todayStats.total_segments || 0;
+  const reqs =
+    typeof todayStats.total_requests === "number" && Number.isFinite(todayStats.total_requests)
+      ? todayStats.total_requests
+      : null;
+  if (segs === 0 && reqs !== null && reqs > 0) {
+    return {
+      label: en ? "Requests today" : "今日请求",
+      value: en ? `${formatNum(reqs, en)} req` : `${formatNum(reqs, en)} 次请求`,
+      sub: en ? `Non-segment only · ${curateText}` : `仅非翻译段落调用 · ${curateText}`,
+    };
+  }
+  return {
+    label: en ? "Translated today" : "今日翻译",
+    value: en ? `${formatNum(segs, en)} seg` : `${formatNum(segs, en)} 段`,
+    sub: en
+      ? `${reqs !== null ? `${formatNum(reqs, en)} req` : "Requests unknown"} · ${curateText}`
+      : `${reqs !== null ? `${formatNum(reqs, en)} 次请求` : "请求数未知"} · ${curateText}`,
+  };
 }
 
 /** 异常路由行「修复」按钮跳转目标。 */

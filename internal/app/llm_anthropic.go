@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -49,10 +50,14 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID string
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
-			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
+		base := opts.baseMatcher
+		if base == nil {
+			base = getStaticTermMatcher(opts.protectedTerms)
 		}
-		if !ValidTranslatedSegment(source, out.text) {
+		if looksLikeNonTranslationWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep) {
+			return chatUsageResult{}, newNonTranslationErrorWithExtra(source, out.text, opts.targetLang, base, opts.extraKeep, out, opts.isLocal)
+		}
+		if !validTranslatedSegmentPlaceholders(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
 		}
 	}
@@ -66,8 +71,10 @@ func extractAnthropicMessagesWithUsage(body []byte, sourceChars int) (chatUsageR
 			Text string `json:"text"`
 		} `json:"content"`
 		Usage *struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -87,6 +94,11 @@ func extractAnthropicMessagesWithUsage(body []byte, sourceChars int) (chatUsageR
 	if parsed.Usage != nil {
 		res.promptTokens = parsed.Usage.InputTokens
 		res.completionTokens = parsed.Usage.OutputTokens
+		res.cacheReadInputTokens = parsed.Usage.CacheReadInputTokens
+		res.cacheCreationInputTokens = parsed.Usage.CacheCreationInputTokens
+		if res.cacheReadInputTokens > 0 || res.cacheCreationInputTokens > 0 {
+			slog.Debug("llm.prompt_cache", "provider", "anthropic", "cacheReadInputTokens", res.cacheReadInputTokens, "cacheCreationInputTokens", res.cacheCreationInputTokens)
+		}
 	}
 	fillEstimatedUsage(&res, sourceChars)
 	return res, nil

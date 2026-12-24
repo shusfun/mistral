@@ -116,7 +116,6 @@ func (l *cloudChannelLimiter) recordSuccessWeight(n int) bool {
 	l.successStreak += w
 	if l.successStreak < cloudChannelConcurrencyRaiseAfter {
 		l.mu.Unlock()
-		l.notify(false)
 		return false
 	}
 	l.successStreak = 0
@@ -137,6 +136,9 @@ func (l *cloudChannelLimiter) recordBackoff(cooldownUntil time.Time) bool {
 	prevCooldown := l.cooldownUntil
 	l.successStreak = 0
 	inCooldown := !l.cooldownUntil.IsZero() && now.Before(l.cooldownUntil)
+	if !inCooldown && (cooldownUntil.IsZero() || !cooldownUntil.After(now)) {
+		cooldownUntil = now.Add(time.Second)
+	}
 	if !cooldownUntil.IsZero() && cooldownUntil.After(l.cooldownUntil) {
 		l.cooldownUntil = cooldownUntil.UTC()
 	}

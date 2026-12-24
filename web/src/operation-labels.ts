@@ -45,6 +45,7 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   curate_model_unavailable: { zh: "整理模型不可用，已跳过", en: "Curate model unavailable" },
   no_candidates: { zh: "未发现新候选词", en: "No new candidates" },
   no_pending: { zh: "没有待确认术语", en: "No pending terms" },
+  no_active_auto: { zh: "没有可清洗的自动术语", en: "No auto terms to audit" },
 };
 
 export const GLOSSARY_CURATE_SKIPPED_STEPS = new Set([
@@ -54,7 +55,23 @@ export const GLOSSARY_CURATE_SKIPPED_STEPS = new Set([
   "curate_model_unavailable",
   "no_candidates",
   "no_pending",
+  "no_active_auto",
 ]);
+
+export const MODEL_REFRESH_OPERATION_KINDS = new Set([
+  "install",
+  "import",
+  "prepare",
+  "fallback_cpu",
+  "start",
+  "stop",
+  "restart",
+]);
+
+export function shouldRefreshModelsForOperation(kind?: string | null): boolean {
+  if (!kind) return false;
+  return MODEL_REFRESH_OPERATION_KINDS.has(kind.trim());
+}
 
 export function isGlossaryCurateSkippedStep(step?: string | null): boolean {
   if (!step) return false;
@@ -93,6 +110,34 @@ export function formatOperationCompletedText(
   if (en) return `${label} completed.`;
   const needsSpace = /[A-Za-z0-9]$/.test(label);
   return needsSpace ? `${label} 已完成。` : `${label}已完成。`;
+}
+
+/** 构造后台任务完成 Toast 文案：保留非重复的 op.detail 摘要，避免丢失整理结果等信息。 */
+export function formatOperationToastMessage(
+  op: Pick<OperationItem, "kind" | "asset_id" | "detail">,
+  lang?: string | null,
+): string {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const kindLabel = formatOperationKind(op.kind, uiLang);
+  const completed = formatOperationCompletedText(kindLabel, uiLang);
+  const base = completed.replace(/[。.]+$/, "");
+  const detail = (op.detail || "").trim();
+  const detailClean = detail.replace(/[。.]+$/, "");
+  const assetId = (op.asset_id || "").trim();
+  const isGenericDetail =
+    !detailClean ||
+    detailClean === base ||
+    detail === completed ||
+    detailClean === kindLabel ||
+    detailClean === assetId;
+  if (!isGenericDetail) {
+    return en ? `${base}: ${detailClean}.` : `${base}：${detailClean}。`;
+  }
+  if (assetId) {
+    return en ? `${base}: ${assetId}.` : `${base}：${assetId}。`;
+  }
+  return completed;
 }
 
 /**

@@ -122,7 +122,7 @@ func ValidateManifest(m PackManifest) error {
 
 func (s *Store) readPackState(id string) (*packState, error) {
 	var p packState
-	err := s.db.QueryRow(`SELECT id, active, previous, root, staging, source_lang, target_lang, domain, enabled, priority, source_url FROM packs WHERE id = ?`, id).
+	err := s.readDB.QueryRow(`SELECT id, active, previous, root, staging, source_lang, target_lang, domain, enabled, priority, source_url FROM packs WHERE id = ?`, id).
 		Scan(&p.ID, &p.Active, &p.Previous, &p.Root, &p.Staging, &p.SourceLang, &p.TargetLang, &p.Domain, &p.Enabled, &p.Priority, &p.SourceURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -133,24 +133,35 @@ func (s *Store) readPackState(id string) (*packState, error) {
 	return &p, nil
 }
 
+func (s *Store) invalidateEnabledPacksCache() {
+	s.enabledPacksCache.Store(nil)
+}
+
 func (s *Store) enabledPacks() ([]packState, error) {
-	rows, err := s.db.Query(`SELECT id, active, previous, root, staging, source_lang, target_lang, domain, enabled, priority, source_url FROM packs WHERE enabled = 1 AND active > 0 ORDER BY priority DESC, id ASC`)
+	if cached := s.enabledPacksCache.Load(); cached != nil {
+		return *cached, nil
+	}
+	rows, err := s.readDB.Query(`SELECT id, active, previous, root, staging, source_lang, target_lang, domain, enabled, priority, source_url FROM packs WHERE enabled = 1 AND active > 0 ORDER BY priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []packState
+	out := make([]packState, 0)
 	for rows.Next() {
 		var p packState
 		if err := rows.Scan(&p.ID, &p.Active, &p.Previous, &p.Root, &p.Staging, &p.SourceLang, &p.TargetLang, &p.Domain, &p.Enabled, &p.Priority, &p.SourceURL); err == nil {
 			out = append(out, p)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.enabledPacksCache.Store(&out)
 	return out, nil
 }
 
 func (s *Store) ListPacks() ([]PackSummary, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.readDB.Query(`
 		SELECT p.id, p.active, p.previous, p.root, p.staging, p.source_lang, p.target_lang, p.domain, p.enabled, p.priority, p.source_url,
 		       COALESCE(sn.entries, 0), COALESCE(sn.raw_bytes, 0)
 		FROM packs p
@@ -257,7 +268,7 @@ func (s *Store) StartPack(m PackManifest, sourceURL, traceID string) error {
 func (s *Store) AppendPack(id string, version int, file, base64Data string) error {
 	var manifestStr string
 	var received int
-	err := s.db.QueryRow(`SELECT manifest, received FROM snapshots WHERE pack = ? AND version = ? AND status = 'staging'`, id, version).Scan(&manifestStr, &received)
+	err := s.readDB.QueryRow(`SELECT manifest, received FROM snapshots WHERE pack = ? AND version = ? AND status = 'staging'`, id, version).Scan(&manifestStr, &received)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("NO_STAGED_IMPORT")
 	}
@@ -310,13 +321,13 @@ func (s *Store) AppendPack(id string, version int, file, base64Data string) erro
 	for i, e := range rows {
 		if m.Kind == "delta" {
 			var dup int
-			if err := s.db.QueryRow(`SELECT 1 FROM pack_rows WHERE pack = ? AND k = ? AND vfrom = ?`, m.ID, keys[i], m.Version).Scan(&dup); err == nil {
+			if err := s.readDB.QueryRow(`SELECT 1 FROM pack_rows WHERE pack = ? AND k = ? AND vfrom = ?`, m.ID, keys[i], m.Version).Scan(&dup); err == nil {
 				return errors.New("DUPLICATE_PACK_SOURCE")
 			}
 			var curBlock sql.NullString
 			var curSlot sql.NullInt64
 			var curDel int
-			qErr := s.db.QueryRow(
+			qErr := s.readDB.QueryRow(
 				`SELECT block_id, slot, deleted FROM pack_rows WHERE pack = ? AND k = ? AND vfrom <= ? AND (vto IS NULL OR vto > ?) ORDER BY vfrom DESC LIMIT 1`,
 				m.ID, keys[i], *m.BaseVersion, *m.BaseVersion,
 			).Scan(&curBlock, &curSlot, &curDel)
@@ -394,7 +405,7 @@ func (s *Store) preparePackTemplates(id string, root, active int, sourceLang, ta
 	if active <= 0 || root <= 0 {
 		return nil
 	}
-	rows, err := s.db.Query(
+	rows, err := s.readDB.Query(
 		`SELECT k, block_id, slot, deleted FROM pack_rows
 		 WHERE pack = ? AND vfrom >= ? AND vfrom <= ? AND (vto IS NULL OR vto > ?)
 		 ORDER BY vfrom DESC`,
@@ -474,7 +485,7 @@ func (s *Store) ActivatePack(id string, version int) error {
 	var manifestStr string
 	var received, entries, root int
 	var rawBytes int64
-	err := s.db.QueryRow(`SELECT root, manifest, received, entries, raw_bytes FROM snapshots WHERE pack = ? AND version = ? AND status = 'staging'`, id, version).
+	err := s.readDB.QueryRow(`SELECT root, manifest, received, entries, raw_bytes FROM snapshots WHERE pack = ? AND version = ? AND status = 'staging'`, id, version).
 		Scan(&root, &manifestStr, &received, &entries, &rawBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("NO_STAGED_IMPORT")
@@ -524,6 +535,7 @@ func (s *Store) ActivatePack(id string, version int) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateEnabledPacksCache()
 	s.hot.Clear()
 	return nil
 }
@@ -591,7 +603,7 @@ func (s *Store) RollbackPack(id string) (int, error) {
 	}
 	prevVer := int(p.Previous.Int64)
 	var root int
-	err = s.db.QueryRow(`SELECT root FROM snapshots WHERE pack = ? AND version = ? AND status = 'ready'`, id, prevVer).Scan(&root)
+	err = s.readDB.QueryRow(`SELECT root FROM snapshots WHERE pack = ? AND version = ? AND status = 'ready'`, id, prevVer).Scan(&root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, errors.New("ROLLBACK_VERSION_UNAVAILABLE")
 	}
@@ -615,6 +627,7 @@ func (s *Store) RollbackPack(id string) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.invalidateEnabledPacksCache()
 	s.hot.Clear()
 	return prevVer, nil
 }
@@ -644,6 +657,7 @@ func (s *Store) ConfigurePack(id string, enabled *bool, priority *int) error {
 	}
 	_, err = s.db.Exec(`UPDATE packs SET enabled = ?, priority = ? WHERE id = ?`, en, prio, id)
 	if err == nil {
+		s.invalidateEnabledPacksCache()
 		s.hot.Clear()
 	}
 	return err
@@ -687,6 +701,7 @@ func (s *Store) DeletePack(id string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateEnabledPacksCache()
 	s.hot.Clear()
 	return nil
 }

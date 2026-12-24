@@ -232,6 +232,33 @@ func containsAnyLower(s string, list []string) bool {
 }
 
 func nonTranslationReasonWithTerms(source, value, targetLang string, customTerms []string) string {
+	base, extra := splitTermMatcher(customTerms)
+	return nonTranslationReasonWithExtra(source, value, targetLang, base, extra)
+}
+
+func looksLikeNonTranslationWithExtra(source, value, targetLang string, base *termMatcher, extraKeep []string) bool {
+	return nonTranslationReasonWithExtra(source, value, targetLang, base, extraKeep) != ""
+}
+
+func newNonTranslationErrorWithExtra(source, value, targetLang string, base *termMatcher, extraKeep []string, res chatUsageResult, isLocal bool) error {
+	reason := nonTranslationReasonWithExtra(source, value, targetLang, base, extraKeep)
+	code := errCodeCloudNonTranslation
+	if isLocal {
+		code = errLocalNonTranslation.Error()
+	}
+	return &nonTranslationError{
+		code:             code,
+		reason:           reason,
+		sourceChars:      utf8.RuneCountInString(strings.TrimSpace(source)),
+		outputChars:      utf8.RuneCountInString(strings.TrimSpace(value)),
+		promptTokens:     res.promptTokens,
+		completionTokens: res.completionTokens,
+		estimated:        res.estimated,
+		local:            isLocal,
+	}
+}
+
+func nonTranslationReasonWithExtra(source, value, targetLang string, base *termMatcher, extraKeep []string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
 		return "empty"
@@ -296,8 +323,8 @@ func nonTranslationReasonWithTerms(source, value, targetLang string, customTerms
 
 	// 5. Target language mismatch (when target is Chinese, source has ample Latin prose, output has almost no Han).
 	normTarget := NormalizeRuleLang(targetLang)
-	if strings.HasPrefix(normTarget, "zh") && srcTrimmed != "" && !keepsOriginal(srcTrimmed, customTerms) {
-		if isChineseTargetMismatch(srcTrimmed, trimmed, customTerms) {
+	if strings.HasPrefix(normTarget, "zh") && srcTrimmed != "" && !keepsOriginalWithExtra(srcTrimmed, base, extraKeep) {
+		if isChineseTargetMismatchWithExtra(srcTrimmed, trimmed, base, extraKeep) {
 			return "language_mismatch"
 		}
 	}
@@ -305,11 +332,21 @@ func nonTranslationReasonWithTerms(source, value, targetLang string, customTerms
 }
 
 func stripNonProseTokens(s string, customTerms []string) string {
-	if _, err := LoadTranslationRules(); err == nil && placeholderRe != nil {
-		s = placeholderRe.ReplaceAllString(s, " ")
+	base, extra := splitTermMatcher(customTerms)
+	return stripNonProseTokensWithExtra(s, base, extra)
+}
+
+func stripNonProseTokensWithExtra(s string, base *termMatcher, extraKeep []string) string {
+	if hasPossiblePlaceholder(s) {
+		if _, err := LoadTranslationRules(); err == nil && placeholderRe != nil {
+			s = placeholderRe.ReplaceAllString(s, " ")
+		}
 	}
-	if matcher := termListMatcher(customTerms); matcher != nil {
-		s = matcher.ReplaceAllString(s, " ")
+	if base != nil {
+		s = base.replaceAll(s, " ")
+	}
+	if len(extraKeep) > 0 {
+		s = replaceExtraKeepTerms(s, extraKeep, " ")
 	}
 	s = identifierRe.ReplaceAllString(s, " ")
 	s = kebabCaseRe.ReplaceAllString(s, " ")
@@ -318,7 +355,12 @@ func stripNonProseTokens(s string, customTerms []string) string {
 }
 
 func isChineseTargetMismatch(source, value string, customTerms []string) bool {
-	srcProse := stripNonProseTokens(source, customTerms)
+	base, extra := splitTermMatcher(customTerms)
+	return isChineseTargetMismatchWithExtra(source, value, base, extra)
+}
+
+func isChineseTargetMismatchWithExtra(source, value string, base *termMatcher, extraKeep []string) bool {
+	srcProse := stripNonProseTokensWithExtra(source, base, extraKeep)
 	srcWords := latinWordRe.FindAllString(srcProse, -1)
 	if len(srcWords) < nonTransMinSourceLatinWords {
 		return false
@@ -331,7 +373,7 @@ func isChineseTargetMismatch(source, value string, customTerms []string) bool {
 		return false
 	}
 
-	valProse := stripNonProseTokens(value, customTerms)
+	valProse := stripNonProseTokensWithExtra(value, base, extraKeep)
 	hanCount := 0
 	valLatinLetters := 0
 	for _, r := range valProse {
@@ -349,7 +391,7 @@ func isChineseTargetMismatch(source, value string, customTerms []string) bool {
 }
 
 func ValidTranslatedSegmentForLang(source, value, targetLang string) bool {
-	if !ValidTranslatedSegment(source, value) {
+	if !validTranslatedSegmentPlaceholders(source, value) {
 		return false
 	}
 	return !looksLikeNonTranslation(source, value, targetLang)

@@ -45,9 +45,15 @@ import {
   type StreamSegmentInput,
 } from "./manager-client";
 import {
+  createActiveTabTracker,
+  createCapabilitiesCache,
   createPairingCancelTracker,
+  createReloadGuard,
   createStreamGate,
+  createTabEventForwarder,
+  createTabStreamRegistry,
   executeManagerCall,
+  RELOAD_IDLE_QUIET_MS,
 } from "./manager-gateway";
 import {
   DEFAULT_TRANSLATION_LIMITS,
@@ -87,28 +93,17 @@ const senderOrigin = (s: chrome.runtime.MessageSender) => {
   }
 };
 
-const windowActiveTab = new Map<number, number>();
-async function refreshActiveTabs() {
-  try {
-    const tabs = await chrome.tabs.query({ active: true });
-    windowActiveTab.clear();
-    for (const tab of tabs) {
-      if (tab.windowId !== undefined && tab.id !== undefined) {
-        windowActiveTab.set(tab.windowId, tab.id);
-      }
-    }
-  } catch {
-    // ignore startup race
-  }
-}
-void refreshActiveTabs();
+const activeTabTracker = createActiveTabTracker(() =>
+  chrome.tabs.query({ active: true }),
+);
+const tabStreamRegistry = createTabStreamRegistry();
 
-function isTabActive(tabId: number): boolean {
-  if (!windowActiveTab.size) return true;
-  for (const activeId of windowActiveTab.values()) {
-    if (activeId === tabId) return true;
-  }
-  return false;
+async function refreshActiveTabs() {
+  await activeTabTracker.refresh();
+}
+
+async function isTabActive(tabId: number): Promise<boolean> {
+  return activeTabTracker.isTabActive(tabId);
 }
 
 function normalizeSiteRules(
@@ -162,52 +157,76 @@ let baselineBundleVersion: string | null = null;
 
 // Route labels and input limits from the last heartbeat/capabilities call (in memory only).
 const routeLabels = new Map<string, ManagerRoute>();
-let cachedLimits: TranslationLimits = { ...DEFAULT_TRANSLATION_LIMITS };
-let cachedLimitsAt = 0;
-const LIMITS_TTL_MS = 60_000;
+let lastRouting = "";
+
+function computeRouteFingerprint(): string {
+  const parts = Array.from(routeLabels.values())
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((r) => `${r.id}:${r.model}:${r.state}`);
+  return `${lastRouting}|${parts.join(",")}`;
+}
+
+const capabilitiesCache = createCapabilitiesCache<TranslationLimits>({
+  fetcher: (localUrl, token) => fetchManagerCapabilities(localUrl, token),
+  defaultLimits: () => ({ ...DEFAULT_TRANSLATION_LIMITS }),
+});
 
 const streamGate = createStreamGate(4);
+const lookupGate = createStreamGate(2);
 const pairingCancelTracker = createPairingCancelTracker(32);
+
+const reloadGuard = createReloadGuard({
+  idleQuietMs: RELOAD_IDLE_QUIET_MS,
+  onBeforeReload: async (activeTabs) => {
+    await Promise.allSettled(
+      activeTabs.map((tabId) =>
+        chrome.tabs
+          .sendMessage(tabId, {
+            type: "CONTROL",
+            command: "extension-reloading",
+          })
+          .catch(() => {}),
+      ),
+    );
+  },
+  onReload: () => {
+    chrome.runtime.reload();
+  },
+});
 
 async function getManagerLimits(
   localUrl: string,
   token: string,
   forceRefresh = false,
 ): Promise<TranslationLimits> {
-  if (!token) return { ...DEFAULT_TRANSLATION_LIMITS };
-  if (!forceRefresh && cachedLimitsAt > 0 && Date.now() - cachedLimitsAt < LIMITS_TTL_MS) {
-    return cachedLimits;
-  }
-  const caps = await fetchManagerCapabilities(localUrl, token);
-  cachedLimits = caps.limits;
-  cachedLimitsAt = Date.now();
-  return cachedLimits;
+  return capabilitiesCache.get(localUrl, token, forceRefresh);
 }
 
 async function runManagerRequest<T>(
   localUrl: string,
   execute: () => Promise<T>,
   stream?: { foreground: boolean; signal: AbortSignal },
+  tabId?: number,
 ): Promise<T> {
-  return executeManagerCall({
-    gate: streamGate,
-    stream,
-    onStreamStart: () => {
-      activeStreams++;
-    },
-    onStreamEnd: () => {
-      onStreamFinished();
-    },
-    onUnpaired: async () => {
-      await clearManagerToken();
-      routeLabels.clear();
-    },
-    probeUpdating: async () => {
-      const h = await probeManagerHealth(localUrl);
-      return h.reachable && !h.ok;
-    },
-    execute,
-  });
+  reloadGuard.beginRequest(tabId);
+  try {
+    return await executeManagerCall({
+      gate: streamGate,
+      stream,
+      onUnpaired: async () => {
+        await clearManagerToken();
+        routeLabels.clear();
+        capabilitiesCache.invalidate();
+      },
+      probeUpdating: async () => {
+        const h = await probeManagerHealth(localUrl);
+        return h.reachable && !h.ok;
+      },
+      execute,
+    });
+  } finally {
+    reloadGuard.endRequest(tabId);
+  }
 }
 
 function rememberRoutes(routes: ManagerRoute[] | undefined) {
@@ -223,8 +242,6 @@ function withRouteLabel(event: StreamEvent): StreamEvent {
   const label = routeLabels.get(event.route_id)?.label;
   return label ? { ...event, route_label: label } : event;
 }
-let reloadPending = false;
-let activeStreams = 0;
 
 async function observeManagerBundleVersion(observed?: string) {
   if (!observed) return;
@@ -241,7 +258,7 @@ async function observeManagerBundleVersion(observed?: string) {
       await chrome.storage.local.set({
         [AUTH_KEY]: { ...stored[AUTH_KEY], bundleVersion: observed },
       });
-      scheduleExtensionReload();
+      reloadGuard.requestReload();
     }
     return;
   }
@@ -253,23 +270,7 @@ async function observeManagerBundleVersion(observed?: string) {
         [AUTH_KEY]: { ...stored[AUTH_KEY], bundleVersion: observed },
       });
     }
-    scheduleExtensionReload();
-  }
-}
-
-function scheduleExtensionReload() {
-  reloadPending = true;
-  if (activeStreams === 0) {
-    reloadPending = false;
-    chrome.runtime.reload();
-  }
-}
-
-function onStreamFinished() {
-  activeStreams = Math.max(0, activeStreams - 1);
-  if (reloadPending && activeStreams === 0) {
-    reloadPending = false;
-    chrome.runtime.reload();
+    reloadGuard.requestReload();
   }
 }
 
@@ -381,8 +382,10 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
   const rawSources = m.sources as string[];
   const t = m.trace as Trace;
 
+  const tabId = s.tab?.id ?? 0;
   const start = performance.now();
   record(t, "cache.start", { outcome: "started", items: rawSources.length });
+  const lookupAbort = new AbortController();
   try {
     // Oversized segments cannot hit cache directly and would be rejected by C4; report them as miss.
     const translations: (string | null)[] = new Array(rawSources.length).fill(null);
@@ -397,25 +400,38 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
     let runtimeState = "ready";
     let extVersion: string | undefined;
     const chunks = chunkSegmentsByLimits(lookupEntries, limits);
+    const foreground = tabId ? await isTabActive(tabId) : true;
     for (const chunk of chunks) {
-      const res = await runManagerRequest(c.localUrl, () =>
-        lookupManagerBatch(
+      await lookupGate.acquire(foreground, lookupAbort.signal);
+      let res;
+      try {
+        res = await runManagerRequest(
           c.localUrl,
-          token,
-          {
-            items: chunk.map((entry) => ({
-              source: entry.source,
-              source_lang: sourceLang,
-              target_lang: targetLang,
-              domain,
-            })),
-            routing: rule?.routing,
-            model: rule?.model,
-            warmup: m.warmup !== false,
-          },
-          t,
-        ),
-      );
+          () =>
+            lookupManagerBatch(
+              c.localUrl,
+              token,
+              {
+                items: chunk.map((entry) => ({
+                  source: entry.source,
+                  source_lang: sourceLang,
+                  target_lang: targetLang,
+                  domain,
+                })),
+                routing: rule?.routing,
+                model: rule?.model,
+                warmup: m.warmup !== false,
+              },
+              t,
+              fetch,
+              { signal: lookupAbort.signal },
+            ),
+          undefined,
+          tabId || undefined,
+        );
+      } finally {
+        lookupGate.release();
+      }
       if (res.extension_version) extVersion = res.extension_version;
       runtimeState = res.runtime_state || runtimeState;
       hits += res.hits || 0;
@@ -480,7 +496,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
 
   const t = m.trace as Trace;
   const streamId = String(m.streamId || crypto.randomUUID());
-  const tabForeground = tabId ? isTabActive(tabId) : true;
+  const tabForeground = tabId ? await isTabActive(tabId) : true;
 
   const rawSegments: StreamSegmentInput[] = m.segments.map((seg: any) => {
     const rawPrio = Number.isInteger(seg.priority) ? seg.priority : 2;
@@ -521,16 +537,24 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     trace: t,
   });
 
-  const emitToTab = (event: StreamEvent) => {
-    if (tabId > 0) {
-      void chrome.tabs
-        .sendMessage(
+  const forwarder = createTabEventForwarder<StreamEvent>({
+    sendToTab: async (event) => {
+      if (tabId > 0) {
+        await chrome.tabs.sendMessage(
           tabId,
           { type: "STREAM_EVENT", streamId, event: withRouteLabel(event) },
           { frameId },
-        )
-        .catch(() => {});
-    }
+        );
+      }
+    },
+    onAbortUpstream: () => {
+      controller.abort();
+    },
+    maxConsecutiveFailures: 2,
+  });
+
+  const emitToTab = (event: StreamEvent) => {
+    void forwarder.send(event);
   };
 
   const start = performance.now();
@@ -539,13 +563,40 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     items: rawSegments.length,
   });
 
+  // Track real segment outcomes across split batches so terminal events are never falsified as failed:0.
+  let totalCompleted = 0;
+  let totalFailed = 0;
+  let seenCancelled = false;
+  let terminalReason: string | undefined;
+  let sawBackendTerminal = false;
+  const seenOrigSuccess = new Set<number>();
+  const seenOrigFailed = new Set<number>();
+
   try {
     await runManagerRequest(
       c.localUrl,
       async () => {
         for (let b = 0; b < batches.length; b++) {
+          if (controller.signal.aborted || forwarder.isAborted()) {
+            seenCancelled = true;
+            break;
+          }
           const batch = batches[b];
           const batchStreamId = b === 0 ? streamId : `${streamId}-${b}`;
+          const origToLocalIndex = new Map<number, number>();
+          batch.forEach((seg, localIdx) => {
+            const mapEntry = mapping[seg.index];
+            if (mapEntry) {
+              origToLocalIndex.set(mapEntry.origIndex, localIdx);
+            }
+          });
+          tabStreamRegistry.register(
+            tabId,
+            streamId,
+            batchStreamId,
+            origToLocalIndex,
+          );
+          let batchSawTerminal = false;
           await streamManagerTranslate(
             c.localUrl,
             token,
@@ -563,13 +614,43 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
             t,
             controller.signal,
             (event) => {
-              if (event.type !== "segment") {
-                if (event.type === "stage") emitToTab(event);
+              if (event.type === "stage") {
+                emitToTab(event);
+                return;
+              }
+              if (event.type === "done") {
+                batchSawTerminal = true;
+                sawBackendTerminal = true;
+                totalCompleted += event.completed ?? 0;
+                totalFailed += event.failed ?? 0;
+                if (event.cancelled) seenCancelled = true;
+                return;
+              }
+              if (event.type === "cancelled") {
+                batchSawTerminal = true;
+                sawBackendTerminal = true;
+                seenCancelled = true;
+                terminalReason = event.reason || terminalReason;
+                totalCompleted += event.completed ?? 0;
+                totalFailed += event.failed ?? 0;
+                return;
+              }
+              if (event.type === "failed") {
+                batchSawTerminal = true;
+                sawBackendTerminal = true;
+                terminalReason = event.error || terminalReason;
+                totalCompleted += event.completed ?? 0;
+                totalFailed += event.failed ?? 0;
                 return;
               }
               const mapEntry = mapping[event.index];
               if (!mapEntry) return;
               if (mapEntry.totalParts === 1) {
+                if (event.translation) {
+                  seenOrigSuccess.add(mapEntry.origIndex);
+                } else {
+                  seenOrigFailed.add(mapEntry.origIndex);
+                }
                 emitToTab({ ...event, index: mapEntry.origIndex });
                 return;
               }
@@ -577,6 +658,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
               if (!st || st.failed) return;
               if (!event.translation) {
                 st.failed = event.error || "translation_failed";
+                seenOrigFailed.add(mapEntry.origIndex);
                 emitToTab({
                   ...event,
                   index: mapEntry.origIndex,
@@ -588,6 +670,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
               st.parts[mapEntry.partIndex] = event.translation;
               st.lastEv = event;
               if (st.parts.every((p) => typeof p === "string")) {
+                seenOrigSuccess.add(mapEntry.origIndex);
                 emitToTab({
                   ...event,
                   index: mapEntry.origIndex,
@@ -596,13 +679,54 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
               }
             },
           );
+          if (!batchSawTerminal) {
+            // Backend closed without explicit terminal frame; account using observed segments.
+            for (const seg of batch) {
+              const mapEntry = mapping[seg.index];
+              if (
+                mapEntry &&
+                !seenOrigSuccess.has(mapEntry.origIndex) &&
+                !seenOrigFailed.has(mapEntry.origIndex)
+              ) {
+                seenOrigFailed.add(mapEntry.origIndex);
+              }
+            }
+          }
         }
-        emitToTab({ type: "done", completed: rawSegments.length, failed: 0 });
+        const finalCompleted = sawBackendTerminal
+          ? totalCompleted
+          : seenOrigSuccess.size;
+        const finalFailed = sawBackendTerminal
+          ? Math.max(totalFailed, seenOrigFailed.size)
+          : seenOrigFailed.size;
+        if (seenCancelled) {
+          emitToTab({
+            type: "cancelled",
+            completed: finalCompleted,
+            failed: finalFailed,
+            reason: terminalReason,
+          });
+        } else if (terminalReason && finalCompleted === 0 && finalFailed > 0) {
+          emitToTab({
+            type: "failed",
+            completed: finalCompleted,
+            failed: finalFailed,
+            error: terminalReason,
+          });
+        } else {
+          emitToTab({
+            type: "done",
+            completed: finalCompleted,
+            failed: finalFailed,
+          });
+        }
+        await forwarder.flush();
       },
       { foreground: tabForeground, signal: controller.signal },
+      tabId || undefined,
     );
     record(childTrace(t), "batch.complete", {
-      outcome: "success",
+      outcome: seenCancelled ? "cancelled" : "success",
       items: rawSegments.length,
       durationMs: performance.now() - start,
     });
@@ -617,6 +741,7 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
     });
     throw err;
   } finally {
+    tabStreamRegistry.unregister(tabId, streamId);
     activeJobs.delete(jobId);
   }
 }
@@ -640,18 +765,38 @@ async function handleReprioritize(m: any, s: chrome.runtime.MessageSender) {
     await config(),
     senderOrigin(s) || "https://qingyi.local",
   );
-  const tabForeground = tabId ? isTabActive(tabId) : true;
-  await runManagerRequest(c.localUrl, async () =>
-    updateManagerStreamPriority(
-      c.localUrl,
-      await readManagerToken(),
-      m.streamId,
-      m.updates.map((u: any) => ({
-        index: u.index,
-        priority: tabForeground ? Math.min(3, Math.max(0, u.priority)) : 3,
-      })),
-      m.trace as Trace,
-    ),
+  const tabForeground = tabId ? await isTabActive(tabId) : true;
+  const normalizedUpdates = m.updates.map((u: any) => ({
+    index: u.index,
+    priority: tabForeground ? Math.min(3, Math.max(0, u.priority)) : 3,
+  }));
+  const targets = tabStreamRegistry.resolveTargets(
+    tabId,
+    m.streamId,
+    normalizedUpdates,
+  );
+  const token = await readManagerToken();
+  await runManagerRequest(
+    c.localUrl,
+    async () => {
+      const results = await Promise.allSettled(
+        targets.map((target) =>
+          updateManagerStreamPriority(
+            c.localUrl,
+            token,
+            target.batchStreamId,
+            target.updates,
+            m.trace as Trace,
+          ),
+        ),
+      );
+      if (results.length > 0 && results.every((r) => r.status === "rejected")) {
+        const firstErr = results[0];
+        if (firstErr.status === "rejected") throw firstErr.reason;
+      }
+    },
+    undefined,
+    tabId || undefined,
   );
   return {};
 }
@@ -710,7 +855,7 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
     }
   }
   const batches = chunkSegmentsByLimits(expanded, limits);
-  const foreground = s.tab?.id ? isTabActive(s.tab.id) : true;
+  const foreground = s.tab?.id ? await isTabActive(s.tab.id) : true;
 
   try {
     await runManagerRequest(
@@ -763,6 +908,7 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
         }
       },
       { foreground, signal: controller.signal },
+      s.tab?.id || undefined,
     );
     if (!translations.some((v) => v !== null)) {
       throw new Error(errors.find(Boolean) || "translation_failed");
@@ -807,6 +953,8 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
         position: data["ui.position"],
         locale: data["ui.locale"] || "",
         translationStyle: data["ui.translationStyle"] || null,
+        routing: lastRouting,
+        routeFingerprint: computeRouteFingerprint(),
       };
     }
     case "TRACE":
@@ -846,24 +994,28 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
       const t = validTrace(m.trace) ? m.trace : newTrace();
       const base = await config();
       const token = await readManagerToken();
-      return runManagerRequest(base.localUrl, () =>
-        saveRevisionToManager(
-          base.localUrl,
-          token,
-          {
-            source: String(m.source || ""),
-            translation: String(m.translation || ""),
-            domain:
-              trusted && typeof m.domain === "string" && m.domain
-                ? m.domain
-                : dom || "*",
-            source_lang: normalizeLang(m.sourceLang || "auto"),
-            target_lang: normalizeLang(
-              m.targetLang || base.targetLang || "zh-CN",
-            ),
-          },
-          t,
-        ),
+      return runManagerRequest(
+        base.localUrl,
+        () =>
+          saveRevisionToManager(
+            base.localUrl,
+            token,
+            {
+              source: String(m.source || ""),
+              translation: String(m.translation || ""),
+              domain:
+                trusted && typeof m.domain === "string" && m.domain
+                  ? m.domain
+                  : dom || "*",
+              source_lang: normalizeLang(m.sourceLang || "auto"),
+              target_lang: normalizeLang(
+                m.targetLang || base.targetLang || "zh-CN",
+              ),
+            },
+            t,
+          ),
+        undefined,
+        s.tab?.id || undefined,
       );
     }
     case "CANCEL":
@@ -1007,6 +1159,8 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           );
           void observeManagerBundleVersion(hb.extension_version);
           rememberRoutes(hb.routes);
+          lastRouting = hb.routing || lastRouting;
+          capabilitiesCache.invalidate();
           void getManagerLimits(base.localUrl, token, true);
           const hbCompat = checkApiCompatibility(
             hb.api_version ?? health.apiVersion,
@@ -1033,6 +1187,7 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           if (code === "MANAGER_UNPAIRED") {
             await clearManagerToken();
             routeLabels.clear();
+            capabilitiesCache.invalidate();
             result = {
               reachable: true,
               updating: false,
@@ -1058,8 +1213,7 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
       case "UNPAIR": {
         await clearManagerToken();
         routeLabels.clear();
-        cachedLimits = { ...DEFAULT_TRANSLATION_LIMITS };
-        cachedLimitsAt = 0;
+        capabilitiesCache.invalidate();
         result = { unpaired: true };
         break;
       }
@@ -1101,6 +1255,7 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
           baselineBundleVersion =
             poll.extensionVersion || baselineBundleVersion;
           pairingCancelTracker.clear(requestId);
+          capabilitiesCache.invalidate();
           void getManagerLimits(base.localUrl, poll.token, true);
         }
         result = poll;
@@ -1216,8 +1371,7 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
 
 // Switching tabs lowers priority to background (3) without cancelling queued work (ADR 0006).
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  const previousTabId = windowActiveTab.get(windowId);
-  windowActiveTab.set(windowId, tabId);
+  const previousTabId = activeTabTracker.setActive(windowId, tabId);
   if (previousTabId !== undefined && previousTabId !== tabId) {
     void chrome.tabs
       .sendMessage(previousTabId, {
@@ -1236,9 +1390,9 @@ chrome.windows?.onFocusChanged?.addListener(() => {
 });
 
 chrome.tabs.onRemoved.addListener((id) => {
-  for (const [winId, activeId] of windowActiveTab) {
-    if (activeId === id) windowActiveTab.delete(winId);
-  }
+  activeTabTracker.removeTab(id);
+  tabStreamRegistry.removeTab(id);
+  reloadGuard.removeTab(id);
   clearTabActionBadge(id);
   cancelTabJobs(id, undefined, "tab-closed");
 });

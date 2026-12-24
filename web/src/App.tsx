@@ -40,7 +40,7 @@ import {
   type ManagerLocale,
 } from "./i18n";
 import {
-  VALID_ROUTE_IDS,
+  parseHashRoute,
   routeForOperation,
 } from "./long-task";
 import { LiveSnapshotContext } from "./live-context";
@@ -54,9 +54,9 @@ import {
 } from "./live-data";
 import { formatCurateSkipReason } from "./glossary-view";
 import {
-  formatOperationCompletedText,
-  formatOperationKind,
+  formatOperationToastMessage,
   isGlossaryCurateSkippedStep,
+  shouldRefreshModelsForOperation,
 } from "./operation-labels";
 import { shouldReloadForServerIdentity, type ServerIdentity } from "./update-check";
 import { ActivityPage } from "./pages/ActivityPage";
@@ -83,8 +83,6 @@ import type {
   StatusResponse,
 } from "./types";
 
-const VALID_ROUTES = VALID_ROUTE_IDS;
-
 const GLOBAL_BANNER_SCOPES = ["lang-modal", "login-modal", "pairing-dialog"] as const;
 const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
   overview: ["overview"],
@@ -105,21 +103,6 @@ const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
     "updates-danger",
   ],
 };
-
-function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
-  const cleaned = hash.replace(/^#/, "").split("?")[0].trim();
-  if (!cleaned || cleaned.startsWith("exchange=")) {
-    return { route: "overview", subPath: "" };
-  }
-  const [first, ...rest] = cleaned.split("/");
-  const route = VALID_ROUTES.has(first as RouteId)
-    ? (first as RouteId)
-    : "overview";
-  return {
-    route,
-    subPath: rest.length > 0 ? decodeURIComponent(rest.join("/")) : "",
-  };
-}
 
 export function App() {
   const [routeState, setRouteState] = useState(() =>
@@ -315,13 +298,7 @@ export function App() {
           continue;
         }
         const lang = toUiLang(loc);
-        const kindLabel = formatOperationKind(op.kind, lang);
-        const completed = formatOperationCompletedText(kindLabel, lang);
-        const msg = op.asset_id
-          ? loc === "en-US"
-            ? `${completed.slice(0, -1)}: ${op.asset_id}.`
-            : `${completed.slice(0, -1)}：${op.asset_id}。`
-          : completed;
+        const msg = formatOperationToastMessage(op, lang);
         if (isDesktopMode) {
           void nativeCommand("task-notification", op.id, op.trace_id)
             .then((sent) => {
@@ -331,7 +308,9 @@ export function App() {
         } else if (!document.hidden) {
           toast(msg, "success", toastOpts);
         }
-        void loadModelsList(undefined, { silent: true });
+        if (shouldRefreshModelsForOperation(op.kind)) {
+          void loadModelsList(undefined, { silent: true });
+        }
       }
     }
   };

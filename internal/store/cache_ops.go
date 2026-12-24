@@ -177,6 +177,15 @@ func (s *Store) recordScopeStat(scope string, hit bool) {
 		return
 	}
 	s.mu.Lock()
+	s.recordScopeStatLocked(scope, hit)
+	s.mu.Unlock()
+}
+
+func (s *Store) recordScopeStatLocked(scope string, hit bool) {
+	scope = BaseScopeWithoutGlossary(strings.TrimSpace(scope))
+	if scope == "" {
+		return
+	}
 	if s.cacheStats == nil {
 		s.cacheStats = make(map[string]*scopeCounter)
 	}
@@ -204,7 +213,6 @@ func (s *Store) recordScopeStat(scope string, hit bool) {
 	} else {
 		c.misses++
 	}
-	s.mu.Unlock()
 }
 
 func (s *Store) WriteCount() int64 {
@@ -220,21 +228,20 @@ func (s *Store) DecodedMaxBytes() int64 {
 }
 
 func (s *Store) CacheStats() (CacheStats, error) {
-	s.mu.Lock()
+	s.mu.RLock()
 	budget := s.budgetBytes
 	since := s.statsSince
 	statsCopy := make(map[string]scopeCounter, len(s.cacheStats))
 	for sc, c := range s.cacheStats {
 		statsCopy[sc] = *c
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 
-	var usedBytes int64
-	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes), 0) FROM model_blocks`).Scan(&usedBytes)
+	usedBytes := s.modelBytes.Load()
 
 	byScope := make(map[string]*CacheScopeStat)
 	rawBytesByBase := make(map[string]float64)
-	rows, err := s.db.Query(`
+	rows, err := s.readDB.Query(`
 		SELECT mc.scope, COUNT(*), COALESCE(SUM(mb.bytes * 1.0 / bc.cnt), 0)
 		FROM model_cache mc
 		JOIN model_blocks mb ON mb.block_id = mc.block_id
@@ -483,7 +490,12 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 		s.pendingBytes = 0
 	}
 	s.mu.Unlock()
-	s.hot.Clear()
+	s.hot.DeleteFunc(func(key string, _ hotCacheEntry) bool {
+		if idx := strings.IndexByte(key, '|'); idx >= 0 {
+			return matchScope(key[idx+1:])
+		}
+		return false
+	})
 
 	if len(targetScopes) == 0 {
 		return 0, false, nil
@@ -530,7 +542,7 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 		}
 	}
 
-	orphanModelBlocks, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
+	orphanModelBlocks, freedBytes, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, false, err
@@ -553,6 +565,9 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
+	}
+	if freedBytes > 0 {
+		s.addModelBytes(-freedBytes)
 	}
 	if len(orphanModelBlocks) > 0 || staleBaseStat != "" {
 		s.mu.Lock()

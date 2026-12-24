@@ -887,6 +887,28 @@ func defaultRouteDisplayLabel(routeID string, channelLabels map[string]string) s
 	return routeID
 }
 
+func compareRouteStatsView(a, b RouteStatsView) bool {
+	wa := a.SuccessCount + a.FailureCount
+	wb := b.SuccessCount + b.FailureCount
+	if wa != wb {
+		return wa > wb
+	}
+	if a.RequestCount != b.RequestCount {
+		return a.RequestCount > b.RequestCount
+	}
+	if a.TotalSegments != b.TotalSegments {
+		return a.TotalSegments > b.TotalSegments
+	}
+	if a.RouteID != b.RouteID {
+		return a.RouteID < b.RouteID
+	}
+	return a.Model < b.Model
+}
+
+func isRealStatsRoute(routeID string) bool {
+	return routeID != "cache" && routeID != "term" && routeID != "verbatim"
+}
+
 func (s *translationStats) query(now time.Time, window string, channelLabels, grantLabels map[string]string) StatsResponse {
 	winName, winStart, minHourUnix, ok := resolveStatsWindowBounds(now, window)
 	if !ok {
@@ -969,8 +991,6 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 	var grandRequests int64
 	for _, ca := range aggByClient {
 		routes := make([]RouteStatsView, 0, len(ca.routes))
-		var primaryID, primaryLabel, primaryModel string
-		var primaryWeight int64 = -1
 		for rk, rb := range ca.routes {
 			segTotal := rb.successCount + rb.failureCount + rb.cacheHits + rb.termKept + rb.verbatimCount
 			errMap := rb.errors
@@ -997,24 +1017,20 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 				P95Ms:         histogramPercentileMs(rb.hist, 0.95),
 				Errors:        errMap,
 			})
-			isRealRoute := rk.routeID != "cache" && rk.routeID != "term" && rk.routeID != "verbatim"
-			weight := rb.successCount + rb.failureCount
-			if isRealRoute && weight > primaryWeight {
-				primaryWeight = weight
-				primaryID = rk.routeID
-				primaryLabel = rLabel
-				primaryModel = rk.model
-			}
 		}
 		sort.Slice(routes, func(i, j int) bool {
-			if routes[i].TotalSegments != routes[j].TotalSegments {
-				return routes[i].TotalSegments > routes[j].TotalSegments
-			}
-			if routes[i].RouteID != routes[j].RouteID {
-				return routes[i].RouteID < routes[j].RouteID
-			}
-			return routes[i].Model < routes[j].Model
+			return compareRouteStatsView(routes[i], routes[j])
 		})
+
+		var primaryID, primaryLabel, primaryModel string
+		for _, rv := range routes {
+			if isRealStatsRoute(rv.RouteID) {
+				primaryID = rv.RouteID
+				primaryLabel = rv.RouteLabel
+				primaryModel = rv.Model
+				break
+			}
+		}
 
 		cTotal := ca.total.successCount + ca.total.failureCount + ca.total.cacheHits + ca.total.termKept + ca.total.verbatimCount
 		grandTotal += cTotal
@@ -1057,6 +1073,9 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 	sort.Slice(clients, func(i, j int) bool {
 		if clients[i].TotalSegments != clients[j].TotalSegments {
 			return clients[i].TotalSegments > clients[j].TotalSegments
+		}
+		if clients[i].RequestCount != clients[j].RequestCount {
+			return clients[i].RequestCount > clients[j].RequestCount
 		}
 		return clients[i].ClientKey < clients[j].ClientKey
 	})

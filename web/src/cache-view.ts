@@ -133,6 +133,23 @@ export function aggregateCacheScopes(
   return [...groups.values()].sort((a, b) => b.bytes - a.bytes || b.entries - a.entries);
 }
 
+export const CACHE_BUDGET_MIN_MIB = 32;
+export const CACHE_BUDGET_MAX_MIB = 16384;
+
+/** 校验缓存上限输入（MiB）：仅允许 32–16384 之间的有限数值。 */
+export function validateCacheBudgetMiB(
+  raw: number,
+): { valid: boolean; mib: number; error: "invalid" | "range" | null } {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return { valid: false, mib: 0, error: "invalid" };
+  }
+  const floored = Math.floor(raw);
+  if (floored < CACHE_BUDGET_MIN_MIB || floored > CACHE_BUDGET_MAX_MIB) {
+    return { valid: false, mib: floored, error: "range" };
+  }
+  return { valid: true, mib: floored, error: null };
+}
+
 /** 根据聚合行生成清理请求体：有 route_id 时始终按路由+模型一次清完（兼容后端已合并的基 scope）。 */
 export function buildCacheClearTarget(
   row: Pick<AggregatedCacheRow, "route_id" | "model" | "scope" | "scopes">,

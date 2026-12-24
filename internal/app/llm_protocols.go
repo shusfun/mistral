@@ -14,12 +14,80 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-const errorDetailMaxRunes = 200
+const (
+	errorDetailMaxRunes      = 200
+	maxUpstreamResponseBytes = 4 << 20
+)
+
+var (
+	sharedTransportOnce sync.Once
+	sharedTransport     *http.Transport
+)
+
+func sharedUpstreamTransport() *http.Transport {
+	sharedTransportOnce.Do(func() {
+		sharedTransport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          128,
+			MaxIdleConnsPerHost:   32,
+			MaxConnsPerHost:       64,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		}
+	})
+	return sharedTransport
+}
+
+func newUpstreamHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: sharedUpstreamTransport(),
+		Timeout:   timeout,
+	}
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func classifyUpstreamTransportError(ctx context.Context, err error) error {
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return errors.New("cancelled")
+	}
+	if (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || isTimeoutError(err) {
+		return &protocolHTTPError{Code: "cloud_timeout", Transient: true}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return errors.New("cancelled")
+	}
+	return &protocolHTTPError{Code: "cloud_connection_failed", Transient: true}
+}
+
+func readUpstreamBody(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxUpstreamResponseBytes+1))
+	if err != nil {
+		return nil, &protocolHTTPError{Code: "invalid_response", Transient: true}
+	}
+	if len(data) > maxUpstreamResponseBytes {
+		return nil, &protocolHTTPError{Code: "cloud_response_truncated", Transient: true}
+	}
+	return data, nil
+}
 
 var (
 	geminiModelPathRe   = regexp.MustCompile(`(?i)/models/[^/]+:(?:stream)?generatecontent$`)
@@ -354,6 +422,8 @@ type llmCallOptions struct {
 	skipSegmentValidation bool
 	targetLang            string
 	protectedTerms        []string
+	baseMatcher           *termMatcher
+	extraKeep             []string
 }
 
 func buildLLMCallOptions(params ChannelParams, source string, adaptations []string) llmCallOptions {
@@ -496,7 +566,7 @@ func routeErrorPriority(err error) int {
 		"cloud_param_unsupported", "cloud_bad_request",
 		"invalid_endpoint", "model_required", "unsupported_protocol":
 		return 50
-	case "cloud_connection_failed", "cloud_non_translation", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
+	case "cloud_connection_failed", "cloud_timeout", "cloud_response_truncated", "cloud_non_translation", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
 		return 40
 	default:
 		return 25
@@ -845,18 +915,15 @@ func doJSONRequest(ctx context.Context, method, endpoint string, headers map[str
 			req.Header.Set(k, v)
 		}
 	}
-	client := &http.Client{Timeout: timeout}
+	client := newUpstreamHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, "", errors.New("cancelled")
-		}
-		return nil, 0, "", &protocolHTTPError{Code: "cloud_connection_failed", Transient: true}
+		return nil, 0, "", classifyUpstreamTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	respBytes, err := readUpstreamBody(resp.Body)
 	if err != nil {
-		return nil, resp.StatusCode, resp.Header.Get("Retry-After"), &protocolHTTPError{Code: "invalid_response", Transient: true}
+		return nil, resp.StatusCode, resp.Header.Get("Retry-After"), err
 	}
 	return respBytes, resp.StatusCode, resp.Header.Get("Retry-After"), nil
 }
@@ -934,9 +1001,15 @@ func callLLMProtocolWithPromptAndAdaptations(ctx context.Context, proto, baseURL
 }
 
 func callLLMProtocolWithPromptAndAdaptationsEx(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, targetLang, trace string, params ChannelParams, existingAdaptations []string, skipValidation, isBatch bool, protectedTerms []string) (chatUsageResult, []string, error) {
+	return callLLMProtocolWithPromptAndAdaptationsTerms(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, params, existingAdaptations, skipValidation, isBatch, protectedTerms, nil, nil)
+}
+
+func callLLMProtocolWithPromptAndAdaptationsTerms(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, targetLang, trace string, params ChannelParams, existingAdaptations []string, skipValidation, isBatch bool, protectedTerms []string, baseMatcher *termMatcher, extraKeep []string) (chatUsageResult, []string, error) {
 	opts := buildLLMCallOptionsEx(params, source, existingAdaptations, isBatch, protectedTerms)
 	opts.skipSegmentValidation = skipValidation
 	opts.targetLang = targetLang
+	opts.baseMatcher = baseMatcher
+	opts.extraKeep = extraKeep
 	var learned []string
 	attemptedAdaptation := false
 
@@ -1008,6 +1081,10 @@ func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, mode
 }
 
 func (a *App) callLLMChannelWithPromptOptsEx(ctx context.Context, ch Channel, modelID string, prompt TranslationPrompt, source, targetLang, trace string, persist, skipValidation, isBatch bool, protectedTerms []string) (chatUsageResult, string, []string, error) {
+	return a.callLLMChannelWithPromptOptsTerms(ctx, ch, modelID, prompt, source, targetLang, trace, persist, skipValidation, isBatch, protectedTerms, nil, nil)
+}
+
+func (a *App) callLLMChannelWithPromptOptsTerms(ctx context.Context, ch Channel, modelID string, prompt TranslationPrompt, source, targetLang, trace string, persist, skipValidation, isBatch bool, protectedTerms []string, baseMatcher *termMatcher, extraKeep []string) (chatUsageResult, string, []string, error) {
 	baseURL, _, err := NormalizeLLMBaseURL(ch.BaseURL)
 	if err != nil {
 		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
@@ -1028,7 +1105,7 @@ func (a *App) callLLMChannelWithPromptOptsEx(ctx context.Context, ch Channel, mo
 	var errs []error
 	var attempts []protocolAttempt
 	for idx, proto := range candidates {
-		res, learned, callErr := callLLMProtocolWithPromptAndAdaptationsEx(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, ch.Params, existingAdaptations, skipValidation, isBatch, protectedTerms)
+		res, learned, callErr := callLLMProtocolWithPromptAndAdaptationsTerms(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, ch.Params, existingAdaptations, skipValidation, isBatch, protectedTerms, baseMatcher, extraKeep)
 		if callErr == nil {
 			if persist {
 				detProto := ""
@@ -1169,7 +1246,7 @@ func isTransientRouteError(err error) bool {
 		return pe.Transient
 	}
 	switch err.Error() {
-	case "cloud_rate_limited", "cloud_connection_failed", "engine_connection_failed", "engine_inference_failed":
+	case "cloud_rate_limited", "cloud_connection_failed", "cloud_timeout", "cloud_response_truncated", "engine_connection_failed", "engine_inference_failed":
 		return true
 	}
 	return false

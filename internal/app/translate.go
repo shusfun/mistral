@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -148,15 +147,18 @@ func (a *App) callChatModelSingle(ctx context.Context, endpoint, bearer, modelID
 		if trace != "" {
 			req.Header.Set("traceparent", trace)
 		}
-		client := &http.Client{Timeout: 90 * time.Second}
+		client := newUpstreamHTTPClient(90 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
-			return "", errors.New("engine_connection_failed")
+			if bearer == "" && !isTimeoutError(err) {
+				return "", errors.New("engine_connection_failed")
+			}
+			return "", classifyUpstreamTransportError(ctx, err)
 		}
 		defer resp.Body.Close()
-		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		respBytes, err := readUpstreamBody(resp.Body)
 		if err != nil {
-			return "", errors.New("invalid_response")
+			return "", err
 		}
 		if resp.StatusCode != 200 {
 			if bearer == "" && resp.StatusCode >= http.StatusInternalServerError {
@@ -177,7 +179,7 @@ func (a *App) callChatModelSingle(ctx context.Context, endpoint, bearer, modelID
 			}
 			return "", errors.New(errCodeCloudNonTranslation)
 		}
-		if !ValidTranslatedSegment(source, translated) {
+		if !validTranslatedSegmentPlaceholders(source, translated) {
 			return "", errors.New("invalid_response")
 		}
 		return translated, nil
@@ -592,6 +594,15 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	var pending []pendingItem
 
+	type nonVerbatimItem struct {
+		idx     int
+		seg     string
+		rawSrc  string
+		item    OCRParagraph
+		meta    segmentMeta
+		segStat *segmentStatTracker
+	}
+	nonVerbatim := make([]nonVerbatimItem, 0, len(builtParagraphs))
 	for i, item := range builtParagraphs {
 		seg := item.Merged
 		rawSrc := item.Raw
@@ -616,48 +627,78 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		logStage("dictionary.lookup", "started", i)
-		matchedGlossary := root.matchGlossary(tgtLang, seg)
-		segSuffix := glossaryScopeDigest(matchedGlossary)
-		segLookupOpts := lookupOpts
-		if segSuffix != "" {
-			segLookupOpts.Scopes = itemScopesWithGlossarySuffix(scopes, segSuffix)
-		}
-		if st != nil {
-			if lk, lkErr := st.LookupBatch(r.Context(), []store.LookupItem{{
-				Source:     seg,
+		meta := root.computeSegmentMeta(tgtLang, seg, nil, false)
+		nonVerbatim = append(nonVerbatim, nonVerbatimItem{
+			idx:    i,
+			seg:    seg,
+			rawSrc: rawSrc,
+			item:   item,
+			meta:   meta,
+		})
+	}
+
+	var lookupRes store.LookupResult
+	var lookupOK bool
+	if st != nil && len(nonVerbatim) > 0 {
+		lookupItems := make([]store.LookupItem, len(nonVerbatim))
+		itemScopes := make([][]string, len(nonVerbatim))
+		hasCustomScopes := false
+		for k, nv := range nonVerbatim {
+			lookupItems[k] = store.LookupItem{
+				Source:     nv.seg,
 				SourceLang: srcLang,
 				TargetLang: tgtLang,
 				Domain:     "*",
-			}}, segLookupOpts); lkErr == nil && lk.Hits > 0 && lk.Translations[0] != nil {
-				ch := "cache"
-				switch {
-				case lk.Sources[0] == "user":
-					ch = "revision"
-				case strings.HasPrefix(lk.Sources[0], "pack:"):
-					ch = "dictionary"
-				}
-				logStage("dictionary.lookup", ch, i)
-				root.recordStatLookupHit(r, seg, lk.Sources[0])
-				results[i] = TranslateSegmentResult{
-					Source:      seg,
-					RawSource:   rawSrc,
-					Box:         item.Box,
-					Lines:       item.Lines,
-					Translation: *lk.Translations[0],
-					Channel:     ch,
-				}
-				continue
+			}
+			if nv.meta.glossaryDigest != "" {
+				itemScopes[k] = itemScopesWithGlossarySuffix(scopes, nv.meta.glossaryDigest)
+				hasCustomScopes = true
 			}
 		}
+		batchOpts := lookupOpts
+		if hasCustomScopes {
+			batchOpts.ItemScopes = itemScopes
+		}
+		if lk, lkErr := st.LookupBatch(r.Context(), lookupItems, batchOpts); lkErr == nil {
+			lookupRes = lk
+			lookupOK = true
+		}
+	}
+
+	for k, nv := range nonVerbatim {
+		logStage("dictionary.lookup", "started", nv.idx)
+		if lookupOK && k < len(lookupRes.Translations) && lookupRes.Translations[k] != nil {
+			src := ""
+			if k < len(lookupRes.Sources) {
+				src = lookupRes.Sources[k]
+			}
+			ch := "cache"
+			switch {
+			case src == "user":
+				ch = "revision"
+			case strings.HasPrefix(src, "pack:"):
+				ch = "dictionary"
+			}
+			logStage("dictionary.lookup", ch, nv.idx)
+			root.recordStatLookupHit(r, nv.seg, src)
+			results[nv.idx] = TranslateSegmentResult{
+				Source:      nv.seg,
+				RawSource:   nv.rawSrc,
+				Box:         nv.item.Box,
+				Lines:       nv.item.Lines,
+				Translation: *lookupRes.Translations[k],
+				Channel:     ch,
+			}
+			continue
+		}
 		pending = append(pending, pendingItem{
-			idx:             i,
-			seg:             seg,
-			rawSrc:          rawSrc,
-			item:            item,
-			matchedGlossary: matchedGlossary,
-			segSuffix:       segSuffix,
-			segStat:         root.newSegmentStat(r, seg, 1),
+			idx:             nv.idx,
+			seg:             nv.seg,
+			rawSrc:          nv.rawSrc,
+			item:            nv.item,
+			matchedGlossary: nv.meta.glossaryMatches,
+			segSuffix:       nv.meta.glossaryDigest,
+			segStat:         root.newSegmentStat(r, nv.seg, 1),
 		})
 	}
 

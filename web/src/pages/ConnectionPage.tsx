@@ -60,7 +60,6 @@ export function ConnectionPage({
   active?: boolean;
   onRefresh: () => Promise<void>;
 }) {
-  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -93,9 +92,18 @@ export function ConnectionPage({
     }
   };
 
+  const prevActiveRef = useRef(active);
+
   useEffect(() => {
     void loadRevisions({ silent: true });
   }, []);
+
+  useEffect(() => {
+    if (!prevActiveRef.current && active) {
+      void loadRevisions({ silent: true });
+    }
+    prevActiveRef.current = active;
+  }, [active]);
 
   const ensureToken = async (): Promise<string> => {
     if (tokenValue) return tokenValue;

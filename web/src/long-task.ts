@@ -52,14 +52,41 @@ export function normalizeTempStorage(
   return { files, bytes };
 }
 
+export const ROUTE_ALIASES: Readonly<Record<string, RouteId>> = {
+  settings: "updates",
+};
+
 export function sanitizeRouteId(raw?: string | null): RouteId | null {
   if (!raw || typeof raw !== "string") return null;
   const cleaned = raw.trim().replace(/^[#/]+/, "");
   if (!cleaned) return null;
+  if (cleaned in ROUTE_ALIASES) {
+    return ROUTE_ALIASES[cleaned];
+  }
   if (VALID_ROUTE_IDS.has(cleaned as RouteId)) {
     return cleaned as RouteId;
   }
   return null;
+}
+
+/** 解析 URL hash 为规范路由与子路径；支持 `#settings` 等别名归约。 */
+export function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
+  const cleaned = (hash || "").replace(/^#/, "").split("?")[0].trim();
+  if (!cleaned || cleaned.startsWith("exchange=")) {
+    return { route: "overview", subPath: "" };
+  }
+  const [first, ...rest] = cleaned.split("/");
+  const route = sanitizeRouteId(first) || "overview";
+  let subPath = "";
+  if (rest.length > 0) {
+    const rawSub = rest.join("/");
+    try {
+      subPath = decodeURIComponent(rawSub);
+    } catch {
+      subPath = rawSub;
+    }
+  }
+  return { route, subPath };
 }
 
 /**

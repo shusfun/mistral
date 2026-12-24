@@ -24,9 +24,11 @@ import {
 } from "@shared/design-system";
 import type { UiLang } from "@shared/design-system/errors";
 import { api } from "../api";
+import { probeErrorMessage } from "../channel-status";
 import {
   buildGlossaryImportPayload,
   filterGlossaryEntries,
+  formatCurateBatchModel,
   formatCurateBatchSummary,
   formatCurateModelValue,
   formatCurateSaveStatus,
@@ -36,6 +38,7 @@ import {
   isCurateConfigEqual,
   paginateItems,
   parseCurateModelValue,
+  resolveCurateTestTarget,
   resolveKeepOriginalToggleOff,
   validateGlossaryCurateConfig,
   type CurateSaveStatus,
@@ -46,6 +49,7 @@ import {
 } from "../glossary-view";
 import { formatOperationKind, pickOperation } from "../operation-labels";
 import type { OperationItem } from "../types";
+import { Menu } from "../ui/overlays";
 import { DataTable, EmptyState, Tag } from "../ui/primitives";
 import { OperationProgress } from "./OperationProgress";
 
@@ -278,6 +282,10 @@ export function GlossarySection({
 
   const pendingCount = resp?.counts?.pending ?? 0;
   const keepCount = resp?.counts?.keep_original ?? 0;
+  const autoActiveCount = useMemo(
+    () => (resp?.entries || []).filter((e) => e.source === "auto" && e.status === "active").length,
+    [resp?.entries],
+  );
   const curateDirty = !isCurateConfigEqual(curateCfg, curateSaved);
   const saveStatusText = formatCurateSaveStatus(curateSaveStatus, en);
 
@@ -304,11 +312,6 @@ export function GlossarySection({
     }
     return opts;
   }, [resp?.curate_models, curateCfg.channel_id, curateCfg.model, en]);
-
-  const resolvedDefaultModel = useMemo(
-    () => (resp?.curate_models || []).find((m) => m.is_default) || (resp?.curate_models || [])[0] || null,
-    [resp?.curate_models],
-  );
 
   const handleAddEntry = () =>
     runTracked({ key: "glossary:add", scope: "glossary", lang: uiLang }, async () => {
@@ -486,6 +489,29 @@ export function GlossarySection({
       await onRefreshStatus();
     });
 
+  const handleAuditActive = async () => {
+    if (autoActiveCount <= 0 || curateRunning) return;
+    const ok = await confirmAction({
+      title: en ? "AI clean active auto terms?" : "AI 清洗已生效术语？",
+      message: en
+        ? "Only AI-generated active terms will be reviewed. Manual terms will not be changed, and you can undo this batch afterwards."
+        : "仅审核 AI 自动生成的已生效术语，不会改动手动添加的词条，且支持一键撤销本批。",
+      confirmLabel: en ? "Start cleanup" : "开始清洗",
+      lang: uiLang,
+    });
+    if (!ok) return;
+    await runTracked({ key: "glossary:audit-active", scope: "glossary", lang: uiLang }, async () => {
+      feedbackStore.clearBanner("glossary");
+      await api("/api/v1/glossary/curate/run", { mode: "audit_active" });
+      await onRefreshStatus();
+      toast(
+        en ? "AI cleanup of active auto terms started." : "已开始 AI 清洗已生效术语。",
+        "info",
+        { dedupeKey: "glossary:action" },
+      );
+    });
+  };
+
   const handleRunCurate = () =>
     runTracked({ key: "glossary:run-curate", scope: "glossary-curate", lang: uiLang }, async () => {
       feedbackStore.clearBanner("glossary-curate");
@@ -495,17 +521,15 @@ export function GlossarySection({
 
   const handleTestCurateModel = () =>
     runTracked({ key: "glossary:test-curate", scope: "glossary-curate", lang: uiLang }, async () => {
-      const chId = curateCfg.channel_id || resolvedDefaultModel?.channel_id || "";
-      const model = curateCfg.model || resolvedDefaultModel?.model || "";
+      const { channelId: chId, model } = resolveCurateTestTarget(curateCfg, resp?.curate_models);
       if (!chId) {
-        setTestResult({
-          ok: false,
-          text: en ? "No cloud channel available to test." : "没有可测试的云端渠道。",
-        });
+        const msg = en ? "No cloud channel available to test." : "没有可测试的云端渠道。";
+        setTestResult({ ok: false, text: msg });
+        toast(msg, "error", { dedupeKey: "glossary:test-curate" });
         return;
       }
       setTestResult(null);
-      const r = await api<{ ok: boolean; latency_ms?: number; error?: string }>(
+      const r = await api<{ ok: boolean; latency_ms?: number; error?: string; detail?: string }>(
         "/api/v1/channels/test",
         { id: chId, model },
       );
@@ -515,10 +539,12 @@ export function GlossarySection({
           text: en ? `OK · ${r.latency_ms ?? 0} ms` : `测试通过 · ${r.latency_ms ?? 0} ms`,
         });
       } else {
+        const errText = probeErrorMessage(r.error, uiLang, r.detail);
         setTestResult({
           ok: false,
-          text: r.error || (en ? "Test failed" : "测试失败"),
+          text: errText,
         });
+        toast(errText, "error", { dedupeKey: "glossary:test-curate" });
       }
     });
 
@@ -541,6 +567,7 @@ export function GlossarySection({
 
   const latestBatch = resp?.batches?.[0] || null;
   const latestBatchSummary = latestBatch ? formatCurateBatchSummary(latestBatch, en) : null;
+  const latestBatchModel = latestBatch ? formatCurateBatchModel(latestBatch) : "";
   const counts = resp?.counts;
   const nextRunAt = resp?.curate_state?.next_run_at || resp?.curate_schedule?.next_run_at || "";
   const lastSkipReason =
@@ -555,6 +582,7 @@ export function GlossarySection({
   return (
     <>
       <FeedbackBanner scope="glossary" lang={uiLang} />
+      <div class="gl-glossary-group">
       <SettingGroup
         title={en ? "Glossary" : "术语表"}
         description={
@@ -563,22 +591,7 @@ export function GlossarySection({
             : `整词匹配（含英文复数与 -ing/-ed 变形），仅注入本段命中的词条。当前 ${counts?.total ?? 0} / ${resp?.limit ?? 2000} 条。`
         }
         actions={
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<IconPlus size={14} />}
-              onClick={() => setAddOpen(true)}
-            >
-              {en ? "Add term" : "新增术语"}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setImportOpen(true)}
-            >
-              {en ? "Import seed" : "导入种子"}
-            </Button>
+          <div class="gl-header-actions">
             {pendingCount > 0 ? (
               <>
                 <Button
@@ -593,36 +606,81 @@ export function GlossarySection({
                 <Button
                   size="sm"
                   variant="secondary"
-                  icon={<IconCheck size={14} />}
-                  busy={store.isBusy("glossary:adopt-all")}
-                  onClick={() => void handleAdoptAll()}
+                  icon={<IconPlus size={14} />}
+                  onClick={() => setAddOpen(true)}
                 >
-                  {en ? `Adopt all (${pendingCount})` : `采纳全部（${pendingCount}）`}
+                  {en ? "Add term" : "新增术语"}
                 </Button>
+                <Menu
+                  label={en ? "More glossary actions" : "更多术语操作"}
+                  items={[
+                    {
+                      key: "adopt-all",
+                      label: en ? `Adopt all (${pendingCount})` : `采纳全部（${pendingCount}）`,
+                      icon: <IconCheck size={14} />,
+                      disabled: store.isBusy("glossary:adopt-all"),
+                      onSelect: () => void handleAdoptAll(),
+                    },
+                    {
+                      key: "import-seed",
+                      label: en ? "Import seed" : "导入种子",
+                      onSelect: () => setImportOpen(true),
+                    },
+                    {
+                      key: "audit-active",
+                      label: en
+                        ? `AI clean active (${autoActiveCount})`
+                        : `AI 清洗已生效术语（${autoActiveCount}）`,
+                      disabled: autoActiveCount <= 0 || curateRunning || store.isBusy("glossary:audit-active"),
+                      onSelect: () => void handleAuditActive(),
+                    },
+                    {
+                      key: "reject-all",
+                      label: en ? "Reject all pending" : "驳回全部",
+                      danger: true,
+                      disabled: store.isBusy("glossary:reject-all"),
+                      onSelect: () => void handleRejectAll(),
+                    },
+                  ]}
+                />
+              </>
+            ) : (
+              <>
                 <Button
                   size="sm"
                   variant="secondary"
-                  busy={store.isBusy("glossary:reject-all")}
-                  onClick={() => void handleRejectAll()}
+                  onClick={() => setImportOpen(true)}
                 >
-                  {en ? "Reject all pending" : "驳回全部"}
+                  {en ? "Import seed" : "导入种子"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<IconPlus size={14} />}
+                  onClick={() => setAddOpen(true)}
+                >
+                  {en ? "Add term" : "新增术语"}
+                </Button>
+                <Menu
+                  label={en ? "More glossary actions" : "更多术语操作"}
+                  items={[
+                    {
+                      key: "audit-active",
+                      label: en
+                        ? `AI clean active (${autoActiveCount})`
+                        : `AI 清洗已生效术语（${autoActiveCount}）`,
+                      disabled: autoActiveCount <= 0 || curateRunning || store.isBusy("glossary:audit-active"),
+                      onSelect: () => void handleAuditActive(),
+                    },
+                  ]}
+                />
               </>
-            ) : null}
-          </>
+            )}
+          </div>
         }
         padded
       >
-        <div
-          style={{
-            display: "flex",
-            gap: "12px",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            marginBottom: "12px",
-          }}
-        >
+        <div class="gl-filter-bar">
           <SegmentedControl
             value={sourceFilter}
             ariaLabel={en ? "Filter glossary by source" : "按来源筛选术语"}
@@ -636,7 +694,7 @@ export function GlossarySection({
               { value: "pending", label: en ? `Pending (${pendingCount})` : `待确认 (${pendingCount})` },
             ]}
           />
-          <div style={{ width: "220px" }}>
+          <div class="gl-search-box">
             <SearchInput
               value={query}
               placeholder={en ? "Search term or translation" : "搜索英文或译名"}
@@ -898,6 +956,7 @@ export function GlossarySection({
           </>
         )}
       </SettingGroup>
+      </div>
 
       <FeedbackBanner scope="glossary-curate" lang={uiLang} />
       <SettingGroup
@@ -969,7 +1028,13 @@ export function GlossarySection({
         ) : null}
         <SettingRow
           title={en ? "Curation model" : "整理模型"}
-          description={testResult ? testResult.text : undefined}
+          description={
+            testResult ? (
+              <span style={!testResult.ok ? { color: "var(--color-danger)" } : undefined}>
+                {testResult.text}
+              </span>
+            ) : undefined
+          }
           controlWidth="wide"
         >
           <div style={{ display: "flex", gap: "8px", alignItems: "center", width: "100%", flexWrap: "nowrap" }}>
@@ -1131,11 +1196,16 @@ export function GlossarySection({
           <SettingRow
             title={en ? "Last curation batch" : "最近整理记录"}
             description={
-              latestBatchSummary.tone === "error" ? (
-                <span style={{ color: "var(--color-danger)" }}>{latestBatchSummary.text}</span>
-              ) : (
-                latestBatchSummary.text
-              )
+              <span class="gl-batch-summary">
+                <span style={latestBatchSummary.tone === "error" ? { color: "var(--color-danger)" } : undefined}>
+                  {latestBatchSummary.text}
+                </span>
+                {latestBatchModel ? (
+                  <Tag tone="muted" title={latestBatchModel}>
+                    {latestBatchModel}
+                  </Tag>
+                ) : null}
+              </span>
             }
           >
             {latestBatch.status === "done" ? (

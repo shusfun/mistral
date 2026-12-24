@@ -317,6 +317,9 @@ func BuildTranslationPromptWithOptions(model string, sources []string, targetLan
 }
 
 func ExtractPlaceholders(s string) []string {
+	if !hasPossiblePlaceholder(s) {
+		return []string{}
+	}
 	if _, err := LoadTranslationRules(); err != nil || placeholderRe == nil {
 		return nil
 	}
@@ -327,7 +330,9 @@ func ExtractPlaceholders(s string) []string {
 	return matches
 }
 
-func ValidTranslatedSegment(source, value string) bool {
+// validTranslatedSegmentPlaceholders validates non-empty output, length bounds, and
+// inline/term placeholder integrity without repeating looksLikeNonTranslation checks.
+func validTranslatedSegmentPlaceholders(source, value string) bool {
 	if strings.TrimSpace(value) == "" {
 		return false
 	}
@@ -336,9 +341,6 @@ func ValidTranslatedSegment(source, value string) bool {
 		maxLen = 4000
 	}
 	if utf8.RuneCountInString(value) >= maxLen {
-		return false
-	}
-	if looksLikeNonTranslation(source, value, "") {
 		return false
 	}
 	// Inline-markup placeholders must keep their order; term placeholders may move or repeat with the sentence.
@@ -356,6 +358,13 @@ func ValidTranslatedSegment(source, value string) bool {
 	srcPh, srcTerms := split(ExtractPlaceholders(source))
 	valPh, valTerms := split(ExtractPlaceholders(value))
 	return slices.Equal(srcPh, valPh) && slices.Equal(srcTerms, valTerms)
+}
+
+func ValidTranslatedSegment(source, value string) bool {
+	if !validTranslatedSegmentPlaceholders(source, value) {
+		return false
+	}
+	return !looksLikeNonTranslation(source, value, "")
 }
 
 func NormalizeRuleLang(raw string) string {

@@ -1,8 +1,6 @@
 package store
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -114,26 +112,22 @@ func ModelNormKey(source, sourceLang, targetLang string) []byte {
 	if loose == "" {
 		return nil
 	}
-	payload, _ := json.Marshal([]string{
+	return hashJSONStrings3(
 		loose,
 		NormalizeLang(sourceLang),
 		NormalizeLang(targetLang),
-	})
-	sum := sha256.Sum256(payload)
-	return sum[:]
+	)
 }
 
 func ModelTemplateKey(tpl, sourceLang, targetLang string) []byte {
 	if tpl == "" {
 		return nil
 	}
-	payload, _ := json.Marshal([]string{
+	return hashJSONStrings3(
 		tpl,
 		NormalizeLang(sourceLang),
 		NormalizeLang(targetLang),
-	})
-	sum := sha256.Sum256(payload)
-	return sum[:]
+	)
 }
 
 func templatize(raw string) (string, []slotVal) {

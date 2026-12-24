@@ -48,6 +48,21 @@ type UsageAttempt struct {
 	Estimated        bool
 }
 
+type usageDeltaKey struct {
+	day       string
+	bucketKey string
+	channel   string
+}
+
+type usageDelta struct {
+	requests          int64
+	retryRequests     int64
+	promptTokens      int64
+	completionTokens  int64
+	chars             int64
+	estimatedRequests int64
+}
+
 func localTodayKey(now time.Time) string {
 	return now.Local().Format("2006-01-02")
 }
@@ -62,9 +77,7 @@ func (s *Store) RecordUsage(a UsageAttempt) error {
 		modelKey = "unknown"
 	}
 	bucketKey := ch + ":" + modelKey
-	now := time.Now()
-	today := localTodayKey(now)
-	cutoff := localTodayKey(now.AddDate(0, 0, -(MaxUsageDays - 1)))
+	today := localTodayKey(time.Now())
 
 	var retryInc, estInc int64
 	if a.IsRetry {
@@ -74,49 +87,121 @@ func (s *Store) RecordUsage(a UsageAttempt) error {
 		estInc = 1
 	}
 
+	k := usageDeltaKey{day: today, bucketKey: bucketKey, channel: ch}
+	s.usageMu.Lock()
+	if s.usagePending == nil {
+		s.usagePending = make(map[usageDeltaKey]usageDelta)
+	}
+	d := s.usagePending[k]
+	d.requests++
+	d.retryRequests += retryInc
+	d.promptTokens += a.PromptTokens
+	d.completionTokens += a.CompletionTokens
+	d.chars += a.Chars
+	d.estimatedRequests += estInc
+	s.usagePending[k] = d
+	s.usageDirty = true
+	s.usageMu.Unlock()
+	return nil
+}
+
+func (s *Store) flushUsage() error {
+	s.usageFlushMu.Lock()
+	defer s.usageFlushMu.Unlock()
+
+	s.usageMu.Lock()
+	if !s.usageDirty || len(s.usagePending) == 0 {
+		s.usageMu.Unlock()
+		return nil
+	}
+	snap := s.usagePending
+	s.usagePending = make(map[usageDeltaKey]usageDelta)
+	s.usageDirty = false
+	cutoff := localTodayKey(time.Now().AddDate(0, 0, -(MaxUsageDays - 1)))
+	needCleanup := s.usageLastCleanup != cutoff
+	s.usageMu.Unlock()
+
+	restore := func() {
+		s.usageMu.Lock()
+		if s.usagePending == nil {
+			s.usagePending = make(map[usageDeltaKey]usageDelta, len(snap))
+		}
+		for k, d := range snap {
+			cur := s.usagePending[k]
+			cur.requests += d.requests
+			cur.retryRequests += d.retryRequests
+			cur.promptTokens += d.promptTokens
+			cur.completionTokens += d.completionTokens
+			cur.chars += d.chars
+			cur.estimatedRequests += d.estimatedRequests
+			s.usagePending[k] = cur
+		}
+		s.usageDirty = true
+		s.usageMu.Unlock()
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
+		restore()
 		return err
 	}
-	if _, err := tx.Exec(
+	stmt, err := tx.Prepare(
 		`INSERT INTO daily_usage(day, bucket_key, channel, requests, retry_requests, prompt_tokens, completion_tokens, chars, estimated_requests)
-		 VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(day, bucket_key) DO UPDATE SET
-		   requests = requests + 1,
+		   requests = requests + excluded.requests,
 		   retry_requests = retry_requests + excluded.retry_requests,
 		   prompt_tokens = prompt_tokens + excluded.prompt_tokens,
 		   completion_tokens = completion_tokens + excluded.completion_tokens,
 		   chars = chars + excluded.chars,
 		   estimated_requests = estimated_requests + excluded.estimated_requests`,
-		today, bucketKey, ch, retryInc, a.PromptTokens, a.CompletionTokens, a.Chars, estInc,
-	); err != nil {
+	)
+	if err != nil {
 		_ = tx.Rollback()
+		restore()
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM daily_usage WHERE day < ?`, cutoff); err != nil {
-		_ = tx.Rollback()
+	for k, d := range snap {
+		if _, err := stmt.Exec(k.day, k.bucketKey, k.channel, d.requests, d.retryRequests, d.promptTokens, d.completionTokens, d.chars, d.estimatedRequests); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			restore()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	if needCleanup {
+		if _, err := tx.Exec(`DELETE FROM daily_usage WHERE day < ?`, cutoff); err != nil {
+			_ = tx.Rollback()
+			restore()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		restore()
 		return err
 	}
-	return tx.Commit()
+	if needCleanup {
+		s.usageMu.Lock()
+		s.usageLastCleanup = cutoff
+		s.usageMu.Unlock()
+	}
+	s.dbWrites.Add(1)
+	return nil
 }
 
 func (s *Store) UsageSummary() (UsageStoreView, error) {
 	out := UsageStoreView{
 		Days: make(map[string]DailyUsageView),
 	}
-	rows, err := s.db.Query(`SELECT day, bucket_key, channel, requests, retry_requests, prompt_tokens, completion_tokens, chars, estimated_requests FROM daily_usage ORDER BY day ASC`)
+	rows, err := s.readDB.Query(`SELECT day, bucket_key, channel, requests, retry_requests, prompt_tokens, completion_tokens, chars, estimated_requests FROM daily_usage ORDER BY day ASC`)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 
 	today := localTodayKey(time.Now())
-	for rows.Next() {
-		var day, bucketKey, channel string
-		var b UsageBucketView
-		if err := rows.Scan(&day, &bucketKey, &channel, &b.Requests, &b.RetryRequests, &b.PromptTokens, &b.CompletionTokens, &b.Chars, &b.EstimatedRequests); err != nil {
-			continue
-		}
+	applyRow := func(day, bucketKey, channel string, b UsageBucketView) {
 		dv, ok := out.Days[day]
 		if !ok {
 			dv = DailyUsageView{
@@ -124,6 +209,15 @@ func (s *Store) UsageSummary() (UsageStoreView, error) {
 				ByModel: make(map[string]UsageBucketView),
 			}
 		}
+		existing := dv.ByModel[bucketKey]
+		existing.Requests += b.Requests
+		existing.RetryRequests += b.RetryRequests
+		existing.PromptTokens += b.PromptTokens
+		existing.CompletionTokens += b.CompletionTokens
+		existing.Chars += b.Chars
+		existing.EstimatedRequests += b.EstimatedRequests
+		dv.ByModel[bucketKey] = existing
+
 		dv.TotalRequests += b.Requests
 		if channel == "local" {
 			dv.LocalRequests += b.Requests
@@ -144,13 +238,50 @@ func (s *Store) UsageSummary() (UsageStoreView, error) {
 		out.TotalPromptTokens += b.PromptTokens
 		out.TotalCompletionTokens += b.CompletionTokens
 		out.EstimatedCount += b.EstimatedRequests
-		dv.ByModel[bucketKey] = b
 		out.Days[day] = dv
+	}
+
+	for rows.Next() {
+		var day, bucketKey, channel string
+		var b UsageBucketView
+		if err := rows.Scan(&day, &bucketKey, &channel, &b.Requests, &b.RetryRequests, &b.PromptTokens, &b.CompletionTokens, &b.Chars, &b.EstimatedRequests); err != nil {
+			continue
+		}
+		applyRow(day, bucketKey, channel, b)
+	}
+	_ = rows.Close()
+
+	s.usageMu.Lock()
+	var pendingCopy map[usageDeltaKey]usageDelta
+	if len(s.usagePending) > 0 {
+		pendingCopy = make(map[usageDeltaKey]usageDelta, len(s.usagePending))
+		for k, d := range s.usagePending {
+			pendingCopy[k] = d
+		}
+	}
+	s.usageMu.Unlock()
+
+	for k, d := range pendingCopy {
+		applyRow(k.day, k.bucketKey, k.channel, UsageBucketView{
+			Requests:          d.requests,
+			RetryRequests:     d.retryRequests,
+			PromptTokens:      d.promptTokens,
+			CompletionTokens:  d.completionTokens,
+			Chars:             d.chars,
+			EstimatedRequests: d.estimatedRequests,
+		})
 	}
 	return out, nil
 }
 
 func (s *Store) ClearUsage() error {
+	s.usageFlushMu.Lock()
+	defer s.usageFlushMu.Unlock()
+	s.usageMu.Lock()
+	s.usagePending = make(map[usageDeltaKey]usageDelta)
+	s.usageDirty = false
+	s.usageLastCleanup = ""
+	s.usageMu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM daily_usage`)
 	return err
 }

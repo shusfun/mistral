@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -154,18 +153,15 @@ func callDeepLSingleWithMetaTerms(ctx context.Context, customURL, apiKey, source
 	if trace != "" {
 		req.Header.Set("traceparent", trace)
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := newUpstreamHTTPClient(60 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return deepLResult{}, errors.New("cancelled")
-		}
-		return deepLResult{}, &protocolHTTPError{Code: "cloud_connection_failed", Transient: true}
+		return deepLResult{}, classifyUpstreamTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	respBytes, err := readUpstreamBody(resp.Body)
 	if err != nil {
-		return deepLResult{}, errors.New("invalid_response")
+		return deepLResult{}, err
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return deepLResult{}, &protocolHTTPError{
@@ -210,7 +206,7 @@ func callDeepLSingleWithMetaTerms(ctx context.Context, customURL, apiKey, source
 	if looksLikeNonTranslationWithTerms(source, decoded, targetLang, protectedTerms) {
 		return deepLResult{}, newNonTranslationError(source, decoded, targetLang, protectedTerms, chatUsageResult{}, false)
 	}
-	if !ValidTranslatedSegment(source, decoded) {
+	if !validTranslatedSegmentPlaceholders(source, decoded) {
 		return deepLResult{}, errors.New("invalid_response")
 	}
 	return deepLResult{

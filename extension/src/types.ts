@@ -70,6 +70,12 @@ export const CONFIG_KEY = "qingyi.reading.v4";
 export const AUTH_KEY = "qingyi.manager.auth";
 
 declare const __MISTRAL_DEV_MANAGER_URL__: string | undefined;
+declare const __MISTRAL_BUNDLE_VERSION__: string | undefined;
+
+export const BUNDLE_VERSION =
+  typeof __MISTRAL_BUNDLE_VERSION__ !== "undefined" && __MISTRAL_BUNDLE_VERSION__
+    ? __MISTRAL_BUNDLE_VERSION__
+    : "0.0.0-test";
 
 export const DEFAULT_LOCAL_URL =
   typeof __MISTRAL_DEV_MANAGER_URL__ !== "undefined" &&

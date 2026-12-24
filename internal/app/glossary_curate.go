@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -30,6 +31,7 @@ const (
 type CurateRunOptions struct {
 	Manual        bool
 	ReviewPending bool
+	AuditActive   bool
 }
 
 type GlossaryCurateConfig struct {
@@ -65,6 +67,10 @@ type CurateRunResult struct {
 	Candidates    int    `json:"candidates"`
 	SkippedReason string `json:"skipped_reason,omitempty"`
 	Error         string `json:"error,omitempty"`
+	ChannelID     string `json:"channel_id,omitempty"`
+	ChannelLabel  string `json:"channel_label,omitempty"`
+	Model         string `json:"model,omitempty"`
+	AuditActive   bool   `json:"audit_active,omitempty"`
 }
 
 type curateCandidate struct {
@@ -79,7 +85,336 @@ var (
 	qyInlinePlaceholderRe = regexp.MustCompile(`__QY\d+__`)
 	exSpaceBeforePunctRe  = regexp.MustCompile(`\s+([,.:;?!)\]}])`)
 	exSpaceAfterOpenRe    = regexp.MustCompile(`([(\[{])\s+`)
+	handleNumSuffixRe     = regexp.MustCompile(`^[a-zA-Z]{2,}[0-9]{2,}$`)
 )
+
+// commonNonGlossaryWords blocks everyday English words, time expressions, and UI fragments
+// from entering the glossary automatically (manual entries are unaffected).
+var commonNonGlossaryWords = map[string]bool{
+	"hour": true, "hours": true, "minute": true, "minutes": true, "second": true, "seconds": true,
+	"day": true, "days": true, "week": true, "weeks": true, "month": true, "months": true,
+	"year": true, "years": true, "ago": true, "hide": true, "feat": true, "three": true,
+	"change": true, "changes": true, "changed": true, "train": true, "token": true, "tokens": true,
+	"paged": true, "target": true, "targets": true, "continuous": true, "initial": true, "binary": true,
+	"writing": true, "subject": true, "sharing": true, "restart": true, "reached": true, "passive": true,
+	"nothing": true, "timings": true, "told": true, "one": true, "two": true, "four": true,
+	"five": true, "six": true, "seven": true, "eight": true, "nine": true, "ten": true, "zero": true,
+	"first": true, "third": true, "last": true, "next": true, "prev": true, "previous": true,
+	"more": true, "less": true, "show": true, "read": true, "edit": true, "save": true,
+	"copy": true, "paste": true, "send": true, "open": true, "close": true, "delete": true,
+	"remove": true, "create": true, "update": true, "updates": true, "submit": true, "cancel": true,
+	"confirm": true, "apply": true, "reset": true, "search": true, "filter": true, "sort": true,
+	"loading": true, "loaded": true, "error": true, "errors": true, "warning": true, "info": true,
+	"debug": true, "success": true, "failed": true, "active": true, "inactive": true,
+	"enabled": true, "disabled": true, "pending": true, "ready": true, "running": true, "stopped": true,
+	"unknown": true, "default": true, "custom": true, "auto": true, "manual": true,
+	"local": true, "global": true, "public": true, "private": true, "internal": true, "external": true,
+	"static": true, "dynamic": true, "simple": true, "complex": true, "basic": true, "advanced": true,
+	"common": true, "general": true, "special": true, "normal": true, "standard": true,
+	"total": true, "count": true, "index": true, "value": true, "values": true, "key": true, "keys": true,
+	"type": true, "types": true, "mode": true, "state": true, "status": true, "level": true,
+	"size": true, "length": true, "width": true, "height": true, "start": true, "end": true,
+	"begin": true, "finish": true, "done": true, "skip": true, "skipped": true, "keep": true, "kept": true,
+	"drop": true, "dropped": true, "add": true, "added": true, "fix": true, "fixed": true,
+	"docs": true, "doc": true, "chore": true, "build": true, "test": true, "tests": true,
+	"merge": true, "branch": true, "tag": true, "pull": true, "push": true, "clone": true,
+	"diff": true, "log": true, "logs": true, "help": true, "about": true, "home": true,
+	"page": true, "pages": true, "menu": true, "panel": true, "tab": true, "tabs": true,
+	"list": true, "grid": true, "card": true, "table": true, "row": true, "column": true,
+	"field": true, "form": true, "input": true, "output": true, "button": true, "link": true,
+	"icon": true, "image": true, "video": true, "audio": true, "file": true, "files": true,
+	"folder": true, "path": true, "dir": true, "name": true, "title": true, "label": true,
+	"note": true, "notes": true, "comment": true, "comments": true, "message": true, "messages": true,
+	"reply": true, "post": true, "posts": true, "topic": true, "thread": true, "issue": true, "issues": true,
+	"user": true, "users": true, "author": true, "member": true, "admin": true, "owner": true,
+	"guest": true, "account": true, "profile": true, "setting": true, "settings": true,
+	"option": true, "options": true, "config": true, "version": true, "release": true, "latest": true,
+	"current": true, "main": true, "master": true, "head": true, "base": true, "root": true,
+	"source": true, "result": true, "results": true, "report": true, "summary": true, "detail": true,
+	"details": true, "example": true, "examples": true, "sample": true, "samples": true,
+	"item": true, "items": true, "entry": true, "entries": true, "block": true, "blocks": true,
+	"line": true, "lines": true, "word": true, "words": true, "text": true, "string": true,
+	"number": true, "date": true, "time": true, "today": true, "yesterday": true, "tomorrow": true,
+	"click": true, "press": true, "hover": true, "scroll": true, "focus": true, "blur": true,
+	"drag": true, "wait": true, "sleep": true, "retry": true, "check": true, "checks": true,
+	"passed": true, "found": true, "missing": true, "empty": true, "full": true, "valid": true,
+	"invalid": true, "true": true, "false": true, "yes": true, "no": true, "none": true,
+	"null": true, "nil": true, "ok": true, "step": true, "steps": true, "task": true, "tasks": true,
+	"job": true, "jobs": true, "work": true, "works": true, "working": true, "run": true, "runs": true,
+	"try": true, "tried": true, "use": true, "uses": true, "used": true, "using": true,
+	"call": true, "calls": true, "called": true, "make": true, "makes": true, "made": true,
+	"give": true, "gives": true, "given": true, "take": true, "takes": true, "taken": true,
+	"move": true, "moved": true, "turn": true, "turned": true, "back": true, "left": true, "right": true,
+	"top": true, "bottom": true, "up": true, "down": true, "near": true, "away": true,
+	"big": true, "small": true, "fast": true, "slow": true, "hard": true, "easy": true,
+	"bad": true, "better": true, "worse": true, "worst": true, "great": true, "nice": true, "fine": true,
+	"cool": true, "sure": true, "real": true, "free": true, "paid": true, "hot": true, "cold": true,
+	"warm": true, "fresh": true, "clean": true, "dirty": true, "dark": true, "light": true,
+	"clear": true, "plain": true, "raw": true, "safe": true, "unsafe": true, "quick": true,
+	"early": true, "late": true, "soon": true, "ever": true, "however": true, "actually": true,
+	"really": true, "probably": true, "possibly": true, "usually": true, "normally": true,
+	"simply": true, "directly": true, "slowly": true, "easily": true, "correctly": true,
+	"properly": true, "manually": true, "automatically": true, "currently": true, "recently": true,
+	"previously": true, "finally": true, "instead": true, "otherwise": true, "therefore": true,
+	"anyway": true, "anything": true, "something": true, "everything": true, "anyone": true,
+	"someone": true, "everyone": true, "nobody": true, "anywhere": true, "somewhere": true,
+	"everywhere": true, "nowhere": true, "thanks": true, "thank": true, "sorry": true, "welcome": true,
+	"bye": true,
+}
+
+var commonNoisePhrases = map[string]bool{
+	"hour ago": true, "hours ago": true, "minute ago": true, "minutes ago": true,
+	"second ago": true, "seconds ago": true, "day ago": true, "days ago": true,
+	"week ago": true, "weeks ago": true, "month ago": true, "months ago": true,
+	"year ago": true, "years ago": true, "just now": true, "read more": true,
+	"learn more": true, "click here": true, "see more": true, "show more": true,
+	"show less": true, "sign in": true, "sign out": true, "log in": true, "log out": true,
+	"fresh bread": true, "apple tree": true, "apple trees": true, "concert hall": true,
+	"post office": true, "wild flower": true, "wild flowers": true, "mountain road": true,
+}
+
+var commonLowercaseNames = map[string]bool{
+	"homer": true, "wang": true, "john": true, "jane": true, "mike": true, "alex": true,
+	"dave": true, "paul": true, "jack": true, "mary": true, "anna": true, "lisa": true,
+	"tom": true, "bob": true, "jim": true, "dan": true, "sam": true, "ben": true,
+	"joe": true, "tim": true, "leo": true, "eric": true, "ryan": true, "adam": true,
+	"alan": true, "andy": true, "carl": true, "chris": true, "frank": true, "gary": true,
+	"greg": true, "jeff": true, "kevin": true, "nick": true, "peter": true, "rick": true,
+	"steve": true, "tony": true, "sarah": true, "emily": true, "david": true, "james": true,
+	"robert": true, "michael": true, "william": true, "richard": true, "thomas": true,
+	"charles": true, "daniel": true, "matthew": true, "anthony": true, "donald": true,
+	"steven": true, "andrew": true, "joshua": true, "kenneth": true, "brian": true,
+	"george": true, "edward": true, "ronald": true, "timothy": true, "jason": true,
+	"jacob": true, "nicholas": true, "jonathan": true, "stephen": true, "larry": true,
+	"justin": true, "scott": true, "brandon": true, "benjamin": true, "samuel": true,
+	"gregory": true, "alexander": true, "patrick": true, "raymond": true, "dennis": true,
+	"jerry": true, "tyler": true, "aaron": true, "jose": true, "henry": true, "douglas": true,
+	"nathan": true, "zachary": true, "walter": true, "kyle": true, "harold": true, "keith": true,
+	"roger": true, "gerald": true, "terry": true, "sean": true, "arthur": true, "austin": true,
+	"noah": true, "jesse": true, "dylan": true, "bryan": true, "jordan": true, "bruce": true,
+	"albert": true, "gabriel": true, "logan": true, "ralph": true, "roy": true, "vincent": true,
+	"russell": true, "elijah": true, "louis": true, "philip": true, "johnny": true,
+	"zhang": true, "chen": true, "zhao": true, "huang": true, "zhou": true, "yang": true,
+	"zheng": true, "liang": true, "deng": true, "peng": true, "jiang": true, "shen": true,
+	"tang": true, "song": true, "xiong": true, "meng": true, "feng": true, "tian": true,
+	"dong": true, "xiao": true, "xie": true, "wei": true, "cai": true, "jia": true,
+	"ding": true, "yao": true, "zhong": true, "yuan": true, "cui": true, "shao": true,
+	"duan": true, "qian": true,
+}
+
+var lowercaseKeepOriginalTechWhitelist = map[string]bool{
+	"kubernetes": true, "sqlite": true, "redis": true, "nginx": true, "ffmpeg": true,
+	"docker": true, "linux": true, "github": true, "postgres": true, "postgresql": true,
+	"pytorch": true, "whisper": true, "mistral": true, "mysql": true, "mongodb": true,
+	"kafka": true, "rabbitmq": true, "elasticsearch": true, "grafana": true, "prometheus": true,
+	"terraform": true, "ansible": true, "jenkins": true, "gitlab": true, "ubuntu": true,
+	"debian": true, "fedora": true, "macos": true, "windows": true, "android": true,
+	"chromium": true, "firefox": true, "webkit": true, "electron": true, "tauri": true,
+	"wails": true, "react": true, "vue": true, "angular": true, "svelte": true,
+	"nextjs": true, "nuxt": true, "vite": true, "webpack": true, "esbuild": true,
+	"rollup": true, "babel": true, "eslint": true, "prettier": true, "typescript": true,
+	"javascript": true, "golang": true, "python": true, "rust": true, "kotlin": true,
+	"swift": true, "scala": true, "elixir": true, "erlang": true, "haskell": true,
+	"clojure": true, "ocaml": true, "numpy": true, "pandas": true, "scipy": true,
+	"tensorflow": true, "jax": true, "cuda": true, "rocm": true, "vulkan": true,
+	"opengl": true, "metal": true, "webrtc": true, "webgl": true, "wasm": true,
+	"grpc": true, "graphql": true, "protobuf": true, "openapi": true, "swagger": true,
+	"oauth": true, "openid": true, "saml": true, "ldap": true, "kerberos": true,
+	"etcd": true, "consul": true, "envoy": true, "istio": true, "helm": true,
+	"kubectl": true, "podman": true, "containerd": true, "systemd": true, "bpf": true,
+	"ebpf": true, "llvm": true, "clang": true, "gcc": true, "cmake": true,
+	"ninja": true, "bazel": true, "cargo": true, "npm": true, "pnpm": true,
+	"yarn": true, "pip": true, "conda": true, "poetry": true, "jq": true,
+	"curl": true, "wget": true, "tmux": true, "neovim": true, "vim": true,
+	"emacs": true, "zsh": true, "bash": true, "pwsh": true, "powershell": true,
+	"openssl": true, "boringssl": true, "zlib": true, "brotli": true, "zstd": true,
+	"parquet": true, "avro": true, "duckdb": true, "clickhouse": true, "tidb": true,
+	"cockroachdb": true, "supabase": true, "cloudflare": true, "vercel": true, "netlify": true,
+	"anthropic": true, "openai": true, "gemini": true, "claude": true, "deepseek": true,
+	"llama": true, "qwen": true, "ollama": true, "vllm": true, "onnx": true,
+	"triton": true, "huggingface": true, "langchain": true, "playwright": true, "puppeteer": true,
+	"selenium": true, "cypress": true, "vitest": true, "jest": true, "pytest": true,
+	"tailwind": true, "shadcn": true, "figma": true, "notion": true, "slack": true,
+	"discord": true, "stripe": true, "sentry": true, "datadog": true, "opentelemetry": true,
+	"jaeger": true, "zipkin": true, "loki": true, "minio": true, "ceph": true,
+	"hdfs": true, "spark": true, "flink": true, "airflow": true, "dbt": true,
+	"trino": true, "presto": true, "snowflake": true, "bigquery": true, "dynamodb": true,
+	"cassandra": true, "scylladb": true, "qdrant": true, "milvus": true, "weaviate": true,
+	"pinecone": true, "faiss": true, "chroma": true, "nats": true, "pulsar": true,
+	"zeromq": true, "haproxy": true, "traefik": true, "caddy": true, "kong": true,
+	"wireguard": true, "tailscale": true, "openvpn": true, "ipfs": true, "git": true,
+	"svn": true, "btrfs": true, "zfs": true, "ntfs": true, "apfs": true,
+	"posix": true, "simd": true, "avx": true, "riscv": true, "qemu": true,
+	"kvm": true, "xen": true, "vmware": true, "jupyter": true, "flutter": true,
+	"dart": true, "deno": true, "bun": true, "nodejs": true, "uvicorn": true,
+	"gunicorn": true, "fastapi": true, "flask": true, "django": true, "rails": true,
+	"laravel": true, "symfony": true, "nestjs": true, "fastify": true, "tokio": true,
+	"serde": true, "reqwest": true, "prisma": true, "drizzle": true, "sqlalchemy": true,
+	"hibernate": true, "mybatis": true, "flyway": true, "alembic": true, "fluentd": true,
+	"logstash": true, "kibana": true, "influxdb": true, "timescaledb": true, "victoriametrics": true,
+	"thanos": true, "argocd": true, "tekton": true, "buildkit": true, "kaniko": true,
+	"sonarqube": true, "trivy": true, "cosign": true, "cilium": true, "calico": true,
+	"coredns": true, "certbot": true, "letsencrypt": true, "markdown": true, "mdx": true,
+	"latex": true, "yaml": true, "toml": true, "json": true, "jsonl": true,
+	"ndjson": true, "csv": true, "tsv": true, "pdf": true, "svg": true,
+	"png": true, "jpeg": true, "webp": true, "avif": true, "heic": true,
+	"flac": true, "opus": true, "wav": true, "mkv": true, "webm": true,
+	"rtmp": true, "rtsp": true, "ascii": true, "unicode": true, "regex": true,
+	"xpath": true, "ripgrep": true, "alacritty": true, "wezterm": true, "ghostty": true,
+	"vscode": true, "intellij": true, "goland": true, "pycharm": true, "webstorm": true,
+	"xcode": true, "wireshark": true, "tcpdump": true, "nmap": true, "strace": true,
+	"gdb": true, "lldb": true, "valgrind": true, "pprof": true, "bpftrace": true,
+	"cgroup": true, "cgroups": true, "seccomp": true, "apparmor": true, "selinux": true,
+	"overlayfs": true, "squashfs": true, "tmpfs": true, "virtio": true, "nvme": true,
+	"pcie": true, "mqtt": true, "coap": true, "amqp": true, "quic": true,
+	"http": true, "https": true, "ftp": true, "sftp": true, "rsync": true,
+	"nfs": true, "iscsi": true, "rdma": true, "dpdk": true, "epoll": true,
+	"kqueue": true, "iocp": true, "deepl": true, "qingyi": true, "webview": true,
+	"deeplink": true, "jsonrpc": true, "geojson": true, "semver": true, "dotenv": true,
+}
+
+var techAlnumTokens = map[string]bool{
+	"http2": true, "http3": true, "es6": true, "es2020": true, "es2022": true,
+	"s3": true, "ec2": true, "v8": true, "k8s": true, "i18n": true, "l10n": true, "a11y": true,
+	"x86": true, "arm64": true, "amd64": true, "win32": true, "win64": true,
+	"int32": true, "int64": true, "uint32": true, "uint64": true, "float32": true, "float64": true,
+	"utf8": true, "utf16": true, "utf32": true, "sha1": true, "sha256": true, "sha512": true,
+	"md5": true, "base32": true, "base64": true, "ipv4": true, "ipv6": true,
+	"tls12": true, "tls13": true, "oauth2": true, "web3": true, "webgl2": true,
+	"h264": true, "h265": true, "mp3": true, "mp4": true, "av1": true, "vp9": true,
+	"lz4": true, "crc32": true, "fp16": true, "fp32": true, "bf16": true,
+	"int8": true, "int4": true, "ext4": true, "neo4j": true, "gpt4": true,
+	"llama2": true, "llama3": true, "qwen2": true, "qwen3": true, "claude3": true, "claude4": true,
+	"gemini2": true, "b2b": true, "b2c": true, "p2p": true, "w3c": true,
+}
+
+func isCommonNonGlossaryWord(lower string) bool {
+	return curateStopwords[lower] || commonNonGlossaryWords[lower]
+}
+
+func isCommonLowercaseName(lower string) bool {
+	return commonLowercaseNames[lower]
+}
+
+func isWhitelistedLowercaseTechTerm(lower string) bool {
+	return lowercaseKeepOriginalTechWhitelist[lower]
+}
+
+func hasTechSymbolOrDigitOrUpper(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			return true
+		}
+		if c == '.' || c == '/' || c == '-' || c == '+' || c == '#' {
+			return true
+		}
+	}
+	return false
+}
+
+func isPureLowercaseASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNoisyUsernameOrHandle(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "@") {
+		return true
+	}
+	if strings.Contains(trimmed, "://") || strings.Contains(trimmed, "www.") || strings.Contains(trimmed, "@") {
+		return true
+	}
+	hasLetter := false
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	if !hasLetter {
+		return true
+	}
+	if !strings.ContainsRune(trimmed, ' ') && handleNumSuffixRe.MatchString(trimmed) {
+		if !techAlnumTokens[strings.ToLower(trimmed)] {
+			return true
+		}
+	}
+	return false
+}
+
+// isValidAutoGlossaryTerm enforces programmatic hard gates for AI-generated,
+// pending-review, and active-audit glossary entries (never applied to manual entries).
+func isValidAutoGlossaryTerm(en string, keepOriginal bool) bool {
+	trimmed := strings.TrimSpace(en)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return false
+	}
+	runeLen := utf8.RuneCountInString(trimmed)
+	if runeLen < 2 || runeLen > store.MaxGlossaryTermRunes {
+		return false
+	}
+	if isNoisyUsernameOrHandle(trimmed) {
+		return false
+	}
+	lower := store.NormalizeGlossaryTerm(trimmed)
+	if commonNoisePhrases[lower] {
+		return false
+	}
+	parts := strings.Fields(trimmed)
+	if len(parts) == 1 {
+		if isCommonNonGlossaryWord(lower) || isCommonLowercaseName(lower) {
+			return false
+		}
+		if keepOriginal && isPureLowercaseASCII(trimmed) && !isWhitelistedLowercaseTechTerm(lower) {
+			return false
+		}
+		return true
+	}
+
+	allCommon := true
+	hasTechSignal := false
+	for _, p := range parts {
+		pl := strings.ToLower(p)
+		if hasTechSymbolOrDigitOrUpper(p) {
+			hasTechSignal = true
+		}
+		if isWhitelistedLowercaseTechTerm(pl) {
+			hasTechSignal = true
+			allCommon = false
+			continue
+		}
+		if !isCommonNonGlossaryWord(pl) && !isCommonLowercaseName(pl) {
+			allCommon = false
+		}
+	}
+	if allCommon {
+		return false
+	}
+	if keepOriginal && !hasTechSignal {
+		return false
+	}
+	return true
+}
+
+func formatCurateModelSuffix(channelLabel, model string) string {
+	cl := strings.TrimSpace(channelLabel)
+	m := strings.TrimSpace(model)
+	if cl != "" && m != "" {
+		return "（" + cl + " · " + m + "）"
+	}
+	if m != "" {
+		return "（" + m + "）"
+	}
+	return ""
+}
 
 func cleanGlossaryExample(raw string) string {
 	s := qyInlinePlaceholderRe.ReplaceAllString(raw, " ")
@@ -506,7 +841,7 @@ func buildCuratePrompt(targetLang string, batch []curateCandidate) string {
 	}
 	encoded, _ := json.Marshal(items)
 	return fmt.Sprintf(
-		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」仅筛选真正具有固定译名或原样保留价值的软件工程、架构、产品或专业领域术语，给出准确、简洁、一致的术语译名或判断是否保留原文。\n严格标准：非专有术语一律不输出或标记 \"reject\":true；严禁收录日常通用英语词或短语（如 writing、subject、nothing、reached、passive、sharing、restart、timings、told、hide、fresh bread、apple trees、concert hall）、时间表达（如 hour ago）、测试例句短语、普通人名或地名。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"reject\":false,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个专业术语应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
+		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」仅筛选真正具有固定译名或原样保留价值的软件工程、架构、产品或专业领域术语，给出准确、简洁、一致的术语译名或判断是否保留原文。\n严格标准：非专有术语一律不输出或标记 \"reject\":true；严禁收录普通英语单词（如 token、train、target、paged、change、feat、continuous、initial、binary、writing、subject、sharing、restart、reached、passive、nothing、timings、told、hide、ago、three）、时间表达（如 hour ago）、界面短语、普通人名（如 homer、wang、john）、论坛或 GitHub 用户名（如 @xxx、cst1992）、测试例句短语（如 fresh bread、apple trees、concert hall），也禁止把普通英语单词或人名标为 keep_original=true。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"reject\":false,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个明确的技术专名/产品名应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
 		lang.PromptName,
 		string(encoded),
 	)
@@ -533,10 +868,99 @@ func buildPendingReviewPrompt(targetLang string, batch []store.GlossaryEntry) st
 	}
 	encoded, _ := json.Marshal(items)
 	return fmt.Sprintf(
-		"你是软件工程术语审核助手。请严格审核以下待确认词条（目标语言「%s」）：\n1. 只对真正有固定译名或原样保留价值的软件工程、产品或专业领域术语返回：\n{\"id\":词条id,\"action\":\"adopt\",\"translation\":\"准确简洁的译名\",\"keep_original\":false,\"confidence\":0.9}\n（若专业术语应保留英文原文，设 \"keep_original\":true 且 \"translation\":\"\"）。\n2. 对日常通用英文词或非专有术语（如 writing、subject、nothing、reached、passive、sharing、restart、timings 等）一律返回：\n{\"id\":词条id,\"action\":\"reject\"}\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。\n待确认词条：\n%s",
+		"你是软件工程术语审核助手。请严格审核以下待确认词条（目标语言「%s」）：\n1. 只对真正有固定译名或原样保留价值的软件工程、产品或专业领域术语返回：\n{\"id\":词条id,\"action\":\"adopt\",\"translation\":\"准确简洁的译名\",\"keep_original\":false,\"confidence\":0.9}\n（仅对明确的技术专名/产品名才允许设 \"keep_original\":true 且 \"translation\":\"\"）。\n2. 严禁把普通英语单词（如 token、train、target、paged、change、feat、continuous、initial、binary、writing、subject、sharing、restart、reached、passive、nothing、timings、hide、ago、three）、普通人名（如 homer、wang、john）、论坛或 GitHub 用户名（如 @xxx、cst1992）、界面短语标为 keep_original=true 或采纳进术语表，一律返回：\n{\"id\":词条id,\"action\":\"reject\"}\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。\n待确认词条：\n%s",
 		lang.PromptName,
 		string(encoded),
 	)
+}
+
+func buildActiveAuditPrompt(targetLang string, batch []store.GlossaryEntry) string {
+	lang := ResolveTargetLanguageRule(targetLang)
+	type auditItem struct {
+		ID           int64    `json:"id"`
+		EN           string   `json:"en"`
+		Translation  string   `json:"translation"`
+		KeepOriginal bool     `json:"keep_original"`
+		Examples     []string `json:"examples,omitempty"`
+	}
+	items := make([]auditItem, len(batch))
+	for i, e := range batch {
+		items[i] = auditItem{
+			ID:           e.ID,
+			EN:           e.EN,
+			Translation:  e.Translation,
+			KeepOriginal: e.KeepOriginal,
+			Examples:     e.Examples,
+		}
+	}
+	encoded, _ := json.Marshal(items)
+	return fmt.Sprintf(
+		"你是软件工程术语库清洗审计助手。请严格审查以下已生效的自动术语词条（目标语言「%s」）：\n1. 若是高质量专业术语且当前译名或 keep_original 正确，返回：{\"id\":词条id,\"action\":\"keep\"}\n2. 若是专业术语但译名不准确或错误标了 keep_original=true，返回：{\"id\":词条id,\"action\":\"update\",\"translation\":\"准确简洁的译名\",\"keep_original\":false,\"confidence\":0.9}\n3. 若是普通英语单词（如 token、train、target、paged、change、feat、continuous、initial、binary、writing、subject、sharing、restart、reached、passive、nothing、hide、ago、three）、普通人名（如 homer、wang、john）、论坛或 GitHub 用户名（如 @xxx、cst1992）、时间或界面短语，一律返回：{\"id\":词条id,\"action\":\"reject\"}\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。\n已生效自动词条：\n%s",
+		lang.PromptName,
+		string(encoded),
+	)
+}
+
+func parseActiveAuditJSON(raw string, validIDs map[int64]bool) ([]store.ActiveAuditUpdateItem, []int64, error) {
+	cleaned := stripCodeFences(strings.TrimSpace(raw))
+	if cleaned == "" {
+		return nil, nil, errors.New("glossary_curate_invalid_json")
+	}
+	if !strings.HasPrefix(cleaned, "[") {
+		extracted, ok := extractSingleTopLevelJSONArray(cleaned)
+		if !ok {
+			return nil, nil, errors.New("glossary_curate_invalid_json")
+		}
+		cleaned = extracted
+	}
+	var parsed []struct {
+		ID           int64    `json:"id"`
+		Action       string   `json:"action"`
+		Translation  string   `json:"translation"`
+		KeepOriginal bool     `json:"keep_original"`
+		Confidence   *float64 `json:"confidence"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		return nil, nil, errors.New("glossary_curate_invalid_json")
+	}
+	var updates []store.ActiveAuditUpdateItem
+	var rejectIDs []int64
+	seen := make(map[int64]bool, len(parsed))
+	for _, it := range parsed {
+		if !validIDs[it.ID] || seen[it.ID] {
+			continue
+		}
+		action := strings.ToLower(strings.TrimSpace(it.Action))
+		switch action {
+		case "update":
+			conf := 0.9
+			if it.Confidence != nil {
+				conf = *it.Confidence
+			}
+			if conf < 0 || conf > 1 {
+				return nil, nil, errors.New("glossary_curate_invalid_json")
+			}
+			trans := strings.TrimSpace(it.Translation)
+			if it.KeepOriginal {
+				trans = ""
+			} else if trans == "" {
+				continue
+			}
+			seen[it.ID] = true
+			updates = append(updates, store.ActiveAuditUpdateItem{
+				ID:           it.ID,
+				Translation:  trans,
+				KeepOriginal: it.KeepOriginal,
+				Confidence:   conf,
+			})
+		case "reject":
+			seen[it.ID] = true
+			rejectIDs = append(rejectIDs, it.ID)
+		case "keep":
+			seen[it.ID] = true
+		}
+	}
+	return updates, rejectIDs, nil
 }
 
 func parsePendingReviewJSON(raw string, validIDs map[int64]bool) ([]store.PendingReviewAdoptItem, []int64, error) {
@@ -599,8 +1023,15 @@ func parsePendingReviewJSON(raw string, validIDs map[int64]bool) ([]store.Pendin
 
 func parseCurateJSON(raw string) ([]store.CurateItemDecision, error) {
 	cleaned := stripCodeFences(strings.TrimSpace(raw))
-	if cleaned == "" || !strings.HasPrefix(cleaned, "[") {
+	if cleaned == "" {
 		return nil, errors.New("glossary_curate_invalid_json")
+	}
+	if !strings.HasPrefix(cleaned, "[") {
+		extracted, ok := extractSingleTopLevelJSONArray(cleaned)
+		if !ok {
+			return nil, errors.New("glossary_curate_invalid_json")
+		}
+		cleaned = extracted
 	}
 	var parsed []struct {
 		EN           string   `json:"en"`
@@ -686,22 +1117,31 @@ func (a *App) triggerGlossaryCurateOperationOpts(trace string, opts CurateRunOpt
 }
 
 func formatCurateSummary(res CurateRunResult) string {
+	suffix := formatCurateModelSuffix(res.ChannelLabel, res.Model)
 	switch res.SkippedReason {
 	case "no_new_cache":
-		return "无新缓存，无需整理"
+		return "无新缓存，无需整理" + suffix
 	case "daily_limit_reached":
-		return "已达每日调用上限，已跳过"
+		return "已达每日调用上限，已跳过" + suffix
 	case "curate_model_unavailable":
-		return "整理模型不可用，已跳过"
+		return "整理模型不可用，已跳过" + suffix
 	case "no_candidates":
-		return "未发现新的高频候选术语"
+		return "未发现新的高频候选术语" + suffix
 	case "no_pending":
-		return "没有待确认术语，无需审核"
+		return "没有待确认术语，无需审核" + suffix
+	case "no_active_auto":
+		return "没有可清洗的自动术语，无需清洗" + suffix
+	}
+	if res.AuditActive {
+		if res.UpdatedCount > 0 || res.RejectedCount > 0 {
+			return fmt.Sprintf("AI 清洗已生效术语：修订 %d 条、清理脏词 %d 条、用掉 %d 次调用%s", res.UpdatedCount, res.RejectedCount, res.CallsUsed, suffix)
+		}
+		return fmt.Sprintf("AI 清洗已生效术语：未发现脏词、用掉 %d 次调用%s", res.CallsUsed, suffix)
 	}
 	if res.RejectedCount > 0 {
-		return fmt.Sprintf("已自动采纳 %d 条、驳回杂词 %d 条、用掉 %d 次调用", res.AddedCount+res.UpdatedCount, res.RejectedCount, res.CallsUsed)
+		return fmt.Sprintf("已自动采纳 %d 条、驳回杂词 %d 条、用掉 %d 次调用%s", res.AddedCount+res.UpdatedCount, res.RejectedCount, res.CallsUsed, suffix)
 	}
-	return fmt.Sprintf("新增 %d 条、待确认 %d 条、用掉 %d 次调用", res.AddedCount+res.UpdatedCount, res.PendingCount, res.CallsUsed)
+	return fmt.Sprintf("新增 %d 条、待确认 %d 条、用掉 %d 次调用%s", res.AddedCount+res.UpdatedCount, res.PendingCount, res.CallsUsed, suffix)
 }
 
 func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunResult {
@@ -709,6 +1149,9 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 }
 
 func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts CurateRunOptions) CurateRunResult {
+	if opts.AuditActive {
+		return a.runActiveAuditSync(ctx, opID)
+	}
 	if opts.ReviewPending {
 		return a.runPendingReviewSync(ctx, opID)
 	}
@@ -757,8 +1200,8 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 		}
 		remaining := cfg.DailyCallLimit - usedToday
 		if remaining <= 0 {
-			_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "daily_limit_reached", 0, today, 0)
-			return CurateRunResult{SkippedReason: "daily_limit_reached"}
+			_, _ = st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "skipped", "daily_limit_reached", 0, 0, today, cfg.ChannelID, "", cfg.Model)
+			return CurateRunResult{SkippedReason: "daily_limit_reached", ChannelID: cfg.ChannelID, Model: cfg.Model}
 		}
 		maxBatches = remaining
 	}
@@ -778,21 +1221,25 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 
 	candidates := extractCurateCandidates(samples, protectedTerms, skipNorms)
 	if len(candidates) == 0 {
-		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "no_candidates", 0, today, nextCursor.CreatedAt)
+		_, _ = st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "skipped", "no_candidates", 0, nextCursor.CreatedAt, today, cfg.ChannelID, "", cfg.Model)
 		_ = st.SetGlossaryCursor(nextCursor)
 		if opts.Manual {
 			if pending, _, pErr := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang, Source: "pending"}); pErr == nil && len(pending) > 0 {
 				return root.runPendingReviewSync(ctx, opID)
 			}
 		}
-		return CurateRunResult{SkippedReason: "no_candidates"}
+		return CurateRunResult{SkippedReason: "no_candidates", ChannelID: cfg.ChannelID, Model: cfg.Model}
 	}
 
 	// Resolve selected curate model; NEVER fall back to another model if unavailable.
 	ch, modelID, err := root.resolveCurateTarget(cfg)
 	if err != nil {
-		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "curate_model_unavailable", 0, today, 0)
-		return CurateRunResult{SkippedReason: "curate_model_unavailable"}
+		_, _ = st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "skipped", "curate_model_unavailable", 0, 0, today, cfg.ChannelID, "", cfg.Model)
+		return CurateRunResult{SkippedReason: "curate_model_unavailable", ChannelID: cfg.ChannelID, Model: cfg.Model}
+	}
+	chLabel := strings.TrimSpace(ch.Label)
+	if chLabel == "" {
+		chLabel = ch.ID
 	}
 
 	totalBatches := (len(candidates) + curateBatchSize - 1) / curateBatchSize
@@ -892,12 +1339,15 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 			continue
 		}
 		for i := range parsed {
+			if !isValidAutoGlossaryTerm(parsed[i].EN, parsed[i].KeepOriginal) {
+				continue
+			}
 			norm := store.NormalizeGlossaryTerm(parsed[i].EN)
 			if cand, ok := candByNorm[norm]; ok {
 				parsed[i].Examples = cand.Examples
 			}
+			allDecisions = append(allDecisions, parsed[i])
 		}
-		allDecisions = append(allDecisions, parsed...)
 		root.changeOp(opID, func(o *Operation) {
 			o.Progress = int64(bIdx + 1)
 			o.Total = int64(totalBatches)
@@ -909,12 +1359,15 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 		if lastErr == "" {
 			status = "done"
 		}
-		batchID, _ := st.RecordGlossaryBatchMeta(opID, targetLang, status, lastErr, callsUsed, today, 0)
+		batchID, _ := st.RecordGlossaryBatchMetaWithModel(opID, targetLang, status, lastErr, callsUsed, 0, today, ch.ID, chLabel, modelID)
 		return CurateRunResult{
-			BatchID:    batchID,
-			CallsUsed:  callsUsed,
-			Candidates: len(candidates),
-			Error:      lastErr,
+			BatchID:      batchID,
+			CallsUsed:    callsUsed,
+			Candidates:   len(candidates),
+			Error:        lastErr,
+			ChannelID:    ch.ID,
+			ChannelLabel: chLabel,
+			Model:        modelID,
 		}
 	}
 
@@ -926,6 +1379,9 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 		ConfidenceMin: cfg.ConfidenceMin,
 		CallsUsed:     callsUsed,
 		Day:           today,
+		ChannelID:     ch.ID,
+		ChannelLabel:  chLabel,
+		Model:         modelID,
 	}
 	// Only advance the composite cursor when every planned batch completed cleanly;
 	// on early break, keep the cursor intact so unprocessed batches are never skipped.
@@ -936,7 +1392,7 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 	}
 	applied, err := st.ApplyCurateBatch(ctx, in)
 	if err != nil {
-		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable"}
+		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable", ChannelID: ch.ID, ChannelLabel: chLabel, Model: modelID}
 	}
 	root.invalidateGlossaryCache()
 	return CurateRunResult{
@@ -946,6 +1402,9 @@ func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts C
 		PendingCount: applied.PendingCount,
 		CallsUsed:    callsUsed,
 		Candidates:   len(candidates),
+		ChannelID:    ch.ID,
+		ChannelLabel: chLabel,
+		Model:        modelID,
 	}
 }
 
@@ -975,8 +1434,16 @@ func (a *App) runPendingReviewSync(ctx context.Context, opID string) CurateRunRe
 
 	ch, modelID, err := root.resolveCurateTarget(cfg)
 	if err != nil {
-		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "curate_model_unavailable", 0, today, 0)
-		return CurateRunResult{SkippedReason: "curate_model_unavailable"}
+		_, _ = st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "skipped", "curate_model_unavailable", 0, 0, today, cfg.ChannelID, "", cfg.Model)
+		return CurateRunResult{SkippedReason: "curate_model_unavailable", ChannelID: cfg.ChannelID, Model: cfg.Model}
+	}
+	chLabel := strings.TrimSpace(ch.Label)
+	if chLabel == "" {
+		chLabel = ch.ID
+	}
+	pendingByID := make(map[int64]store.GlossaryEntry, len(pending))
+	for _, e := range pending {
+		pendingByID[e.ID] = e
 	}
 
 	totalBatches := (len(pending) + curatePendingReviewBatchSize - 1) / curatePendingReviewBatchSize
@@ -1068,7 +1535,13 @@ func (a *App) runPendingReviewSync(ctx context.Context, opID string) CurateRunRe
 			slog.Warn("glossary.pending_review_json_invalid", "channel", ch.ID, "model", modelID)
 			continue
 		}
-		allAdopt = append(allAdopt, adopt...)
+		for _, it := range adopt {
+			if orig, ok := pendingByID[it.ID]; ok && !isValidAutoGlossaryTerm(orig.EN, it.KeepOriginal) {
+				allRejectIDs = append(allRejectIDs, it.ID)
+				continue
+			}
+			allAdopt = append(allAdopt, it)
+		}
 		allRejectIDs = append(allRejectIDs, rejectIDs...)
 		root.changeOp(opID, func(o *Operation) {
 			o.Progress = int64(bIdx + 1)
@@ -1081,25 +1554,31 @@ func (a *App) runPendingReviewSync(ctx context.Context, opID string) CurateRunRe
 		if lastErr == "" {
 			status = "done"
 		}
-		batchID, _ := st.RecordGlossaryBatchMeta(opID, targetLang, status, lastErr, callsUsed, today, 0)
+		batchID, _ := st.RecordGlossaryBatchMetaWithModel(opID, targetLang, status, lastErr, callsUsed, 0, today, ch.ID, chLabel, modelID)
 		return CurateRunResult{
-			BatchID:    batchID,
-			CallsUsed:  callsUsed,
-			Candidates: len(pending),
-			Error:      lastErr,
+			BatchID:      batchID,
+			CallsUsed:    callsUsed,
+			Candidates:   len(pending),
+			Error:        lastErr,
+			ChannelID:    ch.ID,
+			ChannelLabel: chLabel,
+			Model:        modelID,
 		}
 	}
 
 	applied, err := st.ApplyPendingReviewBatch(ctx, store.PendingReviewBatchInput{
-		OperationID: opID,
-		TargetLang:  targetLang,
-		Adopt:       allAdopt,
-		RejectIDs:   allRejectIDs,
-		CallsUsed:   callsUsed,
-		Day:         today,
+		OperationID:  opID,
+		TargetLang:   targetLang,
+		Adopt:        allAdopt,
+		RejectIDs:    allRejectIDs,
+		CallsUsed:    callsUsed,
+		Day:          today,
+		ChannelID:    ch.ID,
+		ChannelLabel: chLabel,
+		Model:        modelID,
 	})
 	if err != nil {
-		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable"}
+		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable", ChannelID: ch.ID, ChannelLabel: chLabel, Model: modelID}
 	}
 	root.invalidateGlossaryCache()
 	return CurateRunResult{
@@ -1108,6 +1587,219 @@ func (a *App) runPendingReviewSync(ctx context.Context, opID string) CurateRunRe
 		RejectedCount: applied.RejectedCount,
 		CallsUsed:     callsUsed,
 		Candidates:    len(pending),
+		ChannelID:     ch.ID,
+		ChannelLabel:  chLabel,
+		Model:         modelID,
+	}
+}
+
+func (a *App) runActiveAuditSync(ctx context.Context, opID string) CurateRunResult {
+	root := a.root()
+	st := root.ensureTranslationStore()
+	if st == nil {
+		return CurateRunResult{Error: "storage_unavailable", AuditActive: true}
+	}
+	cfg := root.effectiveGlossaryCurateConfig()
+	root.mu.Lock()
+	targetLang := root.config.DefaultTargetLang
+	root.mu.Unlock()
+	if strings.TrimSpace(targetLang) == "" {
+		targetLang = "zh-CN"
+	}
+	today := time.Now().Format("2006-01-02")
+
+	// Strictly select ONLY status == "active" && source == "auto" (NEVER touch manual or seed).
+	rawAuto, _, err := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang, Source: "auto"})
+	if err != nil {
+		return CurateRunResult{Error: "storage_unavailable", AuditActive: true}
+	}
+	targets := make([]store.GlossaryEntry, 0, len(rawAuto))
+	for _, e := range rawAuto {
+		if e.Status == "active" && e.Source == "auto" {
+			targets = append(targets, e)
+		}
+	}
+	if len(targets) == 0 {
+		return CurateRunResult{SkippedReason: "no_active_auto", AuditActive: true}
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].ID < targets[j].ID })
+
+	ch, modelID, err := root.resolveCurateTarget(cfg)
+	if err != nil {
+		_, _ = st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "skipped", "curate_model_unavailable", 0, 0, today, cfg.ChannelID, "", cfg.Model)
+		return CurateRunResult{SkippedReason: "curate_model_unavailable", ChannelID: cfg.ChannelID, Model: cfg.Model, AuditActive: true}
+	}
+	chLabel := strings.TrimSpace(ch.Label)
+	if chLabel == "" {
+		chLabel = ch.ID
+	}
+
+	totalBatches := (len(targets) + curatePendingReviewBatchSize - 1) / curatePendingReviewBatchSize
+	if totalBatches > curateManualMaxBatches {
+		totalBatches = curateManualMaxBatches
+	}
+	root.changeOp(opID, func(o *Operation) {
+		o.Step = "curating"
+		o.Progress = 0
+		o.Total = int64(totalBatches)
+	})
+
+	curateClient := statsClient{Key: "glossary_curate", Type: "glossary_curate", ID: "glossary_curate"}
+	stats := root.ensureStats()
+	br := root.ensureBreakers()
+	chLim := root.ensureChannelLimiter(ch.ID)
+
+	var allUpdate []store.ActiveAuditUpdateItem
+	var allRejectIDs []int64
+	rejectSeen := make(map[int64]bool)
+	addReject := func(id int64) {
+		if id > 0 && !rejectSeen[id] {
+			rejectSeen[id] = true
+			allRejectIDs = append(allRejectIDs, id)
+		}
+	}
+
+	callsUsed := 0
+	var lastErr string
+	for bIdx := 0; bIdx < totalBatches; bIdx++ {
+		if ctx.Err() != nil {
+			lastErr = "cancelled"
+			break
+		}
+		ok, isProbe := br.allow(ch.ID)
+		if !ok {
+			lastErr = "route_unavailable"
+			break
+		}
+		start := bIdx * curatePendingReviewBatchSize
+		end := start + curatePendingReviewBatchSize
+		if end > len(targets) {
+			end = len(targets)
+		}
+		batch := targets[start:end]
+		validIDs := make(map[int64]bool, len(batch))
+		byID := make(map[int64]store.GlossaryEntry, len(batch))
+		for _, e := range batch {
+			validIDs[e.ID] = true
+			byID[e.ID] = e
+		}
+		prompt := buildActiveAuditPrompt(targetLang, batch)
+
+		chSem := chLim.sem
+		waiter := chSem.reserve(curateSemaphorePriority)
+		if waitErr := chSem.wait(ctx, waiter); waitErr != nil {
+			if isProbe {
+				br.releaseProbe(ch.ID)
+			}
+			lastErr = "cancelled"
+			break
+		}
+		res, _, _, callErr := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, TranslationPrompt{User: prompt}, prompt, targetLang, "", true, true)
+		if callErr != nil {
+			if isPermanentRouteError(callErr) {
+				br.recordPermanentDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey))
+			} else if isTransientRouteError(callErr) {
+				br.recordTransientDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey), routeErrorRetryAfter(callErr))
+				if isAdaptiveBackoffError(callErr) && chLim.recordBackoff(br.cooldownUntil(ch.ID)) {
+					root.notifyEventSubscribers()
+				}
+			} else if isProbe {
+				br.releaseProbe(ch.ID)
+			}
+			chSem.release()
+			callsUsed++
+			stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
+			lastErr = callErr.Error()
+			slog.Warn("glossary.active_audit_call_failed", "channel", ch.ID, "model", modelID, "error", callErr)
+			break
+		}
+		br.recordSuccess(ch.ID)
+		chSem.release()
+		callsUsed++
+
+		stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
+		_ = st.RecordUsage(store.UsageAttempt{
+			Channel:          "cloud",
+			ModelKey:         modelID,
+			PromptTokens:     res.promptTokens,
+			CompletionTokens: res.completionTokens,
+			Chars:            0,
+			Estimated:        res.estimated,
+		})
+
+		updates, rejectIDs, pErr := parseActiveAuditJSON(res.text, validIDs)
+		if pErr != nil {
+			lastErr = pErr.Error()
+			slog.Warn("glossary.active_audit_json_invalid", "channel", ch.ID, "model", modelID)
+			continue
+		}
+		for _, id := range rejectIDs {
+			addReject(id)
+		}
+		updatedIDs := make(map[int64]bool, len(updates))
+		for _, upd := range updates {
+			orig := byID[upd.ID]
+			if !isValidAutoGlossaryTerm(orig.EN, upd.KeepOriginal) {
+				addReject(upd.ID)
+				continue
+			}
+			updatedIDs[upd.ID] = true
+			allUpdate = append(allUpdate, upd)
+		}
+		// Programmatic hard gate overrides AI "keep" or omissions for deterministic noise / invalid keep_original.
+		for _, e := range batch {
+			if rejectSeen[e.ID] || updatedIDs[e.ID] {
+				continue
+			}
+			if !isValidAutoGlossaryTerm(e.EN, e.KeepOriginal) {
+				addReject(e.ID)
+			}
+		}
+		root.changeOp(opID, func(o *Operation) {
+			o.Progress = int64(bIdx + 1)
+			o.Total = int64(totalBatches)
+		})
+	}
+
+	if len(allUpdate) == 0 && len(allRejectIDs) == 0 && lastErr != "" {
+		batchID, _ := st.RecordGlossaryBatchMetaWithModel(opID, targetLang, "failed", lastErr, callsUsed, 0, today, ch.ID, chLabel, modelID)
+		return CurateRunResult{
+			BatchID:      batchID,
+			CallsUsed:    callsUsed,
+			Candidates:   len(targets),
+			Error:        lastErr,
+			ChannelID:    ch.ID,
+			ChannelLabel: chLabel,
+			Model:        modelID,
+			AuditActive:  true,
+		}
+	}
+
+	applied, err := st.ApplyActiveAuditBatch(store.ActiveAuditBatchInput{
+		OperationID:  opID,
+		TargetLang:   targetLang,
+		Update:       allUpdate,
+		RejectIDs:    allRejectIDs,
+		CallsUsed:    callsUsed,
+		Day:          today,
+		ChannelID:    ch.ID,
+		ChannelLabel: chLabel,
+		Model:        modelID,
+	})
+	if err != nil {
+		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable", ChannelID: ch.ID, ChannelLabel: chLabel, Model: modelID, AuditActive: true}
+	}
+	root.invalidateGlossaryCache()
+	return CurateRunResult{
+		BatchID:       applied.BatchID,
+		UpdatedCount:  applied.UpdatedCount,
+		RejectedCount: applied.RejectedCount,
+		CallsUsed:     callsUsed,
+		Candidates:    len(targets),
+		ChannelID:     ch.ID,
+		ChannelLabel:  chLabel,
+		Model:         modelID,
+		AuditActive:   true,
 	}
 }
 
@@ -1236,7 +1928,7 @@ func (a *App) shouldAutoCurateNow(now time.Time) (bool, string) {
 		return false, "disabled"
 	}
 	if cfg.Frequency == "manual" {
-		return false, "manual_mode"
+		return false, "manual_only"
 	}
 	if cfg.DailyCallLimit <= 0 {
 		return false, "daily_limit_reached"
@@ -1273,7 +1965,7 @@ func (a *App) shouldAutoCurateNow(now time.Time) (bool, string) {
 			return false, "not_due"
 		}
 	default:
-		return false, "manual_mode"
+		return false, "manual_only"
 	}
 	// Quick read-only check: don't even spawn an operation if no new cloud cache exists.
 	root.mu.Lock()

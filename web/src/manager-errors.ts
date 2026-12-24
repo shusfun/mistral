@@ -34,6 +34,14 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "连不上服务，请检查地址和网络。",
     en: "Could not reach the service. Check the address and your network.",
   },
+  cloud_timeout: {
+    zh: "云端服务响应超时，请稍后重试或切换渠道。",
+    en: "Cloud service timed out. Please retry shortly or switch channels.",
+  },
+  cloud_response_truncated: {
+    zh: "云端模型输出被截断，未能返回完整译文，请重试或调大输出上限。",
+    en: "Cloud model output was truncated before finishing. Retry or increase max tokens.",
+  },
   cloud_non_translation: {
     zh: "云端模型返回了非译文内容（如拒答或复述指令），已重试一次仍无效，请稍后重试或切换渠道。",
     en: "Cloud model returned a non-translation reply (e.g., refusal or echoed instructions) even after retrying. Retry or switch channels.",

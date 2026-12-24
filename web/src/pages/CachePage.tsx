@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
@@ -17,7 +17,14 @@ import {
 } from "@shared/design-system";
 import { api } from "../api";
 import type { ManagerLocale } from "../i18n";
-import { aggregateCacheScopes, buildCacheClearTarget, type AggregatedCacheRow } from "../cache-view";
+import {
+  aggregateCacheScopes,
+  buildCacheClearTarget,
+  CACHE_BUDGET_MAX_MIB,
+  CACHE_BUDGET_MIN_MIB,
+  validateCacheBudgetMiB,
+  type AggregatedCacheRow,
+} from "../cache-view";
 import { formatCount, formatPercent, hitRate, llmApi, relativeTime } from "../llm-api";
 import type { CacheStatsResponse, ChannelView } from "../llm-types";
 import type { RouteId, StatusResponse } from "../types";
@@ -51,7 +58,6 @@ export function CachePage({
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId) => void;
 }) {
-  void active;
   const en = locale === "en-US";
   const lang = en ? "en" : "zh-CN";
   const [stats, setStats] = useState<CacheStatsResponse | null>(null);
@@ -86,12 +92,23 @@ export function CachePage({
     }
   };
 
+  const prevActiveRef = useRef(active);
+  const prevSavedBudgetRef = useRef(savedBudgetMiB);
+
   useEffect(() => {
     void load({ silent: true });
   }, []);
 
   useEffect(() => {
-    setBudgetMiB(savedBudgetMiB);
+    if (!prevActiveRef.current && active) {
+      void load({ silent: true });
+    }
+    prevActiveRef.current = active;
+  }, [active]);
+
+  useEffect(() => {
+    setBudgetMiB((prev) => (prev === prevSavedBudgetRef.current ? savedBudgetMiB : prev));
+    prevSavedBudgetRef.current = savedBudgetMiB;
   }, [savedBudgetMiB]);
 
   const rows = useMemo<AggregatedCacheRow[]>(() => {
@@ -189,10 +206,21 @@ export function CachePage({
   };
 
   const saveBudget = async () => {
+    const check = validateCacheBudgetMiB(budgetMiB);
+    if (!check.valid) {
+      setBudgetError(
+        en
+          ? `Cache limit must be between ${CACHE_BUDGET_MIN_MIB} and ${CACHE_BUDGET_MAX_MIB} MiB.`
+          : `缓存上限需在 ${CACHE_BUDGET_MIN_MIB}–${CACHE_BUDGET_MAX_MIB} MiB 之间。`,
+      );
+      return;
+    }
     setBudgetError(null);
     setSavingBudget(true);
     try {
-      await api("/api/v1/settings", { cache_budget_bytes: Math.max(32, Math.floor(budgetMiB)) * MiB });
+      await api("/api/v1/settings", { cache_budget_bytes: check.mib * MiB });
+      prevSavedBudgetRef.current = check.mib;
+      setBudgetMiB(check.mib);
       await Promise.all([onRefresh(), load()]);
       toast(en ? "Cache limit saved." : "缓存上限已保存。", "success", {
         dedupeKey: "cache:budget",
@@ -430,13 +458,14 @@ export function CachePage({
                 en={en}
                 name={en ? "Cache limit" : "缓存上限"}
                 unit="MiB"
-                min={32}
-                max={16384}
+                min={CACHE_BUDGET_MIN_MIB}
+                max={CACHE_BUDGET_MAX_MIB}
                 step={32}
                 value={budgetMiB}
                 onValueInput={(v) => {
                   setBudgetError(null);
-                  setBudgetMiB(Number(v) || 0);
+                  const trimmed = String(v ?? "").trim();
+                  setBudgetMiB(trimmed === "" ? NaN : Number(trimmed));
                 }}
               />
               {budgetMiB !== savedBudgetMiB ? (

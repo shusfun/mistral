@@ -16,7 +16,7 @@ func (s *Store) GetMeta(key string) (string, bool, error) {
 		return "", false, errors.New("invalid_request")
 	}
 	var value string
-	err := s.db.QueryRow(`SELECT value FROM store_meta WHERE key = ?`, key).Scan(&value)
+	err := s.readDB.QueryRow(`SELECT value FROM store_meta WHERE key = ?`, key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -96,14 +96,14 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 			err  error
 		)
 		if !hasCursor {
-			rows, err = s.db.Query(
+			rows, err = s.readDB.Query(
 				`SELECT base_k, scope, block_id, slot FROM model_cache
 				 WHERE channel = 'cloud' OR scope LIKE 'cloud:%'
 				 ORDER BY base_k ASC, scope ASC LIMIT ?`,
 				scanBatchSize,
 			)
 		} else {
-			rows, err = s.db.Query(
+			rows, err = s.readDB.Query(
 				`SELECT base_k, scope, block_id, slot FROM model_cache
 				 WHERE (channel = 'cloud' OR scope LIKE 'cloud:%')
 				   AND (base_k > ? OR (base_k = ? AND scope > ?))
@@ -224,7 +224,7 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 		}
 	}
 
-	orphanModelBlocks, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
+	orphanModelBlocks, freedBytes, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, false, err
@@ -261,6 +261,9 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
+	}
+	if freedBytes > 0 {
+		s.addModelBytes(-freedBytes)
 	}
 
 	if len(orphanModelBlocks) > 0 || len(staleStatsScopes) > 0 {
