@@ -625,6 +625,18 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
 
     if (path === "/api/v1/assets" && method === "GET" && isOpsScenario()) {
       const backendArg = url.searchParams.get("backend") || state.backend || "auto";
+      if (state.scenario === "ops_v4_repro") {
+        send(res, 200, {
+          engine: { id: "", kind: "engine", version: "", size: 0, source: "" },
+          backend_requested: backendArg,
+          backend_resolved: "cuda",
+          backend_reason: "cuda_detected",
+          backend_gpu: "NVIDIA GeForce RTX 3070",
+          models: mockCatalogModels,
+          errors: { engine: "supplement_repository_required" },
+        });
+        return true;
+      }
       send(res, 200, {
         ...mockEngineAsset(backendArg),
         models: mockCatalogModels,

@@ -21,7 +21,11 @@ import {
   resolveTaskTriggerError,
   routeForOperation,
 } from "../long-task";
-import { formatOperationKind, formatOperationState } from "../operation-labels";
+import {
+  formatOperationKind,
+  formatOperationState,
+  formatOperationTitle,
+} from "../operation-labels";
 import type { OperationItem, RouteId } from "../types";
 import { EmptyState, PageHeader } from "../ui/primitives";
 
@@ -204,12 +208,7 @@ export function ActivityPage({
                       }}
                     >
                       <strong>
-                        {opKindLabel}
-                        {op.asset_id
-                          ? ` · ${op.asset_id}`
-                          : op.deployment_id
-                            ? ` · ${op.deployment_id}`
-                            : ""}
+                        {formatOperationTitle(op, uiLang)}
                       </strong>
                       <Badge tone={badgeTone}>{badgeText}</Badge>
                     </div>

@@ -15,6 +15,8 @@ import {
 } from "@shared/design-system";
 import { ApiError } from "../api";
 import {
+  applySavedChannelTest,
+  buildTestRowFeedback,
   channelPushSignature,
   classifyChannelErrorTone,
   coldStartBlockReason,
@@ -26,6 +28,7 @@ import {
   normalizeErrorDetail,
   pickLastTest,
   probeErrorMessage,
+  type ChannelRowFeedback,
   type LastTestSummary,
 } from "../channel-status";
 import { ChannelEditor, type TestOutcome } from "../components/ChannelEditor";
@@ -62,12 +65,7 @@ function useNow(active: boolean) {
   return now;
 }
 
-interface RowFeedback {
-  tone: "ok" | "warn" | "error";
-  text: string;
-  detail?: string;
-  at: number;
-}
+type RowFeedback = ChannelRowFeedback;
 
 export function ChannelsPage({
   data,
@@ -273,28 +271,11 @@ export function ChannelsPage({
   };
 
   const syncTestFeedback = (ch: Pick<ChannelView, "id" | "label" | "model" | "kind">, outcome: TestOutcome) => {
-    const target = formatChannelModelLabel(ch.label, outcome.model ?? ch.model, en, ch.kind);
-    if (outcome.ok) {
-      setRowFeedback((m) => ({
-        ...m,
-        [ch.id]: {
-          tone: "ok",
-          text: `${target}：${en ? "Works" : "可用"} · ${outcome.latency_ms} ms${outcome.sample ? ` ·「${outcome.sample}」` : ""}`,
-          at: outcome.at,
-        },
-      }));
-    } else {
-      const msg = probeErrorMessage(outcome.error, lang, outcome.detail);
-      setRowFeedback((m) => ({
-        ...m,
-        [ch.id]: {
-          tone: classifyChannelErrorTone(outcome.error),
-          text: `${target}：${msg}`,
-          detail: normalizeErrorDetail(outcome.detail) || msg,
-          at: outcome.at,
-        },
-      }));
-    }
+    const fb = buildTestRowFeedback(ch, outcome, lang);
+    setRowFeedback((m) => ({
+      ...m,
+      [ch.id]: fb,
+    }));
   };
 
   const runTest = async (ch: ChannelView) => {
@@ -860,10 +841,26 @@ export function ChannelsPage({
         en={en}
         lastTest={editing?.channel ? tests[editing.channel.id] : undefined}
         onClose={() => setEditing(null)}
-        onSaved={(saved) => {
-          setState((s) =>
-            s ? { ...s, channels: s.channels.map((c) => (c.id === saved.id ? saved : c)) } : s,
-          );
+        onSaved={(saved, savedTest) => {
+          setState((s) => {
+            if (!s) return s;
+            const exists = s.channels.some((c) => c.id === saved.id);
+            const nextChannels = exists
+              ? s.channels.map((c) => (c.id === saved.id ? saved : c))
+              : [...s.channels, saved];
+            const nextOrder = s.route_order.includes(saved.id)
+              ? s.route_order
+              : [...s.route_order, saved.id];
+            return { ...s, channels: nextChannels, route_order: nextOrder };
+          });
+          if (savedTest) {
+            setTests((prev) =>
+              applySavedChannelTest({ tests: prev, rowFeedback: {} }, saved, savedTest, lang).tests,
+            );
+            setRowFeedback((prev) =>
+              applySavedChannelTest({ tests: {}, rowFeedback: prev }, saved, savedTest, lang).rowFeedback,
+            );
+          }
           void load();
         }}
         onTested={(id, outcome) => {

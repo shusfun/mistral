@@ -57,6 +57,27 @@ export function formatOperationKind(
   return en ? "Background task" : "后台任务";
 }
 
+/**
+ * 为任务记录生成展示标题。
+ * install 且 asset_kind === "engine" 而 asset_id 为空时，补齐「推理运行时」对象名。
+ */
+export function formatOperationTitle(
+  op: Pick<OperationItem, "kind" | "asset_kind" | "asset_id" | "deployment_id">,
+  lang?: string | null,
+): string {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const assetId = (op.asset_id || "").trim();
+  if (op.kind === "install" && op.asset_kind === "engine" && !assetId) {
+    return en
+      ? "Download & install · Inference runtime"
+      : "下载与安装 · 推理运行时";
+  }
+  const kindLabel = formatOperationKind(op.kind, uiLang);
+  const target = assetId || (op.deployment_id || "").trim();
+  return target ? `${kindLabel} · ${target}` : kindLabel;
+}
+
 export function formatOperationStep(
   step?: string | null,
   lang?: string | null,
