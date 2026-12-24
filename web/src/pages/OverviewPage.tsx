@@ -19,6 +19,7 @@ import {
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
 import { OperationProgress } from "../components/OperationProgress";
+import { StatsCard } from "../components/StatsCard";
 import {
   computeRouteMetrics,
   deriveChannelStatus,
@@ -505,6 +506,8 @@ export function OverviewPage({
           </div>
         ) : null}
       </Section>
+
+      <StatsCard active={active} locale={locale} refreshKey={st.updated_at} />
 
       <SettingGroup
         title={en ? "Clients" : "客户端"}

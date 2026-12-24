@@ -322,3 +322,56 @@ export interface DesktopTranslateResponse {
   model_used?: string;
   detected_source_lang?: string;
 }
+
+export type StatsWindow = "1h" | "24h" | "today" | "48h";
+
+export interface RouteStatsView {
+  route_id: string;
+  route_label: string;
+  model: string;
+  total_segments: number;
+  success_count: number;
+  failure_count: number;
+  cache_hits: number;
+  term_kept: number;
+  verbatim_count: number;
+  fallback_count: number;
+  chars: number;
+  success_rate: number | null;
+  p50_ms: number;
+  p95_ms: number;
+  errors: Record<string, number>;
+}
+
+export interface ClientStatsView {
+  client_key: string;
+  client_type: string;
+  client_id: string;
+  display_name: string;
+  total_segments: number;
+  success_count: number;
+  failure_count: number;
+  cache_hits: number;
+  term_kept: number;
+  verbatim_count: number;
+  fallback_count: number;
+  chars: number;
+  success_rate: number | null;
+  cache_hit_rate: number | null;
+  p50_ms: number;
+  p95_ms: number;
+  primary_route_id: string;
+  primary_route_label: string;
+  primary_model: string;
+  errors: Record<string, number>;
+  routes: RouteStatsView[];
+}
+
+export interface StatsResponse {
+  window: StatsWindow;
+  window_start: string;
+  window_end: string;
+  timezone: string;
+  total_segments: number;
+  clients: ClientStatsView[];
+}

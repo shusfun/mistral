@@ -1034,6 +1034,7 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	if err := a.ensureEngine(ctx, r.Header.Get("traceparent")); err != nil {
+		a.recordStatProxyFailure(r, "", err)
 		if err.Error() == "runtime_cooldown" && a.writeCooldownError(w) {
 			return
 		}
@@ -1050,6 +1051,7 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 	a.state.Requests++
 	a.lastUse = time.Now()
 	a.mu.Unlock()
+	var proxyStat *proxyStatTracker
 	if r.URL.Path == "/v1/chat/completions" {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 		var payload map[string]json.RawMessage
@@ -1059,10 +1061,15 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 		}
 		var model string
 		_ = json.Unmarshal(payload["model"], &model)
+		statModel := model
+		if statModel == "" {
+			statModel = a.stateSnapshot().Model
+		}
 		if model == a.stateSnapshot().Model || model == a.deploymentID {
 			payload["model"], _ = json.Marshal(p.modelID)
 			body, _ = json.Marshal(payload)
 		}
+		proxyStat = a.newProxyStat(r, statModel, body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 	}
@@ -1077,11 +1084,16 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-Mistral-Model-Revision", a.stateSnapshot().Revision)
+		proxyStat.noteStatus(resp.StatusCode)
 		return nil
 	}
 	proxy.FlushInterval = -1
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) { fail(w, 502, "engine_connection_failed") }
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		proxyStat.finish(502, "engine_connection_failed")
+		fail(w, 502, "engine_connection_failed")
+	}
 	proxy.ServeHTTP(w, r)
+	proxyStat.finish(0, "")
 }
 
 func (a *App) deploymentLogs(w http.ResponseWriter, r *http.Request) {

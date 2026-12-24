@@ -12,6 +12,7 @@ import type { Plugin } from "vite";
 import type { ChannelDraft, ChannelView, ResolvedProtocol } from "../src/llm-types";
 import {
   SCENARIOS,
+  buildMockStats,
   channelView,
   createState,
   healthView,
@@ -179,7 +180,11 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   };
   // 离线时保存过的设置（主题、语言等）覆盖在默认值上，刷新后仍生效。
   const offlineSettings: Record<string, unknown> = {};
-  const isOpsScenario = () => state.scenario.startsWith("ops_") || state.scenario === "v7_no_source";
+  const isOpsScenario = () =>
+    state.scenario.startsWith("ops_") ||
+    state.scenario === "v7_no_source" ||
+    state.scenario === "s2_stats" ||
+    state.scenario === "empty";
   const mockEngineAsset = (backendReq: string) => {
     const resolved =
       backendReq === "auto" ? "cuda" : backendReq || "cpu";
@@ -1235,7 +1240,8 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     const isMockRoute =
       path.startsWith("/api/v1/channels") ||
       path.startsWith("/api/v1/cache/stats") ||
-      path.startsWith("/api/v1/cache/clear");
+      path.startsWith("/api/v1/cache/clear") ||
+      path.startsWith("/api/v1/stats");
     if (isMockRoute && state.delayMs) {
       await Promise.race([sleep(state.delayMs), new Promise((r) => res.on("close", r))]);
       if (res.writableEnded || res.destroyed) return true;
@@ -1546,6 +1552,17 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
               channel: channelView(ch),
             },
       );
+      return true;
+    }
+
+    if (path === "/api/v1/stats" && method === "GET") {
+      const urlObj = new URL(req.url || path, "http://127.0.0.1");
+      const rawWin = urlObj.searchParams.get("window") || "today";
+      if (!["today", "1h", "24h", "48h"].includes(rawWin)) {
+        fail(res, 400, "invalid_request");
+        return true;
+      }
+      send(res, 200, buildMockStats(state.scenario, rawWin as "today" | "1h" | "24h" | "48h"));
       return true;
     }
 
