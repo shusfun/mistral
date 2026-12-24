@@ -39,7 +39,17 @@ import {
   toUiLang,
   type ManagerLocale,
 } from "./i18n";
-import { VALID_ROUTE_IDS, routeForOperation } from "./long-task";
+import {
+  VALID_ROUTE_IDS,
+  routeForOperation,
+} from "./long-task";
+import { LiveSnapshotContext } from "./live-context";
+import {
+  STATUS_FALLBACK_POLL_MS,
+  createStatusSyncScheduler,
+  mergeLiveIntoStatus,
+  type StatusSyncScheduler,
+} from "./live-data";
 import { formatOperationCompletedText, formatOperationKind } from "./operation-labels";
 import { shouldReloadForServerIdentity, type ServerIdentity } from "./update-check";
 import { ActivityPage } from "./pages/ActivityPage";
@@ -60,6 +70,7 @@ import { StatusDot } from "./ui/primitives";
 import type {
   CatalogAsset,
   DeviceInfoResponse,
+  LiveSnapshot,
   OperationItem,
   RouteId,
   StatusResponse,
@@ -108,6 +119,7 @@ export function App() {
     parseHashRoute(window.location.hash),
   );
   const [data, setData] = useState<StatusResponse | null>(null);
+  const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [installedModels, setInstalledModels] = useState<CatalogAsset[]>([]);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResponse | null>(null);
   const [locale, setLocale] = useState<ManagerLocale>(() =>
@@ -147,6 +159,7 @@ export function App() {
     () => new Set([routeState.route]),
   );
   const sseRef = useRef<EventSource | null>(null);
+  const syncSchedulerRef = useRef<StatusSyncScheduler | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
   const prevRouteRef = useRef<RouteId>(routeState.route);
@@ -185,6 +198,8 @@ export function App() {
   const requestLogin = () => {
     sseRef.current?.close();
     sseRef.current = null;
+    setLive(null);
+    syncSchedulerRef.current?.stop();
     setAuthPrompt((current) => (current === "dismissed" ? current : "open"));
   };
   const dismissLogin = useCallback(() => setAuthPrompt("dismissed"), []);
@@ -226,18 +241,23 @@ export function App() {
     navigateHash(subPath ? `#${route}/${encodeURIComponent(subPath)}` : `#${route}`);
   };
 
-  const detectDevice = async () => {
+  const detectDevice = async (options?: { silent?: boolean }) => {
     try {
-      const dev = await api<DeviceInfoResponse>("/api/v1/devices");
+      const dev = await api<DeviceInfoResponse>("/api/v1/devices", undefined, {
+        silent: options?.silent,
+      });
       setDeviceInfo(dev);
     } catch {
       // non-fatal
     }
   };
 
-  const loadModelsList = async (trace?: string) => {
+  const loadModelsList = async (trace?: string, options?: { silent?: boolean }) => {
     try {
-      const res = await api<{ models: CatalogAsset[] }>("/api/v1/models", undefined, { trace });
+      const res = await api<{ models: CatalogAsset[] }>("/api/v1/models", undefined, {
+        trace,
+        silent: options?.silent,
+      });
       setInstalledModels(
         (res.models || []).filter((m) => m.kind === "model"),
       );
@@ -291,15 +311,19 @@ export function App() {
         } else if (!document.hidden) {
           toast(msg, "success", toastOpts);
         }
-        void loadModelsList();
+        void loadModelsList(undefined, { silent: true });
       }
     }
   };
 
-  const loadStatus = async (trace?: string): Promise<StatusResponse | null> => {
+  const loadStatus = async (
+    trace?: string,
+    options?: { silent?: boolean },
+  ): Promise<StatusResponse | null> => {
     const st = await api<StatusResponse>("/api/v1/status", undefined, {
       suppressAuthTrigger: true,
       trace,
+      silent: options?.silent,
     });
     checkServerIdentity({ instance: st.instance, version: st.version });
     setData(st);
@@ -324,6 +348,12 @@ export function App() {
     sseRef.current?.close();
     const es = new EventSource("/api/v1/events");
     sseRef.current = es;
+    es.addEventListener("open", () => {
+      syncSchedulerRef.current?.onSseOpen();
+    });
+    es.addEventListener("error", () => {
+      syncSchedulerRef.current?.onSseError();
+    });
     es.addEventListener("status", (ev: MessageEvent) => {
       try {
         const payload = JSON.parse(ev.data) as {
@@ -335,6 +365,7 @@ export function App() {
           extension?: StatusResponse["extension"];
           channels?: StatusResponse["channels"];
           route_order?: StatusResponse["route_order"];
+          primary_route?: StatusResponse["primary_route"];
           route_health?: StatusResponse["route_health"];
           cold_start_fastlane?: boolean;
           cache_fallback_any?: boolean;
@@ -357,6 +388,7 @@ export function App() {
             ...(payload.extension ? { extension: payload.extension } : {}),
             ...(payload.channels ? { channels: payload.channels } : {}),
             ...(payload.route_order ? { route_order: payload.route_order } : {}),
+            ...(payload.primary_route ? { primary_route: payload.primary_route } : {}),
             ...(payload.route_health ? { route_health: payload.route_health } : {}),
             ...(typeof payload.cold_start_fastlane === "boolean"
               ? { cold_start_fastlane: payload.cold_start_fastlane }
@@ -373,6 +405,16 @@ export function App() {
         // ignore malformed SSE frame
       }
     });
+    es.addEventListener("live", (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data) as LiveSnapshot;
+        if (!payload || typeof payload !== "object") return;
+        setLive(payload);
+        setData((prev) => mergeLiveIntoStatus(prev, payload));
+      } catch {
+        // ignore malformed live SSE frame
+      }
+    });
   };
 
   // Full initialization (runs on startup AND after Token login — M-04)
@@ -383,9 +425,12 @@ export function App() {
       if (redirectedHash) {
         setRouteState(parseHashRoute(redirectedHash));
       }
-      const st = await loadStatus();
+      const st = await loadStatus(undefined, { silent: true });
       if (st) {
-        await Promise.all([loadModelsList(), detectDevice()]);
+        await Promise.all([
+          loadModelsList(undefined, { silent: true }),
+          detectDevice({ silent: true }),
+        ]);
         await initDesktopBridge(st.platform, {
           onUpdateChecked: (payload) => {
             setRouteState({ route: "updates", subPath: "" });
@@ -439,18 +484,37 @@ export function App() {
     if (initialLoading || needsAuth || managerStopped) return;
 
     let active = true;
-    const timer = setInterval(() => {
-      if (document.hidden) return;
-      void loadStatus().catch((err) => {
-        if (active && err instanceof ApiError && err.status === 401) {
-          requestLogin();
-        }
-      });
-    }, 12000);
+    const scheduler = createStatusSyncScheduler({
+      fallbackIntervalMs: STATUS_FALLBACK_POLL_MS,
+      isHidden: () => document.hidden,
+      onRefresh: () => {
+        void loadStatus(undefined, { silent: true }).catch((err) => {
+          if (active && err instanceof ApiError && err.status === 401) {
+            requestLogin();
+          }
+        });
+      },
+    });
+    syncSchedulerRef.current = scheduler;
+    scheduler.start();
+    if (sseRef.current?.readyState === EventSource.OPEN) {
+      scheduler.onSseOpen();
+    } else if (sseRef.current?.readyState === EventSource.CLOSED) {
+      scheduler.onSseError();
+    }
+
+    const onVisibility = () => {
+      scheduler.onVisibilityChange(document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       active = false;
-      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      scheduler.stop();
+      if (syncSchedulerRef.current === scheduler) {
+        syncSchedulerRef.current = null;
+      }
     };
   }, [initialLoading, needsAuth, managerStopped]);
 
@@ -648,7 +712,7 @@ export function App() {
 
 
   return (
-    <>
+    <LiveSnapshotContext.Provider value={live}>
       <Titlebar locale={locale} platform={data?.platform || ""} />
 
       <div class="mg-shell">
@@ -874,6 +938,7 @@ export function App() {
                       return (
                         <OverviewPage
                           data={data}
+                          live={live}
                           locale={locale}
                           onRefresh={async () => {
                             await loadStatus();
@@ -1009,6 +1074,8 @@ export function App() {
                           onManagerQuit={() => {
                             sseRef.current?.close();
                             sseRef.current = null;
+                            setLive(null);
+                            syncSchedulerRef.current?.stop();
                             setManagerStopped(true);
                           }}
                         />
@@ -1068,6 +1135,6 @@ export function App() {
 
       <ConfirmHost lang={uiLang} />
       <ToastViewport lang={uiLang} />
-    </>
+    </LiveSnapshotContext.Provider>
   );
 }

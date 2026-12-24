@@ -10,6 +10,7 @@ import {
   type ChannelView,
   type RouteHealth,
 } from "./llm-types";
+import type { PrimaryRoute } from "./types";
 
 /** 冷却倒计时（纯函数，避免引入 api/design-system 运行时）。 */
 function formatCountdown(untilIso: string | undefined, now: number): string {
@@ -378,9 +379,9 @@ export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): Las
   return !(fromItem.at > fromSession.at) ? fromSession : fromItem;
 }
 
-/** 格式化云端渠道的只读并发状态灰字：「并发 8 · 排队 0」。无有效上限时返回空串。 */
+/** 格式化渠道的只读并发状态灰字：带 active 时「在飞 a / 上限 n · 排队 m」，否则「并发 n · 排队 m」。无有效上限时返回空串。 */
 export function formatConcurrencyLine(
-  health?: Pick<RouteHealth, "concurrency_limit" | "waiting"> | null,
+  health?: Pick<RouteHealth, "concurrency_limit" | "waiting" | "active"> | null,
   en = false,
 ): string {
   const rawLimit = health?.concurrency_limit;
@@ -393,6 +394,13 @@ export function formatConcurrencyLine(
     typeof rawWaiting === "number" && Number.isFinite(rawWaiting) && rawWaiting > 0
       ? Math.floor(rawWaiting)
       : 0;
+  const rawActive = health?.active;
+  if (typeof rawActive === "number" && Number.isFinite(rawActive)) {
+    const active = rawActive > 0 ? Math.floor(rawActive) : 0;
+    return en
+      ? `Active ${active} / ${limit} · Queue ${waiting}`
+      : `在飞 ${active} / 上限 ${limit} · 排队 ${waiting}`;
+  }
   return en ? `Concurrency ${limit} · Queue ${waiting}` : `并发 ${limit} · 排队 ${waiting}`;
 }
 
@@ -438,17 +446,21 @@ export function deriveChannelStatus(input: {
   return { tone: "ok", text: en ? "Ready" : "正常" };
 }
 
-/** 判断本地模型是否处于「排在可用云端之后、且当前未在运行」的备用状态。 */
+/** 判断本地模型是否处于「排在可用云端之后、且当前未在运行」的备用状态。优先使用后端 primary_route。 */
 export function isLocalStandby(input: {
   rows: RouteRowLike[];
   health: Record<string, RouteHealth>;
   localDeployed: boolean;
   localState: string;
+  primaryRoute?: PrimaryRoute | null;
 }): boolean {
-  const { rows, health, localDeployed, localState } = input;
+  const { rows, health, localDeployed, localState, primaryRoute } = input;
   if (!localDeployed) return false;
   if (localState === "running" || localState === "starting" || localState === "loading") {
     return false;
+  }
+  if (primaryRoute && typeof primaryRoute.kind === "string") {
+    return primaryRoute.kind === "cloud";
   }
   const localIdx = rows.findIndex((r) => r.id === LOCAL_ROUTE_ID && isRouteParticipating(r, localDeployed));
   if (localIdx <= 0) return false;
@@ -547,12 +559,13 @@ export function isRouteParticipating(row: RouteRowLike, localDeployed = true): b
   return Boolean(row.channel?.enabled);
 }
 
-/** 计算路由统计、序号映射与冷启动快通道生效状态：序号与统计都只算真正参与路由的行。 */
+/** 计算路由统计、序号映射与冷启动快通道生效状态：第一路由优先使用后端 primary_route。 */
 export function computeRouteMetrics(
   rows: RouteRowLike[],
-  options?: { localDeployed?: boolean },
+  options?: { localDeployed?: boolean; primaryRoute?: PrimaryRoute | null },
 ) {
   const localDeployed = options?.localDeployed ?? true;
+  const primaryRoute = options?.primaryRoute;
   const participatingRows = rows.filter((r) => isRouteParticipating(r, localDeployed));
   const orderLabels: Record<string, string> = {};
   let nextNum = 0;
@@ -565,8 +578,16 @@ export function computeRouteMetrics(
   const localUndeployed = rows.some(
     (r) => r.id === LOCAL_ROUTE_ID && r.inRoute && !localDeployed,
   );
-  const firstEnabledId = participatingRows[0]?.id ?? null;
-  const localFirst = firstEnabledId === LOCAL_ROUTE_ID;
+  const firstEnabledId =
+    primaryRoute && typeof primaryRoute.kind === "string"
+      ? primaryRoute.kind === "none"
+        ? null
+        : primaryRoute.id || null
+      : (participatingRows[0]?.id ?? null);
+  const localFirst =
+    primaryRoute && typeof primaryRoute.kind === "string"
+      ? primaryRoute.kind === "local"
+      : firstEnabledId === LOCAL_ROUTE_ID;
   const hasAvailableCloud = participatingRows.some(
     (r) => r.id !== LOCAL_ROUTE_ID && Boolean(r.channel?.has_key),
   );

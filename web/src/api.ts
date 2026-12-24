@@ -1,4 +1,4 @@
-import { confirmAction } from "@shared/design-system";
+import { confirmAction } from "@shared/design-system/feedback";
 import { resolveExchangeHash } from "./long-task";
 
 export class ApiError extends Error {
@@ -121,12 +121,17 @@ export async function api<T = any>(
     trace?: string;
     tokenOverride?: string;
     suppressAuthTrigger?: boolean;
+    /** 后台/轮询/SSE 触发的静默请求，不上报 POST /api/v1/ui-events。 */
+    silent?: boolean;
   } = {},
 ): Promise<T> {
   const rootTrace = options.trace || newTrace();
   const span = childTrace(rootTrace);
   const started = performance.now();
-  recordUiTrace(span, "request.start", "started");
+  const traceUi = (phase: string, outcome: string, durationMs = 0) => {
+    if (!options.silent) recordUiTrace(span, phase, outcome, durationMs);
+  };
+  traceUi("request.start", "started");
 
   const headers: Record<string, string> = {
     traceparent: span,
@@ -149,10 +154,10 @@ export async function api<T = any>(
     });
   } catch (err: any) {
     if (err?.name === "AbortError" || options.signal?.aborted) {
-      recordUiTrace(span, "request.end", "cancelled", performance.now() - started);
+      traceUi("request.end", "cancelled", performance.now() - started);
       throw new ApiError("cancelled", 0);
     }
-    recordUiTrace(span, "request.failed", "failed", performance.now() - started);
+    traceUi("request.failed", "failed", performance.now() - started);
     throw new ApiError("networkError", 0, err?.message);
   }
 
@@ -162,13 +167,12 @@ export async function api<T = any>(
     try {
       data = JSON.parse(text);
     } catch {
-      recordUiTrace(span, "request.end", "failed", performance.now() - started);
+      traceUi("request.end", "failed", performance.now() - started);
       throw new ApiError("invalid_response", response.status);
     }
   }
 
-  recordUiTrace(
-    span,
+  traceUi(
     "request.end",
     response.ok ? "success" : "failed",
     performance.now() - started,

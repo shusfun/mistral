@@ -159,6 +159,7 @@ export function ModelsPage({
     backendArg = selectedBackend,
     repoArg = activeRepo,
     reposOverride?: CatalogRepo[],
+    silent = false,
   ) => {
     setLoadingAssets(true);
     try {
@@ -175,7 +176,7 @@ export function ModelsPage({
         backend_resolved?: string;
         backend_reason?: string;
         backend_gpu?: string;
-      }>(`/api/v1/assets?${params.toString()}`);
+      }>(`/api/v1/assets?${params.toString()}`, undefined, { silent });
 
       const nextEngine = res.engine || null;
       const nextModels = res.models || [];
@@ -227,16 +228,18 @@ export function ModelsPage({
     if (modelsSessionCache.loaded) return;
     void (async () => {
       try {
-        const cat = await api<{ repositories: CatalogRepo[] }>("/api/v1/catalog");
+        const cat = await api<{ repositories: CatalogRepo[] }>("/api/v1/catalog", undefined, {
+          silent: true,
+        });
         const repos = cat.repositories || [];
         setRepositories(repos);
         const first = repos[0]?.id || "";
         setSelectedRepo(first);
         modelsSessionCache.repositories = repos;
         modelsSessionCache.selectedRepo = first;
-        await fetchAssets(false, selectedBackend, first, repos);
+        await fetchAssets(false, selectedBackend, first, repos, true);
       } catch {
-        await fetchAssets(false, selectedBackend, "");
+        await fetchAssets(false, selectedBackend, "", undefined, true);
       }
     })();
   }, []);

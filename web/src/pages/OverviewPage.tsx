@@ -37,17 +37,19 @@ import {
 import { formatOperationKind } from "../operation-labels";
 import { LOCAL_ROUTE_ID } from "../llm-types";
 import { countdown, formatCount, relativeTime } from "../llm-api";
-import type { OperationItem, RouteId, StatusResponse } from "../types";
+import type { LiveSnapshot, OperationItem, RouteId, StatusResponse } from "../types";
 import { PageHeader, Section, StatusDot, Tag, type Tone } from "../ui/primitives";
 
 export function OverviewPage({
   data,
+  live,
   locale,
   active = true,
   onRefresh,
   onNavigate,
 }: {
   data: StatusResponse;
+  live?: LiveSnapshot | null;
   locale: ManagerLocale;
   active?: boolean;
   onRefresh: () => Promise<void>;
@@ -163,7 +165,10 @@ export function OverviewPage({
       return ch ? { id, inRoute: true, channel: ch } : null;
     })
     .filter((r): r is RouteRowLike => r !== null);
-  const routeMetrics = computeRouteMetrics(routeRows, { localDeployed: ready });
+  const routeMetrics = computeRouteMetrics(routeRows, {
+    localDeployed: ready,
+    primaryRoute: data.primary_route,
+  });
 
   const routes = routeRows.map((row) => {
     const participating = isRouteParticipating(row, ready);
@@ -184,6 +189,7 @@ export function OverviewPage({
           health,
           localDeployed: ready,
           localState: st.state,
+          primaryRoute: data.primary_route,
         }),
         now,
         en,
@@ -514,7 +520,7 @@ export function OverviewPage({
         ) : null}
       </Section>
 
-      <StatsCard active={active} locale={locale} refreshKey={st.updated_at} />
+      <StatsCard active={active} locale={locale} statsVersion={live?.stats_version} />
 
       <SettingGroup
         title={en ? "Clients" : "客户端"}

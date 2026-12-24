@@ -1,7 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { IconChevronRight, SegmentedControl } from "@shared/design-system";
 import { api } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
+import { useLiveSnapshot } from "../live-context";
+import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
 import { formatCount } from "../llm-api";
 import {
   formatStatsClientName,
@@ -19,44 +21,132 @@ import { DataTable, EmptyState, Section, Skeleton, Tag, type Column } from "../u
 export function StatsCard({
   locale,
   active = true,
-  refreshKey,
+  statsVersion,
 }: {
   locale: ManagerLocale;
   active?: boolean;
-  refreshKey?: string;
+  statsVersion?: number;
 }) {
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const live = useLiveSnapshot();
+  const effectiveVersion = statsVersion ?? live?.stats_version;
   const [windowKey, setWindowKey] = useState<StatsWindow>("today");
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === "undefined" || !document.hidden,
+  );
+  const isVisible = active && pageVisible;
 
-  useEffect(() => {
-    if (!active) return;
+  const mountedRef = useRef(true);
+  const windowRef = useRef<StatsWindow>(windowKey);
+  const uiLangRef = useRef(uiLang);
+  const fetchCtrlRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const refreshCtrlRef = useRef<StatsRefreshController | null>(null);
+  const initialMountRef = useRef(true);
+
+  windowRef.current = windowKey;
+  uiLangRef.current = uiLang;
+
+  const runFetch = (showLoading: boolean, silent: boolean) => {
+    fetchCtrlRef.current?.abort();
     const ctrl = new AbortController();
-    let mounted = true;
-    setLoading(true);
-    setErrorText("");
-    api<StatsResponse>(`/api/v1/stats?window=${encodeURIComponent(windowKey)}`, undefined, {
+    fetchCtrlRef.current = ctrl;
+    const seq = ++reqSeqRef.current;
+    const targetWindow = windowRef.current;
+    if (showLoading) {
+      setLoading(true);
+      setStats(null);
+      setErrorText("");
+    }
+    api<StatsResponse>(`/api/v1/stats?window=${encodeURIComponent(targetWindow)}`, undefined, {
       signal: ctrl.signal,
+      silent,
     })
       .then((res) => {
-        if (!mounted) return;
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
         setStats(res);
+        setErrorText("");
         setLoading(false);
       })
       .catch((err) => {
-        if (!mounted || err?.code === "cancelled" || err?.message === "cancelled") return;
-        setErrorText(formatStatsErrorLabel(err?.message || "request_failed", uiLang));
-        setLoading(false);
+        if (
+          !mountedRef.current ||
+          seq !== reqSeqRef.current ||
+          err?.code === "cancelled" ||
+          err?.message === "cancelled"
+        ) {
+          return;
+        }
+        if (showLoading) {
+          setErrorText(formatStatsErrorLabel(err?.message || "request_failed", uiLangRef.current));
+          setLoading(false);
+        }
       });
-    return () => {
-      mounted = false;
-      ctrl.abort();
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const onVisibility = () => {
+      setPageVisible(!document.hidden);
     };
-  }, [active, windowKey, refreshKey, uiLang]);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const controller = createStatsRefreshController({
+      onFetch: (reason, showLoading) => {
+        runFetch(showLoading, reason === "live");
+      },
+    });
+    refreshCtrlRef.current = controller;
+
+    // 首次挂载静默拉取当前时间窗
+    if (active && (typeof document === "undefined" || !document.hidden)) {
+      initialMountRef.current = false;
+      runFetch(true, true);
+    }
+
+    return () => {
+      mountedRef.current = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+      fetchCtrlRef.current?.abort();
+      controller.dispose();
+      refreshCtrlRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isVisible) {
+      refreshCtrlRef.current?.onActive(false);
+      return;
+    }
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      runFetch(true, true);
+      return;
+    }
+    refreshCtrlRef.current?.onActive(true);
+  }, [isVisible]);
+
+  useEffect(() => {
+    refreshCtrlRef.current?.onVersion(effectiveVersion, isVisible);
+  }, [effectiveVersion, isVisible]);
+
+  const handleWindowChange = (next: StatsWindow) => {
+    if (next === windowKey) return;
+    windowRef.current = next;
+    setWindowKey(next);
+    setExpandedKey(null);
+    // 用户切换时间窗：取消挂起的实时刷新，进入加载态并正常上报请求事件
+    if (refreshCtrlRef.current) {
+      refreshCtrlRef.current.onWindowChange();
+    } else {
+      runFetch(true, false);
+    }
+  };
 
   const toggleExpand = (key: string) => {
     setExpandedKey((prev) => (prev === key ? null : key));
@@ -75,6 +165,12 @@ export function StatsCard({
           {rt.model ? <span class="ui-muted stats-model-sub">{rt.model}</span> : null}
         </span>
       ),
+    },
+    {
+      key: "requests",
+      header: en ? "Requests" : "请求数",
+      align: "end",
+      render: (rt) => (typeof rt.request_count === "number" ? formatCount(rt.request_count, en) : "–"),
     },
     {
       key: "segments",
@@ -127,6 +223,12 @@ export function StatsCard({
           </button>
         );
       },
+    },
+    {
+      key: "requests",
+      header: en ? "Requests" : "请求数",
+      align: "end",
+      render: (c) => (typeof c.request_count === "number" ? formatCount(c.request_count, en) : "–"),
     },
     {
       key: "segments",
@@ -240,10 +342,14 @@ export function StatsCard({
       description={
         summary.hasData
           ? en
-            ? `${formatCount(summary.totalSegments, en)} segments · ${formatCount(summary.totalChars, en)} chars${
+            ? `${
+                summary.totalRequests !== null ? `${formatCount(summary.totalRequests, en)} requests · ` : ""
+              }${formatCount(summary.totalSegments, en)} segments · ${formatCount(summary.totalChars, en)} chars${
                 summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, en)} fallbacks` : ""
               }`
-            : `共 ${formatCount(summary.totalSegments, en)} 段 · ${formatCount(summary.totalChars, en)} 字符${
+            : `${
+                summary.totalRequests !== null ? `共 ${formatCount(summary.totalRequests, en)} 次请求 · ` : "共 "
+              }${formatCount(summary.totalSegments, en)} 段 · ${formatCount(summary.totalChars, en)} 字符${
                 summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, en)} 次` : ""
               }`
           : en
@@ -259,10 +365,7 @@ export function StatsCard({
             { value: "1h", label: en ? "1h" : "最近 1 小时" },
             { value: "24h", label: en ? "24h" : "24 小时" },
           ]}
-          onChange={(next) => {
-            setWindowKey(next);
-            setExpandedKey(null);
-          }}
+          onChange={handleWindowChange}
         />
       }
       flush

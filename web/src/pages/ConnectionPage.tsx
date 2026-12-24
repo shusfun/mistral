@@ -80,10 +80,12 @@ export function ConnectionPage({
   const [revDomain, setRevDomain] = useState("*");
   const [revError, setRevError] = useState<{ source?: string; translation?: string }>({});
 
-  const loadRevisions = async () => {
+  const loadRevisions = async (options?: { silent?: boolean }) => {
     try {
       const res = await api<{ revisions: RevisionItem[] }>(
         "/api/v1/revisions?limit=100",
+        undefined,
+        { silent: options?.silent },
       );
       setRevisions(res.revisions || []);
     } catch {
@@ -92,7 +94,7 @@ export function ConnectionPage({
   };
 
   useEffect(() => {
-    void loadRevisions();
+    void loadRevisions({ silent: true });
   }, []);
 
   const ensureToken = async (): Promise<string> => {

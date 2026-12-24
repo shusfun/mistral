@@ -125,13 +125,13 @@ export function DeploymentsPage({
   const capGateRef = useRef(createRequestGate());
   const recGateRef = useRef(createRequestGate());
 
-  const loadCapabilities = async (backend: string) => {
+  const loadCapabilities = async (backend: string, options?: { silent?: boolean }) => {
     const ticket = capGateRef.current.next();
     try {
       const res = await api<CapabilitiesResponse>(
         `/api/v1/capabilities?backend=${encodeURIComponent(backend)}`,
         undefined,
-        { signal: ticket.signal },
+        { signal: ticket.signal, silent: options?.silent },
       );
       if (ticket.isCurrent()) {
         setCapabilities(res);
@@ -161,7 +161,7 @@ export function DeploymentsPage({
       setFormIsq("");
       setFormBatchTokens(0);
       setRecommendation(null);
-      void loadCapabilities(data.settings.backend || "auto");
+      void loadCapabilities(data.settings.backend || "auto", { silent: true });
       return;
     }
     if (editingDep) {
@@ -194,7 +194,7 @@ export function DeploymentsPage({
       setFormIsq(editingDep.tuning?.isq || "");
       setFormBatchTokens(editingDep.tuning?.batch_tokens || 0);
       setRecommendation(null);
-      void loadCapabilities(editingDep.backend || "auto");
+      void loadCapabilities(editingDep.backend || "auto", { silent: true });
     }
   }, [subPath, editingDep?.id, installedModels.length]);
 

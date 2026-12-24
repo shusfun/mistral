@@ -14,7 +14,7 @@ import type {
 } from "./llm-types";
 
 export const llmApi = {
-  listChannels: (options?: { signal?: AbortSignal }) =>
+  listChannels: (options?: { signal?: AbortSignal; silent?: boolean }) =>
     api<ChannelsResponse>("/api/v1/channels", undefined, options),
 
   saveChannel: (channel: ChannelDraft) => {
@@ -65,7 +65,8 @@ export const llmApi = {
   testDraft: (draft: ChannelProbeDraft, options?: { signal?: AbortSignal }) =>
     api<ChannelTestResult>("/api/v1/channels/test", draft, options),
 
-  cacheStats: () => api<CacheStatsResponse>("/api/v1/cache/stats"),
+  cacheStats: (options?: { signal?: AbortSignal; silent?: boolean }) =>
+    api<CacheStatsResponse>("/api/v1/cache/stats", undefined, options),
 
   clearCache: (target: CacheClearTarget) =>
     api<{ ok: boolean; cleared?: number; vacuumed?: boolean }>("/api/v1/cache/clear", target),
