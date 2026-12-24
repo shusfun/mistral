@@ -22,6 +22,11 @@ func TestTranslateDesktopSkipsVerbatimFencedCode(t *testing.T) {
 		seenBodies = append(seenBodies, string(b))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		// The two prose paragraphs arrive as one batch (ADR 0018).
+		if strings.Contains(string(b), `\u003c\u003c\u003cSEG:t0`) {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[{\"id\":\"t0\",\"text\":\"已翻译\"},{\"id\":\"t1\",\"text\":\"已翻译\"}]"}}]}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"已翻译"}}]}`))
 	}))
 	defer cloudSrv.Close()
@@ -74,8 +79,8 @@ func TestTranslateDesktopSkipsVerbatimFencedCode(t *testing.T) {
 	mu.Lock()
 	calls := append([]string(nil), seenBodies...)
 	mu.Unlock()
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 upstream calls (only prose), got %d: %v", len(calls), calls)
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 batched upstream call (only prose), got %d: %v", len(calls), calls)
 	}
 	for i, body := range calls {
 		if strings.Contains(body, "function add") || strings.Contains(body, "```js") {
