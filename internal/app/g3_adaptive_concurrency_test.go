@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,10 +53,11 @@ func TestG3DefaultConcurrencyLimitIs8(t *testing.T) {
 	a.mu.Unlock()
 
 	segs := make([]map[string]any, 10)
+	longPad := strings.Repeat("segment ", 40) // > cloudBatchSingleLimit (300) so H3 keeps 10 concurrent cloud calls
 	for i := range segs {
 		segs[i] = map[string]any{
 			"index":    i,
-			"source":   "G3 default segment " + string(rune('A'+i)),
+			"source":   longPad + "G3 default segment " + string(rune('A'+i)),
 			"priority": 0,
 		}
 	}

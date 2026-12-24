@@ -362,23 +362,37 @@ type StreamTranslateRequest struct {
 }
 
 type routeWaiter struct {
-	mu     sync.Mutex
-	sem    *prioritySemaphore
-	waiter *priorityWaiter
+	mu         sync.Mutex
+	sem        *prioritySemaphore
+	waiter     *priorityWaiter
+	onPriority func(priority int) bool
 }
 
 func (rw *routeWaiter) set(sem *prioritySemaphore, w *priorityWaiter) {
 	rw.mu.Lock()
 	rw.sem = sem
 	rw.waiter = w
+	rw.onPriority = nil
+	rw.mu.Unlock()
+}
+
+func (rw *routeWaiter) setCallback(fn func(priority int) bool) {
+	rw.mu.Lock()
+	rw.sem = nil
+	rw.waiter = nil
+	rw.onPriority = fn
 	rw.mu.Unlock()
 }
 
 func (rw *routeWaiter) reprioritize(priority int) bool {
 	rw.mu.Lock()
+	fn := rw.onPriority
 	sem := rw.sem
 	w := rw.waiter
 	rw.mu.Unlock()
+	if fn != nil {
+		return fn(priority)
+	}
 	if sem == nil || w == nil {
 		return false
 	}
@@ -990,14 +1004,14 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := root.ensureBreakers()
-	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter, matchedGlossary []store.GlossaryEntry) (string, string, error) {
+	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, prio int, rw *routeWaiter, matchedGlossary []store.GlossaryEntry, segStat *segmentStatTracker) (string, string, error) {
 		ok, isProbe := br.allow(rt.id)
 		if !ok {
 			return "", "", errors.New("route_unavailable")
 		}
 		chLim := root.ensureChannelLimiter(rt.id)
 		chSem := chLim.sem
-		w := chSem.reserve(seg.Priority)
+		w := chSem.reserve(prio)
 		if rw != nil {
 			rw.set(chSem, w)
 		}
@@ -1016,6 +1030,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release()
 		}()
+		if segStat != nil {
+			segStat.req(rt.id, rt.model, 1)
+		}
 		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(ctx, rt.channel, "", seg.Source, tgtLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
@@ -1080,7 +1097,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	for i := range groups {
 		routeWaiters[i] = &routeWaiter{}
 	}
-	if streamEntry != nil {
+	registerStreamPlaces := func() {
+		if streamEntry == nil {
+			return
+		}
 		byIndex := make(map[int]*routeWaiter, len(pendingSegs))
 		for i, g := range groups {
 			for _, m := range g.members {
@@ -1119,7 +1139,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	runLocal := func(ctx context.Context, seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter) (string, error) {
+	runLocal := func(ctx context.Context, seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter, segStat *segmentStatTracker) (string, string, error) {
 		if target != nil && !localActiveEager {
 			target.mu.Lock()
 			target.state.Active++
@@ -1136,10 +1156,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-readyCh:
 		case <-ctx.Done():
-			return "", errors.New("cancelled")
+			return "", "", errors.New("cancelled")
 		}
 		if err := getLocalErr(); err != nil {
-			return "", err
+			return "", "", err
 		}
 		w := *place
 		*place = nil
@@ -1153,7 +1173,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
-			return "", errors.New("cancelled")
+			return "", "", errors.New("cancelled")
 		}
 		defer func() {
 			if rw != nil {
@@ -1172,7 +1192,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}
 		target.mu.Unlock()
 		if !running {
-			return "", errors.New("engine_exited")
+			return "", "", errors.New("engine_exited")
+		}
+		if segStat != nil {
+			segStat.req("local", modelName, 1)
 		}
 		out, err := root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
 		if err != nil && err.Error() == "engine_inference_failed" {
@@ -1180,22 +1203,23 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-time.After(localRetryDelay):
 			case <-ctx.Done():
-				return "", errors.New("cancelled")
+				return "", "", errors.New("cancelled")
 			}
 			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "retry", "index", seg.Index, "channel", "local", "route_id", "local", "error", "engine_inference_failed", "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+			if segStat != nil {
+				segStat.req("local", modelName, 1)
+			}
 			out, err = root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
 		}
-		return out, err
+		return out, modelName, err
 	}
 
-	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
+	executeGroupFrom := func(ctx context.Context, g *segGroup, startRouteIdx, prio int, place **priorityWaiter, rw *routeWaiter, segStat *segmentStatTracker, matchedGlossary []store.GlossaryEntry, segSuffix string, initErr error, initChannel, initRouteID, initFallback string) streamTranslateResult {
 		seg := g.leader
-		segStat := root.newSegmentStat(r, seg.Source, len(g.members))
-		matchedGlossary := root.matchGlossary(tgtLang, seg.Source)
-		segSuffix := glossaryScopeDigest(matchedGlossary)
-		var res streamTranslateResult
-		var bestErr error
-		var bestChannel, bestRouteID string
+		res := streamTranslateResult{fallbackReason: initFallback}
+		bestErr := initErr
+		bestChannel := initChannel
+		bestRouteID := initRouteID
 		triedFastlaneIdx := -1
 		recordCandidate := func(ch, routeID string, err error) {
 			if err == nil {
@@ -1209,7 +1233,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Cold-start viewport fast path: while local (first route) is loading, viewport segments (priority 0) try next available cloud route first.
-		if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
+		if startRouteIdx == 0 && localIsFirst && cfg.ColdStartFastlane && prio == 0 && firstCloudIdx >= 0 {
 			localCurrentlyReady := isLocalImmediatelyReady
 			if !localCurrentlyReady {
 				if ch := getLocalReadyCh(); ch != nil {
@@ -1226,7 +1250,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					if rt.kind == "local" {
 						continue
 					}
-					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw, matchedGlossary)
+					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, prio, rw, matchedGlossary, segStat)
 					if cErr == nil {
 						segStat.ok(rt.id, rt.model)
 						if rt.kind != "deepl" && len(matchedGlossary) > 0 {
@@ -1259,7 +1283,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		for ri, rt := range routes {
+		for ri := startRouteIdx; ri < len(routes); ri++ {
+			rt := routes[ri]
 			if ctx.Err() != nil {
 				res.err = errors.New("cancelled")
 				res.channel = bestChannel
@@ -1270,7 +1295,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if rt.kind == "local" {
-				lTr, lErr := runLocal(ctx, seg, place, rw)
+				lTr, _, lErr := runLocal(ctx, seg, place, rw, segStat)
 				if lErr == nil {
 					segStat.ok("local", rt.model)
 					res = streamTranslateResult{
@@ -1290,7 +1315,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("local", "local", lErr)
 				continue
 			}
-			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw, matchedGlossary)
+			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, prio, rw, matchedGlossary, segStat)
 			if cErr == nil {
 				segStat.ok(rt.id, rt.model)
 				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
@@ -1329,30 +1354,137 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		return res
 	}
 
+	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
+		segStat := root.newSegmentStat(r, g.leader.Source, len(g.members))
+		matchedGlossary := root.matchGlossary(tgtLang, g.leader.Source)
+		segSuffix := glossaryScopeDigest(matchedGlossary)
+		return executeGroupFrom(ctx, g, 0, g.leader.Priority, place, rw, segStat, matchedGlossary, segSuffix, nil, "", "", "")
+	}
+
 	inflightTbl := getAppInflight(root)
+	finishInflight := func(flightKey string, call *inflightTranslation, res streamTranslateResult) {
+		call.result = res
+		inflightTbl.mu.Lock()
+		if inflightTbl.calls[flightKey] == call {
+			delete(inflightTbl.calls, flightKey)
+		}
+		inflightTbl.mu.Unlock()
+		close(call.done)
+	}
+
+	emitGroupResult := func(g *segGroup, res streamTranslateResult) {
+		if streamCtx.Err() != nil {
+			return
+		}
+		if res.err == nil && res.tr != "" {
+			if st != nil && res.scopeUsed != "" {
+				_ = st.EnqueueModelCache([]store.ModelCacheEntry{{
+					Source:      g.leader.Source,
+					Translation: res.tr,
+					SourceLang:  srcLang,
+					TargetLang:  tgtLang,
+					Channel:     res.channel,
+					Scope:       res.scopeUsed,
+				}})
+			}
+			countMu.Lock()
+			completedCount += len(g.members)
+			if detectedSourceLang == "" && res.detectedSourceLang != "" {
+				detectedSourceLang = res.detectedSourceLang
+			}
+			countMu.Unlock()
+			for _, m := range g.members {
+				ev := map[string]any{
+					"type":        "segment",
+					"index":       m.Index,
+					"translation": res.tr,
+					"channel":     res.channel,
+					"route_id":    res.routeID,
+					"model":       res.modelName,
+				}
+				if res.detectedSourceLang != "" {
+					ev["detected_source_lang"] = res.detectedSourceLang
+				}
+				if res.fallbackReason != "" {
+					ev["fallback_reason"] = res.fallbackReason
+				}
+				_ = sendEvent(ev)
+			}
+			return
+		}
+		errCode := "translation_failed"
+		if res.err != nil {
+			errCode = res.err.Error()
+		}
+		countMu.Lock()
+		failedCount += len(g.members)
+		countMu.Unlock()
+		for _, m := range g.members {
+			slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", m.Index, "channel", res.channel, "route_id", res.routeID, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+			ev := map[string]any{
+				"type":  "segment",
+				"index": m.Index,
+				"error": errCode,
+			}
+			if res.routeID != "" {
+				ev["route_id"] = res.routeID
+			}
+			if res.retryAfterSecs > 0 {
+				ev["retry_after_seconds"] = res.retryAfterSecs
+			}
+			_ = sendEvent(ev)
+		}
+	}
+
 	var wg sync.WaitGroup
 	var cancelledByPreempt atomic.Bool
-	for i, g := range groups {
-		g := g
-		place := places[i]
-		rw := routeWaiters[i]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() {
-				if place != nil && localSem != nil {
-					localSem.cancel(place)
-				}
-			}()
-			if streamCtx.Err() != nil {
-				return
-			}
 
+	// Wait on an inflight translation on behalf of this stream and emit the result or detach on disconnect.
+	waitInflightAndEmit := func(g *segGroup, flightKey string, call *inflightTranslation) {
+		var res streamTranslateResult
+		select {
+		case <-call.done:
+			res = call.result
+		case <-streamCtx.Done():
+			select {
+			case <-preemptCh:
+				cancelledByPreempt.Store(true)
+			default:
+			}
+			// Same lock order as the join path (table -> call): once the last waiter leaves,
+			// the call is unlinked before cancel so no new waiter can attach to a cancelled flight.
+			inflightTbl.mu.Lock()
+			call.mu.Lock()
+			call.waiters--
+			lastWaiter := call.waiters == 0
+			call.mu.Unlock()
+			if lastWaiter && inflightTbl.calls[flightKey] == call {
+				delete(inflightTbl.calls, flightKey)
+			}
+			inflightTbl.mu.Unlock()
+			if lastWaiter {
+				call.cancel()
+			}
+			return
+		}
+		emitGroupResult(g, res)
+	}
+
+	firstRouteBatchable := len(routes) > 0 && canBatchCloudRoute(routes[0]) && !coldViewportCloud
+	if firstRouteBatchable {
+		rt := routes[0]
+		type groupFlight struct {
+			idx          int
+			flightKey    string
+			call         *inflightTranslation
+			flightCtx    context.Context
+			flightCancel context.CancelFunc
+			joined       bool
+		}
+		flights := make([]groupFlight, len(groups))
+		var batchCandidates []int
+		for i, g := range groups {
 			flightKey := g.key
-			if coldViewportCloud && g.leader.Priority == 0 {
-				flightKey += "\x00fast"
-			}
-
 			inflightTbl.mu.Lock()
 			call, exists := inflightTbl.calls[flightKey]
 			if exists {
@@ -1360,11 +1492,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				call.waiters++
 				call.mu.Unlock()
 				inflightTbl.mu.Unlock()
-				// Release our unused pre-reserved local slot while waiting on the in-flight leader.
-				if place != nil && localSem != nil {
-					localSem.cancel(place)
-					place = nil
-				}
+				flights[i] = groupFlight{idx: i, flightKey: flightKey, call: call, joined: true}
 			} else {
 				flightCtx, flightCancel := context.WithCancel(context.Background())
 				call = &inflightTranslation{
@@ -1374,115 +1502,470 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				}
 				inflightTbl.calls[flightKey] = call
 				inflightTbl.mu.Unlock()
+				flights[i] = groupFlight{idx: i, flightKey: flightKey, call: call, flightCtx: flightCtx, flightCancel: flightCancel}
+				batchCandidates = append(batchCandidates, i)
+			}
+		}
 
-				leaderPlace := place
-				place = nil
+		planItems := make([]batchPlanItem, len(batchCandidates))
+		for k, gi := range batchCandidates {
+			planItems[k] = batchPlanItem{
+				Priority: groups[gi].leader.Priority,
+				Runes:    utf8.RuneCountInString(groups[gi].leader.Source),
+			}
+		}
+		plannedBatches := planCloudBatches(planItems)
+
+		type cloudBatchMember struct {
+			gi              int
+			g               *segGroup
+			rw              *routeWaiter
+			flight          groupFlight
+			segStat         *segmentStatTracker
+			matchedGlossary []store.GlossaryEntry
+			segSuffix       string
+			detached        bool
+			cancelled       bool
+			detachedPrio    int
+			detachCh        chan struct{}
+			doneCh          chan streamTranslateResult
+		}
+		type cloudBatchJob struct {
+			mu         sync.Mutex
+			priority   int
+			dispatched bool
+			sem        *prioritySemaphore
+			waiter     *priorityWaiter
+			members    []*cloudBatchMember
+			cancelCtx  context.CancelFunc
+		}
+		cancelMember := func(job *cloudBatchJob, m *cloudBatchMember) {
+			job.mu.Lock()
+			if !m.cancelled && !m.detached {
+				m.cancelled = true
+				active := 0
+				for _, other := range job.members {
+					if !other.detached && !other.cancelled {
+						active++
+					}
+				}
+				if active == 0 && job.cancelCtx != nil {
+					job.cancelCtx()
+				}
+			}
+			job.mu.Unlock()
+		}
+
+		var batchJobs []struct {
+			job     *cloudBatchJob
+			ctx     context.Context
+			chLim   *cloudChannelLimiter
+			isProbe bool
+		}
+		var singleLeaders []groupFlight
+
+		for _, pb := range plannedBatches {
+			if len(pb) == 1 {
+				singleLeaders = append(singleLeaders, flights[batchCandidates[pb[0]]])
+				continue
+			}
+			ok, isProbe := br.allow(rt.id)
+			if !ok {
+				for _, k := range pb {
+					singleLeaders = append(singleLeaders, flights[batchCandidates[k]])
+				}
+				continue
+			}
+			chLim := root.ensureChannelLimiter(rt.id)
+			batchCtx, batchCancel := context.WithCancel(context.Background())
+			prio := groups[batchCandidates[pb[0]]].leader.Priority
+			waiter := chLim.sem.reserve(prio)
+			job := &cloudBatchJob{
+				priority:  prio,
+				sem:       chLim.sem,
+				waiter:    waiter,
+				members:   make([]*cloudBatchMember, len(pb)),
+				cancelCtx: batchCancel,
+			}
+			for j, k := range pb {
+				gi := batchCandidates[k]
+				g := groups[gi]
+				mg := root.matchGlossary(tgtLang, g.leader.Source)
+				m := &cloudBatchMember{
+					gi:              gi,
+					g:               g,
+					rw:              routeWaiters[gi],
+					flight:          flights[gi],
+					segStat:         root.newSegmentStat(r, g.leader.Source, len(g.members)),
+					matchedGlossary: mg,
+					segSuffix:       glossaryScopeDigest(mg),
+					detachCh:        make(chan struct{}),
+					doneCh:          make(chan streamTranslateResult, 1),
+				}
+				job.members[j] = m
+			}
+			for _, m := range job.members {
+				m := m
+				m.rw.setCallback(func(newPrio int) bool {
+					job.mu.Lock()
+					if job.dispatched || m.detached || m.cancelled || newPrio >= job.priority {
+						job.mu.Unlock()
+						return false
+					}
+					active := 0
+					for _, other := range job.members {
+						if !other.detached && !other.cancelled {
+							active++
+						}
+					}
+					if active == 1 {
+						job.priority = newPrio
+						sem := job.sem
+						w := job.waiter
+						job.mu.Unlock()
+						if sem != nil && w != nil {
+							return sem.reprioritize(w, newPrio)
+						}
+						return false
+					}
+					m.detached = true
+					m.detachedPrio = newPrio
+					close(m.detachCh)
+					job.mu.Unlock()
+					return true
+				})
+			}
+			batchJobs = append(batchJobs, struct {
+				job     *cloudBatchJob
+				ctx     context.Context
+				chLim   *cloudChannelLimiter
+				isProbe bool
+			}{job: job, ctx: batchCtx, chLim: chLim, isProbe: isProbe})
+		}
+
+		// Register /api/v1/translate/priority waiters AFTER batch slots and callbacks are live.
+		registerStreamPlaces()
+
+		// Spawn batch coordinators and per-member leader goroutines.
+		for _, bj := range batchJobs {
+			bj := bj
+			job := bj.job
+			chSem := bj.chLim.sem
+			for _, m := range job.members {
+				m := m
 				go func() {
-					defer flightCancel()
-					res := executeGroup(flightCtx, g, &leaderPlace, rw)
-					if leaderPlace != nil && localSem != nil {
-						localSem.cancel(leaderPlace)
+					defer m.flight.flightCancel()
+					var res streamTranslateResult
+					select {
+					case <-m.detachCh:
+						res = executeGroupFrom(m.flight.flightCtx, m.g, 0, m.detachedPrio, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, nil, "", "", "")
+					case res = <-m.doneCh:
+						if res.err != nil && m.flight.flightCtx.Err() == nil && len(routes) > 1 {
+							res = executeGroupFrom(m.flight.flightCtx, m.g, 1, m.g.leader.Priority, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, res.err, res.channel, res.routeID, res.err.Error())
+						}
+					case <-m.flight.flightCtx.Done():
+						cancelMember(job, m)
+						res = streamTranslateResult{err: errors.New("cancelled"), channel: "cloud", routeID: rt.id}
 					}
-					call.result = res
-					inflightTbl.mu.Lock()
-					if inflightTbl.calls[flightKey] == call {
-						delete(inflightTbl.calls, flightKey)
-					}
-					inflightTbl.mu.Unlock()
-					close(call.done)
+					finishInflight(m.flight.flightKey, m.flight.call, res)
 				}()
 			}
 
-			var res streamTranslateResult
-			select {
-			case <-call.done:
-				res = call.result
-			case <-streamCtx.Done():
-				select {
-				case <-preemptCh:
-					cancelledByPreempt.Store(true)
-				default:
+			go func() {
+				defer job.cancelCtx()
+				if err := chSem.wait(bj.ctx, job.waiter); err != nil {
+					if bj.isProbe {
+						br.releaseProbe(rt.id)
+					}
+					job.mu.Lock()
+					job.dispatched = true
+					job.sem = nil
+					job.waiter = nil
+					var remaining []*cloudBatchMember
+					for _, m := range job.members {
+						m.rw.set(nil, nil)
+						if !m.detached && !m.cancelled {
+							remaining = append(remaining, m)
+						}
+					}
+					job.mu.Unlock()
+					for _, m := range remaining {
+						m.doneCh <- streamTranslateResult{err: errors.New("cancelled"), channel: "cloud", routeID: rt.id}
+					}
+					return
 				}
-				// Same lock order as the join path (table -> call): once the last waiter leaves,
-				// the call is unlinked before cancel so no new waiter can attach to a cancelled flight.
+
+				job.mu.Lock()
+				job.dispatched = true
+				job.sem = nil
+				job.waiter = nil
+				var active []*cloudBatchMember
+				for _, m := range job.members {
+					m.rw.set(nil, nil)
+					if !m.detached && !m.cancelled {
+						active = append(active, m)
+					}
+				}
+				job.mu.Unlock()
+
+				if len(active) == 0 {
+					if bj.isProbe {
+						br.releaseProbe(rt.id)
+					}
+					chSem.release()
+					return
+				}
+
+				if len(active) == 1 {
+					m := active[0]
+					m.segStat.req(rt.id, rt.model, 1)
+					tr, _, detectedLang, err := root.translateViaChannelWithGlossary(bj.ctx, rt.channel, "", m.g.leader.Source, tgtLang, trace, m.matchedGlossary)
+					if err != nil {
+						if isPermanentRouteError(err) {
+							br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
+						} else if isTransientRouteError(err) {
+							br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
+							if isAdaptiveBackoffError(err) && bj.chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+								root.notifyEventSubscribers()
+							}
+						} else if bj.isProbe {
+							br.releaseProbe(rt.id)
+						}
+						chSem.release()
+						m.segStat.fail(rt.id, rt.model, err)
+						m.doneCh <- streamTranslateResult{err: err, channel: "cloud", routeID: rt.id, retryAfterSecs: routeRetryAfterSeconds(root, rt.id, err)}
+						return
+					}
+					br.recordSuccess(rt.id)
+					if bj.chLim.recordSuccess() {
+						root.notifyEventSubscribers()
+					}
+					chSem.release()
+					m.segStat.ok(rt.id, rt.model)
+					if len(m.matchedGlossary) > 0 {
+						if missed := countGlossaryMisses(tr, m.matchedGlossary); missed > 0 {
+							m.segStat.termMissed(rt.id, rt.model, missed)
+						}
+					}
+					scopeUsed := rt.scope
+					if m.segSuffix != "" {
+						scopeUsed = rt.scope + m.segSuffix
+					}
+					m.doneCh <- streamTranslateResult{
+						tr:                 tr,
+						channel:            "cloud",
+						routeID:            rt.id,
+						modelName:          rt.model,
+						scopeUsed:          scopeUsed,
+						detectedSourceLang: detectedLang,
+					}
+					return
+				}
+
+				sources := make([]string, len(active))
+				glossaryLists := make([][]store.GlossaryEntry, len(active))
+				for k, m := range active {
+					sources[k] = m.g.leader.Source
+					glossaryLists[k] = m.matchedGlossary
+				}
+				bRes := root.translateCloudBatchOpts(bj.ctx, rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
+				active[0].segStat.req(rt.id, rt.model, bRes.calls)
+				if bRes.err != nil {
+					if isPermanentRouteError(bRes.err) {
+						br.recordPermanentDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey))
+					} else if isTransientRouteError(bRes.err) {
+						br.recordTransientDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey), routeErrorRetryAfter(bRes.err))
+						if isAdaptiveBackoffError(bRes.err) && bj.chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+							root.notifyEventSubscribers()
+						}
+					} else if bj.isProbe {
+						br.releaseProbe(rt.id)
+					}
+					chSem.release()
+					ra := routeRetryAfterSeconds(root, rt.id, bRes.err)
+					for _, m := range active {
+						m.segStat.fail(rt.id, rt.model, bRes.err)
+						m.doneCh <- streamTranslateResult{err: bRes.err, channel: "cloud", routeID: rt.id, retryAfterSecs: ra}
+					}
+					return
+				}
+
+				br.recordSuccess(rt.id)
+				if bj.chLim.recordSuccess() {
+					root.notifyEventSubscribers()
+				}
+				// Release the batch semaphore slot BEFORE launching single-segment retries to avoid deadlock when limit == 1.
+				chSem.release()
+
+				for k, m := range active {
+					if bRes.parsed.valid[k] {
+						tr := bRes.parsed.translations[k]
+						m.segStat.ok(rt.id, rt.model)
+						if len(m.matchedGlossary) > 0 {
+							if missed := countGlossaryMisses(tr, m.matchedGlossary); missed > 0 {
+								m.segStat.termMissed(rt.id, rt.model, missed)
+							}
+						}
+						scopeUsed := rt.scope
+						if m.segSuffix != "" {
+							scopeUsed = rt.scope + m.segSuffix
+						}
+						m.doneCh <- streamTranslateResult{
+							tr:        tr,
+							channel:   "cloud",
+							routeID:   rt.id,
+							modelName: rt.model,
+							scopeUsed: scopeUsed,
+						}
+						continue
+					}
+					// Only failed segments retry on the single-segment path (including H1 strict retry).
+					slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.batch_segment_retry", "outcome", "retry", "route_id", rt.id, "index", m.g.leader.Index, "reason", bRes.parsed.reasons[k], "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
+					m := m
+					go func() {
+						cTr, cDetected, cErr := runCloudRoute(m.flight.flightCtx, rt, m.g.leader, m.g.leader.Priority, m.rw, m.matchedGlossary, m.segStat)
+						if cErr == nil {
+							m.segStat.ok(rt.id, rt.model)
+							if len(m.matchedGlossary) > 0 {
+								if missed := countGlossaryMisses(cTr, m.matchedGlossary); missed > 0 {
+									m.segStat.termMissed(rt.id, rt.model, missed)
+								}
+							}
+							scopeUsed := rt.scope
+							if m.segSuffix != "" {
+								scopeUsed = rt.scope + m.segSuffix
+							}
+							m.doneCh <- streamTranslateResult{
+								tr:                 cTr,
+								channel:            "cloud",
+								routeID:            rt.id,
+								modelName:          rt.model,
+								scopeUsed:          scopeUsed,
+								detectedSourceLang: cDetected,
+							}
+							return
+						}
+						m.segStat.fail(rt.id, rt.model, cErr)
+						m.doneCh <- streamTranslateResult{err: cErr, channel: "cloud", routeID: rt.id, retryAfterSecs: routeRetryAfterSeconds(root, rt.id, cErr)}
+					}()
+				}
+			}()
+		}
+
+		for _, sl := range singleLeaders {
+			sl := sl
+			g := groups[sl.idx]
+			place := places[sl.idx]
+			rw := routeWaiters[sl.idx]
+			go func() {
+				defer sl.flightCancel()
+				res := executeGroup(sl.flightCtx, g, &place, rw)
+				if place != nil && localSem != nil {
+					localSem.cancel(place)
+				}
+				finishInflight(sl.flightKey, sl.call, res)
+			}()
+		}
+
+		for i, g := range groups {
+			g := g
+			fl := flights[i]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if streamCtx.Err() != nil {
+					if !fl.joined {
+						inflightTbl.mu.Lock()
+						fl.call.mu.Lock()
+						fl.call.waiters--
+						lastWaiter := fl.call.waiters == 0
+						fl.call.mu.Unlock()
+						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
+							delete(inflightTbl.calls, fl.flightKey)
+						}
+						inflightTbl.mu.Unlock()
+						if lastWaiter {
+							fl.call.cancel()
+						}
+					} else {
+						inflightTbl.mu.Lock()
+						fl.call.mu.Lock()
+						fl.call.waiters--
+						lastWaiter := fl.call.waiters == 0
+						fl.call.mu.Unlock()
+						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
+							delete(inflightTbl.calls, fl.flightKey)
+						}
+						inflightTbl.mu.Unlock()
+						if lastWaiter {
+							fl.call.cancel()
+						}
+					}
+					return
+				}
+				waitInflightAndEmit(g, fl.flightKey, fl.call)
+			}()
+		}
+	} else {
+		registerStreamPlaces()
+		for i, g := range groups {
+			g := g
+			place := places[i]
+			rw := routeWaiters[i]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() {
+					if place != nil && localSem != nil {
+						localSem.cancel(place)
+					}
+				}()
+				if streamCtx.Err() != nil {
+					return
+				}
+
+				flightKey := g.key
+				if coldViewportCloud && g.leader.Priority == 0 {
+					flightKey += "\x00fast"
+				}
+
 				inflightTbl.mu.Lock()
-				call.mu.Lock()
-				call.waiters--
-				lastWaiter := call.waiters == 0
-				call.mu.Unlock()
-				if lastWaiter && inflightTbl.calls[flightKey] == call {
-					delete(inflightTbl.calls, flightKey)
-				}
-				inflightTbl.mu.Unlock()
-				if lastWaiter {
-					call.cancel()
-				}
-				return
-			}
+				call, exists := inflightTbl.calls[flightKey]
+				if exists {
+					call.mu.Lock()
+					call.waiters++
+					call.mu.Unlock()
+					inflightTbl.mu.Unlock()
+					// Release our unused pre-reserved local slot while waiting on the in-flight leader.
+					if place != nil && localSem != nil {
+						localSem.cancel(place)
+						place = nil
+					}
+				} else {
+					flightCtx, flightCancel := context.WithCancel(context.Background())
+					call = &inflightTranslation{
+						waiters: 1,
+						done:    make(chan struct{}),
+						cancel:  flightCancel,
+					}
+					inflightTbl.calls[flightKey] = call
+					inflightTbl.mu.Unlock()
 
-			if streamCtx.Err() != nil {
-				return
-			}
+					leaderPlace := place
+					place = nil
+					go func() {
+						defer flightCancel()
+						res := executeGroup(flightCtx, g, &leaderPlace, rw)
+						if leaderPlace != nil && localSem != nil {
+							localSem.cancel(leaderPlace)
+						}
+						finishInflight(flightKey, call, res)
+					}()
+				}
 
-			if res.err == nil && res.tr != "" {
-				if st != nil && res.scopeUsed != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{
-						Source:      g.leader.Source,
-						Translation: res.tr,
-						SourceLang:  srcLang,
-						TargetLang:  tgtLang,
-						Channel:     res.channel,
-						Scope:       res.scopeUsed,
-					}})
-				}
-				countMu.Lock()
-				completedCount += len(g.members)
-				if detectedSourceLang == "" && res.detectedSourceLang != "" {
-					detectedSourceLang = res.detectedSourceLang
-				}
-				countMu.Unlock()
-				for _, m := range g.members {
-					ev := map[string]any{
-						"type":        "segment",
-						"index":       m.Index,
-						"translation": res.tr,
-						"channel":     res.channel,
-						"route_id":    res.routeID,
-						"model":       res.modelName,
-					}
-					if res.detectedSourceLang != "" {
-						ev["detected_source_lang"] = res.detectedSourceLang
-					}
-					if res.fallbackReason != "" {
-						ev["fallback_reason"] = res.fallbackReason
-					}
-					_ = sendEvent(ev)
-				}
-			} else {
-				errCode := "translation_failed"
-				if res.err != nil {
-					errCode = res.err.Error()
-				}
-				countMu.Lock()
-				failedCount += len(g.members)
-				countMu.Unlock()
-				for _, m := range g.members {
-					slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", m.Index, "channel", res.channel, "route_id", res.routeID, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-					ev := map[string]any{
-						"type":  "segment",
-						"index": m.Index,
-						"error": errCode,
-					}
-					if res.routeID != "" {
-						ev["route_id"] = res.routeID
-					}
-					if res.retryAfterSecs > 0 {
-						ev["retry_after_seconds"] = res.retryAfterSecs
-					}
-					_ = sendEvent(ev)
-				}
-			}
-		}()
+				waitInflightAndEmit(g, flightKey, call)
+			}()
+		}
 	}
 
 	wg.Wait()

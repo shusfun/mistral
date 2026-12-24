@@ -45,9 +45,17 @@ type ParagraphRebuildRule struct {
 }
 
 const (
-	SourceDelimiterStart = "<<<SOURCE"
-	SourceDelimiterEnd   = "SOURCE>>>"
-	defaultKeepRule      = "保留 __QY数字__、网址、代码及占位符。"
+	SourceDelimiterStart         = "<<<SOURCE"
+	SourceDelimiterEnd           = "SOURCE>>>"
+	BatchSegDelimiterStartPrefix = "<<<SEG:"
+	BatchSegDelimiterEndPrefix   = "SEG:"
+	BatchSegDelimiterEndSuffix   = ">>>"
+	defaultKeepRule              = "保留 __QY数字__、网址、代码及占位符。"
+)
+
+var (
+	batchSegOpenRe  = regexp.MustCompile(`<<<SEG:`)
+	batchSegCloseRe = regexp.MustCompile(`SEG:([A-Za-z0-9_-]+)>>>`)
 )
 
 // TranslationPrompt separates system instructions from untrusted delimited user data.
@@ -180,6 +188,32 @@ func wrapSourceText(s, start, end string) string {
 	return start + "\n" + escapeSourceDelimiters(s, start, end) + "\n" + end
 }
 
+func escapeBatchSegmentText(s, start, end string) string {
+	s = escapeSourceDelimiters(s, start, end)
+	s = batchSegOpenRe.ReplaceAllString(s, `<<<\SEG:`)
+	s = batchSegCloseRe.ReplaceAllString(s, `SEG\:$1>>>`)
+	return s
+}
+
+func wrapBatchSources(sources []string, start, end string) string {
+	var sb strings.Builder
+	for i, s := range sources {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		id := fmt.Sprintf("t%d", i)
+		sb.WriteString(BatchSegDelimiterStartPrefix)
+		sb.WriteString(id)
+		sb.WriteByte('\n')
+		sb.WriteString(escapeBatchSegmentText(s, start, end))
+		sb.WriteByte('\n')
+		sb.WriteString(BatchSegDelimiterEndPrefix)
+		sb.WriteString(id)
+		sb.WriteString(BatchSegDelimiterEndSuffix)
+	}
+	return start + "\n" + sb.String() + "\n" + end
+}
+
 func BuildTranslationPrompt(model string, sources []string, targetLang string) (TranslationPrompt, error) {
 	return BuildTranslationPromptWithOptions(model, sources, targetLang, PromptOptions{})
 }
@@ -208,25 +242,13 @@ func BuildTranslationPromptWithOptions(model string, sources []string, targetLan
 		keepRule = defaultKeepRule
 	}
 
-	var sysTpl, userPayload string
+	var sysTpl, userText string
 	if len(sources) > 1 {
-		type item struct {
-			ID   string `json:"id"`
-			Text string `json:"text"`
-		}
-		items := make([]item, len(sources))
-		for i, s := range sources {
-			items[i] = item{ID: fmt.Sprintf("t%d", i), Text: s}
-		}
-		encoded, err := json.Marshal(items)
-		if err != nil {
-			return TranslationPrompt{}, err
-		}
 		sysTpl = r.Templates.DefaultSystemBatch
-		userPayload = string(encoded)
+		userText = wrapBatchSources(sources, delimStart, delimEnd)
 	} else {
 		sysTpl = r.Templates.DefaultSystemSingle
-		userPayload = sources[0]
+		userText = wrapSourceText(sources[0], delimStart, delimEnd)
 	}
 
 	system := strings.ReplaceAll(sysTpl, "{{promptName}}", lang.PromptName)
@@ -253,7 +275,7 @@ func BuildTranslationPromptWithOptions(model string, sources []string, targetLan
 	}
 	return TranslationPrompt{
 		System: sb.String(),
-		User:   wrapSourceText(userPayload, delimStart, delimEnd),
+		User:   userText,
 	}, nil
 }
 

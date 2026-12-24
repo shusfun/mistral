@@ -49,6 +49,7 @@ type statsBucket struct {
 	clientID      string
 	successCount  int64
 	failureCount  int64
+	requestCount  int64
 	cacheHits     int64
 	termKept      int64
 	termMissed    int64
@@ -284,6 +285,16 @@ func (s *translationStats) recordFailureN(now time.Time, client statsClient, rou
 	s.mu.Unlock()
 }
 
+func (s *translationStats) recordRequest(now time.Time, client statsClient, routeID, model string, count int) {
+	if count <= 0 {
+		return
+	}
+	s.mu.Lock()
+	_, b := s.ensureBucketLocked(now, client, routeID, model)
+	b.requestCount += int64(count)
+	s.mu.Unlock()
+}
+
 func (s *translationStats) recordCacheHit(now time.Time, client statsClient, routeID, model, source string) {
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
@@ -396,6 +407,7 @@ func (s *translationStats) loadFromStore(st *store.Store, now time.Time) {
 		}
 		b.successCount += r.SuccessCount
 		b.failureCount += r.FailureCount
+		b.requestCount += r.RequestCount
 		b.cacheHits += r.CacheHits
 		b.termKept += r.TermKept
 		b.termMissed += r.TermMissed
@@ -456,6 +468,7 @@ func (s *translationStats) flush(st *store.Store, now time.Time) error {
 				Model:         k.model,
 				SuccessCount:  b.successCount,
 				FailureCount:  b.failureCount,
+				RequestCount:  b.requestCount,
 				CacheHits:     b.cacheHits,
 				TermKept:      b.termKept,
 				TermMissed:    b.termMissed,
@@ -496,6 +509,7 @@ type RouteStatsView struct {
 	TotalSegments int64            `json:"total_segments"`
 	SuccessCount  int64            `json:"success_count"`
 	FailureCount  int64            `json:"failure_count"`
+	RequestCount  int64            `json:"request_count"`
 	CacheHits     int64            `json:"cache_hits"`
 	TermKept      int64            `json:"term_kept"`
 	TermMissed    int64            `json:"term_missed"`
@@ -516,6 +530,7 @@ type ClientStatsView struct {
 	TotalSegments     int64            `json:"total_segments"`
 	SuccessCount      int64            `json:"success_count"`
 	FailureCount      int64            `json:"failure_count"`
+	RequestCount      int64            `json:"request_count"`
 	CacheHits         int64            `json:"cache_hits"`
 	TermKept          int64            `json:"term_kept"`
 	TermMissed        int64            `json:"term_missed"`
@@ -539,6 +554,7 @@ type StatsResponse struct {
 	WindowEnd     string            `json:"window_end"`
 	Timezone      string            `json:"timezone"`
 	TotalSegments int64             `json:"total_segments"`
+	TotalRequests int64             `json:"total_requests"`
 	Clients       []ClientStatsView `json:"clients"`
 }
 
@@ -643,6 +659,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			}
 			ca.total.successCount += b.successCount
 			ca.total.failureCount += b.failureCount
+			ca.total.requestCount += b.requestCount
 			ca.total.cacheHits += b.cacheHits
 			ca.total.termKept += b.termKept
 			ca.total.termMissed += b.termMissed
@@ -662,6 +679,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			}
 			rb.successCount += b.successCount
 			rb.failureCount += b.failureCount
+			rb.requestCount += b.requestCount
 			rb.cacheHits += b.cacheHits
 			rb.termKept += b.termKept
 			rb.termMissed += b.termMissed
@@ -678,6 +696,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 
 	clients := make([]ClientStatsView, 0, len(aggByClient))
 	var grandTotal int64
+	var grandRequests int64
 	for _, ca := range aggByClient {
 		routes := make([]RouteStatsView, 0, len(ca.routes))
 		var primaryID, primaryLabel, primaryModel string
@@ -696,6 +715,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 				TotalSegments: segTotal,
 				SuccessCount:  rb.successCount,
 				FailureCount:  rb.failureCount,
+				RequestCount:  rb.requestCount,
 				CacheHits:     rb.cacheHits,
 				TermKept:      rb.termKept,
 				TermMissed:    rb.termMissed,
@@ -728,6 +748,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 
 		cTotal := ca.total.successCount + ca.total.failureCount + ca.total.cacheHits + ca.total.termKept + ca.total.verbatimCount
 		grandTotal += cTotal
+		grandRequests += ca.total.requestCount
 		cErr := ca.total.errors
 		if cErr == nil {
 			cErr = map[string]int64{}
@@ -745,6 +766,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			TotalSegments:     cTotal,
 			SuccessCount:      ca.total.successCount,
 			FailureCount:      ca.total.failureCount,
+			RequestCount:      ca.total.requestCount,
 			CacheHits:         ca.total.cacheHits,
 			TermKept:          ca.total.termKept,
 			TermMissed:        ca.total.termMissed,
@@ -775,6 +797,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 		WindowEnd:     now.In(now.Location()).Format(time.RFC3339),
 		Timezone:      tzName,
 		TotalSegments: grandTotal,
+		TotalRequests: grandRequests,
 		Clients:       clients,
 	}
 }
@@ -881,6 +904,13 @@ func (a *App) statsClientFromRequest(r *http.Request) statsClient {
 	return statsClient{Key: "unknown", Type: "unknown", ID: "unknown"}
 }
 
+func (a *App) recordStatRequest(r *http.Request, routeID, model string, count int) {
+	if count <= 0 {
+		return
+	}
+	a.root().ensureStats().recordRequest(time.Now(), a.statsClientFromRequest(r), routeID, model, count)
+}
+
 func (a *App) recordStatVerbatim(r *http.Request, source string) {
 	a.root().ensureStats().recordVerbatim(time.Now(), a.statsClientFromRequest(r), source)
 }
@@ -941,6 +971,13 @@ func (a *App) newSegmentStat(r *http.Request, source string, count int) *segment
 		count:   count,
 		started: time.Now(),
 	}
+}
+
+func (t *segmentStatTracker) req(routeID, model string, count int) {
+	if t == nil || count <= 0 {
+		return
+	}
+	t.stats.recordRequest(time.Now(), t.client, routeID, model, count)
 }
 
 func (t *segmentStatTracker) ok(routeID, model string) {
@@ -1022,9 +1059,11 @@ func (t *proxyStatTracker) finish(status int, errCode string) {
 		return
 	}
 	if t.status >= 400 {
+		t.stats.recordRequest(time.Now(), t.client, "local", t.model, 1)
 		t.stats.recordFailure(time.Now(), t.client, "local", t.model, "engine_inference_failed")
 		return
 	}
+	t.stats.recordRequest(time.Now(), t.client, "local", t.model, 1)
 	t.stats.recordSuccess(time.Now(), t.client, "local", t.model, t.source, time.Since(t.started).Milliseconds(), false)
 }
 
