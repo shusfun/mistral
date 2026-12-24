@@ -232,6 +232,30 @@ func (s *Store) MigrateLegacyScopes(mappings []LegacyScopeMapping) (int64, error
 			_ = tx.Rollback()
 			return 0, err
 		}
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO model_cache_norm(norm_k, scope, base_k, channel, block_id, slot, created_at)
+			 SELECT norm_k, ?, base_k, channel, block_id, slot, created_at FROM model_cache_norm WHERE scope = ?`,
+			newSc, oldSc,
+		); err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM model_cache_norm WHERE scope = ?`, oldSc); err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO cache_templates(tpl_k, scope, source_k, channel, trust, block_id, slot, trans_tpl, created_at)
+			 SELECT tpl_k, ?, source_k, channel, trust, block_id, slot, trans_tpl, created_at FROM cache_templates WHERE scope = ? AND channel != 'pack'`,
+			newSc, oldSc,
+		); err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_templates WHERE scope = ? AND channel != 'pack'`, oldSc); err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -315,6 +339,16 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 		if matchScope(it.entry.Scope) {
 			s.pendingBytes -= it.bytes
 			delete(s.pending, k)
+			if it.normCompound != "" {
+				if pn, ok := s.pendingNorm[it.normCompound]; ok && pn.ownerCompound == k {
+					delete(s.pendingNorm, it.normCompound)
+				}
+			}
+			if it.tplCompound != "" {
+				if pt, ok := s.pendingTpl[it.tplCompound]; ok && pt.ownerCompound == k {
+					delete(s.pendingTpl, it.tplCompound)
+				}
+			}
 		}
 	}
 	for sc := range s.cacheStats {
@@ -351,6 +385,14 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 		}
 		res, err := tx.Exec(`DELETE FROM model_cache WHERE scope = ?`, sc)
 		if err != nil {
+			_ = tx.Rollback()
+			return 0, false, err
+		}
+		if _, err := tx.Exec(`DELETE FROM model_cache_norm WHERE scope = ?`, sc); err != nil {
+			_ = tx.Rollback()
+			return 0, false, err
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_templates WHERE scope = ? AND channel != 'pack'`, sc); err != nil {
 			_ = tx.Rollback()
 			return 0, false, err
 		}

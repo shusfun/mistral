@@ -37,6 +37,7 @@ type LookupOptions struct {
 	FallbackScope  string
 	FallbackAny    bool
 	DictionaryOnly bool
+	MinCacheTier   string // "" allows all tiers; CacheTierCloud excludes local model scopes
 }
 
 type LookupResult struct {
@@ -86,9 +87,27 @@ type StoreStatus struct {
 }
 
 type pendingModelItem struct {
-	baseKey []byte
-	entry   ModelCacheEntry
-	bytes   int64
+	baseKey      []byte
+	normKey      []byte
+	tplKey       []byte
+	transTpl     string
+	trust        TemplateSourceTrust
+	normCompound string
+	tplCompound  string
+	entry        ModelCacheEntry
+	bytes        int64
+}
+
+type pendingNormItem struct {
+	ownerCompound string
+	entry         ModelCacheEntry
+}
+
+type pendingTplItem struct {
+	ownerCompound string
+	entry         ModelCacheEntry
+	transTpl      string
+	trust         TemplateSourceTrust
 }
 
 type Store struct {
@@ -100,6 +119,8 @@ type Store struct {
 	mu            sync.Mutex
 	budgetBytes   int64
 	pending       map[string]pendingModelItem
+	pendingNorm   map[string]pendingNormItem
+	pendingTpl    map[string]pendingTplItem
 	pendingBytes  int64
 	flushTimer    *time.Timer
 	writeError    string
@@ -139,6 +160,8 @@ func Open(dbPath string, validator ValidatorFunc) (*Store, error) {
 		validator:     validator,
 		budgetBytes:   DefaultModelBudgetBytes,
 		pending:       make(map[string]pendingModelItem),
+		pendingNorm:   make(map[string]pendingNormItem),
+		pendingTpl:    make(map[string]pendingTplItem),
 		dirtyUsed:     make(map[string]int64),
 		cacheStats:    make(map[string]*scopeCounter),
 		statsSince:    time.Now().UTC(),
@@ -382,14 +405,18 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 			}
 		}
 
-		// 3. Cross-site model cache (ordered scopes -> optional fallback any)
+		// 3. Cross-site model cache: exact -> normalized -> trusted template
 		itemScopes := scopes
 		if idx < len(opts.ItemScopes) && len(opts.ItemScopes[idx]) > 0 {
 			itemScopes = opts.ItemScopes[idx]
 		}
+		cloudOnly := strings.TrimSpace(opts.MinCacheTier) == CacheTierCloud
 		if resolved == "" && !opts.DictionaryOnly && (len(itemScopes) > 0 || opts.FallbackAny) {
 		modelLoop:
 			for _, sc := range itemScopes {
+				if cloudOnly && isLocalScope(sc) {
+					continue
+				}
 				scopeMatched := false
 				for _, sl := range candidateLangs {
 					baseKey := ModelBaseKey(item.Source, sl, normTgtLang)
@@ -397,7 +424,7 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 					if hotVal, ok := s.hot.Get(compoundKey); ok {
 						if s.validator(item.Source, hotVal.value) {
 							resolved = hotVal.value
-							if strings.HasPrefix(sc, "local:") {
+							if isLocalScope(sc) {
 								resolvedSource = "local-cache"
 							} else {
 								resolvedSource = "cloud-cache"
@@ -415,7 +442,7 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 					s.mu.Lock()
 					pend, hasPend := s.pending[compoundKey]
 					s.mu.Unlock()
-					if hasPend && s.validator(item.Source, pend.entry.Translation) {
+					if hasPend && (!cloudOnly || pend.entry.Channel != "local") && s.validator(item.Source, pend.entry.Translation) {
 						resolved = pend.entry.Translation
 						if pend.entry.Channel == "local" {
 							resolvedSource = "local-cache"
@@ -431,7 +458,7 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 					var channel, blockID string
 					var slot int
 					err := s.db.QueryRow(`SELECT channel, block_id, slot FROM model_cache WHERE base_k = ? AND scope = ?`, baseKey, sc).Scan(&channel, &blockID, &slot)
-					if err == nil {
+					if err == nil && (!cloudOnly || (channel != "local" && !isLocalScope(sc))) {
 						if rec, ok := s.readBlockRecord(blockID, slot); ok && s.validator(item.Source, rec.Translation) {
 							resolved = rec.Translation
 							if channel == "local" {
@@ -453,19 +480,295 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 			}
 
 			if resolved == "" && opts.FallbackAny {
+				fbQuery := `SELECT scope, channel, block_id, slot FROM model_cache WHERE base_k = ? ORDER BY created_at DESC LIMIT 5`
+				if cloudOnly {
+					fbQuery = `SELECT scope, channel, block_id, slot FROM model_cache WHERE base_k = ? AND channel != 'local' AND scope NOT LIKE 'local:%' ORDER BY created_at DESC LIMIT 5`
+				}
 			fallbackLoop:
 				for _, sl := range candidateLangs {
 					baseKey := ModelBaseKey(item.Source, sl, normTgtLang)
-					var fbScope, blockID string
-					var slot int
-					err := s.db.QueryRow(`SELECT scope, block_id, slot FROM model_cache WHERE base_k = ? ORDER BY created_at DESC LIMIT 1`, baseKey).Scan(&fbScope, &blockID, &slot)
-					if err == nil {
-						if rec, ok := s.readBlockRecord(blockID, slot); ok && s.validator(item.Source, rec.Translation) {
+					rows, err := s.db.Query(fbQuery, baseKey)
+					if err != nil {
+						continue
+					}
+					type fbCandidate struct {
+						scope   string
+						channel string
+						blockID string
+						slot    int
+					}
+					var cands []fbCandidate
+					for rows.Next() {
+						var c fbCandidate
+						if rows.Scan(&c.scope, &c.channel, &c.blockID, &c.slot) == nil {
+							cands = append(cands, c)
+						}
+					}
+					_ = rows.Close()
+					for _, c := range cands {
+						if cloudOnly && (c.channel == "local" || isLocalScope(c.scope)) {
+							continue
+						}
+						if rec, ok := s.readBlockRecord(c.blockID, c.slot); ok && s.validator(item.Source, rec.Translation) {
 							resolved = rec.Translation
 							resolvedSource = "cache_fallback"
-							s.recordBlockHit(blockID)
-							s.recordScopeStat(fbScope, true)
+							s.recordBlockHit(c.blockID)
+							s.recordScopeStat(c.scope, true)
 							break fallbackLoop
+						}
+					}
+				}
+			}
+
+			// 3b. Normalized match (whitespace, case, leading/trailing punctuation).
+			if resolved == "" {
+				normKeys := make([][]byte, 0, len(candidateLangs))
+				normHexes := make([]string, 0, len(candidateLangs))
+				for _, sl := range candidateLangs {
+					if nk := ModelNormKey(item.Source, sl, normTgtLang); nk != nil {
+						normKeys = append(normKeys, nk)
+						normHexes = append(normHexes, hex.EncodeToString(nk))
+					}
+				}
+			normScopeLoop:
+				for _, sc := range itemScopes {
+					if cloudOnly && isLocalScope(sc) {
+						continue
+					}
+					for i, nk := range normKeys {
+						nck := normHexes[i] + "|" + sc
+						s.mu.Lock()
+						pn, hasPn := s.pendingNorm[nck]
+						s.mu.Unlock()
+						if hasPn && (!cloudOnly || (pn.entry.Channel != "local" && !isLocalScope(sc))) && s.validator(item.Source, pn.entry.Translation) {
+							resolved = pn.entry.Translation
+							if pn.entry.Channel == "local" {
+								resolvedSource = "local-cache"
+							} else {
+								resolvedSource = "cloud-cache"
+							}
+							s.recordScopeStat(sc, true)
+							break normScopeLoop
+						}
+						var channel, blockID string
+						var slot int
+						err := s.db.QueryRow(`SELECT channel, block_id, slot FROM model_cache_norm WHERE norm_k = ? AND scope = ?`, nk, sc).Scan(&channel, &blockID, &slot)
+						if err == nil && (!cloudOnly || (channel != "local" && !isLocalScope(sc))) {
+							if rec, ok := s.readBlockRecord(blockID, slot); ok && s.validator(item.Source, rec.Translation) {
+								resolved = rec.Translation
+								if channel == "local" {
+									resolvedSource = "local-cache"
+								} else {
+									resolvedSource = "cloud-cache"
+								}
+								s.recordBlockHit(blockID)
+								s.recordScopeStat(sc, true)
+								break normScopeLoop
+							}
+						}
+					}
+				}
+				if resolved == "" && opts.FallbackAny && len(normKeys) > 0 {
+					// Check pending normalized entries first for immediate cross-channel reuse.
+				normPendingFb:
+					for _, nh := range normHexes {
+						prefix := nh + "|"
+						s.mu.Lock()
+						var matched []pendingNormItem
+						for k, pn := range s.pendingNorm {
+							if strings.HasPrefix(k, prefix) {
+								matched = append(matched, pn)
+							}
+						}
+						s.mu.Unlock()
+						for _, pn := range matched {
+							if cloudOnly && (pn.entry.Channel == "local" || isLocalScope(pn.entry.Scope)) {
+								continue
+							}
+							if s.validator(item.Source, pn.entry.Translation) {
+								resolved = pn.entry.Translation
+								resolvedSource = "cache_fallback"
+								s.recordScopeStat(pn.entry.Scope, true)
+								break normPendingFb
+							}
+						}
+					}
+				}
+				if resolved == "" && opts.FallbackAny && len(normKeys) > 0 {
+					normFbQuery := `SELECT scope, channel, block_id, slot FROM model_cache_norm WHERE norm_k = ? ORDER BY created_at DESC LIMIT 5`
+					if cloudOnly {
+						normFbQuery = `SELECT scope, channel, block_id, slot FROM model_cache_norm WHERE norm_k = ? AND channel != 'local' AND scope NOT LIKE 'local:%' ORDER BY created_at DESC LIMIT 5`
+					}
+				normFbLoop:
+					for _, nk := range normKeys {
+						rows, err := s.db.Query(normFbQuery, nk)
+						if err != nil {
+							continue
+						}
+						type normCandidate struct {
+							scope   string
+							channel string
+							blockID string
+							slot    int
+						}
+						var cands []normCandidate
+						for rows.Next() {
+							var c normCandidate
+							if rows.Scan(&c.scope, &c.channel, &c.blockID, &c.slot) == nil {
+								cands = append(cands, c)
+							}
+						}
+						_ = rows.Close()
+						for _, c := range cands {
+							if cloudOnly && (c.channel == "local" || isLocalScope(c.scope)) {
+								continue
+							}
+							if rec, ok := s.readBlockRecord(c.blockID, c.slot); ok && s.validator(item.Source, rec.Translation) {
+								resolved = rec.Translation
+								resolvedSource = "cache_fallback"
+								s.recordBlockHit(c.blockID)
+								s.recordScopeStat(c.scope, true)
+								break normFbLoop
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 3c. Trusted template match (enabled packs -> ordered trusted scopes -> optional fallback).
+		// Local model entries never enter cache_templates.
+		if resolved == "" && !opts.DictionaryOnly {
+			if tpl, vals := templatize(item.Source); len(vals) > 0 && hasProse(tpl) {
+				// Enabled dictionary packs matching lang & domain are trusted template sources.
+				for _, p := range enabledPacks {
+					normPackSrc := NormalizeLang(p.SourceLang)
+					normPackTgt := NormalizeLang(p.TargetLang)
+					langOK := normPackSrc == "*" || normPackSrc == normSrcLang || (normSrcLang == "auto" && normPackSrc == inferredLang)
+					if !langOK || normPackTgt != normTgtLang {
+						continue
+					}
+					if p.Domain != "*" && p.Domain != domain {
+						continue
+					}
+					tk := ModelTemplateKey(tpl, p.SourceLang, p.TargetLang)
+					if tk == nil {
+						continue
+					}
+					var transTpl, trust string
+					err := s.db.QueryRow(`SELECT trans_tpl, trust FROM cache_templates WHERE tpl_k = ? AND scope = ?`, tk, "pack:"+p.ID).Scan(&transTpl, &trust)
+					if err == nil && trust != "" {
+						if filled, ok := fillTemplate(transTpl, vals); ok && s.validator(item.Source, filled) {
+							resolved = filled
+							resolvedSource = SourceCacheTemplate
+							break
+						}
+					}
+				}
+
+				if resolved == "" && (len(itemScopes) > 0 || opts.FallbackAny) {
+					tplKeys := make([][]byte, 0, len(candidateLangs))
+					tplHexes := make([]string, 0, len(candidateLangs))
+					for _, sl := range candidateLangs {
+						if tk := ModelTemplateKey(tpl, sl, normTgtLang); tk != nil {
+							tplKeys = append(tplKeys, tk)
+							tplHexes = append(tplHexes, hex.EncodeToString(tk))
+						}
+					}
+				tplScopeLoop:
+					for _, sc := range itemScopes {
+						if isLocalScope(sc) {
+							continue
+						}
+						for i, tk := range tplKeys {
+							tck := tplHexes[i] + "|" + sc
+							s.mu.Lock()
+							pt, hasPt := s.pendingTpl[tck]
+							s.mu.Unlock()
+							if hasPt && pt.trust != TemplateTrustNone {
+								if filled, ok := fillTemplate(pt.transTpl, vals); ok && s.validator(item.Source, filled) {
+									resolved = filled
+									resolvedSource = SourceCacheTemplate
+									s.recordScopeStat(sc, true)
+									break tplScopeLoop
+								}
+							}
+							var blockID, transTpl, trust string
+							err := s.db.QueryRow(`SELECT block_id, trans_tpl, trust FROM cache_templates WHERE tpl_k = ? AND scope = ? AND channel != 'local'`, tk, sc).Scan(&blockID, &transTpl, &trust)
+							if err == nil && trust != "" {
+								if filled, ok := fillTemplate(transTpl, vals); ok && s.validator(item.Source, filled) {
+									resolved = filled
+									resolvedSource = SourceCacheTemplate
+									s.recordBlockHit(blockID)
+									s.recordScopeStat(sc, true)
+									break tplScopeLoop
+								}
+							}
+						}
+					}
+
+					if resolved == "" && opts.FallbackAny && len(tplKeys) > 0 {
+					tplPendingFb:
+						for _, th := range tplHexes {
+							prefix := th + "|"
+							s.mu.Lock()
+							var matched []pendingTplItem
+							for k, pt := range s.pendingTpl {
+								if strings.HasPrefix(k, prefix) {
+									matched = append(matched, pt)
+								}
+							}
+							s.mu.Unlock()
+							for _, pt := range matched {
+								if pt.trust == TemplateTrustNone || pt.entry.Channel == "local" || isLocalScope(pt.entry.Scope) {
+									continue
+								}
+								if filled, ok := fillTemplate(pt.transTpl, vals); ok && s.validator(item.Source, filled) {
+									resolved = filled
+									resolvedSource = SourceCacheTemplate
+									s.recordScopeStat(pt.entry.Scope, true)
+									break tplPendingFb
+								}
+							}
+						}
+					}
+
+					if resolved == "" && opts.FallbackAny && len(tplKeys) > 0 {
+					tplFbLoop:
+						for _, tk := range tplKeys {
+							rows, err := s.db.Query(
+								`SELECT scope, block_id, trans_tpl, trust FROM cache_templates WHERE tpl_k = ? AND channel != 'local' AND channel != 'pack' AND trust != '' ORDER BY created_at DESC LIMIT 5`,
+								tk,
+							)
+							if err != nil {
+								continue
+							}
+							type tplCandidate struct {
+								scope    string
+								blockID  string
+								transTpl string
+								trust    string
+							}
+							var cands []tplCandidate
+							for rows.Next() {
+								var c tplCandidate
+								if rows.Scan(&c.scope, &c.blockID, &c.transTpl, &c.trust) == nil {
+									cands = append(cands, c)
+								}
+							}
+							_ = rows.Close()
+							for _, c := range cands {
+								if c.trust == "" || isLocalScope(c.scope) {
+									continue
+								}
+								if filled, ok := fillTemplate(c.transTpl, vals); ok && s.validator(item.Source, filled) {
+									resolved = filled
+									resolvedSource = SourceCacheTemplate
+									s.recordBlockHit(c.blockID)
+									s.recordScopeStat(c.scope, true)
+									break tplFbLoop
+								}
+							}
 						}
 					}
 				}
@@ -767,9 +1070,35 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 		}
 		baseKey := ModelBaseKey(src, srcLang, tgtLang)
 		compoundKey := hex.EncodeToString(baseKey) + "|" + sc
-		itemBytes := int64(len(src)+len(tr)+len(sc)) + 128
+		normKey := ModelNormKey(src, srcLang, tgtLang)
+		normCompound := ""
+		if normKey != nil {
+			normCompound = hex.EncodeToString(normKey) + "|" + sc
+		}
+		var tplKey []byte
+		var transTpl, tplCompound string
+		trust := TemplateTrustForModelEntry(channel, sc)
+		if trust != TemplateTrustNone {
+			if tpl, tt, ok := extractCacheTemplate(src, tr); ok {
+				if tk := ModelTemplateKey(tpl, srcLang, tgtLang); tk != nil {
+					tplKey = tk
+					transTpl = tt
+					tplCompound = hex.EncodeToString(tk) + "|" + sc
+				}
+			}
+		}
+		itemBytes := int64(len(src)+len(tr)+len(sc)+len(transTpl)) + 128
 
 		s.hot.Set(compoundKey, hotCacheEntry{value: tr}, int64(len(src)+len(tr))+128)
+
+		entryCopy := ModelCacheEntry{
+			Source:      src,
+			Translation: tr,
+			SourceLang:  srcLang,
+			TargetLang:  tgtLang,
+			Channel:     channel,
+			Scope:       sc,
+		}
 
 		s.mu.Lock()
 		if prev, ok := s.pending[compoundKey]; ok {
@@ -778,18 +1107,47 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 				continue
 			}
 			s.pendingBytes -= prev.bytes
+			if prev.normCompound != "" {
+				if cur, ok := s.pendingNorm[prev.normCompound]; ok && cur.ownerCompound == compoundKey {
+					delete(s.pendingNorm, prev.normCompound)
+				}
+			}
+			if prev.tplCompound != "" {
+				if cur, ok := s.pendingTpl[prev.tplCompound]; ok && cur.ownerCompound == compoundKey {
+					delete(s.pendingTpl, prev.tplCompound)
+				}
+			}
 		}
 		s.pending[compoundKey] = pendingModelItem{
-			baseKey: baseKey,
-			entry: ModelCacheEntry{
-				Source:      src,
-				Translation: tr,
-				SourceLang:  srcLang,
-				TargetLang:  tgtLang,
-				Channel:     channel,
-				Scope:       sc,
-			},
-			bytes: itemBytes,
+			baseKey:      baseKey,
+			normKey:      normKey,
+			tplKey:       tplKey,
+			transTpl:     transTpl,
+			trust:        trust,
+			normCompound: normCompound,
+			tplCompound:  tplCompound,
+			entry:        entryCopy,
+			bytes:        itemBytes,
+		}
+		if normCompound != "" {
+			if s.pendingNorm == nil {
+				s.pendingNorm = make(map[string]pendingNormItem)
+			}
+			s.pendingNorm[normCompound] = pendingNormItem{
+				ownerCompound: compoundKey,
+				entry:         entryCopy,
+			}
+		}
+		if tplCompound != "" {
+			if s.pendingTpl == nil {
+				s.pendingTpl = make(map[string]pendingTplItem)
+			}
+			s.pendingTpl[tplCompound] = pendingTplItem{
+				ownerCompound: compoundKey,
+				entry:         entryCopy,
+				transTpl:      transTpl,
+				trust:         trust,
+			}
 		}
 		s.pendingBytes += itemBytes
 		interval := s.flushInterval
@@ -925,6 +1283,11 @@ func (s *Store) flushLocked() error {
 			return err
 		}
 		estBytes := int64(len(b.data)) + int64(len(b.items))*96
+		for _, it := range b.items {
+			if it.item.transTpl != "" {
+				estBytes += int64(len(it.item.transTpl)) + 64
+			}
+		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_blocks(block_id, channel, bytes, created_at, used_seq) VALUES(?, ?, ?, ?, ?)`, b.id, b.channel, estBytes, now, blockSeqs[i]); err != nil {
 			_ = tx.Rollback()
 			s.setWriteError("CACHE_COMMIT_FAILED")
@@ -946,6 +1309,30 @@ func (s *Store) flushLocked() error {
 				s.setWriteError("CACHE_COMMIT_FAILED")
 				return err
 			}
+			if len(it.item.normKey) > 0 {
+				if _, err := tx.Exec(
+					`INSERT INTO model_cache_norm(norm_k, scope, base_k, channel, block_id, slot, created_at)
+					 VALUES(?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT(norm_k, scope) DO UPDATE SET base_k=excluded.base_k, channel=excluded.channel, block_id=excluded.block_id, slot=excluded.slot, created_at=excluded.created_at`,
+					it.item.normKey, it.item.entry.Scope, it.item.baseKey, b.channel, b.id, slot, now,
+				); err != nil {
+					_ = tx.Rollback()
+					s.setWriteError("CACHE_COMMIT_FAILED")
+					return err
+				}
+			}
+			if len(it.item.tplKey) > 0 && it.item.transTpl != "" && it.item.trust != TemplateTrustNone && b.channel != "local" {
+				if _, err := tx.Exec(
+					`INSERT INTO cache_templates(tpl_k, scope, source_k, channel, trust, block_id, slot, trans_tpl, created_at)
+					 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT(tpl_k, scope) DO UPDATE SET source_k=excluded.source_k, channel=excluded.channel, trust=excluded.trust, block_id=excluded.block_id, slot=excluded.slot, trans_tpl=excluded.trans_tpl, created_at=excluded.created_at`,
+					it.item.tplKey, it.item.entry.Scope, it.item.baseKey, b.channel, string(it.item.trust), b.id, slot, it.item.transTpl, now,
+				); err != nil {
+					_ = tx.Rollback()
+					s.setWriteError("CACHE_COMMIT_FAILED")
+					return err
+				}
+			}
 		}
 	}
 	for bid, u := range dirtySnap {
@@ -966,6 +1353,16 @@ func (s *Store) flushLocked() error {
 		if cur, ok := s.pending[k]; ok && cur.entry.Translation == committed.entry.Translation {
 			s.pendingBytes -= cur.bytes
 			delete(s.pending, k)
+			if cur.normCompound != "" {
+				if pn, ok := s.pendingNorm[cur.normCompound]; ok && pn.ownerCompound == k && pn.entry.Translation == committed.entry.Translation {
+					delete(s.pendingNorm, cur.normCompound)
+				}
+			}
+			if cur.tplCompound != "" {
+				if pt, ok := s.pendingTpl[cur.tplCompound]; ok && pt.ownerCompound == k && pt.entry.Translation == committed.entry.Translation {
+					delete(s.pendingTpl, cur.tplCompound)
+				}
+			}
 		}
 	}
 	for bid, flushedSeq := range dirtySnap {
@@ -1065,6 +1462,14 @@ func (s *Store) trimModelCacheLocked(incomingBytes int64) error {
 			_ = tx.Rollback()
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM model_cache_norm WHERE block_id = ?`, v.blockID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_templates WHERE block_id = ? AND channel != 'pack'`, v.blockID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM model_blocks WHERE block_id = ?`, v.blockID); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -1093,6 +1498,8 @@ func (s *Store) ClearModelCache() error {
 func (s *Store) clearModelCacheLocked() error {
 	s.mu.Lock()
 	s.pending = make(map[string]pendingModelItem)
+	s.pendingNorm = make(map[string]pendingNormItem)
+	s.pendingTpl = make(map[string]pendingTplItem)
 	s.pendingBytes = 0
 	s.dirtyUsed = make(map[string]int64)
 	s.cacheStats = make(map[string]*scopeCounter)
@@ -1116,6 +1523,14 @@ func (s *Store) clearModelCacheLocked() error {
 		_ = rows.Close()
 	}
 	if _, err := tx.Exec(`DELETE FROM model_cache`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM model_cache_norm`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM cache_templates WHERE channel != 'pack'`); err != nil {
 		_ = tx.Rollback()
 		return err
 	}

@@ -382,6 +382,94 @@ func (s *Store) AppendPack(id string, version int, file, base64Data string) erro
 	return tx.Commit()
 }
 
+type preparedPackTemplate struct {
+	tplKey   []byte
+	sourceK  []byte
+	blockID  string
+	slot     int
+	transTpl string
+}
+
+func (s *Store) preparePackTemplates(id string, root, active int, sourceLang, targetLang string) []preparedPackTemplate {
+	if active <= 0 || root <= 0 {
+		return nil
+	}
+	rows, err := s.db.Query(
+		`SELECT k, block_id, slot, deleted FROM pack_rows
+		 WHERE pack = ? AND vfrom >= ? AND vfrom <= ? AND (vto IS NULL OR vto > ?)
+		 ORDER BY vfrom DESC`,
+		id, root, active, active,
+	)
+	if err != nil {
+		return nil
+	}
+	type rawRow struct {
+		k       []byte
+		blockID sql.NullString
+		slot    sql.NullInt64
+		deleted int
+	}
+	var raw []rawRow
+	seenKeys := make(map[string]bool)
+	for rows.Next() {
+		var r rawRow
+		if rows.Scan(&r.k, &r.blockID, &r.slot, &r.deleted) == nil {
+			kh := hex.EncodeToString(r.k)
+			if seenKeys[kh] {
+				continue
+			}
+			seenKeys[kh] = true
+			raw = append(raw, r)
+		}
+	}
+	_ = rows.Close()
+
+	var out []preparedPackTemplate
+	for _, r := range raw {
+		if r.deleted != 0 || !r.blockID.Valid || !r.slot.Valid {
+			continue
+		}
+		rec, ok := s.readBlockRecord(r.blockID.String, int(r.slot.Int64))
+		if !ok || !s.validator(rec.Source, rec.Translation) {
+			continue
+		}
+		tpl, tt, ok := extractCacheTemplate(rec.Source, rec.Translation)
+		if !ok {
+			continue
+		}
+		tk := ModelTemplateKey(tpl, sourceLang, targetLang)
+		if tk == nil {
+			continue
+		}
+		out = append(out, preparedPackTemplate{
+			tplKey:   tk,
+			sourceK:  r.k,
+			blockID:  r.blockID.String,
+			slot:     int(r.slot.Int64),
+			transTpl: tt,
+		})
+	}
+	return out
+}
+
+func replacePackTemplatesTx(tx *sql.Tx, packID string, tpls []preparedPackTemplate, now int64) error {
+	scope := "pack:" + packID
+	if _, err := tx.Exec(`DELETE FROM cache_templates WHERE scope = ? AND channel = 'pack'`, scope); err != nil {
+		return err
+	}
+	for _, pt := range tpls {
+		if _, err := tx.Exec(
+			`INSERT INTO cache_templates(tpl_k, scope, source_k, channel, trust, block_id, slot, trans_tpl, created_at)
+			 VALUES(?, ?, ?, 'pack', ?, ?, ?, ?, ?)
+			 ON CONFLICT(tpl_k, scope) DO UPDATE SET source_k=excluded.source_k, trust=excluded.trust, block_id=excluded.block_id, slot=excluded.slot, trans_tpl=excluded.trans_tpl, created_at=excluded.created_at`,
+			pt.tplKey, scope, pt.sourceK, string(TemplateTrustPack), pt.blockID, pt.slot, pt.transTpl, now,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) ActivatePack(id string, version int) error {
 	var manifestStr string
 	var received, entries, root int
@@ -406,6 +494,9 @@ func (s *Store) ActivatePack(id string, version int) error {
 		return errors.New("STAGING_CHANGED")
 	}
 
+	packTpls := s.preparePackTemplates(id, root, version, p.SourceLang, p.TargetLang)
+	now := time.Now().UnixMilli()
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -423,6 +514,10 @@ func (s *Store) ActivatePack(id string, version int) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE snapshots SET status = 'retired' WHERE pack = ? AND version NOT IN (?, ?) AND status = 'ready'`, id, version, p.Active); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := replacePackTemplatesTx(tx, id, packTpls, now); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -503,7 +598,21 @@ func (s *Store) RollbackPack(id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.db.Exec(`UPDATE packs SET active = ?, previous = ?, root = ? WHERE id = ?`, prevVer, p.Active, root, id); err != nil {
+	packTpls := s.preparePackTemplates(id, root, prevVer, p.SourceLang, p.TargetLang)
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`UPDATE packs SET active = ?, previous = ?, root = ? WHERE id = ?`, prevVer, p.Active, root, id); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if err := replacePackTemplatesTx(tx, id, packTpls, now); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	s.hot.Clear()
@@ -561,6 +670,10 @@ func (s *Store) DeletePack(id string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM snapshots WHERE pack = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM cache_templates WHERE scope = ? AND channel = 'pack'`, "pack:"+id); err != nil {
 		_ = tx.Rollback()
 		return err
 	}

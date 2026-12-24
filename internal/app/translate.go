@@ -550,6 +550,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		Scopes:         scopes,
 		FallbackAny:    cfg.CacheFallbackAny,
 		DictionaryOnly: req.ReadyOnly,
+		MinCacheTier:   root.minCacheTierForRouting(routing),
 	}
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
 	var fallbackReason string
