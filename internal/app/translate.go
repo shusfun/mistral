@@ -304,7 +304,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			_ = root.save()
 		}
 	}()
-	translateCloudRoute := func(rt routeEntry, source, targetLang string, matchedGlossary []store.GlossaryEntry) (string, string, error) {
+	translateCloudRoute := func(rt routeEntry, source, targetLang string, matchedGlossary []store.GlossaryEntry, segStat *segmentStatTracker) (string, string, error) {
 		if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
 			root.mu.Lock()
 			if !root.config.CloudImageConfirmed {
@@ -331,6 +331,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return "", "", errors.New("cancelled")
 		}
 		defer chSem.release()
+		if segStat != nil {
+			segStat.req(rt.id, rt.model, 1)
+		}
 		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
@@ -575,6 +578,20 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	var firstFailChannel, firstFailRouteID string
 	var firstFailErrObj error
 
+	type pendingItem struct {
+		idx             int
+		seg             string
+		rawSrc          string
+		item            OCRParagraph
+		matchedGlossary []store.GlossaryEntry
+		segSuffix       string
+		segStat         *segmentStatTracker
+		prefilledTr     string
+		prefilledOK     bool
+		prefilledErr    error
+	}
+	var pending []pendingItem
+
 	for i, item := range builtParagraphs {
 		seg := item.Merged
 		rawSrc := item.Raw
@@ -633,6 +650,110 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
+		pending = append(pending, pendingItem{
+			idx:             i,
+			seg:             seg,
+			rawSrc:          rawSrc,
+			item:            item,
+			matchedGlossary: matchedGlossary,
+			segSuffix:       segSuffix,
+			segStat:         root.newSegmentStat(r, seg, 1),
+		})
+	}
+
+	// Pre-translate multi-segment batches on the first route when it is a batchable cloud LLM channel.
+	if len(routes) > 0 && canBatchCloudRoute(routes[0]) && canSendCloud() && len(pending) > 1 {
+		rt := routes[0]
+		planItems := make([]batchPlanItem, len(pending))
+		for k, p := range pending {
+			planItems[k] = batchPlanItem{Priority: 0, Runes: utf8.RuneCountInString(p.seg)}
+		}
+		for _, pb := range planCloudBatches(planItems) {
+			if len(pb) < 2 {
+				continue
+			}
+			if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
+				root.mu.Lock()
+				if !root.config.CloudImageConfirmed {
+					root.config.CloudImageConfirmed = true
+					confirmCloudSave = true
+				}
+				root.mu.Unlock()
+				if confirmCloudSave {
+					logStage("ocr.privacy_confirmation", "accepted", -1)
+				}
+			}
+			br := root.ensureBreakers()
+			ok, isProbe := br.allow(rt.id)
+			if !ok {
+				for _, k := range pb {
+					pending[k].prefilledErr = errors.New("route_unavailable")
+				}
+				continue
+			}
+			chLim := root.ensureChannelLimiter(rt.id)
+			waiter := chLim.sem.reserve(0)
+			if err := chLim.sem.wait(r.Context(), waiter); err != nil {
+				if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				for _, k := range pb {
+					pending[k].prefilledErr = errors.New("cancelled")
+				}
+				continue
+			}
+			sources := make([]string, len(pb))
+			glossaryLists := make([][]store.GlossaryEntry, len(pb))
+			for j, k := range pb {
+				sources[j] = pending[k].seg
+				glossaryLists[j] = pending[k].matchedGlossary
+			}
+			bRes := root.translateCloudBatchOpts(r.Context(), rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
+			pending[pb[0]].segStat.req(rt.id, rt.model, bRes.calls)
+			if bRes.err != nil {
+				if isPermanentRouteError(bRes.err) {
+					br.recordPermanentDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey))
+				} else if isTransientRouteError(bRes.err) {
+					br.recordTransientDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey), routeErrorRetryAfter(bRes.err))
+					if isAdaptiveBackoffError(bRes.err) && chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+						root.notifyEventSubscribers()
+					}
+				} else if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				chLim.sem.release()
+				for _, k := range pb {
+					pending[k].segStat.fail(rt.id, rt.model, bRes.err)
+					pending[k].prefilledErr = bRes.err
+				}
+				continue
+			}
+			br.recordSuccess(rt.id)
+			if chLim.recordSuccess() {
+				root.notifyEventSubscribers()
+			}
+			chLim.sem.release()
+			for j, k := range pb {
+				if bRes.parsed.valid[j] {
+					pending[k].prefilledTr = bRes.parsed.translations[j]
+					pending[k].prefilledOK = true
+				}
+			}
+		}
+	}
+
+	for _, p := range pending {
+		i := p.idx
+		seg := p.seg
+		rawSrc := p.rawSrc
+		item := p.item
+		matchedGlossary := p.matchedGlossary
+		segSuffix := p.segSuffix
+		segStat := p.segStat
+		if r.Context().Err() != nil {
+			logStage("translate.end", "cancelled", i)
+			return
+		}
 		logStage("model.request", routing, i)
 
 		var firstFail string
@@ -640,7 +761,6 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		var bestCh, bestRouteID string
 		var gotTr, gotCh, gotModel, gotScope, gotDetectedLang string
 		needCloudConfirm := false
-		segStat := root.newSegmentStat(r, seg, 1)
 		recordCandidate := func(ch, routeID string, err error) {
 			if err == nil {
 				return
@@ -652,7 +772,29 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for rIdx, rt := range routes {
+			if rIdx == 0 && p.prefilledOK {
+				segStat.ok(rt.id, rt.model)
+				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+					if missed := countGlossaryMisses(p.prefilledTr, matchedGlossary); missed > 0 {
+						segStat.termMissed(rt.id, rt.model, missed)
+					}
+				}
+				gotTr = p.prefilledTr
+				gotCh = "cloud"
+				gotModel = rt.model
+				gotScope = rt.scope
+				if rt.kind != "deepl" && segSuffix != "" {
+					gotScope = rt.scope + segSuffix
+				}
+				break
+			}
+			if rIdx == 0 && p.prefilledErr != nil {
+				firstFail = p.prefilledErr.Error()
+				recordCandidate("cloud", rt.id, p.prefilledErr)
+				continue
+			}
 			if rt.kind == "local" {
+				segStat.req("local", rt.model, 1)
 				tr, mUsed, err := translateLocal(seg, i)
 				if err == nil {
 					segStat.ok("local", mUsed)
@@ -675,7 +817,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
 				continue
 			}
-			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang, matchedGlossary)
+			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang, matchedGlossary, segStat)
 			if err == nil {
 				segStat.ok(rt.id, rt.model)
 				if rt.kind != "deepl" && len(matchedGlossary) > 0 {

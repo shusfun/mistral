@@ -10,6 +10,7 @@ type HourlyStatRow struct {
 	Model         string
 	SuccessCount  int64
 	FailureCount  int64
+	RequestCount  int64
 	CacheHits     int64
 	TermKept      int64
 	TermMissed    int64
@@ -24,7 +25,7 @@ type HourlyStatRow struct {
 func (s *Store) LoadHourlyStats(sinceHourUnix int64) ([]HourlyStatRow, error) {
 	rows, err := s.db.Query(
 		`SELECT hour_unix, client_key, client_type, client_id, route_id, model,
-		        success_count, failure_count, cache_hits, term_kept, term_missed, verbatim_count, fallback_count, chars,
+		        success_count, failure_count, request_count, cache_hits, term_kept, term_missed, verbatim_count, fallback_count, chars,
 		        hist_json, errors_json
 		 FROM translation_stats_hourly
 		 WHERE hour_unix >= ?
@@ -41,7 +42,7 @@ func (s *Store) LoadHourlyStats(sinceHourUnix int64) ([]HourlyStatRow, error) {
 		var r HourlyStatRow
 		if err := rows.Scan(
 			&r.HourUnix, &r.ClientKey, &r.ClientType, &r.ClientID, &r.RouteID, &r.Model,
-			&r.SuccessCount, &r.FailureCount, &r.CacheHits, &r.TermKept, &r.TermMissed, &r.VerbatimCount, &r.FallbackCount, &r.Chars,
+			&r.SuccessCount, &r.FailureCount, &r.RequestCount, &r.CacheHits, &r.TermKept, &r.TermMissed, &r.VerbatimCount, &r.FallbackCount, &r.Chars,
 			&r.HistJSON, &r.ErrorsJSON,
 		); err != nil {
 			return nil, err
@@ -84,9 +85,9 @@ func (s *Store) SaveHourlyStats(dirtyHours []int64, rows []HourlyStatRow, cutoff
 		insStmt, err := tx.Prepare(
 			`INSERT INTO translation_stats_hourly (
 				hour_unix, client_key, client_type, client_id, route_id, model,
-				success_count, failure_count, cache_hits, term_kept, term_missed, verbatim_count, fallback_count, chars,
+				success_count, failure_count, request_count, cache_hits, term_kept, term_missed, verbatim_count, fallback_count, chars,
 				hist_json, errors_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		if err != nil {
 			_ = tx.Rollback()
@@ -96,7 +97,7 @@ func (s *Store) SaveHourlyStats(dirtyHours []int64, rows []HourlyStatRow, cutoff
 		for _, r := range rows {
 			if _, err := insStmt.Exec(
 				r.HourUnix, r.ClientKey, r.ClientType, r.ClientID, r.RouteID, r.Model,
-				r.SuccessCount, r.FailureCount, r.CacheHits, r.TermKept, r.TermMissed, r.VerbatimCount, r.FallbackCount, r.Chars,
+				r.SuccessCount, r.FailureCount, r.RequestCount, r.CacheHits, r.TermKept, r.TermMissed, r.VerbatimCount, r.FallbackCount, r.Chars,
 				r.HistJSON, r.ErrorsJSON,
 			); err != nil {
 				_ = tx.Rollback()

@@ -22,6 +22,20 @@ func TestTranslateStreamSkipsVerbatimFencedCode(t *testing.T) {
 		seenBodies = append(seenBodies, string(b))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		var parsed struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(b, &parsed) == nil {
+			for _, m := range parsed.Messages {
+				if m.Role == "user" && strings.Contains(m.Content, "<<<SEG:t0") {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[{\"id\":\"t0\",\"text\":\"已翻译\"},{\"id\":\"t1\",\"text\":\"已翻译\"}]"}}]}`))
+					return
+				}
+			}
+		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"已翻译"}}]}`))
 	}))
 	defer cloudSrv.Close()
@@ -87,8 +101,8 @@ func TestTranslateStreamSkipsVerbatimFencedCode(t *testing.T) {
 	mu.Lock()
 	calls := append([]string(nil), seenBodies...)
 	mu.Unlock()
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 upstream calls (prose only), got %d: %v", len(calls), calls)
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 batched upstream call (prose only), got %d: %v", len(calls), calls)
 	}
 	for i, body := range calls {
 		if strings.Contains(body, "function add") || strings.Contains(body, "```js") {
@@ -175,6 +189,20 @@ func TestTranslateStreamFenceVariants(t *testing.T) {
 		seenBodies = append(seenBodies, string(b))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		var parsed struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(b, &parsed) == nil {
+			for _, m := range parsed.Messages {
+				if m.Role == "user" && strings.Contains(m.Content, "<<<SEG:t0") {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[{\"id\":\"t0\",\"text\":\"已翻译\"},{\"id\":\"t1\",\"text\":\"已翻译\"}]"}}]}`))
+					return
+				}
+			}
+		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"已翻译"}}]}`))
 	}))
 	defer cloudSrv.Close()
