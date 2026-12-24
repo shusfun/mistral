@@ -99,14 +99,19 @@ func sanitizeAndValidateChannelModels(in *ChannelModels) (*ChannelModels, bool) 
 		if label == "" {
 			label = id
 		}
+		adaptations, adOK := normalizeAdaptations(raw.Adaptations)
+		if !adOK {
+			return nil, false
+		}
 		seen[id] = true
 		items = append(items, ChannelModelItem{
-			ID:        id,
-			Label:     label,
-			Status:    status,
-			Error:     raw.Error,
-			TestedAt:  raw.TestedAt,
-			LatencyMs: raw.LatencyMs,
+			ID:          id,
+			Label:       label,
+			Status:      status,
+			Error:       raw.Error,
+			TestedAt:    raw.TestedAt,
+			LatencyMs:   raw.LatencyMs,
+			Adaptations: adaptations,
 		})
 	}
 	return &ChannelModels{
@@ -804,18 +809,22 @@ func (a *App) draftTestHandler(w http.ResponseWriter, r *http.Request, req chann
 		tgtLang = "zh-CN"
 	}
 	started := time.Now()
-	sample, proto, err := root.probeChannelTranslation(r.Context(), ch, ch.Model, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
+	sample, proto, adaptations, err := root.probeChannelTranslation(r.Context(), ch, ch.Model, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
 	latencyMs := time.Since(started).Milliseconds()
 	if err != nil {
 		writeChannelTestFailure(w, latencyMs, err, ch.APIKey, nil)
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"ok":         true,
 		"protocol":   proto,
 		"latency_ms": latencyMs,
 		"sample":     scrubSecret(sample, ch.APIKey),
-	})
+	}
+	if len(adaptations) > 0 {
+		resp["adaptations"] = adaptations
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
@@ -876,7 +885,7 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	sample, proto, err := root.probeChannelTranslation(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
+	sample, proto, adaptations, err := root.probeChannelTranslation(r.Context(), target, testModel, "Hello, world.", tgtLang, r.Header.Get("traceparent"))
 	latencyMs := time.Since(started).Milliseconds()
 
 	// Case ③: override test never persists, never updates breaker, never returns channel.
@@ -885,12 +894,16 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 			writeChannelTestFailure(w, latencyMs, err, target.APIKey, nil)
 			return
 		}
-		writeJSON(w, 200, map[string]any{
+		resp := map[string]any{
 			"ok":         true,
 			"protocol":   proto,
 			"latency_ms": latencyMs,
 			"sample":     scrubSecret(sample, target.APIKey),
-		})
+		}
+		if len(adaptations) > 0 {
+			resp["adaptations"] = adaptations
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 
@@ -921,6 +934,11 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		isCurrentModel = cfg.Channels[idx].Kind == "deepl" || strings.TrimSpace(testModel) == strings.TrimSpace(cfg.Channels[idx].Model)
 		changed := applyChannelModelTestResult(&cfg.Channels[idx], testModel, proto, err == nil, scrubbedErr, latencyMs, nowStr)
+		if err == nil && len(adaptations) > 0 {
+			if applyChannelModelAdaptations(&cfg.Channels[idx], testModel, adaptations) {
+				changed = true
+			}
+		}
 		if !changed {
 			return false, nil, nil
 		}
@@ -978,6 +996,9 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 		"protocol":   proto,
 		"latency_ms": latencyMs,
 		"sample":     scrubSecret(sample, target.APIKey),
+	}
+	if len(adaptations) > 0 {
+		resp["adaptations"] = adaptations
 	}
 	if updatedView != nil {
 		resp["channel"] = *updatedView

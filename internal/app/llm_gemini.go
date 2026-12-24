@@ -11,45 +11,40 @@ import (
 	"unicode/utf8"
 )
 
-func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, trace string, temp float64, maxTokens int, disableThinking bool) (chatUsageResult, error) {
-	send := func(withThinking bool) ([]byte, int, string, error) {
-		genCfg := map[string]any{
-			"temperature":     temp,
-			"maxOutputTokens": maxTokens,
-		}
-		if withThinking {
+func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+	genCfg := map[string]any{
+		"maxOutputTokens": opts.maxTokens,
+	}
+	if opts.sendTemp {
+		genCfg["temperature"] = opts.temp
+	}
+	if opts.disableThinking {
+		if opts.useThinkingLevel {
+			genCfg["thinkingConfig"] = map[string]string{"thinkingLevel": "LOW"}
+		} else {
 			genCfg["thinkingConfig"] = map[string]int{"thinkingBudget": 0}
 		}
-		payload := map[string]any{
-			"contents": []map[string]any{
-				{
-					"parts": []map[string]string{
-						{"text": prompt},
-					},
+	}
+	payload := map[string]any{
+		"contents": []map[string]any{
+			{
+				"parts": []map[string]string{
+					{"text": prompt},
 				},
 			},
-			"generationConfig": genCfg,
-		}
-		headers := map[string]string{}
-		if apiKey != "" {
-			headers["x-goog-api-key"] = apiKey
-		}
-		if trace != "" {
-			headers["traceparent"] = trace
-		}
-		return doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
+		},
+		"generationConfig": genCfg,
 	}
-
-	respBytes, status, retryAfter, err := send(disableThinking)
+	headers := map[string]string{}
+	if apiKey != "" {
+		headers["x-goog-api-key"] = apiKey
+	}
+	if trace != "" {
+		headers["traceparent"] = trace
+	}
+	respBytes, status, retryAfter, err := doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
 	if err != nil {
 		return chatUsageResult{}, err
-	}
-	// If the server explicitly rejects thinkingConfig/reasoning with 400, retry once without it.
-	if status == http.StatusBadRequest && disableThinking && isThinkingParamUnsupported(respBytes) {
-		respBytes, status, retryAfter, err = send(false)
-		if err != nil {
-			return chatUsageResult{}, err
-		}
 	}
 	if status != http.StatusOK {
 		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)

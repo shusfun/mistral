@@ -29,6 +29,12 @@ type legacyConfigEnvelope struct {
 	ExtensionTokens   []legacyExtensionGrant `json:"extension_tokens"`
 	ColdStartFastlane *bool                  `json:"cold_start_fastlane"`
 	CacheFallbackAny  *bool                  `json:"cache_fallback_any"`
+	Channels          []struct {
+		Params *struct {
+			Temperature    float64 `json:"temperature"`
+			TemperatureSet *bool   `json:"temperature_set"`
+		} `json:"params"`
+	} `json:"channels"`
 }
 
 func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.LegacyScopeMapping, bool, error) {
@@ -51,6 +57,19 @@ func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.Leg
 
 	migrated := false
 	var scopeMappings []store.LegacyScopeMapping
+
+	// One-time migration for channel params.temperature_set (ADR / V2-common A2):
+	// legacy configs without temperature_set treat temperature==0 as unset (do not send),
+	// and temperature>0 as explicitly set (temperature_set=true).
+	if len(env.Channels) == len(cfg.Channels) {
+		for i := range env.Channels {
+			rp := env.Channels[i].Params
+			if rp != nil && rp.TemperatureSet == nil && cfg.Channels[i].Params.Temperature > 0 {
+				cfg.Channels[i].Params.TemperatureSet = true
+				migrated = true
+			}
+		}
+	}
 
 	// Migrate legacy extension_tokens -> client_tokens (browser_extension).
 	if len(env.ExtensionTokens) > 0 {

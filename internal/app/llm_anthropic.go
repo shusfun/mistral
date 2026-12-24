@@ -12,14 +12,16 @@ import (
 
 const anthropicAPIVersion = "2023-06-01"
 
-func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, temp float64, maxTokens int) (chatUsageResult, error) {
+func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	payload := map[string]any{
-		"model":       modelID,
-		"max_tokens":  maxTokens,
-		"temperature": temp,
+		"model":      modelID,
+		"max_tokens": opts.maxTokens,
 		"messages": []map[string]string{
 			{"role": "user", "content": prompt},
 		},
+	}
+	if opts.sendTemp {
+		payload["temperature"] = opts.temp
 	}
 	headers := map[string]string{
 		"anthropic-version": anthropicAPIVersion,

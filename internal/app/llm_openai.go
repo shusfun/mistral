@@ -10,17 +10,23 @@ import (
 	"unicode/utf8"
 )
 
-func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, temp float64, maxTokens int, isLocal bool) (chatUsageResult, error) {
+func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	payload := map[string]any{
 		"model": modelID,
 		"messages": []map[string]string{
 			{"role": "user", "content": prompt},
 		},
-		"temperature": temp,
-		"stream":      false,
+		"stream": false,
 	}
-	if maxTokens > 0 {
-		payload["max_tokens"] = maxTokens
+	if opts.sendTemp {
+		payload["temperature"] = opts.temp
+	}
+	if opts.maxTokens > 0 {
+		if opts.useMaxCompletionTok {
+			payload["max_completion_tokens"] = opts.maxTokens
+		} else {
+			payload["max_tokens"] = opts.maxTokens
+		}
 	}
 	headers := map[string]string{}
 	if apiKey != "" {
@@ -31,13 +37,13 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, sour
 	}
 	respBytes, status, retryAfter, err := doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
 	if err != nil {
-		if isLocal && err.Error() == "cloud_connection_failed" {
+		if opts.isLocal && err.Error() == "cloud_connection_failed" {
 			return chatUsageResult{}, errors.New("engine_connection_failed")
 		}
 		return chatUsageResult{}, err
 	}
 	if status != http.StatusOK {
-		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, isLocal, apiKey)
+		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, opts.isLocal, apiKey)
 	}
 	out, err := extractChatCompletionWithUsage(respBytes, utf8.RuneCountInString(source))
 	if err != nil {
@@ -49,37 +55,28 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID, prompt, sour
 	return out, nil
 }
 
-func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, temp float64, maxTokens int, disableThinking bool) (chatUsageResult, error) {
-	send := func(withReasoning bool) ([]byte, int, string, error) {
-		payload := map[string]any{
-			"model":             modelID,
-			"input":             prompt,
-			"temperature":       temp,
-			"max_output_tokens": maxTokens,
-		}
-		if withReasoning {
-			payload["reasoning"] = map[string]string{"effort": "minimal"}
-		}
-		headers := map[string]string{}
-		if apiKey != "" {
-			headers["Authorization"] = "Bearer " + apiKey
-		}
-		if trace != "" {
-			headers["traceparent"] = trace
-		}
-		return doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
+func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+	payload := map[string]any{
+		"model":             modelID,
+		"input":             prompt,
+		"max_output_tokens": opts.maxTokens,
 	}
-
-	respBytes, status, retryAfter, err := send(disableThinking)
+	if opts.sendTemp {
+		payload["temperature"] = opts.temp
+	}
+	if opts.disableThinking {
+		payload["reasoning"] = map[string]string{"effort": "minimal"}
+	}
+	headers := map[string]string{}
+	if apiKey != "" {
+		headers["Authorization"] = "Bearer " + apiKey
+	}
+	if trace != "" {
+		headers["traceparent"] = trace
+	}
+	respBytes, status, retryAfter, err := doJSONRequest(ctx, http.MethodPost, endpoint, headers, payload, 90*time.Second)
 	if err != nil {
 		return chatUsageResult{}, err
-	}
-	// If the server explicitly rejects reasoning/thinking with 400, retry once without it.
-	if status == http.StatusBadRequest && disableThinking && isThinkingParamUnsupported(respBytes) {
-		respBytes, status, retryAfter, err = send(false)
-		if err != nil {
-			return chatUsageResult{}, err
-		}
 	}
 	if status != http.StatusOK {
 		return chatUsageResult{}, classifyHTTPFailureWithKey(status, retryAfter, respBytes, false, apiKey)

@@ -259,7 +259,11 @@ func (a *App) translateChatWithSplit(ctx context.Context, channel, endpoint, bea
 		if pErr != nil {
 			return chatUsageResult{}, "openai_chat", pErr
 		}
-		res, err := callOpenAIChat(callCtx, endpoint, bearer, modelID, prompt, chunk, trace, 0, resolveMaxTokens(0, chunk), isLocal)
+		res, err := callOpenAIChat(callCtx, endpoint, bearer, modelID, prompt, chunk, trace, llmCallOptions{
+			sendTemp:  isLocal,
+			maxTokens: resolveMaxTokens(0, chunk),
+			isLocal:   isLocal,
+		})
 		return res, "openai_chat", err
 	})
 	return out, err
@@ -287,20 +291,21 @@ func localCacheScope(target *App) string {
 }
 
 func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
-	tr, proto, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+	tr, proto, _, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
 	return tr, proto, err
 }
 
 func (a *App) translateViaChannelWithMeta(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, string, error) {
-	return a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+	tr, proto, detectedLang, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+	return tr, proto, detectedLang, err
 }
 
-func (a *App) probeChannelTranslation(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
-	tr, proto, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
-	return tr, proto, err
+func (a *App) probeChannelTranslation(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, []string, error) {
+	tr, proto, _, adaptations, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
+	return tr, proto, adaptations, err
 }
 
-func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, string, error) {
+func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, string, []string, error) {
 	root := a.root()
 	var st *store.Store
 	if recordUsage {
@@ -329,7 +334,7 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 				})
 			}
 		}
-		return res.text, "deepl", res.detectedSourceLang, err
+		return res.text, "deepl", res.detectedSourceLang, nil, err
 	}
 
 	modelID := strings.TrimSpace(modelOverride)
@@ -337,10 +342,15 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 		modelID = strings.TrimSpace(ch.Model)
 	}
 	if modelID == "" {
-		return "", "", "", &protocolHTTPError{Code: "model_required", Permanent: true}
+		return "", "", "", nil, &protocolHTTPError{Code: "model_required", Permanent: true}
 	}
+	var allAdaptations []string
 	tr, proto, err := root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
-		return root.callLLMChannelWithProbeOpts(callCtx, ch, modelID, chunk, targetLang, trace, persistDetected)
+		res, p, learned, cErr := root.callLLMChannelWithProbeOpts(callCtx, ch, modelID, chunk, targetLang, trace, persistDetected)
+		if len(learned) > 0 {
+			allAdaptations, _ = mergeAdaptationLists(allAdaptations, learned)
+		}
+		return res, p, cErr
 	})
-	return tr, proto, "", err
+	return tr, proto, "", allAdaptations, err
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"math"
 	"net"
@@ -23,6 +24,10 @@ const errorDetailMaxRunes = 200
 var (
 	geminiModelPathRe   = regexp.MustCompile(`(?i)/models/[^/]+:(?:stream)?generatecontent$`)
 	versionedBasePathRe = regexp.MustCompile(`(?i)(?:^|/)v\d+(?:alpha|beta)?(?:/|$)`)
+	htmlTitleRe         = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	htmlDropBlockRe     = regexp.MustCompile(`(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>`)
+	htmlBlockBreakRe    = regexp.MustCompile(`(?i)</?(?:p|div|h[1-6]|br|li|tr|section|article|header|footer|center)[^>]*>`)
+	htmlTagRe           = regexp.MustCompile(`(?s)<[^>]*>`)
 )
 
 type protocolAttempt struct {
@@ -54,8 +59,213 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
+func jsonStringField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func looksLikeHTML(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
+		return true
+	}
+	return strings.Contains(lower, "<title") || strings.Contains(lower, "<body") || strings.Contains(lower, "<head")
+}
+
+func extractHTMLHumanText(s string) string {
+	if m := htmlTitleRe.FindStringSubmatch(s); len(m) == 2 {
+		t := htmlTagRe.ReplaceAllString(m[1], " ")
+		t = strings.Join(strings.Fields(html.UnescapeString(t)), " ")
+		if t != "" {
+			return t
+		}
+	}
+	cleaned := htmlDropBlockRe.ReplaceAllString(s, "\n")
+	cleaned = htmlBlockBreakRe.ReplaceAllString(cleaned, "\n")
+	cleaned = htmlTagRe.ReplaceAllString(cleaned, " ")
+	cleaned = html.UnescapeString(cleaned)
+	for _, line := range strings.Split(cleaned, "\n") {
+		trimmed := strings.Join(strings.Fields(line), " ")
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// extractHumanErrorText pulls human-readable text out of upstream JSON/HTML bodies
+// so detail fields never expose raw JSON or HTML markup (V2-common E2).
+func extractHumanErrorText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+			if errObj, ok := obj["error"].(map[string]any); ok {
+				if msg := jsonStringField(errObj, "message"); msg != "" {
+					return msg
+				}
+			}
+			if msg := jsonStringField(obj, "message"); msg != "" {
+				return msg
+			}
+			if msg := jsonStringField(obj, "error"); msg != "" {
+				return msg
+			}
+			if msg := jsonStringField(obj, "detail"); msg != "" {
+				return msg
+			}
+			if msg := jsonStringField(obj, "error_description"); msg != "" {
+				return msg
+			}
+			return ""
+		}
+	}
+	if looksLikeHTML(trimmed) {
+		return extractHTMLHumanText(trimmed)
+	}
+	return trimmed
+}
+
+// extractErrorMatchText builds a lowercase search string combining JSON message, param,
+// code, type, status, and detail fields for error classification and parameter adaptation.
+func extractErrorMatchText(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+			var parts []string
+			add := func(s string) {
+				if s = strings.TrimSpace(s); s != "" {
+					parts = append(parts, s)
+				}
+			}
+			if errObj, ok := obj["error"].(map[string]any); ok {
+				for _, k := range []string{"message", "param", "code", "type", "status"} {
+					add(jsonStringField(errObj, k))
+				}
+			}
+			for _, k := range []string{"message", "error", "detail", "error_description", "param", "code", "type", "status"} {
+				add(jsonStringField(obj, k))
+			}
+			if len(parts) > 0 {
+				return strings.ToLower(strings.Join(parts, " "))
+			}
+		}
+	}
+	if looksLikeHTML(trimmed) {
+		return strings.ToLower(extractHTMLHumanText(trimmed))
+	}
+	return strings.ToLower(truncateRunes(trimmed, 1024))
+}
+
 func formatErrorDetail(raw, secret string) string {
-	return truncateRunes(strings.TrimSpace(scrubSecret(raw, secret)), errorDetailMaxRunes)
+	extracted := extractHumanErrorText(raw)
+	if extracted == "" {
+		return ""
+	}
+	return truncateRunes(strings.TrimSpace(scrubSecret(extracted, secret)), errorDetailMaxRunes)
+}
+
+func containsAny(s string, substrs ...string) bool {
+	for _, kw := range substrs {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isQuotaExhaustedError(status int, match string) bool {
+	if status == http.StatusPaymentRequired {
+		return true
+	}
+	lower := strings.ToLower(match)
+	if containsAny(lower,
+		"insufficient_quota",
+		"insufficient_balance",
+		"insufficient balance",
+		"insufficient credit",
+		"insufficient funds",
+		"exceeded your current quota",
+		"credit balance",
+		"balance is too low",
+		"no balance",
+		"quota exceeded",
+		"quota exhausted",
+		"billing_hard_limit",
+		"余额不足",
+		"额度不足",
+	) {
+		return true
+	}
+	if status != http.StatusTooManyRequests {
+		if containsAny(lower, "quota", "balance") {
+			return true
+		}
+		if strings.Contains(lower, "insufficient") && !strings.Contains(lower, "insufficient_scope") {
+			return true
+		}
+	}
+	return false
+}
+
+func isUpstreamForbidden403(match string) bool {
+	lower := strings.ToLower(match)
+	if containsAny(lower,
+		"invalid api key",
+		"incorrect api key",
+		"invalid x-api-key",
+		"bad key",
+		"bad deepl key",
+		"invalid key",
+		"authentication_error",
+		"api key not valid",
+		"api_key_invalid",
+	) {
+		return false
+	}
+	return containsAny(lower,
+		"not allowed to use",
+		"permission",
+		"access denied",
+		"upstream_error",
+		"contact administrator",
+		"region",
+		"country",
+		"location is not supported",
+		"not available in your",
+		"waf",
+		"blocked by",
+		"model_not_allowed",
+		"no access to model",
+		"does not have access",
+		"do not have access",
+	)
+}
+
+func isUpstreamForbidden5xx(match string) bool {
+	lower := strings.ToLower(match)
+	return containsAny(lower,
+		"upstream_error",
+		"upstream access forbidden",
+		"forbidden",
+		"access denied",
+		"contact administrator",
+		"permission",
+	)
 }
 
 func isModelNotFoundError(snippet string) bool {
@@ -80,12 +290,36 @@ func isModelNotFoundError(snippet string) bool {
 	return false
 }
 
-func isThinkingParamUnsupported(body []byte) bool {
-	lower := strings.ToLower(string(body))
-	if !strings.Contains(lower, "reasoning") && !strings.Contains(lower, "thinking") {
-		return false
-	}
-	for _, kw := range []string{
+func isTemperatureUnsupportedMessage(lower string) bool {
+	return strings.Contains(lower, "temperature") && containsAny(lower,
+		"deprecated",
+		"not support",
+		"unsupported",
+		"non-default",
+		"only the default",
+		"does not accept",
+		"not allowed",
+		"unknown",
+		"unrecognized",
+		"invalid",
+	)
+}
+
+func isMaxTokensUnsupportedMessage(lower string) bool {
+	return strings.Contains(lower, "max_tokens") && containsAny(lower,
+		"max_completion_tokens",
+		"not supported",
+		"unsupported",
+	)
+}
+
+func isThinkingBudgetDeprecatedMessage(lower string) bool {
+	return containsAny(lower, "thinkingbudget", "thinking_budget", "thinkingconfig") &&
+		containsAny(lower, "thinkinglevel", "thinking_level", "deprecated")
+}
+
+func isThinkingUnsupportedMessage(lower string) bool {
+	return containsAny(lower, "reasoning", "thinking") && containsAny(lower,
 		"unsupported",
 		"not supported",
 		"unknown",
@@ -94,19 +328,93 @@ func isThinkingParamUnsupported(body []byte) bool {
 		"unexpected",
 		"not allowed",
 		"extra",
-	} {
-		if strings.Contains(lower, kw) {
-			return true
+		"deprecated",
+		"cannot be set",
+		"adaptive",
+	)
+}
+
+func isParamUnsupportedMessage(match string) bool {
+	lower := strings.ToLower(match)
+	return isTemperatureUnsupportedMessage(lower) ||
+		isMaxTokensUnsupportedMessage(lower) ||
+		isThinkingBudgetDeprecatedMessage(lower) ||
+		isThinkingUnsupportedMessage(lower)
+}
+
+type llmCallOptions struct {
+	temp                float64
+	sendTemp            bool
+	maxTokens           int
+	useMaxCompletionTok bool
+	disableThinking     bool
+	useThinkingLevel    bool
+	isLocal             bool
+}
+
+func buildLLMCallOptions(params ChannelParams, source string, adaptations []string) llmCallOptions {
+	opts := llmCallOptions{
+		temp:            params.Temperature,
+		sendTemp:        params.TemperatureSet,
+		maxTokens:       resolveMaxTokens(params.MaxTokens, source),
+		disableThinking: params.DisableThinking,
+	}
+	if opts.temp < 0 {
+		opts.temp = 0
+	}
+	for _, a := range adaptations {
+		switch a {
+		case adaptationOmitTemperature:
+			opts.sendTemp = false
+		case adaptationMaxCompletionTokens:
+			opts.useMaxCompletionTok = true
+		case adaptationThinkingLevel:
+			opts.useThinkingLevel = true
+		case adaptationOmitThinking:
+			opts.disableThinking = false
+			opts.useThinkingLevel = false
 		}
 	}
-	return false
+	return opts
+}
+
+func detectParamAdaptation(proto string, status int, matchText string, opts llmCallOptions) (adaptation string, next llmCallOptions, ok bool) {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return "", opts, false
+	}
+	lower := strings.ToLower(matchText)
+	next = opts
+
+	if opts.sendTemp && isTemperatureUnsupportedMessage(lower) {
+		next.sendTemp = false
+		return adaptationOmitTemperature, next, true
+	}
+	if proto == "openai_chat" && opts.maxTokens > 0 && !opts.useMaxCompletionTok && isMaxTokensUnsupportedMessage(lower) {
+		next.useMaxCompletionTok = true
+		return adaptationMaxCompletionTokens, next, true
+	}
+	if proto == "gemini" && opts.disableThinking && !opts.useThinkingLevel && isThinkingBudgetDeprecatedMessage(lower) {
+		next.useThinkingLevel = true
+		return adaptationThinkingLevel, next, true
+	}
+	if opts.disableThinking && isThinkingUnsupportedMessage(lower) {
+		next.disableThinking = false
+		next.useThinkingLevel = false
+		return adaptationOmitThinking, next, true
+	}
+	return "", opts, false
 }
 
 func probeErrorPriority(err error) int {
 	var pe *protocolHTTPError
 	if errors.As(err, &pe) {
 		switch {
-		case pe.StatusCode == http.StatusUnauthorized || pe.StatusCode == http.StatusForbidden || pe.StatusCode == http.StatusBadRequest:
+		case pe.StatusCode == http.StatusUnauthorized ||
+			pe.StatusCode == http.StatusPaymentRequired ||
+			pe.StatusCode == http.StatusForbidden ||
+			pe.StatusCode == http.StatusBadRequest ||
+			pe.StatusCode == http.StatusUnprocessableEntity ||
+			pe.StatusCode == 456:
 			return 40
 		case pe.StatusCode >= http.StatusInternalServerError:
 			return 30
@@ -144,7 +452,14 @@ func routeErrorPriority(err error) int {
 	var pe *protocolHTTPError
 	if errors.As(err, &pe) {
 		switch {
-		case pe.StatusCode == http.StatusUnauthorized || pe.StatusCode == http.StatusForbidden || pe.StatusCode == http.StatusBadRequest || pe.StatusCode == http.StatusTooManyRequests || pe.StatusCode >= http.StatusInternalServerError:
+		case pe.StatusCode == http.StatusUnauthorized ||
+			pe.StatusCode == http.StatusPaymentRequired ||
+			pe.StatusCode == http.StatusForbidden ||
+			pe.StatusCode == http.StatusBadRequest ||
+			pe.StatusCode == http.StatusUnprocessableEntity ||
+			pe.StatusCode == http.StatusTooManyRequests ||
+			pe.StatusCode == 456 ||
+			pe.StatusCode >= http.StatusInternalServerError:
 			return 50
 		case pe.StatusCode == http.StatusNotFound || pe.StatusCode == http.StatusMethodNotAllowed:
 			return 40
@@ -161,7 +476,11 @@ func routeErrorPriority(err error) int {
 		return 15
 	case "cloud_image_confirmation_required":
 		return 20
-	case "cloud_auth_rejected", "deepl_auth_rejected", "cloud_key_required", "deepl_key_required", "deepl_unsupported_lang", "cloud_rate_limited", "invalid_endpoint", "model_required", "unsupported_protocol":
+	case "cloud_auth_rejected", "deepl_auth_rejected", "cloud_key_required", "deepl_key_required",
+		"deepl_unsupported_lang", "deepl_quota_exceeded",
+		"cloud_rate_limited", "cloud_quota_exhausted", "cloud_upstream_forbidden",
+		"cloud_param_unsupported", "cloud_bad_request",
+		"invalid_endpoint", "model_required", "unsupported_protocol":
 		return 50
 	case "cloud_connection_failed", "engine_connection_failed", "engine_inference_failed", "engine_exited", "runtime_cooldown":
 		return 40
@@ -193,8 +512,16 @@ type protocolHTTPError struct {
 	StatusCode  int
 	RetryAfter  time.Duration
 	BodySnippet string
+	MatchText   string
 	Permanent   bool
 	Transient   bool
+}
+
+func (e *protocolHTTPError) matchLower() string {
+	if e.MatchText != "" {
+		return strings.ToLower(e.MatchText + " " + e.BodySnippet)
+	}
+	return strings.ToLower(e.BodySnippet)
 }
 
 func (e *protocolHTTPError) Error() string {
@@ -208,7 +535,12 @@ func (e *protocolHTTPError) Error() string {
 }
 
 func (e *protocolHTTPError) shouldFallbackProtocol() bool {
-	if isModelNotFoundError(e.BodySnippet) {
+	match := e.matchLower()
+	if isModelNotFoundError(match) {
+		return false
+	}
+	switch e.Code {
+	case "cloud_param_unsupported", "cloud_quota_exhausted", "cloud_upstream_forbidden":
 		return false
 	}
 	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
@@ -217,8 +549,10 @@ func (e *protocolHTTPError) shouldFallbackProtocol() bool {
 	if e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusMethodNotAllowed {
 		return true
 	}
-	if e.StatusCode == http.StatusBadRequest {
-		lower := strings.ToLower(e.BodySnippet)
+	if e.StatusCode == http.StatusBadRequest || e.StatusCode == http.StatusUnprocessableEntity {
+		if isParamUnsupportedMessage(match) {
+			return false
+		}
 		for _, kw := range []string{
 			"unsupported",
 			"not found",
@@ -228,7 +562,7 @@ func (e *protocolHTTPError) shouldFallbackProtocol() bool {
 			"does not exist",
 			"not supported",
 		} {
-			if strings.Contains(lower, kw) {
+			if strings.Contains(match, kw) {
 				return true
 			}
 		}
@@ -241,28 +575,54 @@ func classifyHTTPFailure(status int, retryAfterHeader string, body []byte, isLoc
 }
 
 func classifyHTTPFailureWithKey(status int, retryAfterHeader string, body []byte, isLocal bool, apiKey string) *protocolHTTPError {
+	match := extractErrorMatchText(body)
 	err := &protocolHTTPError{
 		StatusCode:  status,
 		RetryAfter:  parseRetryAfter(retryAfterHeader, time.Now().UTC()),
 		BodySnippet: formatErrorDetail(string(body), apiKey),
+		MatchText:   match,
 	}
 	switch {
 	case isLocal && status >= http.StatusInternalServerError:
 		err.Code = "engine_inference_failed"
 		err.Transient = true
+	case !isLocal && status == http.StatusPaymentRequired:
+		err.Code = "cloud_quota_exhausted"
+		err.Permanent = true
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		if !isLocal && strings.TrimSpace(apiKey) != "" {
+		if !isLocal && isQuotaExhaustedError(status, match) {
+			err.Code = "cloud_quota_exhausted"
+		} else if !isLocal && status == http.StatusForbidden && isUpstreamForbidden403(match) {
+			err.Code = "cloud_upstream_forbidden"
+		} else if !isLocal && strings.TrimSpace(apiKey) != "" {
 			err.Code = "cloud_auth_rejected"
 		} else {
 			err.Code = "cloud_key_required"
 		}
 		err.Permanent = true
 	case status == http.StatusTooManyRequests:
-		err.Code = "cloud_rate_limited"
-		err.Transient = true
+		if !isLocal && isQuotaExhaustedError(status, match) {
+			err.Code = "cloud_quota_exhausted"
+			err.Permanent = true
+		} else {
+			err.Code = "cloud_rate_limited"
+			err.Transient = true
+		}
 	case status >= http.StatusInternalServerError:
-		err.Code = fmt.Sprintf("http_%d", status)
-		err.Transient = true
+		if !isLocal && isUpstreamForbidden5xx(match) {
+			err.Code = "cloud_upstream_forbidden"
+			err.Permanent = true
+		} else {
+			err.Code = fmt.Sprintf("http_%d", status)
+			err.Transient = true
+		}
+	case !isLocal && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity):
+		if isQuotaExhaustedError(status, match) {
+			err.Code = "cloud_quota_exhausted"
+			err.Permanent = true
+		} else {
+			err.Code = "cloud_bad_request"
+		}
 	default:
 		err.Code = fmt.Sprintf("http_%d", status)
 	}
@@ -514,62 +874,125 @@ func protocolProbeOrder(ch Channel, model string) []string {
 }
 
 func callLLMProtocolOnce(ctx context.Context, proto, baseURL, apiKey, modelID, source, targetLang, trace string, params ChannelParams) (chatUsageResult, error) {
-	prompt, err := BuildTranslationPrompt(modelID, []string{source}, targetLang)
-	if err != nil {
-		return chatUsageResult{}, err
-	}
-	maxTokens := resolveMaxTokens(params.MaxTokens, source)
-	temp := params.Temperature
-	if temp < 0 {
-		temp = 0
-	}
+	res, _, err := callLLMProtocolWithAdaptations(ctx, proto, baseURL, apiKey, modelID, source, targetLang, trace, params, nil)
+	return res, err
+}
+
+func invokeLLMProtocol(ctx context.Context, proto, baseURL, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	switch proto {
 	case "openai_chat":
-		return callOpenAIChat(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, temp, maxTokens, false)
+		return callOpenAIChat(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, opts)
 	case "openai_responses":
-		return callOpenAIResponses(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, temp, maxTokens, params.DisableThinking)
+		return callOpenAIResponses(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, opts)
 	case "anthropic":
-		return callAnthropicMessages(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, temp, maxTokens)
+		return callAnthropicMessages(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, modelID, prompt, source, trace, opts)
 	case "gemini":
-		return callGeminiGenerate(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, prompt, source, trace, temp, maxTokens, params.DisableThinking)
+		return callGeminiGenerate(ctx, buildLLMEndpoint(baseURL, proto, modelID), apiKey, prompt, source, trace, opts)
 	default:
 		return chatUsageResult{}, &protocolHTTPError{Code: "unsupported_protocol", Permanent: true}
 	}
 }
 
-func (a *App) callLLMChannelWithProbe(ctx context.Context, ch Channel, modelID, source, targetLang, trace string) (chatUsageResult, string, error) {
-	return a.callLLMChannelWithProbeOpts(ctx, ch, modelID, source, targetLang, trace, true)
+func callLLMProtocolWithAdaptations(ctx context.Context, proto, baseURL, apiKey, modelID, source, targetLang, trace string, params ChannelParams, existingAdaptations []string) (chatUsageResult, []string, error) {
+	prompt, err := BuildTranslationPrompt(modelID, []string{source}, targetLang)
+	if err != nil {
+		return chatUsageResult{}, nil, err
+	}
+	opts := buildLLMCallOptions(params, source, existingAdaptations)
+	var learned []string
+	attemptedAdaptation := false
+
+	for round := 0; round <= maxParamAdaptationRounds; round++ {
+		res, callErr := invokeLLMProtocol(ctx, proto, baseURL, apiKey, modelID, prompt, source, trace, opts)
+		if callErr == nil {
+			if len(learned) > 0 {
+				learned, _ = normalizeAdaptations(learned)
+			}
+			return res, learned, nil
+		}
+		if ctx.Err() != nil {
+			return chatUsageResult{}, nil, errors.New("cancelled")
+		}
+		var pe *protocolHTTPError
+		if !errors.As(callErr, &pe) {
+			return chatUsageResult{}, nil, callErr
+		}
+		if pe.StatusCode != http.StatusBadRequest && pe.StatusCode != http.StatusUnprocessableEntity {
+			return chatUsageResult{}, nil, callErr
+		}
+		if round < maxParamAdaptationRounds {
+			if ad, nextOpts, ok := detectParamAdaptation(proto, pe.StatusCode, pe.matchLower(), opts); ok {
+				attemptedAdaptation = true
+				opts = nextOpts
+				if ad == adaptationOmitThinking {
+					filtered := learned[:0]
+					for _, prev := range learned {
+						if prev != adaptationThinkingLevel {
+							filtered = append(filtered, prev)
+						}
+					}
+					learned = filtered
+				}
+				learned = append(learned, ad)
+				continue
+			}
+		}
+		if attemptedAdaptation {
+			return chatUsageResult{}, nil, &protocolHTTPError{
+				Code:        "cloud_param_unsupported",
+				StatusCode:  pe.StatusCode,
+				RetryAfter:  pe.RetryAfter,
+				BodySnippet: pe.BodySnippet,
+				MatchText:   pe.MatchText,
+				Permanent:   true,
+			}
+		}
+		return chatUsageResult{}, nil, callErr
+	}
+	return chatUsageResult{}, nil, errors.New("operation_failed")
 }
 
-func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, modelID, source, targetLang, trace string, persistDetected bool) (chatUsageResult, string, error) {
+func (a *App) callLLMChannelWithProbe(ctx context.Context, ch Channel, modelID, source, targetLang, trace string) (chatUsageResult, string, error) {
+	res, proto, _, err := a.callLLMChannelWithProbeOpts(ctx, ch, modelID, source, targetLang, trace, true)
+	return res, proto, err
+}
+
+func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, modelID, source, targetLang, trace string, persist bool) (chatUsageResult, string, []string, error) {
 	baseURL, _, err := NormalizeLLMBaseURL(ch.BaseURL)
 	if err != nil {
-		return chatUsageResult{}, "", &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
+		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
 	}
 	modelID = strings.TrimSpace(modelID)
 	if modelID == "" {
-		return chatUsageResult{}, "", &protocolHTTPError{Code: "model_required", Permanent: true}
+		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "model_required", Permanent: true}
 	}
 	apiKey := strings.TrimSpace(ch.APIKey)
 	if apiKey == "" {
-		return chatUsageResult{}, "", &protocolHTTPError{Code: "cloud_key_required", Permanent: true}
+		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "cloud_key_required", Permanent: true}
 	}
 
 	protoCfg := normalizedProtocolOrAuto(ch.Protocol)
 	isAuto := protoCfg == "auto"
 	candidates := protocolProbeOrder(ch, modelID)
+	existingAdaptations := channelModelAdaptations(ch, modelID)
 	var errs []error
 	var attempts []protocolAttempt
 	for idx, proto := range candidates {
-		res, callErr := callLLMProtocolOnce(ctx, proto, baseURL, apiKey, modelID, source, targetLang, trace, ch.Params)
+		res, learned, callErr := callLLMProtocolWithAdaptations(ctx, proto, baseURL, apiKey, modelID, source, targetLang, trace, ch.Params, existingAdaptations)
 		if callErr == nil {
-			if isAuto && persistDetected {
-				a.recordDetectedProtocolFor(ch, modelID, proto)
+			if persist {
+				detProto := ""
+				if isAuto {
+					detProto = proto
+				}
+				if detProto != "" || len(learned) > 0 {
+					a.recordDetectedAndAdaptationsFor(ch, modelID, detProto, learned)
+				}
 			}
-			return res, proto, nil
+			return res, proto, learned, nil
 		}
 		if ctx.Err() != nil {
-			return chatUsageResult{}, "", errors.New("cancelled")
+			return chatUsageResult{}, "", nil, errors.New("cancelled")
 		}
 		errs = append(errs, callErr)
 		attempts = append(attempts, protocolAttempt{
@@ -582,16 +1005,16 @@ func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, model
 		}
 	}
 	if len(errs) == 0 {
-		return chatUsageResult{}, "", errors.New("operation_failed")
+		return chatUsageResult{}, "", nil, errors.New("operation_failed")
 	}
 	if !isAuto {
-		return chatUsageResult{}, "", errs[0]
+		return chatUsageResult{}, "", nil, errs[0]
 	}
 	primary := selectPrimaryProbeError(errs)
 	if primary == nil {
 		primary = errors.New("operation_failed")
 	}
-	return chatUsageResult{}, "", &probeAggregateError{err: primary, attempts: attempts}
+	return chatUsageResult{}, "", nil, &probeAggregateError{err: primary, attempts: attempts}
 }
 
 func fetchChannelModels(ctx context.Context, ch Channel) ([]ChannelModelItem, error) {
@@ -671,7 +1094,9 @@ func isPermanentRouteError(err error) bool {
 		return pe.Permanent
 	}
 	switch err.Error() {
-	case "cloud_key_required", "cloud_auth_rejected", "deepl_key_required", "deepl_auth_rejected", "deepl_unsupported_lang", "cloud_not_configured", "invalid_endpoint", "model_required", "unsupported_protocol":
+	case "cloud_key_required", "cloud_auth_rejected", "cloud_upstream_forbidden", "cloud_quota_exhausted", "cloud_param_unsupported",
+		"deepl_key_required", "deepl_auth_rejected", "deepl_unsupported_lang", "deepl_quota_exceeded",
+		"cloud_not_configured", "invalid_endpoint", "model_required", "unsupported_protocol":
 		return true
 	}
 	return false

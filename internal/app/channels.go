@@ -7,7 +7,15 @@ import (
 	"time"
 )
 
-const cloudChannelConcurrency = 4
+const (
+	cloudChannelConcurrency = 4
+
+	adaptationOmitTemperature     = "omit_temperature"
+	adaptationMaxCompletionTokens = "max_completion_tokens"
+	adaptationOmitThinking        = "omit_thinking"
+	adaptationThinkingLevel       = "thinking_level"
+	maxParamAdaptationRounds      = 2
+)
 
 type ChannelModelItem struct {
 	ID       string `json:"id"`
@@ -16,7 +24,8 @@ type ChannelModelItem struct {
 	Error    string `json:"error,omitempty"`
 	TestedAt string `json:"tested_at,omitempty"`
 	// LatencyMs 是最近一次成功测试的耗时；失败或未测时为 0（不输出）。
-	LatencyMs int64 `json:"latency_ms,omitempty"`
+	LatencyMs   int64    `json:"latency_ms,omitempty"`
+	Adaptations []string `json:"adaptations,omitempty"`
 }
 
 type ChannelModels struct {
@@ -26,6 +35,7 @@ type ChannelModels struct {
 
 type ChannelParams struct {
 	Temperature     float64 `json:"temperature"`
+	TemperatureSet  bool    `json:"temperature_set"`
 	MaxTokens       int     `json:"max_tokens"`
 	DisableThinking bool    `json:"disable_thinking"`
 }
@@ -98,9 +108,132 @@ func sameChannelConnection(a, b Channel) bool {
 		strings.TrimSpace(a.APIKey) == strings.TrimSpace(b.APIKey)
 }
 
+func validChannelAdaptation(a string) bool {
+	switch a {
+	case adaptationOmitTemperature, adaptationMaxCompletionTokens, adaptationOmitThinking, adaptationThinkingLevel:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeAdaptations(in []string) ([]string, bool) {
+	if len(in) == 0 {
+		return nil, true
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if !validChannelAdaptation(v) {
+			return nil, false
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil, true
+	}
+	return out, true
+}
+
+func mergeAdaptationLists(existing, learned []string) ([]string, bool) {
+	base, _ := normalizeAdaptations(existing)
+	next, _ := normalizeAdaptations(learned)
+	if len(next) == 0 {
+		return base, false
+	}
+	seen := make(map[string]bool, len(base)+len(next))
+	out := make([]string, 0, len(base)+len(next))
+	hasOmitThinking := false
+	for _, v := range next {
+		if v == adaptationOmitThinking {
+			hasOmitThinking = true
+			break
+		}
+	}
+	for _, v := range base {
+		if hasOmitThinking && v == adaptationThinkingLevel {
+			continue
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	for _, v := range next {
+		if hasOmitThinking && v == adaptationThinkingLevel {
+			continue
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	changed := len(out) != len(base)
+	if !changed {
+		for i := range out {
+			if out[i] != base[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	return out, changed
+}
+
+func channelModelAdaptations(ch Channel, model string) []string {
+	if ch.Models == nil || model == "" {
+		return nil
+	}
+	for _, it := range ch.Models.Items {
+		if it.ID == model {
+			out, _ := normalizeAdaptations(it.Adaptations)
+			return out
+		}
+	}
+	return nil
+}
+
+func applyChannelModelAdaptations(ch *Channel, model string, adaptations []string) bool {
+	if ch == nil || ch.Kind != "llm" || model == "" || len(adaptations) == 0 {
+		return false
+	}
+	if ch.Models == nil {
+		ch.Models = &ChannelModels{}
+	}
+	for j := range ch.Models.Items {
+		if ch.Models.Items[j].ID == model {
+			merged, changed := mergeAdaptationLists(ch.Models.Items[j].Adaptations, adaptations)
+			if changed {
+				ch.Models.Items[j].Adaptations = merged
+			}
+			return changed
+		}
+	}
+	merged, _ := normalizeAdaptations(adaptations)
+	if len(merged) == 0 {
+		return false
+	}
+	ch.Models.Items = append(ch.Models.Items, ChannelModelItem{
+		ID:          model,
+		Label:       model,
+		Status:      "untested",
+		Adaptations: merged,
+	})
+	return true
+}
+
 func defaultChannelParams() ChannelParams {
 	return ChannelParams{
 		Temperature:     0,
+		TemperatureSet:  false,
 		MaxTokens:       0,
 		DisableThinking: true,
 	}
@@ -116,7 +249,13 @@ func cloneChannel(ch Channel) Channel {
 	}
 	if ch.Models != nil {
 		items := make([]ChannelModelItem, len(ch.Models.Items))
-		copy(items, ch.Models.Items)
+		for i, it := range ch.Models.Items {
+			cpItem := it
+			if len(it.Adaptations) > 0 {
+				cpItem.Adaptations = append([]string(nil), it.Adaptations...)
+			}
+			items[i] = cpItem
+		}
 		cp.Models = &ChannelModels{
 			FetchedAt: ch.Models.FetchedAt,
 			Items:     items,
@@ -425,13 +564,18 @@ func mergeChannelModels(existing *ChannelModels, fetched []ChannelModelItem, fet
 			if status == "" {
 				status = "untested"
 			}
+			var ad []string
+			if len(prev.Adaptations) > 0 {
+				ad = append([]string(nil), prev.Adaptations...)
+			}
 			merged = append(merged, ChannelModelItem{
-				ID:        id,
-				Label:     label,
-				Status:    status,
-				Error:     prev.Error,
-				TestedAt:  prev.TestedAt,
-				LatencyMs: prev.LatencyMs,
+				ID:          id,
+				Label:       label,
+				Status:      status,
+				Error:       prev.Error,
+				TestedAt:    prev.TestedAt,
+				LatencyMs:   prev.LatencyMs,
+				Adaptations: ad,
 			})
 		} else {
 			merged = append(merged, ChannelModelItem{
@@ -447,8 +591,10 @@ func mergeChannelModels(existing *ChannelModels, fetched []ChannelModelItem, fet
 	}
 }
 
-func (a *App) recordDetectedProtocolFor(expected Channel, model, proto string) {
-	if expected.ID == "" || model == "" || proto == "" || !validChannelProtocol(proto) || proto == "auto" {
+func (a *App) recordDetectedAndAdaptationsFor(expected Channel, model, proto string, adaptations []string) {
+	saveProto := proto != "" && validChannelProtocol(proto) && proto != "auto"
+	normAdapt, _ := normalizeAdaptations(adaptations)
+	if expected.ID == "" || model == "" || (!saveProto && len(normAdapt) == 0) {
 		return
 	}
 	root := a.root()
@@ -461,16 +607,23 @@ func (a *App) recordDetectedProtocolFor(expected Channel, model, proto string) {
 			if !sameChannelConnection(*ch, expected) {
 				return false, nil, nil
 			}
-			if ch.Protocol != "" && ch.Protocol != "auto" {
+			didChange := false
+			if saveProto && (ch.Protocol == "" || ch.Protocol == "auto") {
+				if ch.Detected == nil || ch.Detected[model] != proto {
+					if ch.Detected == nil {
+						ch.Detected = make(map[string]string)
+					}
+					ch.Detected[model] = proto
+					didChange = true
+				}
+			}
+			if len(normAdapt) > 0 && applyChannelModelAdaptations(ch, model, normAdapt) {
+				didChange = true
+			}
+			if !didChange {
 				return false, nil, nil
 			}
-			if ch.Detected != nil && ch.Detected[model] == proto {
-				return false, nil, nil
-			}
-			if ch.Detected == nil {
-				ch.Detected = make(map[string]string)
-			}
-			ch.Detected[model] = proto
+			savedSnapshot := cloneChannel(*ch)
 			chID := expected.ID
 			commit := func(live *Config) {
 				for j := range live.Channels {
@@ -480,13 +633,12 @@ func (a *App) recordDetectedProtocolFor(expected Channel, model, proto string) {
 					if !sameChannelConnection(live.Channels[j], expected) {
 						return
 					}
-					if live.Channels[j].Protocol != "" && live.Channels[j].Protocol != "auto" {
-						return
+					if saveProto && (live.Channels[j].Protocol == "" || live.Channels[j].Protocol == "auto") {
+						live.Channels[j].Detected = cloneChannel(savedSnapshot).Detected
 					}
-					if live.Channels[j].Detected == nil {
-						live.Channels[j].Detected = make(map[string]string)
+					if len(normAdapt) > 0 {
+						live.Channels[j].Models = cloneChannel(savedSnapshot).Models
 					}
-					live.Channels[j].Detected[model] = proto
 					return
 				}
 			}
@@ -495,7 +647,7 @@ func (a *App) recordDetectedProtocolFor(expected Channel, model, proto string) {
 		return false, nil, nil
 	})
 	if err != nil {
-		slog.Warn("channel.detected_save_failed", "channel_id", expected.ID, "model", model, "error", err)
+		slog.Warn("channel.probe_state_save_failed", "channel_id", expected.ID, "model", model, "error", err)
 		return
 	}
 	if changed {
