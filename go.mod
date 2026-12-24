@@ -2,8 +2,6 @@ module github.com/shusfun/mistral
 
 go 1.26.0
 
-toolchain go1.26.10
-
 require github.com/klauspost/compress v1.18.7
 
 require (
