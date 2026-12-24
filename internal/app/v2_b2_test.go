@@ -18,6 +18,10 @@ func TestV2B2_AutoBackendSelectsCUDAAndFallsBackToCPUWhenMissing(t *testing.T) {
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 		t.Skip("macOS arm64 always resolves auto to metal")
 	}
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		// 夹具只含 Windows 与 Linux 的运行时包；macOS 没有 CUDA 发行包，不适用本用例。
+		t.Skipf("CUDA runtime packages are only published for windows and linux, not %s", runtime.GOOS)
+	}
 	origDetect := deviceDetector
 	origSupplement := SupplementRepository
 	defer func() {
