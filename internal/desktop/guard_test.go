@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,10 +10,55 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+var (
+	rollbackReceiptMu        sync.Mutex
+	rollbackReceiptDurations []time.Duration
+)
+
+func recordRollbackReceiptLatency(t *testing.T, elapsed time.Duration) {
+	t.Helper()
+	rollbackReceiptMu.Lock()
+	rollbackReceiptDurations = append(rollbackReceiptDurations, elapsed)
+	samples := append([]time.Duration(nil), rollbackReceiptDurations...)
+	rollbackReceiptMu.Unlock()
+
+	targetCount := 1
+	if f := flag.Lookup("test.count"); f != nil {
+		if parsed, err := strconv.Atoi(f.Value.String()); err == nil {
+			targetCount = parsed
+		}
+	}
+	if targetCount > 1 && len(samples) != targetCount {
+		return
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	n := len(samples)
+	p50 := samples[n/2]
+	if n%2 == 0 {
+		p50 = (samples[n/2-1] + samples[n/2]) / 2
+	}
+	t.Logf("rollback receipt latency summary (n=%d): p50=%s max=%s", n, p50, samples[n-1])
+}
+
+func linkOrCopyBinary(t *testing.T, src, dst string) error {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		err := os.Link(src, dst)
+		if err == nil {
+			return nil
+		}
+		t.Logf("os.Link(%q, %q) failed (%v), falling back to copyTree", src, dst, err)
+	}
+	return copyTree(src, dst)
+}
 
 func TestGuardFixture(t *testing.T) {
 	if os.Getenv("MISTRAL_GUARD_FIXTURE") != "1" {
@@ -53,7 +99,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			if runtime.GOOS == "windows" {
 				target += ".exe"
 			}
-			if e = copyTree(exe, target); e != nil {
+			if e = linkOrCopyBinary(t, exe, target); e != nil {
 				t.Fatal(e)
 			}
 			txdir := filepath.Join(dir, "updates", "recovery", "fixture")
@@ -61,7 +107,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				t.Fatal(e)
 			}
 			backup := filepath.Join(txdir, filepath.Base(target))
-			if e = copyTree(target, backup); e != nil {
+			if e = linkOrCopyBinary(t, target, backup); e != nil {
 				t.Fatal(e)
 			}
 			var backupIno uint64
@@ -113,6 +159,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			relaunchLogPath := filepath.Join(dir, "relaunch.log")
 			var relaunchLog *os.File
 			var relaunchedPID int
+			var relaunchedAt time.Time
 			if !healthy {
 				var openErr error
 				relaunchLog, openErr = os.OpenFile(relaunchLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
@@ -127,6 +174,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				}
 				onGuardRelaunched = func(pid int) {
 					relaunchedPID = pid
+					relaunchedAt = time.Now()
 				}
 				t.Cleanup(func() {
 					configureGuardRelaunch = oldHook
@@ -174,6 +222,11 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				until := time.Now().Add(3 * time.Second)
 				for time.Now().Before(until) {
 					if _, e = os.Stat(receipt); e == nil {
+						startAt := relaunchedAt
+						if startAt.IsZero() {
+							startAt = guardStart
+						}
+						recordRollbackReceiptLatency(t, time.Since(startAt))
 						return
 					}
 					time.Sleep(10 * time.Millisecond)
