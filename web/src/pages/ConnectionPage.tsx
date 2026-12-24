@@ -313,6 +313,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             <StatusDot tone={onlineCount ? "ok" : "off"}>
               {en ? `${onlineCount} of ${grants.length} clients online` : `${grants.length} 个客户端，${onlineCount} 个在线`}
             </StatusDot>
+            <span class="ui-meta-sep" aria-hidden="true">·</span>
             <span class="ui-mono">{data.endpoint}</span>
           </>
         }
@@ -399,9 +400,13 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                     <StatusDot tone={g.connected_recent ? "ok" : "off"}>
                       {g.connected_recent ? (en ? "Online" : "在线") : en ? "Offline" : "离线"}
                     </StatusDot>
-                    <span class="cl-cell" title={outdated ? (en ? `Bundled: v${ext!.bundle_version}` : `随附版本 v${ext!.bundle_version}`) : undefined}>
+                    <span class="cl-cell" title={outdated ? (en ? `Bundled: v${ext!.bundle_version}. Open your browser's Extensions page and click Reload.` : `随附版本 v${ext!.bundle_version}，请在浏览器扩展管理页点「刷新」生效`) : undefined}>
                       {version ? `v${version}` : en ? "Unknown" : "未知"}
-                      {outdated ? <span style={{ color: "var(--color-warning)" }}>{en ? " · update" : " · 待更新"}</span> : null}
+                      {outdated ? (
+                        <span style={{ color: "var(--color-warning)" }}>
+                          {en ? " · update (click Reload in Extensions)" : " · 待更新（在扩展管理页点刷新）"}
+                        </span>
+                      ) : null}
                       <br />
                       {g.connected_recent
                         ? en
@@ -461,8 +466,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         title={en ? "Install the browser extension" : "安装浏览器扩展"}
         description={
           en
-            ? "Once: in Chrome, Edge or ego, turn on Developer mode, choose Load unpacked and pick this folder. Later updates install themselves."
-            : "只需一次：在 Chrome、Edge 或 ego 的扩展页打开开发者模式，选「加载已解压的扩展程序」并选中这个目录，以后会自动更新。"
+            ? "Once: in Chrome, Edge or ego, turn on Developer mode, choose Load unpacked and pick this folder. After mistral updates, click Reload on the Extensions page to apply the new extension version."
+            : "只需一次：在 Chrome、Edge 或 ego 的扩展页打开开发者模式，选「加载已解压的扩展程序」并选中这个目录。mistral 更新后，在扩展管理页点「刷新」即可应用新版本。"
         }
         actions={
           grants.length || pending.length ? (
@@ -851,8 +856,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                   ? "Loading logs…"
                   : "正在加载日志…"
                 : en
-                  ? "Click 'Load Recent Logs' above to view."
-                  : "点击右上角「读取最近日志」加载记录。"}
+                  ? "Expand to load recent logs."
+                  : "展开或点击「读取最近日志」加载记录。"}
             </div>
           ) : logsContent === "" ? (
             <div class="muted">

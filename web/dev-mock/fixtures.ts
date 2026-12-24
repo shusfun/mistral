@@ -36,7 +36,7 @@ export interface MockState {
 
 const MB = 1024 * 1024;
 const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
-const params = { temperature: 0, max_tokens: 0, disable_thinking: true };
+const params = { temperature: 0, temperature_set: false, max_tokens: 0, disable_thinking: true };
 
 function baseChannels(): MockState["channels"] {
   return [
@@ -53,11 +53,21 @@ function baseChannels(): MockState["channels"] {
       models: {
         fetched_at: iso(-3 * 3600_000),
         items: [
-          { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", status: "ok", tested_at: iso(-3600_000) },
+          {
+            id: "claude-haiku-5-5",
+            label: "Claude Haiku 5.5",
+            status: "ok",
+            tested_at: iso(-3600_000),
+            adaptations: ["omit_temperature"],
+          },
           { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", status: "ok", tested_at: iso(-3500_000) },
+          { id: "forbidden-model", label: "Forbidden Model (502)", status: "untested" },
+          { id: "quota-model", label: "Quota Exhausted Model", status: "untested" },
+          { id: "param-fail-model", label: "Param Unsupported Model", status: "untested" },
+          { id: "rate-limit-model", label: "Rate Limit Model (429)", status: "untested" },
           { id: "gpt-5.4-mini", status: "untested" },
           { id: "gpt-5.4", status: "untested" },
-          { id: "gemini-3-flash", status: "failed", error: "404 model_not_found", tested_at: iso(-3400_000) },
+          { id: "gemini-3-flash", status: "failed", error: "http_404", tested_at: iso(-3400_000) },
           { id: "deepseek-v4", status: "untested" },
         ],
       },
@@ -141,8 +151,17 @@ export function createState(scenario: ScenarioName): MockState {
     health: {
       local: { state: "ok" },
       ch_sub2api1: { state: "ok" },
-      ch_openrtr2: { state: "cooldown", until: iso(47_000), last_error: "429 Too Many Requests" },
-      ch_deepl003: { state: "failed", last_error: "403 鉴权失败：Key 无效或已过期" },
+      ch_openrtr2: {
+        state: "cooldown",
+        until: iso(47_000),
+        last_error: "cloud_rate_limited",
+        last_error_detail: "Rate limit exceeded",
+      },
+      ch_deepl003: {
+        state: "failed",
+        last_error: "deepl_auth_rejected",
+        last_error_detail: "Wrong endpoint or invalid API key",
+      },
       ch_gemini04: { state: "disabled" },
     },
     cache: baseCache(0),

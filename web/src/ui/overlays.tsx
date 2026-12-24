@@ -153,7 +153,17 @@ export interface MenuItem {
   onSelect: () => void;
 }
 
-export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
+export function Menu({
+  label,
+  items,
+  trigger: customTrigger,
+  triggerClass,
+}: {
+  label: string;
+  items: MenuItem[];
+  trigger?: ComponentChildren;
+  triggerClass?: string;
+}) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const [popEl, setPopEl] = useState<HTMLDivElement | null>(null);
@@ -181,7 +191,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
       <button
         ref={trigger}
         type="button"
-        class="ui-icon-btn ghost sm"
+        class={triggerClass ?? (customTrigger ? "mg-nav-more-btn" : "ui-icon-btn ghost sm")}
         aria-label={label}
         title={label}
         aria-haspopup="menu"
@@ -189,7 +199,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
       >
-        <IconMore size={16} />
+        {customTrigger ?? <IconMore size={16} />}
       </button>
       {open
         ? createPortal(

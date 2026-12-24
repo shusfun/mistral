@@ -786,6 +786,12 @@ label.field,
 
 .setting-row-control > .ds-number-field {
   width: 100%;
+  max-width: 220px;
+}
+
+.ds-stepper {
+  min-width: 0;
+  max-width: 220px;
 }
 
 /* Compact Metric Cards Grid */
@@ -1759,5 +1765,10 @@ section[hidden] {
   .setting-row-control.medium {
     width: 100%;
     justify-content: flex-start;
+  }
+  .setting-row-control > .ds-number-field,
+  .setting-row-control .ds-stepper {
+    width: auto;
+    max-width: min(100%, 220px);
   }
 }

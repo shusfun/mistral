@@ -46,7 +46,7 @@ test("deriveChannelStatus：唯一主状态覆盖停用、无 Key、冷却、hal
   );
   assert.deepEqual(
     deriveChannelStatus({ channel: { ...baseChannel, has_key: false }, inRoute: true, now, en: false }),
-    { tone: "warn", text: "缺少 Key" },
+    { tone: "error", text: "缺少 Key" },
   );
   const cooling = deriveChannelStatus({
     channel: baseChannel,
