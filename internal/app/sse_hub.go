@@ -100,22 +100,22 @@ func (s *sseSubscriber) close() {
 }
 
 type sseHub struct {
-	mu                     sync.Mutex
-	subs                   map[*sseSubscriber]struct{}
-	running                bool
-	wakeCh                 chan struct{}
-	statusDirty            bool
-	liveDirty              bool
-	liveUrgent             bool
-	lastStatusAdminData    []byte
-	lastStatusAdminFrame   []byte
-	lastStatusClientData   []byte
-	lastStatusClientFrame  []byte
-	lastLiveData           []byte
-	lastLiveFrame          []byte
-	lastLiveSentAt         time.Time
-	statusMarshalCount     atomic.Int64
-	liveMarshalCount       atomic.Int64
+	mu                    sync.Mutex
+	subs                  map[*sseSubscriber]struct{}
+	running               bool
+	wakeCh                chan struct{}
+	statusDirty           bool
+	liveDirty             bool
+	liveUrgent            bool
+	lastStatusAdminData   []byte
+	lastStatusAdminFrame  []byte
+	lastStatusClientData  []byte
+	lastStatusClientFrame []byte
+	lastLiveData          []byte
+	lastLiveFrame         []byte
+	lastLiveSentAt        time.Time
+	statusMarshalCount    atomic.Int64
+	liveMarshalCount      atomic.Int64
 }
 
 func newSSEHub() *sseHub {
