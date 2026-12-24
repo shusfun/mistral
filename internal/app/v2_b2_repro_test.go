@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/catalog"
 )
 
 type fakeDesktopUpdateCheck struct {
@@ -233,6 +235,25 @@ func TestV2B2_RuntimeActionNormalizesDefaultDeploymentID(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &op); err != nil {
 		t.Fatal(err)
 	}
+	// The stop runs in the background and writes under the data dir; let it
+	// finish before TempDir cleanup, or Windows refuses to remove the dir.
+	t.Cleanup(func() {
+		a.cancelOperation(op.ID)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			running := false
+			for _, cur := range a.operationSnapshot() {
+				if cur.ID == op.ID && cur.State == "running" {
+					running = true
+				}
+			}
+			if !running {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		a.Close()
+	})
 	if op.DeploymentID != a.config.Model {
 		t.Fatalf("expected normalized deployment_id %q, got %q", a.config.Model, op.DeploymentID)
 	}
@@ -256,6 +277,14 @@ func TestV2B2_AssetsExposesAutoBackendResolution(t *testing.T) {
 	}))
 	defer srv.Close()
 	a.catalog.API = srv.URL
+	// Seed a fresh model catalog so the handler never reaches the real model site.
+	modelCache := filepath.Join(a.dataDir, "catalog", catalog.ModelID(catalog.ModelRepo, "catalog")+".json")
+	if err := os.MkdirAll(filepath.Dir(modelCache), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelCache, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w := request(t, a, "GET", "/api/v1/assets?backend=auto", "", true)
 	if w.Code != 200 {
 		t.Fatalf("expected 200, got %d %s", w.Code, w.Body.String())
