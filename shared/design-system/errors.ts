@@ -153,8 +153,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "System credential decryption (DPAPI) failed. Reconfigure your Token or API Key.",
   },
   invalid_routing: {
-    zh: "调用策略无效，请选择本地优先、仅本地或仅云端。",
-    en: "Invalid routing policy. Select local-first, local-only, or cloud-only.",
+    zh: "调用策略无效，请选择按路由表、仅本地或仅云端。",
+    en: "Invalid routing policy. Select route order, local only, or cloud only.",
   },
   invalid_endpoint: {
     zh: "云端服务地址格式无效，非本机地址必须使用 HTTPS。",
@@ -162,8 +162,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     field: "cloudApiUrl",
   },
   INVALID_ROUTING: {
-    zh: "调用策略无效，请选择本地优先、仅本地或仅云端。",
-    en: "Invalid routing policy. Choose local-first, local-only, or cloud-only.",
+    zh: "调用策略无效，请选择按路由表、仅本地或仅云端。",
+    en: "Invalid routing policy. Choose route order, local only, or cloud only.",
     field: "routing",
   },
   INVALID_LOCAL_CONFIG: {
