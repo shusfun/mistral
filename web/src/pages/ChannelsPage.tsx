@@ -112,10 +112,10 @@ export function ChannelsPage({
     };
   }, []);
 
-  const load = async () => {
+  const load = async (options?: { silent?: boolean }) => {
     const ticket = loadGate.current.next();
     try {
-      const next = await llmApi.listChannels({ signal: ticket.signal });
+      const next = await llmApi.listChannels({ signal: ticket.signal, silent: options?.silent });
       if (!mountedRef.current || !ticket.isCurrent()) return;
       setState(next);
       setLoadError(null);
@@ -134,7 +134,7 @@ export function ChannelsPage({
   };
 
   useEffect(() => {
-    void load();
+    void load({ silent: true });
   }, []);
 
   useEffect(() => {
@@ -156,7 +156,7 @@ export function ChannelsPage({
       firstPush.current = false;
       return;
     }
-    void load();
+    void load({ silent: true });
   }, [pushSignature]);
 
   const health: Record<string, RouteHealth> = { ...(state?.health || {}), ...(data.route_health || {}) };
@@ -176,7 +176,10 @@ export function ChannelsPage({
   }, [state]);
 
   const localDeployed = Boolean(data.settings.model && data.settings.engine);
-  const metrics = useMemo(() => computeRouteMetrics(rows, { localDeployed }), [rows, localDeployed]);
+  const metrics = useMemo(
+    () => computeRouteMetrics(rows, { localDeployed, primaryRoute: data.primary_route }),
+    [rows, localDeployed, data.primary_route],
+  );
 
   const commitOrder = async (next: string[], fastlane?: boolean) => {
     const ticket = orderGate.current.next(false);
@@ -469,12 +472,15 @@ export function ChannelsPage({
           error: data.status.error,
           health: h,
           backend: data.status.backend || data.selected_backend,
-          standby: isLocalStandby({
-            rows,
-            health,
-            localDeployed,
-            localState: data.status.state,
-          }),
+          standby: row.inRoute
+            ? isLocalStandby({
+                rows,
+                health,
+                localDeployed,
+                localState: data.status.state,
+                primaryRoute: data.primary_route,
+              })
+            : false,
           now,
           en,
         })

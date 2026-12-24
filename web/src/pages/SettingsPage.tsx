@@ -78,10 +78,14 @@ export function SettingsPage({
 
   const [legacyLoaded, setLegacyLoaded] = useState(false);
 
-  const refreshLegacyDir = async () => {
+  const refreshLegacyDir = async (options?: { silent?: boolean }) => {
     try {
       setLegacyDir(
-        await api<{ exists: boolean; path: string; bytes: number }>("/api/v1/storage/legacy"),
+        await api<{ exists: boolean; path: string; bytes: number }>(
+          "/api/v1/storage/legacy",
+          undefined,
+          { silent: options?.silent },
+        ),
       );
     } catch {
       setLegacyDir(null);
@@ -91,7 +95,7 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    void refreshLegacyDir();
+    void refreshLegacyDir({ silent: true });
   }, []);
 
   const announceCheck = (res: UpdateCheckView) => {

@@ -225,6 +225,61 @@ export interface OCRStatus {
   platform_capture: boolean;
 }
 
+export interface PrimaryRoute {
+  id: string;
+  kind: "cloud" | "local" | "none";
+  label: string;
+  model: string;
+  min_cache_tier: "cloud" | "";
+}
+
+export interface LiveWindow1m {
+  segments: number;
+  chars: number;
+  requests: number;
+  successes: number;
+  failures: number;
+  cache_hits: number;
+  fallbacks: number;
+  p50_ms: number;
+}
+
+export interface LiveRecentSegment {
+  ts: string;
+  client_type: "t3pt" | "extension" | "manager" | "api" | "curate" | (string & {});
+  client_label: string;
+  route_id: string;
+  model: string;
+  source_kind:
+    | "cloud"
+    | "local"
+    | "cache"
+    | "cache-template"
+    | "term"
+    | "verbatim"
+    | "deepl"
+    | (string & {});
+  duration_ms: number;
+  fallback: boolean;
+  error: string;
+}
+
+export interface LiveStoreCache {
+  lookups: number;
+  hits: number;
+}
+
+export interface LiveSnapshot {
+  stats_version: number;
+  primary_route: PrimaryRoute;
+  route_health: Record<string, RouteHealth>;
+  window_1m: LiveWindow1m;
+  recent_segments: LiveRecentSegment[];
+  curate_running: boolean;
+  inflight_unique: number;
+  store_cache: LiveStoreCache;
+}
+
 export interface StatusResponse {
   status: RuntimeState;
   settings: ManagerSettings;
@@ -236,6 +291,7 @@ export interface StatusResponse {
   extension_version?: string;
   channels?: ChannelView[];
   route_order?: string[];
+  primary_route?: PrimaryRoute;
   cold_start_fastlane?: boolean;
   cache_fallback_any?: boolean;
   route_health?: Record<string, RouteHealth>;
@@ -333,8 +389,10 @@ export interface RouteStatsView {
   total_segments: number;
   success_count: number;
   failure_count: number;
+  request_count?: number;
   cache_hits: number;
   term_kept: number;
+  term_missed?: number;
   verbatim_count: number;
   fallback_count: number;
   chars: number;
@@ -352,8 +410,10 @@ export interface ClientStatsView {
   total_segments: number;
   success_count: number;
   failure_count: number;
+  request_count?: number;
   cache_hits: number;
   term_kept: number;
+  term_missed?: number;
   verbatim_count: number;
   fallback_count: number;
   chars: number;
@@ -374,5 +434,6 @@ export interface StatsResponse {
   window_end: string;
   timezone: string;
   total_segments: number;
+  total_requests?: number;
   clients: ClientStatsView[];
 }

@@ -102,6 +102,7 @@ export function sortClientStats(clients: readonly ClientStatsView[]): ClientStat
 export interface StatsWindowSummary {
   hasData: boolean;
   totalSegments: number;
+  totalRequests: number | null;
   totalSuccess: number;
   totalFailure: number;
   totalCacheHits: number;
@@ -114,6 +115,7 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
     return {
       hasData: false,
       totalSegments: 0,
+      totalRequests: null,
       totalSuccess: 0,
       totalFailure: 0,
       totalCacheHits: 0,
@@ -126,16 +128,29 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
   let totalCacheHits = 0;
   let totalFallbacks = 0;
   let totalChars = 0;
+  let sumRequests = 0;
+  let hasClientRequests = false;
   for (const c of resp.clients) {
     totalSuccess += c.success_count || 0;
     totalFailure += c.failure_count || 0;
     totalCacheHits += c.cache_hits || 0;
     totalFallbacks += c.fallback_count || 0;
     totalChars += c.chars || 0;
+    if (typeof c.request_count === "number" && Number.isFinite(c.request_count)) {
+      hasClientRequests = true;
+      sumRequests += c.request_count;
+    }
   }
+  const totalRequests =
+    typeof resp.total_requests === "number" && Number.isFinite(resp.total_requests)
+      ? resp.total_requests
+      : hasClientRequests
+        ? sumRequests
+        : null;
   return {
     hasData: true,
     totalSegments: resp.total_segments,
+    totalRequests,
     totalSuccess,
     totalFailure,
     totalCacheHits,

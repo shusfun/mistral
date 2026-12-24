@@ -70,10 +70,13 @@ export function CachePage({
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (options?: { silent?: boolean }) => {
     setRefreshing(true);
     try {
-      const [s, ch] = await Promise.all([llmApi.cacheStats(), llmApi.listChannels().catch(() => null)]);
+      const [s, ch] = await Promise.all([
+        llmApi.cacheStats({ silent: options?.silent }),
+        llmApi.listChannels({ silent: options?.silent }).catch(() => null),
+      ]);
       setStats(s);
       if (ch) {
         setChannels(ch.channels);
@@ -88,7 +91,7 @@ export function CachePage({
   };
 
   useEffect(() => {
-    void load();
+    void load({ silent: true });
   }, []);
 
   useEffect(() => {

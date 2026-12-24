@@ -90,10 +90,14 @@ export function GlossarySection({
   const [curateSaved, setCurateSaved] = useState<GlossaryCurateConfigView>(DEFAULT_CURATE_CFG);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const loadGlossary = async () => {
+  const loadGlossary = async (options?: { silent?: boolean }) => {
     try {
       const qs = new URLSearchParams({ target_lang: targetLang || "zh-CN" });
-      const data = await api<GlossaryListResponse>(`/api/v1/glossary?${qs.toString()}`);
+      const data = await api<GlossaryListResponse>(
+        `/api/v1/glossary?${qs.toString()}`,
+        undefined,
+        { silent: options?.silent },
+      );
       setResp(data);
       const cfg = { ...DEFAULT_CURATE_CFG, ...(data.curate_config || {}) };
       setCurateCfg(cfg);
@@ -106,7 +110,7 @@ export function GlossarySection({
   };
 
   useEffect(() => {
-    void loadGlossary();
+    void loadGlossary({ silent: true });
   }, [targetLang]);
 
   const curateOp = pickOperation(operations, { kind: "glossary_curate" });
@@ -114,7 +118,7 @@ export function GlossarySection({
 
   useEffect(() => {
     if (curateOp && (curateOp.state === "success" || curateOp.state === "failed")) {
-      void loadGlossary();
+      void loadGlossary({ silent: true });
     }
   }, [curateOp?.id, curateOp?.state]);
 
