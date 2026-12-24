@@ -25,12 +25,14 @@ export function StatsCard({
   statsVersion,
   sseConnected,
   onTodayStats,
+  onWindowChange,
 }: {
   locale: ManagerLocale;
   active?: boolean;
   statsVersion?: number;
   sseConnected?: boolean;
   onTodayStats?: (stats: StatsResponse | null) => void;
+  onWindowChange?: (windowKey: StatsWindow) => void;
 }) {
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -50,14 +52,17 @@ export function StatsCard({
   const windowRef = useRef<StatsWindow>(windowKey);
   const uiLangRef = useRef(uiLang);
   const onTodayStatsRef = useRef(onTodayStats);
+  const onWindowChangeRef = useRef(onWindowChange);
   const fetchCtrlRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
   const refreshCtrlRef = useRef<StatsRefreshController | null>(null);
   const initialMountRef = useRef(true);
+  const initialDoneRef = useRef(false);
 
   windowRef.current = windowKey;
   uiLangRef.current = uiLang;
   onTodayStatsRef.current = onTodayStats;
+  onWindowChangeRef.current = onWindowChange;
 
   const runFetch = (showLoading: boolean, silent: boolean) => {
     fetchCtrlRef.current?.abort();
@@ -79,6 +84,10 @@ export function StatsCard({
         setStats(res);
         if (targetWindow === "today") {
           onTodayStatsRef.current?.(res);
+        }
+        if (!initialDoneRef.current) {
+          initialDoneRef.current = true;
+          refreshCtrlRef.current?.onInitialFetchComplete();
         }
         setErrorText("");
         setLoading(false);
@@ -150,6 +159,7 @@ export function StatsCard({
     windowRef.current = next;
     setWindowKey(next);
     setExpandedKey(null);
+    onWindowChangeRef.current?.(next);
     // 用户切换时间窗：取消挂起的实时刷新，进入加载态并正常上报请求事件
     if (refreshCtrlRef.current) {
       refreshCtrlRef.current.onWindowChange();

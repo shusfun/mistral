@@ -34,10 +34,13 @@ import {
   ApiError,
   api,
   childTrace,
+  decodeDesktopTranslateStreamEvent,
   isDesktopMode,
   nativeCommand,
   newTrace,
   recordUiTrace,
+  shouldFallbackToFetchStream,
+  subscribeDesktopTranslateStream,
 } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
 import { OperationProgress } from "../components/OperationProgress";
@@ -276,8 +279,8 @@ export function TranslatePage({
     () => data.settings.default_target_lang || "zh-CN",
   );
   const [routing, setRouting] = useState<
-    "local-first" | "local-only" | "cloud-only"
-  >("local-first");
+    "" | "local-only" | "cloud-only"
+  >("");
   const [selectedDeployment, setSelectedDeployment] = useState("");
 
   const [segments, setSegments] = useState<StreamSegmentItem[]>([]);
@@ -862,12 +865,98 @@ export function TranslatePage({
     );
   };
 
+  const readDesktopStreamResponse = async (
+    body: Record<string, unknown>,
+    trace: string,
+    signal: AbortSignal,
+    onEvent: (event: StreamEvent) => void,
+  ): Promise<boolean> => {
+    const streamId =
+      typeof body.stream_id === "string" && body.stream_id
+        ? body.stream_id
+        : createStreamId();
+    let settled = false;
+    let resolveDone!: () => void;
+    let rejectDone!: (err: unknown) => void;
+    const donePromise = new Promise<void>((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+    });
+
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      resolveDone();
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      rejectDone(err);
+    };
+
+    const unsubscribe = subscribeDesktopTranslateStream((rawEv) => {
+      const decoded = decodeDesktopTranslateStreamEvent(rawEv);
+      if (!decoded || decoded.stream_id !== streamId) return;
+      const rawEvent = decoded.event;
+      if (rawEvent.type === "error") {
+        const code =
+          (typeof rawEvent.error === "string" && rawEvent.error) ||
+          (typeof rawEvent.code === "string" && rawEvent.code) ||
+          "translation_failed";
+        const status = typeof rawEvent.status === "number" ? rawEvent.status : 0;
+        if (status === 401 || code === "invalid_token") {
+          void onRefresh().catch(() => {});
+        }
+        finishReject(
+          new ApiError(code, status, typeof rawEvent.detail === "string" ? rawEvent.detail : undefined),
+        );
+        return;
+      }
+      onEvent(rawEvent as unknown as StreamEvent);
+      if (rawEvent.type === "done") {
+        finishResolve();
+      }
+    });
+
+    const onAbort = () => {
+      void nativeCommand("translate-stream-cancel", streamId, trace).catch(() => {});
+      finishReject(new ApiError("cancelled", 0));
+    };
+    if (signal.aborted) {
+      unsubscribe();
+      throw new ApiError("cancelled", 0);
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      await nativeCommand(
+        "translate-stream-start",
+        JSON.stringify({ stream_id: streamId, body }),
+        trace,
+      );
+      await donePromise;
+      return true;
+    } catch (err) {
+      if (shouldFallbackToFetchStream(err)) {
+        return false;
+      }
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      unsubscribe();
+    }
+  };
+
   const readStreamResponse = async (
     body: Record<string, unknown>,
     trace: string,
     signal: AbortSignal,
     onEvent: (event: StreamEvent) => void,
   ) => {
+    if (isDesktopMode) {
+      const handled = await readDesktopStreamResponse(body, trace, signal, onEvent);
+      if (handled) return;
+    }
     const span = childTrace(trace);
     let response: Response;
     try {
@@ -1393,10 +1482,10 @@ export function TranslatePage({
     }
   }, [data.ocr.installed, ocrOp?.state, image, segments.length, translating]);
 
-  // 当云端渠道被移除/停用导致当前选中的 cloud-only 不可用时，回退 local-first。
+  // 当云端渠道被移除/停用导致当前选中的 cloud-only 不可用时，回退按路由表（""）。
   useEffect(() => {
     if (!hasCloudChannel && routing === "cloud-only") {
-      setRouting("local-first");
+      setRouting("");
     }
   }, [hasCloudChannel, routing]);
 
@@ -2097,7 +2186,7 @@ export function TranslatePage({
                     setRouting(value);
                   }}
                   options={[
-                    { value: "local-first", label: en ? "Route order" : "按路由表" },
+                    { value: "", label: en ? "Route order" : "按路由表" },
                     { value: "local-only", label: en ? "Local only" : "仅本地" },
                     {
                       value: "cloud-only",

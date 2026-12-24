@@ -470,6 +470,8 @@ func TestUpstreamParamAdaptationStillFails(t *testing.T) {
 	if hits.Load() > 3 {
 		t.Fatalf("must cap adaptation retries and not fallback protocol, got %d hits", hits.Load())
 	}
+	// ADR 0022: manual channel test does not mutate online breaker; real translation marks permanent failure.
+	_ = doAdminJSON(t, a, "POST", "/api/v1/translate", map[string]any{"text": "Hello world", "target_lang": "zh-CN", "routing": "cloud-only"})
 	health := a.routeHealthSnapshot()[chID]
 	if health.State != "failed" || health.LastError != "cloud_param_unsupported" {
 		t.Fatalf("cloud_param_unsupported must be permanent failed (no cooldown), got %+v", health)
@@ -508,6 +510,8 @@ func TestUpstream502ForbiddenPermanentNoCooldown(t *testing.T) {
 	if out.Detail != wantDetail {
 		t.Fatalf("detail mismatch: got %q, want %q", out.Detail, wantDetail)
 	}
+	// ADR 0022: manual channel test does not mutate online breaker; real translation marks permanent failure.
+	_ = doAdminJSON(t, a, "POST", "/api/v1/translate", map[string]any{"text": "Hello world", "target_lang": "zh-CN", "routing": "cloud-only"})
 	health := a.routeHealthSnapshot()[chID]
 	if health.State != "failed" || health.Until != nil || health.LastError != "cloud_upstream_forbidden" || health.LastErrorDetail != wantDetail {
 		t.Fatalf("502 upstream forbidden must be permanent failed without cooldown, got %+v", health)
@@ -600,6 +604,8 @@ func TestUpstreamQuotaExhaustedAndDeepL456(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"deepl_quota_exceeded"`) {
 		t.Fatalf("expected deepl_quota_exceeded, got %s", rec.Body.String())
 	}
+	// ADR 0022: manual channel test does not mutate online breaker; real translation marks permanent failure.
+	_ = doAdminJSON(t, a, "POST", "/api/v1/translate", map[string]any{"text": "Hello world", "target_lang": "zh-CN", "routing": "cloud-only"})
 	h := a.routeHealthSnapshot()[dlID]
 	if h.State != "failed" || h.LastError != "deepl_quota_exceeded" || h.LastErrorDetail != "Quota exceeded" {
 		t.Fatalf("DeepL 456 must be permanent failed with extracted detail, got %+v", h)

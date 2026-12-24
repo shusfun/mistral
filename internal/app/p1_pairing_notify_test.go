@@ -7,8 +7,8 @@ import (
 )
 
 type fakePairingDesktop struct {
-	shows     int
-	pairReqs  []string
+	shows    int
+	pairReqs []string
 }
 
 func (f *fakePairingDesktop) Ready() bool                                         { return true }

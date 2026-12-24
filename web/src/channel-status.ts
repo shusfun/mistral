@@ -379,29 +379,46 @@ export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): Las
   return !(fromItem.at > fromSession.at) ? fromSession : fromItem;
 }
 
-/** 格式化渠道的只读并发状态灰字：带 active 时「在飞 a / 上限 n · 排队 m」，否则「并发 n · 排队 m」。无有效上限时返回空串。 */
+/** 格式化渠道的只读并发状态灰字：带 active 时「在飞 a / 上限 n · 排队 m」，否则「并发 n · 排队 m」。已停用/DeepL 隐藏上限；带 now 时显示并发降档倒计时。 */
 export function formatConcurrencyLine(
-  health?: Pick<RouteHealth, "concurrency_limit" | "waiting" | "active"> | null,
+  health?: Pick<RouteHealth, "concurrency_limit" | "waiting" | "active" | "limit_cooldown_until"> | null,
   en = false,
+  options?: { enabled?: boolean; kind?: ChannelKind; now?: number },
 ): string {
-  const rawLimit = health?.concurrency_limit;
-  if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit < 1) {
+  if (options?.enabled === false || options?.kind === "deepl") {
     return "";
   }
-  const limit = Math.floor(rawLimit);
-  const rawWaiting = health?.waiting;
-  const waiting =
-    typeof rawWaiting === "number" && Number.isFinite(rawWaiting) && rawWaiting > 0
-      ? Math.floor(rawWaiting)
-      : 0;
-  const rawActive = health?.active;
-  if (typeof rawActive === "number" && Number.isFinite(rawActive)) {
-    const active = rawActive > 0 ? Math.floor(rawActive) : 0;
-    return en
-      ? `Active ${active} / ${limit} · Queue ${waiting}`
-      : `在飞 ${active} / 上限 ${limit} · 排队 ${waiting}`;
+  const parts: string[] = [];
+  const rawLimit = health?.concurrency_limit;
+  if (typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit >= 1) {
+    const limit = Math.floor(rawLimit);
+    const rawWaiting = health?.waiting;
+    const waiting =
+      typeof rawWaiting === "number" && Number.isFinite(rawWaiting) && rawWaiting > 0
+        ? Math.floor(rawWaiting)
+        : 0;
+    const rawActive = health?.active;
+    if (typeof rawActive === "number" && Number.isFinite(rawActive)) {
+      const active = rawActive > 0 ? Math.floor(rawActive) : 0;
+      parts.push(
+        en
+          ? `Active ${active} / ${limit} · Queue ${waiting}`
+          : `在飞 ${active} / 上限 ${limit} · 排队 ${waiting}`,
+      );
+    } else {
+      parts.push(en ? `Concurrency ${limit} · Queue ${waiting}` : `并发 ${limit} · 排队 ${waiting}`);
+    }
   }
-  return en ? `Concurrency ${limit} · Queue ${waiting}` : `并发 ${limit} · 排队 ${waiting}`;
+  if (options?.now !== undefined && health?.limit_cooldown_until) {
+    const ts = Date.parse(health.limit_cooldown_until);
+    if (Number.isFinite(ts) && ts > options.now) {
+      const cd = formatCountdown(health.limit_cooldown_until, options.now);
+      if (cd) {
+        parts.push(en ? `Throttled · recovers in ${cd}` : `并发降档 · ${cd} 后恢复`);
+      }
+    }
+  }
+  return parts.join(" · ");
 }
 
 /** 云端渠道单行主状态推导（唯一主状态）。 */

@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -333,11 +335,15 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 	// Segments that are only terms or identifiers are answered as written, without waking a model.
 	customTerms := root.customProtectedTerms()
 	for i, item := range req.Items {
-		if res.Translations[i] == nil && keepsOriginal(item.Source, customTerms) {
-			kept := item.Source
-			res.Translations[i] = &kept
-			res.Sources[i] = "term"
-			res.Hits++
+		if res.Translations[i] == nil {
+			mg := root.matchGlossary(item.TargetLang, item.Source)
+			merged := mergeTermsWithGlossary(customTerms, mg)
+			if keepsOriginal(item.Source, merged) {
+				kept := item.Source
+				res.Translations[i] = &kept
+				res.Sources[i] = "term"
+				res.Hits++
+			}
 		}
 	}
 
@@ -630,16 +636,28 @@ func getAppInflight(root *App) *appInflightTable {
 	return actual.(*appInflightTable)
 }
 
-func inflightUniqueCount(root *App) int {
+func inflightCounts(root *App) (unique, coalesced int) {
 	v, ok := inflightRegistry.Load(root)
 	if !ok {
-		return 0
+		return 0, 0
 	}
 	tbl := v.(*appInflightTable)
 	tbl.mu.Lock()
-	n := len(tbl.calls)
+	unique = len(tbl.calls)
+	for _, call := range tbl.calls {
+		call.mu.Lock()
+		if call.waiters > 1 {
+			coalesced += call.waiters - 1
+		}
+		call.mu.Unlock()
+	}
 	tbl.mu.Unlock()
-	return n
+	return unique, coalesced
+}
+
+func inflightUniqueCount(root *App) int {
+	unique, _ := inflightCounts(root)
+	return unique
 }
 
 func (a *App) registerTabStream(ctx context.Context, tabID int, sessionID string) (context.Context, func()) {
@@ -647,23 +665,13 @@ func (a *App) registerTabStream(ctx context.Context, tabID int, sessionID string
 	return sctx, cleanup
 }
 
-func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
+func (a *App) validateTranslateStreamRequest(req *StreamTranslateRequest) (int, string, Config, map[int]bool, string, string, string) {
 	root := a.root()
 	if root.isUpdating() {
-		fail(w, 503, "manager_updating")
-		return
-	}
-	trace := r.Header.Get("traceparent")
-	started := time.Now()
-
-	var req StreamTranslateRequest
-	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
-		fail(w, status, code)
-		return
+		return 503, "manager_updating", Config{}, nil, "", "", ""
 	}
 	if len(req.Segments) == 0 {
-		fail(w, 400, "translation_input_empty")
-		return
+		return 400, "translation_input_empty", Config{}, nil, "", "", ""
 	}
 	seenIdx := make(map[int]bool, len(req.Segments))
 	verbatimIdx := make(map[int]bool)
@@ -672,17 +680,14 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Segments {
 		seg := &req.Segments[i]
 		if seg.Index < 0 {
-			fail(w, 400, "invalid_segment_index")
-			return
+			return 400, "invalid_segment_index", Config{}, nil, "", "", ""
 		}
 		if seenIdx[seg.Index] {
-			fail(w, 400, "duplicate_segment_index")
-			return
+			return 400, "duplicate_segment_index", Config{}, nil, "", "", ""
 		}
 		seenIdx[seg.Index] = true
 		if strings.TrimSpace(seg.Source) == "" {
-			fail(w, 400, "translation_input_empty")
-			return
+			return 400, "translation_input_empty", Config{}, nil, "", "", ""
 		}
 		seg.Priority = clampPriority(seg.Priority)
 		// ADR 0013: verbatim fenced code blocks are never routed, billed, or cached, so exclude them from C4 limits.
@@ -693,22 +698,18 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		translatableCount++
 		segRunes := utf8.RuneCountInString(seg.Source)
 		if segRunes > maxTranslationSegmentChars {
-			fail(w, 400, "translation_segment_too_long")
-			return
+			return 400, "translation_segment_too_long", Config{}, nil, "", "", ""
 		}
 		totalRunes += segRunes
 	}
 	if translatableCount > maxTranslationSegments {
-		fail(w, 400, "translation_too_many_segments")
-		return
+		return 400, "translation_too_many_segments", Config{}, nil, "", "", ""
 	}
 	if totalRunes > maxTranslationTotalChars {
-		fail(w, 400, "translation_total_too_long")
-		return
+		return 400, "translation_total_too_long", Config{}, nil, "", "", ""
 	}
 	if req.StreamID != "" && !validStreamID(req.StreamID) {
-		fail(w, 400, "invalid_stream_id")
-		return
+		return 400, "invalid_stream_id", Config{}, nil, "", "", ""
 	}
 
 	root.mu.Lock()
@@ -717,19 +718,16 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 
 	if explicitModel := strings.TrimSpace(req.Model); explicitModel != "" {
 		if _, err := root.resolveDeployment(explicitModel); err != nil {
-			fail(w, 404, "deployment_unknown")
-			return
+			return 404, "deployment_unknown", Config{}, nil, "", "", ""
 		}
 	}
 
 	routing := strings.TrimSpace(req.Routing)
 	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
-		fail(w, 400, "invalid_routing")
-		return
+		return 400, "invalid_routing", Config{}, nil, "", "", ""
 	}
 	if routing == "local-only" && !isLocalRouteEnabled(cfg) {
-		fail(w, 503, "local_route_disabled")
-		return
+		return 503, "local_route_disabled", Config{}, nil, "", "", ""
 	}
 
 	srcLang := NormalizeRuleLang(req.SourceLang)
@@ -741,9 +739,82 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			tgtLang = "zh-CN"
 		}
 	}
+	return 0, "", cfg, verbatimIdx, srcLang, tgtLang, routing
+}
+
+// RunTranslateStreamDirect runs the same core pipeline as POST /api/v1/translate/stream
+// directly in-process (identified as manager UI) and emits each NDJSON record via onLine,
+// bypassing Wails AssetServer response buffering.
+func (a *App) RunTranslateStreamDirect(ctx context.Context, body []byte, trace string, onLine func(line []byte)) error {
+	root := a.root()
+	if len(body) > 8<<20 {
+		return errors.New("payload_too_large")
+	}
+	var req StreamTranslateRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&req); err != nil {
+		return errors.New("invalid_json")
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("invalid_json")
+	}
+	status, code, cfg, verbatimIdx, srcLang, tgtLang, routing := root.validateTranslateStreamRequest(&req)
+	if status != 0 {
+		return errors.New(code)
+	}
+	if trace == "" {
+		trace = "00-" + randomToken()[:32] + "-" + randomToken()[:16] + "-01"
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/translate/stream", nil)
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+root.token())
+	httpReq.Header.Set("X-Mistral-UI", "1")
+	httpReq.Header.Set("traceparent", trace)
+
+	var writeMu sync.Mutex
+	sendEvent := func(payload map[string]any) bool {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if ctx.Err() != nil {
+			return false
+		}
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return false
+		}
+		if onLine != nil {
+			onLine(b)
+		}
+		return true
+	}
+	if conflict := root.runTranslateStream(ctx, httpReq, req, cfg, verbatimIdx, srcLang, tgtLang, routing, trace, "admin", sendEvent); conflict != "" {
+		return errors.New(conflict)
+	}
+	return nil
+}
+
+func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
+	root := a.root()
+	trace := r.Header.Get("traceparent")
+
+	if root.isUpdating() {
+		fail(w, 503, "manager_updating")
+		return
+	}
+	var req StreamTranslateRequest
+	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	status, code, cfg, verbatimIdx, srcLang, tgtLang, routing := root.validateTranslateStreamRequest(&req)
+	if status != 0 {
+		fail(w, status, code)
+		return
+	}
 
 	callerID := root.callerIdentity(r)
-	var streamEntry *streamPlaces
 	if req.StreamID != "" {
 		root.streamMu.Lock()
 		if root.streamQueues == nil {
@@ -753,6 +824,47 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			root.streamMu.Unlock()
 			fail(w, 409, "stream_id_conflict")
 			return
+		}
+		root.streamMu.Unlock()
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+
+	var writeMu sync.Mutex
+	sendEvent := func(payload map[string]any) bool {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return false
+		}
+		b = append(b, '\n')
+		if _, err := w.Write(b); err != nil {
+			return false
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return true
+	}
+
+	_ = root.runTranslateStream(r.Context(), r, req, cfg, verbatimIdx, srcLang, tgtLang, routing, trace, callerID, sendEvent)
+}
+
+func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req StreamTranslateRequest, cfg Config, verbatimIdx map[int]bool, srcLang, tgtLang, routing, trace, callerID string, sendEvent func(map[string]any) bool) string {
+	root := a.root()
+	started := time.Now()
+	var streamEntry *streamPlaces
+	if req.StreamID != "" {
+		root.streamMu.Lock()
+		if root.streamQueues == nil {
+			root.streamQueues = map[string]*streamPlaces{}
+		}
+		if _, exists := root.streamQueues[req.StreamID]; exists {
+			root.streamMu.Unlock()
+			return "stream_id_conflict"
 		}
 		streamEntry = &streamPlaces{owner: callerID}
 		root.streamQueues[req.StreamID] = streamEntry
@@ -783,30 +895,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	localIsFirst := len(routes) > 0 && routes[0].kind == "local"
 	st := root.ensureTranslationStore()
 
-	streamCtx, preemptCh, cleanupStream := root.registerTabStreamOwned(r.Context(), callerID, req.TabID, strings.TrimSpace(req.SessionID))
+	streamCtx, preemptCh, cleanupStream := root.registerTabStreamOwned(reqCtx, callerID, req.TabID, strings.TrimSpace(req.SessionID))
 	defer cleanupStream()
-
-	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(200)
-
-	var writeMu sync.Mutex
-	sendEvent := func(payload map[string]any) bool {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return false
-		}
-		b = append(b, '\n')
-		if _, err := w.Write(b); err != nil {
-			return false
-		}
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		return true
-	}
 
 	// Emit verbatim fenced code blocks immediately before cache lookup, term checks, or local warmup (ADR 0013).
 	pendingSegs := make([]StreamSegmentInput, 0, len(req.Segments))
@@ -837,7 +927,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			"completed": completedCount,
 			"failed":    0,
 		})
-		return
+		return ""
 	}
 
 	// Fast check cache first in case another tab/stream just populated any segment
@@ -886,7 +976,9 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	customTerms := root.customProtectedTerms()
 	modelSegs := pendingSegs[:0]
 	for _, seg := range pendingSegs {
-		if keepsOriginal(seg.Source, customTerms) {
+		mg := root.matchGlossary(tgtLang, seg.Source)
+		merged := mergeTermsWithGlossary(customTerms, mg)
+		if keepsOriginal(seg.Source, merged) {
 			root.recordStatTerm(r, seg.Source)
 			completedCount++
 			_ = sendEvent(map[string]any{
@@ -908,7 +1000,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			"completed": completedCount,
 			"failed":    0,
 		})
-		return
+		return ""
 	}
 
 	// Coordinate local engine readiness & cold-start state.
@@ -1077,10 +1169,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release()
 		}()
-		if segStat != nil {
-			segStat.req(rt.id, rt.model, 1)
+		tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(ctx, rt.channel, "", seg.Source, tgtLang, trace, matchedGlossary)
+		if segStat != nil && callsMade > 0 {
+			segStat.req(rt.id, rt.model, callsMade)
 		}
-		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(ctx, rt.channel, "", seg.Source, tgtLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -1507,11 +1599,17 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			call.mu.Lock()
 			call.waiters--
 			lastWaiter := call.waiters == 0
+			wasCoalesced := call.waiters >= 1
 			call.mu.Unlock()
+			deleted := false
 			if lastWaiter && inflightTbl.calls[flightKey] == call {
 				delete(inflightTbl.calls, flightKey)
+				deleted = true
 			}
 			inflightTbl.mu.Unlock()
+			if deleted || wasCoalesced {
+				root.markLiveDirty()
+			}
 			if lastWaiter {
 				call.cancel()
 			}
@@ -1520,9 +1618,16 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		emitGroupResult(g, res)
 	}
 
-	firstRouteBatchable := len(routes) > 0 && canBatchCloudRoute(routes[0]) && !coldViewportCloud
+	batchRouteIdx := -1
+	for rIdx, rt := range routes {
+		if br.isRouteAvailableNow(rt.id) {
+			batchRouteIdx = rIdx
+			break
+		}
+	}
+	firstRouteBatchable := batchRouteIdx >= 0 && canBatchCloudRoute(routes[batchRouteIdx]) && !coldViewportCloud
 	if firstRouteBatchable {
-		rt := routes[0]
+		rt := routes[batchRouteIdx]
 		type groupFlight struct {
 			idx          int
 			flightKey    string
@@ -1542,6 +1647,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				call.waiters++
 				call.mu.Unlock()
 				inflightTbl.mu.Unlock()
+				root.markLiveDirty()
 				flights[i] = groupFlight{idx: i, flightKey: flightKey, call: call, joined: true}
 			} else {
 				flightCtx, flightCancel := context.WithCancel(context.Background())
@@ -1620,7 +1726,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				singleLeaders = append(singleLeaders, flights[batchCandidates[pb[0]]])
 				continue
 			}
-			ok, isProbe := br.allow(rt.id)
+			ok, isProbe := br.allowOrWaitProbe(streamCtx, rt.id)
 			if !ok {
 				for _, k := range pb {
 					singleLeaders = append(singleLeaders, flights[batchCandidates[k]])
@@ -1711,8 +1817,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					case <-m.detachCh:
 						res = executeGroupFrom(m.flight.flightCtx, m.g, 0, m.detachedPrio, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, nil, "", "", "")
 					case res = <-m.doneCh:
-						if res.err != nil && m.flight.flightCtx.Err() == nil && len(routes) > 1 {
-							res = executeGroupFrom(m.flight.flightCtx, m.g, 1, m.g.leader.Priority, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, res.err, res.channel, res.routeID, res.err.Error())
+						if res.err != nil && m.flight.flightCtx.Err() == nil && batchRouteIdx+1 < len(routes) {
+							res = executeGroupFrom(m.flight.flightCtx, m.g, batchRouteIdx+1, m.g.leader.Priority, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, res.err, res.channel, res.routeID, res.err.Error())
 						}
 					case <-m.flight.flightCtx.Done():
 						cancelMember(job, m)
@@ -1769,8 +1875,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 
 				if len(active) == 1 {
 					m := active[0]
-					m.segStat.req(rt.id, rt.model, 1)
-					tr, _, detectedLang, err := root.translateViaChannelWithGlossary(bj.ctx, rt.channel, "", m.g.leader.Source, tgtLang, trace, m.matchedGlossary)
+					tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(bj.ctx, rt.channel, "", m.g.leader.Source, tgtLang, trace, m.matchedGlossary)
+					if callsMade > 0 {
+						m.segStat.req(rt.id, rt.model, callsMade)
+					}
 					if err != nil {
 						if isPermanentRouteError(err) {
 							br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -1841,12 +1949,25 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 
-				br.recordSuccess(rt.id)
-				if bj.chLim.recordSuccess() {
-					root.notifyEventSubscribers()
+				if bRes.parsed.wholeFailed {
+					if bj.isProbe {
+						br.releaseProbe(rt.id)
+					}
+					chSem.release()
+				} else {
+					validCount := 0
+					for k := range active {
+						if bRes.parsed.valid[k] {
+							validCount++
+						}
+					}
+					br.recordSuccess(rt.id)
+					if bj.chLim.recordSuccessWeight(validCount) {
+						root.notifyEventSubscribers()
+					}
+					// Release the batch semaphore slot BEFORE launching single-segment retries to avoid deadlock when limit == 1.
+					chSem.release()
 				}
-				// Release the batch semaphore slot BEFORE launching single-segment retries to avoid deadlock when limit == 1.
-				chSem.release()
 
 				for k, m := range active {
 					if bRes.parsed.valid[k] {
@@ -1930,11 +2051,17 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 						fl.call.mu.Lock()
 						fl.call.waiters--
 						lastWaiter := fl.call.waiters == 0
+						wasCoalesced := fl.call.waiters >= 1
 						fl.call.mu.Unlock()
+						deleted := false
 						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
 							delete(inflightTbl.calls, fl.flightKey)
+							deleted = true
 						}
 						inflightTbl.mu.Unlock()
+						if deleted || wasCoalesced {
+							root.markLiveDirty()
+						}
 						if lastWaiter {
 							fl.call.cancel()
 						}
@@ -1943,11 +2070,17 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 						fl.call.mu.Lock()
 						fl.call.waiters--
 						lastWaiter := fl.call.waiters == 0
+						wasCoalesced := fl.call.waiters >= 1
 						fl.call.mu.Unlock()
+						deleted := false
 						if lastWaiter && inflightTbl.calls[fl.flightKey] == fl.call {
 							delete(inflightTbl.calls, fl.flightKey)
+							deleted = true
 						}
 						inflightTbl.mu.Unlock()
+						if deleted || wasCoalesced {
+							root.markLiveDirty()
+						}
 						if lastWaiter {
 							fl.call.cancel()
 						}
@@ -1987,6 +2120,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					call.waiters++
 					call.mu.Unlock()
 					inflightTbl.mu.Unlock()
+					root.markLiveDirty()
 					// Release our unused pre-reserved local slot while waiting on the in-flight leader.
 					if place != nil && localSem != nil {
 						localSem.cancel(place)
@@ -2034,7 +2168,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "cancelled", "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-		return
+		return ""
 	}
 
 	slog.Info(
@@ -2057,4 +2191,5 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		doneEv["detected_source_lang"] = detectedSourceLang
 	}
 	_ = sendEvent(doneEv)
+	return ""
 }

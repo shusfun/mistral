@@ -48,12 +48,21 @@ export interface CurateModelOptionView {
   is_default?: boolean;
 }
 
+export interface GlossaryCurateScheduleView {
+  next_run_at?: string;
+  last_skip_reason?: string;
+  last_skip_at?: string;
+}
+
 export interface GlossaryCurateStateView {
   last_cache_created_at: number;
   last_run_at: number;
   daily_day: string;
   daily_calls: number;
   total_runs: number;
+  next_run_at?: string;
+  last_skip_reason?: string;
+  last_skip_at?: string;
 }
 
 export interface GlossaryBatchView {
@@ -79,6 +88,7 @@ export interface GlossaryListResponse {
   protected_terms: string[];
   curate_config: GlossaryCurateConfigView;
   curate_state: GlossaryCurateStateView;
+  curate_schedule?: GlossaryCurateScheduleView;
   curate_models: CurateModelOptionView[];
   batches: GlossaryBatchView[];
 }
@@ -172,4 +182,127 @@ export function parseCurateModelValue(val: string): { channel_id: string; model:
   const idx = val.indexOf("::");
   if (idx < 0) return { channel_id: val, model: "" };
   return { channel_id: val.slice(0, idx), model: val.slice(idx + 2) };
+}
+
+export type CurateSaveStatus = "idle" | "saving" | "saved" | "error";
+
+export function isCurateConfigEqual(
+  a: GlossaryCurateConfigView,
+  b: GlossaryCurateConfigView,
+): boolean {
+  return (
+    a.enabled === b.enabled &&
+    (a.channel_id || "") === (b.channel_id || "") &&
+    (a.model || "") === (b.model || "") &&
+    a.frequency === b.frequency &&
+    a.interval_hours === b.interval_hours &&
+    a.schedule_mode === b.schedule_mode &&
+    (a.window_start || "") === (b.window_start || "") &&
+    (a.window_end || "") === (b.window_end || "") &&
+    a.daily_call_limit === b.daily_call_limit &&
+    a.auto_adopt_mode === b.auto_adopt_mode &&
+    (a.confidence_min ?? null) === (b.confidence_min ?? null)
+  );
+}
+
+export function formatCurateSaveStatus(status: CurateSaveStatus, en: boolean): string {
+  switch (status) {
+    case "saving":
+      return en ? "Saving…" : "保存中…";
+    case "saved":
+      return en ? "Auto-saved" : "已自动保存";
+    case "error":
+      return en ? "Save failed" : "保存失败";
+    default:
+      return "";
+  }
+}
+
+export function formatCurateSkipReason(reason: string | undefined, en: boolean): string {
+  const key = (reason || "").trim();
+  const map: Record<string, [string, string]> = {
+    not_due: ["未到下次间隔", "Not due yet"],
+    busy: ["当前有翻译任务进行中", "Translation in progress"],
+    no_new_cloud_cache: ["暂无新增云端译文", "No new cloud cache"],
+    no_new_cache: ["无新缓存，无需整理", "No new cache entries"],
+    daily_limit_reached: ["已达今日调用上限", "Daily call limit reached"],
+    curate_model_unavailable: ["整理模型不可用", "Curation model unavailable"],
+    no_candidates: ["未发现新的高频候选术语", "No new candidate terms"],
+    outside_window: ["不在指定运行时段", "Outside scheduled window"],
+    disabled: ["定时整理已关闭", "Scheduled curation disabled"],
+    manual_only: ["设为仅手动整理", "Manual only"],
+  };
+  const pair = map[key];
+  if (pair) return en ? pair[1] : pair[0];
+  return key || (en ? "Unknown" : "未知");
+}
+
+export function formatCurateBatchSummary(
+  batch: GlossaryBatchView,
+  en: boolean,
+): { tone: "error" | "warn" | "muted" | "ok"; text: string } {
+  if (batch.status === "failed") {
+    const detail = (batch.reason || "").trim() || (en ? "Unknown error" : "未知错误");
+    return {
+      tone: "error",
+      text: en ? `Curation failed: ${detail}` : `整理失败：${detail}`,
+    };
+  }
+  if (batch.status === "skipped") {
+    const msg = formatCurateSkipReason(batch.reason, en);
+    return {
+      tone: "warn",
+      text: en ? `Skipped: ${msg}` : `已跳过：${msg}`,
+    };
+  }
+  if (batch.status === "undone") {
+    return {
+      tone: "muted",
+      text: en ? "Undone" : "已撤销",
+    };
+  }
+  return {
+    tone: "ok",
+    text: en
+      ? `Added ${batch.added_count}, updated ${batch.updated_count}, pending ${batch.pending_count}, ${batch.calls_used} call(s)`
+      : `新增 ${batch.added_count} 条、修改 ${batch.updated_count} 条、待确认 ${batch.pending_count} 条、用掉 ${batch.calls_used} 次调用`,
+  };
+}
+
+/** 构造导入种子词条请求体：JSON 数组自动补上 target_lang 并包装为 { target_lang, entries }。 */
+export function buildGlossaryImportPayload(
+  rawText: string,
+  targetLang: string,
+): Record<string, unknown> {
+  const text = (rawText || "").trim();
+  const lang = (targetLang || "").trim() || "zh-CN";
+  if (text.startsWith("[")) {
+    const parsed = JSON.parse(text);
+    return { target_lang: lang, entries: parsed };
+  }
+  if (text.startsWith("{")) {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    return {
+      ...parsed,
+      target_lang:
+        typeof parsed?.target_lang === "string" && parsed.target_lang.trim()
+          ? parsed.target_lang
+          : lang,
+    };
+  }
+  return {
+    target_lang: lang,
+    format: "text",
+    text,
+  };
+}
+
+/** 关闭「保留原文」开关时：译名为空绝不回填英文并立即保存，而是切入行内编辑态。 */
+export function resolveKeepOriginalToggleOff(
+  entry: Pick<GlossaryEntryView, "translation">,
+): { save: boolean; enterInlineEdit: boolean } {
+  if (!(entry.translation || "").trim()) {
+    return { save: false, enterInlineEdit: true };
+  }
+  return { save: true, enterInlineEdit: false };
 }

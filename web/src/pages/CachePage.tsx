@@ -17,8 +17,9 @@ import {
 } from "@shared/design-system";
 import { api } from "../api";
 import type { ManagerLocale } from "../i18n";
+import { aggregateCacheScopes, buildCacheClearTarget, type AggregatedCacheRow } from "../cache-view";
 import { formatCount, formatPercent, hitRate, llmApi, relativeTime } from "../llm-api";
-import { LOCAL_ROUTE_ID, type CacheScopeStat, type CacheStatsResponse, type ChannelView } from "../llm-types";
+import type { CacheStatsResponse, ChannelView } from "../llm-types";
 import type { RouteId, StatusResponse } from "../types";
 import { IconDatabase } from "@shared/design-system";
 import {
@@ -36,11 +37,6 @@ import {
 
 const MiB = 1024 * 1024;
 const NEAR_FULL = 0.85;
-
-interface ScopeRow extends CacheScopeStat {
-  routeName: string;
-  routeKnown: boolean;
-}
 
 export function CachePage({
   data,
@@ -98,20 +94,9 @@ export function CachePage({
     setBudgetMiB(savedBudgetMiB);
   }, [savedBudgetMiB]);
 
-  const rows = useMemo<ScopeRow[]>(() => {
+  const rows = useMemo<AggregatedCacheRow[]>(() => {
     if (!stats) return [];
-    const byId = new Map((channels || []).map((c) => [c.id, c]));
-    return [...stats.scopes]
-      .filter((s) => s.entries > 0)
-      .map((s) => {
-        if (s.route_id === LOCAL_ROUTE_ID) return { ...s, routeName: en ? "Local model" : "本地模型", routeKnown: true };
-        const ch = s.route_id ? byId.get(s.route_id) : undefined;
-        if (ch) return { ...s, routeName: ch.label, routeKnown: true };
-        // 映射不上渠道的旧条目：显示原 scope 里的主机名，只能在「回退命中」时被用到。
-        const host = s.scope.split(":")[1] || s.scope;
-        return { ...s, routeName: s.route_id ? (en ? "Deleted channel" : "已删除的渠道") : host, routeKnown: false };
-      })
-      .sort((a, b) => b.bytes - a.bytes);
+    return aggregateCacheScopes(stats.scopes, channels, en);
   }, [stats, channels, en]);
 
   const totals = useMemo(() => {
@@ -124,7 +109,7 @@ export function CachePage({
     return t;
   }, [rows]);
 
-  const clearRow = async (row: ScopeRow) => {
+  const clearRow = async (row: AggregatedCacheRow) => {
     const what = row.model ? `${row.routeName} · ${row.model}` : row.routeName;
     const ok = await confirmAction({
       title: en ? "Clear this cache?" : "清理这部分缓存？",
@@ -136,9 +121,9 @@ export function CachePage({
       lang,
     });
     if (!ok) return;
-    setClearing(row.scope);
+    setClearing(row.key);
     try {
-      await llmApi.clearCache({ scope: row.scope });
+      await llmApi.clearCache(buildCacheClearTarget(row));
       feedbackStore.clearBanner("cache");
       await Promise.all([load(), onRefresh()]);
       toast(en ? "Cache cleared." : "已清理。", "success", { dedupeKey: "cache:clear" });
@@ -219,7 +204,7 @@ export function CachePage({
     }
   };
 
-  const columns: Column<ScopeRow>[] = [
+  const columns: Column<AggregatedCacheRow>[] = [
     {
       key: "route",
       header: en ? "Route / model" : "路由 / 模型",
@@ -229,10 +214,17 @@ export function CachePage({
             <span class="ui-truncate" style={{ fontWeight: 500 }}>
               {r.routeName}
             </span>
-            {!r.routeKnown ? <Tag title={r.scope}>{en ? "fallback only" : "仅回退"}</Tag> : null}
+            {!r.routeKnown ? <Tag title={r.scopes.join("\n")}>{en ? "fallback only" : "仅回退"}</Tag> : null}
           </span>
-          <span class="ui-truncate ui-mono ui-muted" title={r.scope}>
-            {r.model || (r.route_id ? "—" : r.scope)}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+            <span class="ui-truncate ui-mono ui-muted" title={r.scopes.join("\n")}>
+              {r.model || (r.route_id ? "—" : r.scope)}
+            </span>
+            {r.scopeCount > 1 ? (
+              <Tag title={r.scopes.join("\n")}>
+                {en ? `${r.scopeCount} variants` : `含 ${r.scopeCount} 个术语变体`}
+              </Tag>
+            ) : null}
           </span>
         </span>
       ),
@@ -268,7 +260,7 @@ export function CachePage({
           label={en ? `Clear ${r.routeName}${r.model ? ` · ${r.model}` : ""}` : `清理${r.routeName}${r.model ? ` · ${r.model}` : ""}`}
           icon={<IconTrash size={15} />}
           tone="danger"
-          busy={clearing === r.scope}
+          busy={clearing === r.key}
           disabled={Boolean(clearing)}
           onClick={() => void clearRow(r)}
         />
@@ -376,7 +368,7 @@ export function CachePage({
             {!stats ? (
               <Skeleton rows={4} height={44} label={en ? "Loading cache" : "正在加载缓存"} />
             ) : rows.length ? (
-              <DataTable columns={columns} rows={rows} rowKey={(r) => r.scope} label={en ? "Cache by route" : "按路由的缓存"} />
+              <DataTable columns={columns} rows={rows} rowKey={(r) => r.key} label={en ? "Cache by route" : "按路由的缓存"} />
             ) : (
               <EmptyState
                 icon={<IconDatabase size={20} />}

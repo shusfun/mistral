@@ -128,8 +128,8 @@ func TestG3BackoffErrorClassification(t *testing.T) {
 		{"529_overload", &protocolHTTPError{Code: "http_529", StatusCode: 529, Transient: true}, true},
 		{"503_upstream_forbidden", &protocolHTTPError{Code: "cloud_upstream_forbidden", StatusCode: 503, Permanent: true}, false},
 		{"500_generic", &protocolHTTPError{Code: "http_500", StatusCode: 500, Transient: true}, false},
-		{"502_generic", &protocolHTTPError{Code: "http_502", StatusCode: 502, Transient: true}, false},
-		{"504_generic", &protocolHTTPError{Code: "http_504", StatusCode: 504, Transient: true}, false},
+		{"502_generic", &protocolHTTPError{Code: "http_502", StatusCode: 502, Transient: true}, true},
+		{"504_generic", &protocolHTTPError{Code: "http_504", StatusCode: 504, Transient: true}, true},
 		{"sentinel_rate_limited", httpErrorString("cloud_rate_limited"), true},
 		{"sentinel_503", httpErrorString("http_503"), true},
 		{"sentinel_529", httpErrorString("http_529"), true},
@@ -642,5 +642,3 @@ func TestG3LatencyComparison4Vs8(t *testing.T) {
 		t.Fatalf("expected limit 8 (%s) to be faster than limit 4 (%s)", d8, d4)
 	}
 }
-
-

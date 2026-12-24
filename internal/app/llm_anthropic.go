@@ -21,7 +21,9 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID string
 		},
 	}
 	if strings.TrimSpace(prompt.System) != "" {
-		payload["system"] = prompt.System
+		payload["system"] = []map[string]string{
+			{"type": "text", "text": prompt.System},
+		}
 	}
 	if opts.sendTemp {
 		payload["temperature"] = opts.temp
@@ -47,11 +49,8 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID string
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
-			if opts.isLocal {
-				return chatUsageResult{}, errLocalNonTranslation
-			}
-			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
+			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
 		}
 		if !ValidTranslatedSegment(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
@@ -80,7 +79,7 @@ func extractAnthropicMessagesWithUsage(body []byte, sourceChars int) (chatUsageR
 			b.WriteString(c.Text)
 		}
 	}
-	txt := stripCodeFences(b.String())
+	txt := stripWrappedSourceDelimiters(stripCodeFences(b.String()))
 	if txt == "" {
 		return chatUsageResult{}, errors.New("empty_response")
 	}

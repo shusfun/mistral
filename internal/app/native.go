@@ -10,6 +10,7 @@ import (
 )
 
 type networkConnContextKey struct{}
+type desktopInProcessContextKey struct{}
 
 func markNetworkConnContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, networkConnContextKey{}, true)
@@ -17,6 +18,15 @@ func markNetworkConnContext(ctx context.Context) context.Context {
 
 func isNetworkConnRequest(r *http.Request) bool {
 	v, _ := r.Context().Value(networkConnContextKey{}).(bool)
+	return v
+}
+
+func markDesktopInProcessContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, desktopInProcessContextKey{}, true)
+}
+
+func isDesktopInProcessRequest(r *http.Request) bool {
+	v, _ := r.Context().Value(desktopInProcessContextKey{}).(bool)
 	return v
 }
 
@@ -136,7 +146,7 @@ func (a *App) DesktopHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		r = r.Clone(r.Context())
+		r = r.Clone(markDesktopInProcessContext(r.Context()))
 		r.Header = r.Header.Clone()
 		r.Host = a.addr
 		r.Header.Del("Origin")

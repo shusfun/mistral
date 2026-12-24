@@ -18,9 +18,92 @@ const (
 	statusCacheTTL       = 60 * time.Second
 )
 
+var (
+	tempStorageScanner = scanTempStorage
+	updateStatusReader = readUpdateStatusFile
+)
+
+type statusCacheEntry[T any] struct {
+	mu       sync.Mutex
+	val      T
+	at       time.Time
+	valid    bool
+	gen      uint64
+	inflight bool
+	done     chan struct{}
+}
+
+func (c *statusCacheEntry[T]) get(ttl time.Duration, load func() (T, bool)) (T, bool) {
+	for {
+		now := time.Now()
+		c.mu.Lock()
+		if c.valid && now.Sub(c.at) < ttl {
+			v := c.val
+			c.mu.Unlock()
+			return v, true
+		}
+		if c.inflight {
+			ch := c.done
+			c.mu.Unlock()
+			<-ch
+			continue
+		}
+		myGen := c.gen
+		ch := make(chan struct{})
+		c.inflight = true
+		c.done = ch
+		c.mu.Unlock()
+
+		var v T
+		var ok bool
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					c.mu.Lock()
+					c.inflight = false
+					c.done = nil
+					close(ch)
+					c.mu.Unlock()
+					panic(r)
+				}
+			}()
+			v, ok = load()
+		}()
+
+		c.mu.Lock()
+		if ok && c.gen == myGen {
+			c.val = v
+			c.at = time.Now()
+			c.valid = true
+		}
+		c.inflight = false
+		c.done = nil
+		close(ch)
+		c.mu.Unlock()
+		return v, ok
+	}
+}
+
+func (c *statusCacheEntry[T]) set(v T) {
+	c.mu.Lock()
+	c.gen++
+	c.val = v
+	c.at = time.Now()
+	c.valid = true
+	c.mu.Unlock()
+}
+
+func (c *statusCacheEntry[T]) invalidate() {
+	c.mu.Lock()
+	c.gen++
+	c.valid = false
+	c.mu.Unlock()
+}
+
 type sseSubscriber struct {
-	isAdmin bool
-	notify  chan struct{}
+	isAdmin   bool
+	inProcess bool
+	notify    chan struct{}
 
 	mu            sync.Mutex
 	pendingStatus []byte
@@ -29,10 +112,11 @@ type sseSubscriber struct {
 	closed        bool
 }
 
-func newSSESubscriber(isAdmin bool) *sseSubscriber {
+func newSSESubscriber(isAdmin, inProcess bool) *sseSubscriber {
 	return &sseSubscriber{
-		isAdmin: isAdmin,
-		notify:  make(chan struct{}, 1),
+		isAdmin:   isAdmin,
+		inProcess: inProcess,
+		notify:    make(chan struct{}, 1),
 	}
 }
 
@@ -104,7 +188,10 @@ type sseHub struct {
 	subs                  map[*sseSubscriber]struct{}
 	running               bool
 	wakeCh                chan struct{}
-	statusDirty           bool
+	statusAdminDirty      bool
+	statusClientDirty     bool
+	statusAdminGen        uint64
+	statusClientGen       uint64
 	liveDirty             bool
 	liveUrgent            bool
 	lastStatusAdminData   []byte
@@ -152,7 +239,10 @@ func (a *App) markStatusDirty() {
 		return
 	}
 	h.mu.Lock()
-	h.statusDirty = true
+	h.statusAdminDirty = true
+	h.statusClientDirty = true
+	h.statusAdminGen++
+	h.statusClientGen++
 	hasSubs := len(h.subs) > 0
 	h.mu.Unlock()
 	if hasSubs {
@@ -210,7 +300,10 @@ func (a *App) notifyStatusAndLiveUrgent() {
 		return
 	}
 	h.mu.Lock()
-	h.statusDirty = true
+	h.statusAdminDirty = true
+	h.statusClientDirty = true
+	h.statusAdminGen++
+	h.statusClientGen++
 	h.liveDirty = true
 	h.liveUrgent = true
 	hasSubs := len(h.subs) > 0
@@ -220,10 +313,36 @@ func (a *App) notifyStatusAndLiveUrgent() {
 	}
 }
 
+func (a *App) closeHTTPSSE() {
+	root := a.root()
+	root.eventsMu.Lock()
+	h := root.hub
+	root.eventsMu.Unlock()
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	var toClose []*sseSubscriber
+	for sub := range h.subs {
+		if !sub.inProcess {
+			toClose = append(toClose, sub)
+			delete(h.subs, sub)
+		}
+	}
+	h.mu.Unlock()
+	for _, sub := range toClose {
+		sub.close()
+	}
+	if len(toClose) > 0 {
+		h.wake()
+	}
+}
+
 func (a *App) buildSSEStatusData(isAdmin bool) []byte {
 	root := a.root()
 	health := root.routeHealthSnapshot()
 	root.mu.Lock()
+	c := cloneConfig(root.config)
 	views := make([]ChannelView, len(root.config.Channels))
 	for i, ch := range root.config.Channels {
 		views[i] = channelToView(ch)
@@ -233,8 +352,26 @@ func (a *App) buildSSEStatusData(isAdmin bool) []byte {
 	fallbackAny := root.config.CacheFallbackAny
 	root.mu.Unlock()
 
+	c.Token = ""
+	c.Channels = nil
+	c.ClientTokens = nil
+	revision := ""
+	for _, in := range a.installedSnapshot() {
+		if in.Kind == "model" && in.ID == c.Model && (c.ModelVersion == "" || c.ModelVersion == in.Version) {
+			revision = in.Version + ":" + in.SHA256
+			if c.ModelVersion == "" {
+				c.ModelVersion = in.Version
+			}
+		}
+	}
+	var storeStat any
+	if ss, ok := root.cachedStoreStatus(); ok {
+		storeStat = ss
+	}
+
 	payload := map[string]any{
 		"status":              a.stateSnapshot(),
+		"settings":            c,
 		"operations":          a.operationSnapshot(),
 		"deployments":         a.deploymentViews(),
 		"extension_version":   root.ExtensionBundleVersion(),
@@ -246,6 +383,10 @@ func (a *App) buildSSEStatusData(isAdmin bool) []byte {
 		"cache_fallback_any":  fallbackAny,
 		"route_health":        health,
 		"primary_route":       root.primaryRouteForRouting("", health),
+		"temp_storage":        root.cachedTempStorage(),
+		"translation_store":   storeStat,
+		"model_revision":      revision,
+		"update_result":       root.cachedUpdateStatus(),
 		"instance":            a.instance(),
 		"version":             Version,
 	}
@@ -295,14 +436,16 @@ func (a *App) buildLiveSnapshot(now time.Time) LiveSnapshot {
 		lookups, hits = st.Counters()
 	}
 
+	inflightUnique, inflightCoalesced := inflightCounts(root)
 	return LiveSnapshot{
-		StatsVersion:   statsVer,
-		PrimaryRoute:   primary,
-		RouteHealth:    health,
-		Window1m:       win,
-		RecentSegments: recent,
-		CurateRunning:  curateRunning,
-		InflightUnique: inflightUniqueCount(root),
+		StatsVersion:      statsVer,
+		PrimaryRoute:      primary,
+		RouteHealth:       health,
+		Window1m:          win,
+		RecentSegments:    recent,
+		CurateRunning:     curateRunning,
+		InflightUnique:    inflightUnique,
+		InflightCoalesced: inflightCoalesced,
 		StoreCache: LiveStoreCache{
 			Lookups: lookups,
 			Hits:    hits,
@@ -326,6 +469,7 @@ func (a *App) nextSSEEdge(now time.Time) (time.Time, bool) {
 
 	root.mu.Lock()
 	br := root.breakers
+	stats := root.stats
 	if root.state.State == "cooldown" && root.state.CooldownUntil != nil {
 		consider(root.state.CooldownUntil.UTC())
 	}
@@ -363,31 +507,50 @@ func (a *App) nextSSEEdge(now time.Time) (time.Time, bool) {
 			consider(t)
 		}
 	}
+	if stats != nil {
+		if t, ok := stats.nextWindowExpiry(now); ok {
+			consider(t)
+		}
+	}
 	return earliest, has
 }
 
 func (a *App) subscribeSSE(isAdmin bool) (*sseSubscriber, func()) {
+	return a.subscribeSSERaw(isAdmin, false)
+}
+
+func (a *App) subscribeSSERaw(isAdmin, inProcess bool) (*sseSubscriber, func()) {
 	root := a.root()
 	h := a.ensureSSEHub()
-	sub := newSSESubscriber(isAdmin)
+	sub := newSSESubscriber(isAdmin, inProcess)
 
-	var initStatus []byte
-	var initLive []byte
+	var initStatusData, initStatusFrame []byte
+	var initLiveData, initLiveFrame []byte
 	var startLoop bool
+	var statusGen uint64
 
 	h.mu.Lock()
-	needStatus := (isAdmin && (h.lastStatusAdminFrame == nil || h.statusDirty)) ||
-		(!isAdmin && (h.lastStatusClientFrame == nil || h.statusDirty))
+	var needStatus bool
+	if isAdmin {
+		needStatus = h.lastStatusAdminFrame == nil || h.statusAdminDirty
+		statusGen = h.statusAdminGen
+	} else {
+		needStatus = h.lastStatusClientFrame == nil || h.statusClientDirty
+		statusGen = h.statusClientGen
+	}
 	needLive := isAdmin && (h.lastLiveFrame == nil || h.liveDirty)
 	if !needStatus {
 		if isAdmin {
-			initStatus = h.lastStatusAdminFrame
+			initStatusData = h.lastStatusAdminData
+			initStatusFrame = h.lastStatusAdminFrame
 		} else {
-			initStatus = h.lastStatusClientFrame
+			initStatusData = h.lastStatusClientData
+			initStatusFrame = h.lastStatusClientFrame
 		}
 	}
 	if isAdmin && !needLive {
-		initLive = h.lastLiveFrame
+		initLiveData = h.lastLiveData
+		initLiveFrame = h.lastLiveFrame
 	}
 	h.subs[sub] = struct{}{}
 	if !h.running {
@@ -404,13 +567,19 @@ func (a *App) subscribeSSE(isAdmin bool) (*sseSubscriber, func()) {
 		if isAdmin {
 			h.lastStatusAdminData = data
 			h.lastStatusAdminFrame = frame
+			if h.statusAdminGen == statusGen {
+				h.statusAdminDirty = false
+			}
 		} else {
 			h.lastStatusClientData = data
 			h.lastStatusClientFrame = frame
+			if h.statusClientGen == statusGen {
+				h.statusClientDirty = false
+			}
 		}
-		h.statusDirty = false
 		h.mu.Unlock()
-		initStatus = frame
+		initStatusData = data
+		initStatusFrame = frame
 	}
 	if isAdmin && needLive {
 		data, _ := json.Marshal(root.buildLiveSnapshot(time.Now().UTC()))
@@ -423,12 +592,20 @@ func (a *App) subscribeSSE(isAdmin bool) (*sseSubscriber, func()) {
 		h.liveDirty = false
 		h.liveUrgent = false
 		h.mu.Unlock()
-		initLive = frame
+		initLiveData = data
+		initLiveFrame = frame
 	}
 
-	sub.enqueueStatus(initStatus)
-	if isAdmin && initLive != nil {
-		sub.enqueueLive(initLive)
+	if inProcess {
+		sub.enqueueStatus(initStatusData)
+		if isAdmin && initLiveData != nil {
+			sub.enqueueLive(initLiveData)
+		}
+	} else {
+		sub.enqueueStatus(initStatusFrame)
+		if isAdmin && initLiveFrame != nil {
+			sub.enqueueLive(initLiveFrame)
+		}
 	}
 
 	if startLoop {
@@ -445,6 +622,58 @@ func (a *App) subscribeSSE(isAdmin bool) (*sseSubscriber, func()) {
 		h.wake()
 	}
 	return sub, unsub
+}
+
+// SubscribeDesktopEvents attaches an in-process admin subscriber to sseHub and
+// delivers pure JSON payloads for "status" and "live" events via onEvent.
+// Callers must NOT invoke the returned cancel function synchronously from inside onEvent.
+func (a *App) SubscribeDesktopEvents(onEvent func(event string, payload []byte)) func() {
+	if onEvent == nil {
+		return func() {}
+	}
+	root := a.root()
+	sub, baseUnsub := a.subscribeSSERaw(true, true)
+	var cancelled atomic.Bool
+	var once sync.Once
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		deliver := func() bool {
+			statusData, liveData, _, closed := sub.drain()
+			if closed || cancelled.Load() {
+				return false
+			}
+			if statusData != nil {
+				onEvent("status", statusData)
+			}
+			if liveData != nil && !cancelled.Load() {
+				onEvent("live", liveData)
+			}
+			return !cancelled.Load()
+		}
+		if !deliver() {
+			return
+		}
+		for {
+			select {
+			case <-root.closed:
+				return
+			case <-sub.notify:
+				if !deliver() {
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		once.Do(func() {
+			cancelled.Store(true)
+			baseUnsub()
+		})
+		<-done
+	}
 }
 
 func stopAndDrainTimer(t *time.Timer) {
@@ -489,71 +718,81 @@ func (a *App) runSSEHub(h *sseHub) {
 				needClient = true
 			}
 		}
-		doStatus := h.statusDirty
+		doStatusAdmin := h.statusAdminDirty && needAdmin
+		doStatusClient := h.statusClientDirty && needClient
 		doLive := h.liveDirty && needAdmin
 		liveUrgent := h.liveUrgent
 		lastLive := h.lastLiveSentAt
-		if doStatus {
-			h.statusDirty = false
+		if doStatusAdmin {
+			h.statusAdminDirty = false
+		}
+		if doStatusClient {
+			h.statusClientDirty = false
 		}
 		h.mu.Unlock()
 
 		broadcasted := false
 
-		if doStatus {
-			if needAdmin {
-				data := a.buildSSEStatusData(true)
-				h.statusMarshalCount.Add(1)
-				h.mu.Lock()
-				changed := !bytes.Equal(data, h.lastStatusAdminData)
-				var frame []byte
-				if changed {
-					frame = makeSSEFrame("status", data)
-					h.lastStatusAdminData = data
-					h.lastStatusAdminFrame = frame
-				}
-				var targets []*sseSubscriber
-				if changed {
-					for sub := range h.subs {
-						if sub.isAdmin {
-							targets = append(targets, sub)
-						}
+		if doStatusAdmin {
+			data := a.buildSSEStatusData(true)
+			h.statusMarshalCount.Add(1)
+			h.mu.Lock()
+			changed := !bytes.Equal(data, h.lastStatusAdminData)
+			var frame []byte
+			if changed {
+				frame = makeSSEFrame("status", data)
+				h.lastStatusAdminData = data
+				h.lastStatusAdminFrame = frame
+			}
+			var targets []*sseSubscriber
+			if changed {
+				for sub := range h.subs {
+					if sub.isAdmin {
+						targets = append(targets, sub)
 					}
-				}
-				h.mu.Unlock()
-				for _, sub := range targets {
-					sub.enqueueStatus(frame)
-				}
-				if len(targets) > 0 {
-					broadcasted = true
 				}
 			}
-			if needClient {
-				data := a.buildSSEStatusData(false)
-				h.statusMarshalCount.Add(1)
-				h.mu.Lock()
-				changed := !bytes.Equal(data, h.lastStatusClientData)
-				var frame []byte
-				if changed {
-					frame = makeSSEFrame("status", data)
-					h.lastStatusClientData = data
-					h.lastStatusClientFrame = frame
-				}
-				var targets []*sseSubscriber
-				if changed {
-					for sub := range h.subs {
-						if !sub.isAdmin {
-							targets = append(targets, sub)
-						}
-					}
-				}
-				h.mu.Unlock()
-				for _, sub := range targets {
+			h.mu.Unlock()
+			for _, sub := range targets {
+				if sub.inProcess {
+					sub.enqueueStatus(data)
+				} else {
 					sub.enqueueStatus(frame)
 				}
-				if len(targets) > 0 {
-					broadcasted = true
+			}
+			if len(targets) > 0 {
+				broadcasted = true
+			}
+		}
+		if doStatusClient {
+			data := a.buildSSEStatusData(false)
+			h.statusMarshalCount.Add(1)
+			h.mu.Lock()
+			changed := !bytes.Equal(data, h.lastStatusClientData)
+			var frame []byte
+			if changed {
+				frame = makeSSEFrame("status", data)
+				h.lastStatusClientData = data
+				h.lastStatusClientFrame = frame
+			}
+			var targets []*sseSubscriber
+			if changed {
+				for sub := range h.subs {
+					if !sub.isAdmin {
+						targets = append(targets, sub)
+					}
 				}
+			}
+			h.mu.Unlock()
+			for _, sub := range targets {
+				if sub.inProcess {
+					sub.enqueueStatus(data)
+				} else {
+					sub.enqueueStatus(frame)
+				}
+			}
+			if len(targets) > 0 {
+				broadcasted = true
 			}
 		}
 
@@ -587,7 +826,11 @@ func (a *App) runSSEHub(h *sseHub) {
 				}
 				h.mu.Unlock()
 				for _, sub := range targets {
-					sub.enqueueLive(frame)
+					if sub.inProcess {
+						sub.enqueueLive(data)
+					} else {
+						sub.enqueueLive(frame)
+					}
 				}
 				if len(targets) > 0 {
 					broadcasted = true
@@ -631,7 +874,10 @@ func (a *App) runSSEHub(h *sseHub) {
 		case <-liveCh:
 		case <-edgeCh:
 			h.mu.Lock()
-			h.statusDirty = true
+			h.statusAdminDirty = true
+			h.statusClientDirty = true
+			h.statusAdminGen++
+			h.statusClientGen++
 			h.liveDirty = true
 			h.liveUrgent = true
 			h.mu.Unlock()
@@ -639,7 +885,9 @@ func (a *App) runSSEHub(h *sseHub) {
 			h.mu.Lock()
 			targets := make([]*sseSubscriber, 0, len(h.subs))
 			for sub := range h.subs {
-				targets = append(targets, sub)
+				if !sub.inProcess {
+					targets = append(targets, sub)
+				}
 			}
 			h.mu.Unlock()
 			for _, sub := range targets {
@@ -658,111 +906,59 @@ func (a *App) overviewLiveHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, a.root().buildLiveSnapshot(time.Now().UTC()))
 }
 
-// --- /api/v1/status caches with TTL + explicit write invalidation ---
+// --- /api/v1/status caches with TTL + singleflight + gen invalidation ---
 
 func (a *App) cachedTempStorage() TempStorageSummary {
 	root := a.root()
-	now := time.Now()
-	root.statusCacheMu.Lock()
-	if root.tempStorageValid && now.Sub(root.tempStorageAt) < statusCacheTTL {
-		v := root.tempStorageCache
-		root.statusCacheMu.Unlock()
-		return v
-	}
-	root.statusCacheMu.Unlock()
-
-	root.tempScanCount.Add(1)
-	v := scanTempStorage(root.dataDir)
-	root.statusCacheMu.Lock()
-	root.tempStorageCache = v
-	root.tempStorageAt = now
-	root.tempStorageValid = true
-	root.statusCacheMu.Unlock()
+	v, _ := root.tempStorageCache.get(statusCacheTTL, func() (TempStorageSummary, bool) {
+		root.tempScanCount.Add(1)
+		return tempStorageScanner(root.dataDir), true
+	})
 	return v
 }
 
 func (a *App) setTempStorageCache(v TempStorageSummary) {
-	root := a.root()
-	root.statusCacheMu.Lock()
-	root.tempStorageCache = v
-	root.tempStorageAt = time.Now()
-	root.tempStorageValid = true
-	root.statusCacheMu.Unlock()
+	a.root().tempStorageCache.set(v)
 }
 
 func (a *App) invalidateTempStorageCache() {
-	root := a.root()
-	root.statusCacheMu.Lock()
-	root.tempStorageValid = false
-	root.statusCacheMu.Unlock()
+	a.root().tempStorageCache.invalidate()
 }
 
 func (a *App) cachedStoreStatus() (any, bool) {
 	root := a.root()
-	now := time.Now()
-	root.statusCacheMu.Lock()
-	if root.storeStatusValid && now.Sub(root.storeStatusAt) < statusCacheTTL {
-		v := root.storeStatusCache
-		root.statusCacheMu.Unlock()
-		return v, true
-	}
-	root.statusCacheMu.Unlock()
-
-	st := root.ensureTranslationStore()
-	if st == nil {
+	v, ok := root.storeStatusCache.get(statusCacheTTL, func() (store.StoreStatus, bool) {
+		st := root.ensureTranslationStore()
+		if st == nil {
+			return store.StoreStatus{}, false
+		}
+		root.storeStatusCount.Add(1)
+		return st.Status(), true
+	})
+	if !ok {
 		return nil, false
 	}
-	root.storeStatusCount.Add(1)
-	v := st.Status()
-	root.statusCacheMu.Lock()
-	root.storeStatusCache = v
-	root.storeStatusAt = now
-	root.storeStatusValid = true
-	root.statusCacheMu.Unlock()
 	return v, true
 }
 
 func (a *App) setStoreStatusCache(v store.StoreStatus) {
-	root := a.root()
-	root.statusCacheMu.Lock()
-	root.storeStatusCache = v
-	root.storeStatusAt = time.Now()
-	root.storeStatusValid = true
-	root.statusCacheMu.Unlock()
+	a.root().storeStatusCache.set(v)
 }
 
 func (a *App) invalidateStoreStatusCache() {
-	root := a.root()
-	root.statusCacheMu.Lock()
-	root.storeStatusValid = false
-	root.statusCacheMu.Unlock()
+	a.root().storeStatusCache.invalidate()
 }
 
 func (a *App) cachedUpdateStatus() map[string]any {
 	root := a.root()
-	now := time.Now()
-	root.statusCacheMu.Lock()
-	if root.updateStatusValid && now.Sub(root.updateStatusAt) < statusCacheTTL {
-		v := root.updateStatusCache
-		root.statusCacheMu.Unlock()
-		return v
-	}
-	root.statusCacheMu.Unlock()
-
-	v := readUpdateStatusFile(root.dataDir)
-	root.statusCacheMu.Lock()
-	root.updateStatusCache = v
-	root.updateStatusAt = now
-	root.updateStatusValid = true
-	root.statusCacheMu.Unlock()
+	v, _ := root.updateStatusCache.get(statusCacheTTL, func() (map[string]any, bool) {
+		return updateStatusReader(root.dataDir), true
+	})
 	return v
 }
 
 func (a *App) invalidateUpdateStatusCache() {
-	root := a.root()
-	root.statusCacheMu.Lock()
-	root.updateStatusValid = false
-	root.statusCacheMu.Unlock()
+	a.root().updateStatusCache.invalidate()
 }
 
 func readUpdateStatusFile(dataDir string) map[string]any {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
@@ -32,6 +32,7 @@ import {
 } from "../channel-status";
 import { formatBackend, formatRuntimeState, formatStage, t, toUiLang, type ManagerLocale } from "../i18n";
 import { useLiveSnapshot } from "../live-context";
+import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
 import { countdown, formatCount, relativeTime } from "../llm-api";
 import { LOCAL_ROUTE_ID, type RouteHealth } from "../llm-types";
 import {
@@ -53,6 +54,7 @@ import {
   formatThrottleText,
   hasActiveRouteCooldown,
   readRecentCollapsed,
+  resolveOverviewHeaderState,
   resolveOverviewMode,
   selectOverviewRouteRows,
   writeRecentCollapsed,
@@ -64,6 +66,7 @@ import type {
   OperationItem,
   RouteId,
   StatsResponse,
+  StatsWindow,
   StatusResponse,
 } from "../types";
 import {
@@ -120,12 +123,18 @@ export function OverviewPage({
 
   const [testSample, setTestSample] = useState<{ latencyMs: number; output: string } | null>(null);
   const [todayStats, setTodayStats] = useState<StatsResponse | null>(null);
+  const [statsWindowKey, setStatsWindowKey] = useState<StatsWindow>("today");
   const [recentCollapsed, setRecentCollapsed] = useState<boolean>(() => readRecentCollapsed());
   const [showAllRoutes, setShowAllRoutes] = useState(false);
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,
   );
   const [now, setNow] = useState(() => Date.now());
+  const todayRefreshCtrlRef = useRef<StatsRefreshController | null>(null);
+  const todayFetchSeqRef = useRef(0);
+  const todayFetchAbortRef = useRef<AbortController | null>(null);
+  const statsWindowKeyRef = useRef<StatsWindow>(statsWindowKey);
+  statsWindowKeyRef.current = statsWindowKey;
 
   useEffect(() => {
     const onVisibility = () => {
@@ -134,6 +143,50 @@ export function OverviewPage({
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
+
+  // 当下方统计卡切到非 today 窗口时，顶部「今日翻译」仍随 stats_version 防抖静默刷新。
+  useEffect(() => {
+    const ctrl = createStatsRefreshController({
+      onFetch: () => {
+        if (statsWindowKeyRef.current === "today") return;
+        todayFetchAbortRef.current?.abort();
+        const ac = new AbortController();
+        todayFetchAbortRef.current = ac;
+        const seq = ++todayFetchSeqRef.current;
+        void api<StatsResponse>("/api/v1/stats?window=today", undefined, {
+          signal: ac.signal,
+          silent: true,
+        })
+          .then((res) => {
+            if (seq === todayFetchSeqRef.current) {
+              setTodayStats(res);
+            }
+          })
+          .catch(() => {
+            // non-fatal silent background refresh
+          });
+      },
+    });
+    todayRefreshCtrlRef.current = ctrl;
+    return () => {
+      todayFetchAbortRef.current?.abort();
+      ctrl.dispose();
+      todayRefreshCtrlRef.current = null;
+    };
+  }, []);
+
+  const isOverviewVisible = active && pageVisible;
+  useEffect(() => {
+    todayRefreshCtrlRef.current?.onActive(isOverviewVisible && statsWindowKey !== "today");
+  }, [isOverviewVisible, statsWindowKey]);
+
+  useEffect(() => {
+    if (statsWindowKey === "today") {
+      todayRefreshCtrlRef.current?.onVersion(live?.stats_version, false);
+      return;
+    }
+    todayRefreshCtrlRef.current?.onVersion(live?.stats_version, isOverviewVisible);
+  }, [live?.stats_version, isOverviewVisible, statsWindowKey]);
 
   const st = data.status;
   const hasEngine = Boolean(data.settings.engine);
@@ -306,15 +359,28 @@ export function OverviewPage({
       if (tone === "error") {
         detail = local.sub ? compactReason(local.sub) : en ? "Action required" : "需处理";
       } else if (rh?.state === "cooldown") {
-        const cd = formatRemainingCountdown(rh.until, now);
+        const hasFutureUntil = Boolean(formatRemainingCountdown(rh.until, now));
         detail = [
-          cd ? (en ? `Recovers in ${cd}` : `${cd} 后恢复`) : en ? "Cooling down" : "冷却恢复中",
+          hasFutureUntil
+            ? en
+              ? "Recovering automatically"
+              : "自动冷却恢复中"
+            : en
+              ? "Cooling down"
+              : "冷却恢复中",
           throttledText,
         ]
           .filter(Boolean)
           .join(" · ");
       } else if (rh?.state === "half_open") {
-        detail = en ? "Half-open probe running" : "半开探测进行中";
+        text = rh.probing ? (en ? "Probing" : "探测中") : local.text;
+        detail = rh.probing
+          ? en
+            ? "Half-open probe running"
+            : "半开探测进行中"
+          : en
+            ? "Waiting for probe"
+            : "等待半开探测";
       } else if (throttledText) {
         tone = "warn";
         detail = throttledText;
@@ -367,16 +433,28 @@ export function OverviewPage({
         detail = `${compactReason(fullErr)}${en ? " · fix needed" : " · 需处理"}`;
       }
     } else if (rh?.state === "cooldown") {
-      const cd = formatRemainingCountdown(rh.until, now);
+      const hasFutureUntil = Boolean(formatRemainingCountdown(rh.until, now));
       detail = [
-        cd ? (en ? `Recovers in ${cd}` : `${cd} 后恢复`) : en ? "Cooling down" : "冷却恢复中",
+        hasFutureUntil
+          ? en
+            ? "Recovering automatically"
+            : "自动冷却恢复中"
+          : en
+            ? "Cooling down"
+            : "冷却恢复中",
         throttledText,
       ]
         .filter(Boolean)
         .join(" · ");
     } else if (rh?.state === "half_open") {
       text = rh.probing ? (en ? "Probing" : "探测中") : derived.text;
-      detail = en ? "Half-open probe running" : "半开探测进行中";
+      detail = rh.probing
+        ? en
+          ? "Half-open probe running"
+          : "半开探测进行中"
+        : en
+          ? "Waiting for probe"
+          : "等待半开探测";
     } else if (throttledText) {
       tone = "warn";
       detail = throttledText;
@@ -412,7 +490,7 @@ export function OverviewPage({
   const w1m = live?.window_1m;
   const ts = data.translation_store;
   const cacheSource = live?.store_cache ?? (ts ? { lookups: ts.lookups, hits: ts.hits } : null);
-  const inflightUnique = live?.inflight_unique ?? 0;
+  const inflightCoalescedText = formatMergedInflightText(live?.inflight_coalesced, en);
   const recentSegments = live?.recent_segments || [];
   const activeDeployments = data.deployments.filter((d) => d.status.state === "running").length;
 
@@ -423,35 +501,21 @@ export function OverviewPage({
   const primaryLabel =
     data.primary_route?.label ||
     (mode === "local" ? (en ? "Local model" : "本地模型") : primaryRow?.name || "");
-  const primaryModel = data.primary_route?.model || primaryRow?.model || "";
 
-  const headerTone: Tone =
-    mode === "none" ? "error" : primaryRow ? primaryRow.tone : mode === "local" ? stateTone : "ok";
-  const headerStatusText =
-    mode === "none"
-      ? en
-        ? "No active route"
-        : "没有可用路由"
-      : mode === "cloud"
-        ? en
-          ? `Cloud first · ${primaryLabel} ${primaryRow?.text || "Ready"}`
-          : `云端优先 · ${primaryLabel} ${primaryRow?.text || "正常"}`
-        : en
-          ? `Local first · Local model ${stateText}`
-          : `本地优先 · 本地模型 ${stateText}`;
-
-  const headerDescription =
-    mode === "none"
-      ? en
-        ? "No enabled route is available. Add and enable a cloud channel, or install the local model."
-        : "当前没有可用的已启用路由。请添加并启用云端渠道，或安装并启用本地模型。"
-      : mode === "cloud"
-        ? en
-          ? `New translations go to ${primaryLabel}${primaryModel ? ` / ${primaryModel}` : ""}. Local model stays on standby until needed.`
-          : `当前由 ${primaryLabel}${primaryModel ? ` / ${primaryModel}` : ""} 承接新翻译；本地模型备用，用到时才启动。`
-        : en
-          ? `New translations go to ${primaryModel || (en ? "local model" : "本地模型")} and reuse local cache. Falls back to cloud if unavailable.`
-          : `当前由 ${primaryModel || "本地模型"} 承接新翻译，复用全部本地缓存；不可用时回退云端。`;
+  const headerState = resolveOverviewHeaderState({
+    routeOrder,
+    channels,
+    health,
+    primaryRoute: data.primary_route,
+    primaryRowText: primaryRow?.text,
+    primaryRowTone: primaryRow?.tone,
+    stateText,
+    stateTone,
+    en,
+  });
+  const headerTone: Tone = headerState.tone;
+  const headerStatusText = headerState.statusText;
+  const headerDescription = headerState.description;
 
   const todayRequests =
     todayStats && typeof todayStats.total_requests === "number" && Number.isFinite(todayStats.total_requests)
@@ -507,7 +571,12 @@ export function OverviewPage({
           ? en
             ? "Configure a route first"
             : "请先配置可用路由"
-          : `${en ? "Queue" : "排队"} ${formatCount(primaryWaiting, en)} · ${formatMergedInflightText(inflightUnique, en)}`,
+          : [
+              `${en ? "Queue" : "排队"} ${formatCount(primaryWaiting, en)}`,
+              inflightCoalescedText,
+            ]
+              .filter(Boolean)
+              .join(" · "),
     },
     {
       label: en ? "Last 1m throughput" : "近 1 分钟吞吐",
@@ -1251,9 +1320,9 @@ export function OverviewPage({
                   ? `Showing the latest ${recentSegments.length} of up to 30 segments`
                   : `显示最近 ${recentSegments.length} 段（最多保留 30 段）`}
               </span>
-              <span class="ui-muted">
-                {formatMergedInflightText(inflightUnique, en)}
-              </span>
+              {inflightCoalescedText ? (
+                <span class="ui-muted">{inflightCoalescedText}</span>
+              ) : null}
             </div>
           </>
         )}
@@ -1265,6 +1334,7 @@ export function OverviewPage({
         statsVersion={live?.stats_version}
         sseConnected={sseConnected}
         onTodayStats={setTodayStats}
+        onWindowChange={setStatsWindowKey}
       />
 
       <SettingGroup
@@ -1349,8 +1419,8 @@ export function OverviewPage({
         <span class="ui-muted">
           {ts
             ? en
-              ? `Cache total: ${formatCount(ts.cloud_cache_entries, en)} (cloud) / ${formatCount(ts.local_cache_entries, en)} (incl. local) · ${formatBytes(ts.model_cache_bytes, uiLang)}`
-              : `缓存总量：${formatCount(ts.cloud_cache_entries, en)} 条（云端） / ${formatCount(ts.local_cache_entries, en)} 条（含本地） · ${formatBytes(ts.model_cache_bytes, uiLang)}`
+              ? `Cache total: ${formatCount(ts.cloud_cache_entries, en)} (cloud) / ${formatCount(ts.model_entries, en)} (incl. local) · ${formatBytes(ts.model_cache_bytes, uiLang)}`
+              : `缓存总量：${formatCount(ts.cloud_cache_entries, en)} 条（云端） / ${formatCount(ts.model_entries, en)} 条（含本地） · ${formatBytes(ts.model_cache_bytes, uiLang)}`
             : en
               ? "Cache total: unknown"
               : "缓存总量：未知"}

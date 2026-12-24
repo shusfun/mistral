@@ -27,6 +27,7 @@ func (a *App) uiEvents(w http.ResponseWriter, r *http.Request) {
 		"native.start": true, "native.end": true,
 		"image.load": true, "image.decode": true, "translation.render": true,
 		"translation.automatic": true, "translation.manual": true,
+		"translation.stream": true, "translation.image": true,
 		"image.preview.render": true,
 	}
 	outcomes := map[string]bool{"started": true, "success": true, "failed": true, "cancelled": true}

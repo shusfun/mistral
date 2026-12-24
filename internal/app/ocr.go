@@ -696,5 +696,7 @@ func (a *App) ocrDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "operation_failed")
 		return
 	}
+	a.root().invalidateTempStorageCache()
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, sup.Status())
 }

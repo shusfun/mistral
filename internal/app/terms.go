@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/shusfun/mistral/internal/store"
 )
 
 // Term placeholders share the __QYn__ form so the model treats them like inline-markup placeholders;
@@ -235,6 +237,44 @@ func matchedProtectedTerms(source string, custom []string) []string {
 				out = append(out, term)
 			}
 		}
+	}
+	return out
+}
+
+func mergeTermsWithGlossary(custom []string, matchedGlossary []store.GlossaryEntry) []string {
+	if len(matchedGlossary) == 0 {
+		return custom
+	}
+	var extra []string
+	for _, e := range matchedGlossary {
+		if e.KeepOriginal {
+			if t := strings.TrimSpace(e.EN); t != "" {
+				extra = append(extra, t)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return custom
+	}
+	out := make([]string, 0, len(custom)+len(extra))
+	seen := make(map[string]struct{}, len(custom)+len(extra))
+	for _, t := range custom {
+		tr := strings.TrimSpace(t)
+		if tr == "" {
+			continue
+		}
+		if _, ok := seen[tr]; ok {
+			continue
+		}
+		seen[tr] = struct{}{}
+		out = append(out, tr)
+	}
+	for _, t := range extra {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
 	}
 	return out
 }

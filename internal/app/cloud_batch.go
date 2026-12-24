@@ -90,12 +90,72 @@ type batchParseResult struct {
 	wholeFailed  bool
 }
 
+// extractSingleTopLevelJSONArray scans raw text respecting JSON string/escape state
+// and returns the unique top-level [...] array if present. If zero or more than one
+// top-level array exists, returns ("", false) to reject ambiguous output.
+func extractSingleTopLevelJSONArray(s string) (string, bool) {
+	inString := false
+	escape := false
+	depth := 0
+	start := -1
+	var found string
+	count := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escape {
+				escape = false
+				continue
+			}
+			if c == '\\' {
+				escape = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			if depth > 0 {
+				inString = true
+			}
+		case '[':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+				if depth == 0 && start >= 0 {
+					count++
+					if count > 1 {
+						return "", false
+					}
+					found = s[start : i+1]
+					start = -1
+				}
+			}
+		}
+	}
+	if count != 1 {
+		return "", false
+	}
+	return found, true
+}
+
 // parseAndValidateBatchResponse strictly parses a JSON array of {"id":"tN","text":"..."}
 // objects and validates each segment independently. Missing IDs, duplicate IDs, out-of-order
-// pairs, and segments failing ValidTranslatedSegment or looksLikeNonTranslation are marked
+// pairs, and segments failing ValidTranslatedSegment or looksLikeNonTranslationWithTerms are marked
 // invalid so only those segments fall back to the single-segment retry path.
 // On whole-response parse failure, every segment is marked invalid.
 func parseAndValidateBatchResponse(raw string, sources []string, targetLang string) batchParseResult {
+	return parseAndValidateBatchResponseWithTerms(raw, sources, targetLang, nil, nil)
+}
+
+func parseAndValidateBatchResponseWithTerms(raw string, sources []string, targetLang string, baseTerms []string, glossaryLists [][]store.GlossaryEntry) batchParseResult {
 	n := len(sources)
 	res := batchParseResult{
 		translations: make([]string, n),
@@ -113,7 +173,7 @@ func parseAndValidateBatchResponse(raw string, sources []string, targetLang stri
 		return res
 	}
 
-	cleaned := stripCodeFences(raw)
+	cleaned := stripWrappedSourceDelimiters(stripCodeFences(raw))
 	if cleaned == "" {
 		return markAll("empty_response")
 	}
@@ -121,14 +181,28 @@ func parseAndValidateBatchResponse(raw string, sources []string, targetLang stri
 		ID   *string `json:"id"`
 		Text *string `json:"text"`
 	}
-	dec := json.NewDecoder(strings.NewReader(cleaned))
-	var parsed []rawBatchItem
-	if err := dec.Decode(&parsed); err != nil || len(parsed) == 0 {
-		return markAll("invalid_batch_json")
+	decodeStrictArray := func(s string) ([]rawBatchItem, bool) {
+		dec := json.NewDecoder(strings.NewReader(s))
+		var arr []rawBatchItem
+		if err := dec.Decode(&arr); err != nil || len(arr) == 0 {
+			return nil, false
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, false
+		}
+		return arr, true
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return markAll("invalid_batch_json")
+	parsed, ok := decodeStrictArray(cleaned)
+	if !ok {
+		extracted, found := extractSingleTopLevelJSONArray(cleaned)
+		if !found {
+			return markAll("invalid_batch_json")
+		}
+		parsed, ok = decodeStrictArray(extracted)
+		if !ok {
+			return markAll("invalid_batch_json")
+		}
 	}
 
 	expected := make(map[string]int, n)
@@ -183,21 +257,37 @@ func parseAndValidateBatchResponse(raw string, sources []string, targetLang stri
 			}
 		}
 	}
+	delimStart, delimEnd := SourceDelimiterStart, SourceDelimiterEnd
+	if r, rErr := LoadTranslationRules(); rErr == nil {
+		delimStart, delimEnd = sourceDelimiters(r)
+	}
+	validCount := 0
 	for _, it := range unique {
 		if misordered[it.idx] {
 			res.reasons[it.idx] = "misordered"
 			continue
 		}
-		if looksLikeNonTranslation(sources[it.idx], it.text, targetLang) {
+		segText := unescapeBatchSegmentText(it.text, delimStart, delimEnd)
+		var segTerms []string
+		if len(glossaryLists) > it.idx {
+			segTerms = mergeTermsWithGlossary(baseTerms, glossaryLists[it.idx])
+		} else {
+			segTerms = baseTerms
+		}
+		if looksLikeNonTranslationWithTerms(sources[it.idx], segText, targetLang, segTerms) {
 			res.reasons[it.idx] = errCodeCloudNonTranslation
 			continue
 		}
-		if !ValidTranslatedSegment(sources[it.idx], it.text) {
+		if !ValidTranslatedSegment(sources[it.idx], segText) {
 			res.reasons[it.idx] = "invalid_response"
 			continue
 		}
-		res.translations[it.idx] = it.text
+		res.translations[it.idx] = segText
 		res.valid[it.idx] = true
+		validCount++
+	}
+	if validCount == 0 {
+		res.wholeFailed = true
 	}
 	return res
 }
@@ -277,13 +367,37 @@ func (a *App) translateCloudBatchOpts(ctx context.Context, ch Channel, modelOver
 	}
 	mergedProtected := mergeProtectedTerms(protLists)
 	mergedGlossary := mergeGlossaryEntries(glossaryLists)
+	// Exclude terms that have an explicit translated target in the glossary so the prompt
+	// does not simultaneously ask to keep the English word verbatim and translate it.
+	if len(mergedGlossary) > 0 && len(mergedProtected) > 0 {
+		translatedNorms := make(map[string]struct{}, len(mergedGlossary))
+		for _, g := range mergedGlossary {
+			if !g.KeepOriginal && strings.TrimSpace(g.Translation) != "" {
+				norm := g.ENNorm
+				if norm == "" {
+					norm = store.NormalizeGlossaryTerm(g.EN)
+				}
+				translatedNorms[norm] = struct{}{}
+			}
+		}
+		if len(translatedNorms) > 0 {
+			filtered := make([]string, 0, len(mergedProtected))
+			for _, p := range mergedProtected {
+				if _, conflict := translatedNorms[store.NormalizeGlossaryTerm(p)]; conflict {
+					continue
+				}
+				filtered = append(filtered, p)
+			}
+			mergedProtected = filtered
+		}
+	}
 
 	prompt, pErr := BuildCloudTranslationPrompt(modelID, sources, targetLang, mergedProtected, mergedGlossary, false)
 	if pErr != nil {
 		return cloudBatchResult{err: pErr}
 	}
 	combinedSource := strings.Join(sources, "\n")
-	res, proto, learned, err := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, prompt, combinedSource, targetLang, trace, persistDetected, true)
+	res, proto, learned, err := root.callLLMChannelWithPromptOptsEx(ctx, ch, modelID, prompt, combinedSource, targetLang, trace, persistDetected, true, len(sources) > 1, mergedProtected)
 
 	var st *store.Store
 	if recordUsage {
@@ -310,7 +424,7 @@ func (a *App) translateCloudBatchOpts(ctx context.Context, ch Channel, modelOver
 	if err != nil {
 		return cloudBatchResult{proto: proto, adaptations: learned, calls: 1, err: err}
 	}
-	parsed := parseAndValidateBatchResponse(res.text, sources, targetLang)
+	parsed := parseAndValidateBatchResponseWithTerms(res.text, sources, targetLang, custom, glossaryLists)
 	return cloudBatchResult{
 		parsed:      parsed,
 		proto:       proto,

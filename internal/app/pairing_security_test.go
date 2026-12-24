@@ -161,11 +161,11 @@ type recordingDesktop struct {
 	lastRoute string
 }
 
-func (d *recordingDesktop) Ready() bool                               { return true }
-func (d *recordingDesktop) Show()                                     { d.shows++ }
-func (d *recordingDesktop) ShowRoute(route string)                    { d.shows++; d.lastRoute = route }
-func (d *recordingDesktop) RefreshMenus()                             {}
-func (d *recordingDesktop) CheckUpdate(context.Context) (any, error)        { return nil, nil }
+func (d *recordingDesktop) Ready() bool                                         { return true }
+func (d *recordingDesktop) Show()                                               { d.shows++ }
+func (d *recordingDesktop) ShowRoute(route string)                              { d.shows++; d.lastRoute = route }
+func (d *recordingDesktop) RefreshMenus()                                       {}
+func (d *recordingDesktop) CheckUpdate(context.Context) (any, error)            { return nil, nil }
 func (d *recordingDesktop) InstallUpdate(context.Context, string, string) error { return nil }
 
 func itoa(n int) string {

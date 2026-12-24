@@ -739,7 +739,7 @@ export function ChannelEditor({
       footer={(requestCancel) => (
         <>
           <div class="ui-spacer rt-test-line">
-            <Button size="sm" busy={testing} disabled={saving || fetching} onClick={() => void runTest()}>
+            <Button size="sm" busy={testing} disabled={saving} onClick={() => void runTest()}>
               {en ? "Test" : "测试"}
             </Button>
             {testLine}
@@ -751,7 +751,7 @@ export function ChannelEditor({
             size="sm"
             variant="primary"
             busy={saving && !testing}
-            disabled={!dirty || fetching}
+            disabled={!dirty}
             onClick={async () => {
               if (await save()) onClose();
             }}

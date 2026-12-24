@@ -1,5 +1,6 @@
 import { confirmAction } from "@shared/design-system/feedback";
 import { resolveExchangeHash } from "./long-task";
+import type { LiveSnapshot, StatusResponse } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -287,11 +288,99 @@ export async function nativeCommand<T = any>(
   }
 }
 
+export interface DesktopTranslateStreamEvent {
+  stream_id: string;
+  type?: string;
+  payload?: unknown;
+  line?: string;
+}
+
+/** 安全解析 Wails 事件载荷（兼容对象或 JSON 字符串）。 */
+export function parseDesktopEventPayload<T = Record<string, unknown>>(raw: unknown): T | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw && typeof raw === "object") {
+    return raw as T;
+  }
+  return null;
+}
+
+/** 兼容两种 desktop:translate-stream 格式：{ stream_id, line } 与 { stream_id, type, payload }。 */
+export function decodeDesktopTranslateStreamEvent(
+  raw: unknown,
+): { stream_id: string; event: Record<string, unknown> } | null {
+  const outer = parseDesktopEventPayload<Record<string, unknown>>(raw);
+  if (!outer) return null;
+  const streamId = typeof outer.stream_id === "string" ? outer.stream_id : "";
+  if (!streamId) return null;
+
+  if (typeof outer.line === "string" && outer.line.trim()) {
+    const parsedLine = parseDesktopEventPayload<Record<string, unknown>>(outer.line);
+    if (parsedLine && typeof parsedLine.type === "string") {
+      return { stream_id: streamId, event: parsedLine };
+    }
+    return null;
+  }
+
+  let payloadObj: Record<string, unknown> | null = null;
+  if (typeof outer.payload === "string") {
+    payloadObj = parseDesktopEventPayload<Record<string, unknown>>(outer.payload);
+  } else if (outer.payload && typeof outer.payload === "object") {
+    payloadObj = outer.payload as Record<string, unknown>;
+  }
+
+  const outerType = typeof outer.type === "string" ? outer.type.trim() : "";
+  if (payloadObj && typeof payloadObj.type === "string") {
+    return { stream_id: streamId, event: payloadObj };
+  }
+  if (outerType) {
+    return {
+      stream_id: streamId,
+      event: { ...(payloadObj || {}), type: outerType },
+    };
+  }
+  return null;
+}
+
+/** 桌面原生流式命令不存在或非桌面环境时回退 HTTP fetch 流。 */
+export function shouldFallbackToFetchStream(err: unknown): boolean {
+  if (!err) return false;
+  const msg =
+    err instanceof ApiError
+      ? `${err.message} ${err.raw || ""}`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  return msg.includes("desktop_command_unknown");
+}
+
+type TranslateStreamListener = (ev: DesktopTranslateStreamEvent) => void;
+const translateStreamListeners = new Set<TranslateStreamListener>();
+
+export function subscribeDesktopTranslateStream(cb: TranslateStreamListener): () => void {
+  translateStreamListeners.add(cb);
+  return () => {
+    translateStreamListeners.delete(cb);
+  };
+}
+
 let desktopBridgeInitialized = false;
 
 export async function initDesktopBridge(
   platform: string,
   handlers: {
+    onStatusEvent?: (st: Partial<StatusResponse>) => void;
+    onLiveEvent?: (live: LiveSnapshot) => void;
+    onTranslateStreamEvent?: (ev: DesktopTranslateStreamEvent) => void;
+    onBridgeReady?: () => void;
     onUpdateChecked?: (payload: { result?: any; error?: string }) => void;
     onScreenshotCaptured?: (payload: {
       image_base64?: string;
@@ -329,6 +418,25 @@ export async function initDesktopBridge(
     handlers.onUpdateChecked?.(data);
   });
 
+  rt.Events?.On?.("desktop:status", (event: any) => {
+    const parsed = parseDesktopEventPayload<Partial<StatusResponse>>(event?.data ?? event);
+    if (parsed) handlers.onStatusEvent?.(parsed);
+  });
+
+  rt.Events?.On?.("desktop:live", (event: any) => {
+    const parsed = parseDesktopEventPayload<LiveSnapshot>(event?.data ?? event);
+    if (parsed) handlers.onLiveEvent?.(parsed);
+  });
+
+  rt.Events?.On?.("desktop:translate-stream", (event: any) => {
+    const parsed = parseDesktopEventPayload<DesktopTranslateStreamEvent>(event?.data ?? event);
+    if (!parsed || typeof parsed.stream_id !== "string") return;
+    handlers.onTranslateStreamEvent?.(parsed);
+    for (const listener of translateStreamListeners) {
+      listener(parsed);
+    }
+  });
+
   const handleScreenshot = (data: unknown) => {
     if (!data || typeof data !== "object") return;
     const { image_base64, trace, error } = data as Record<string, unknown>;
@@ -352,4 +460,5 @@ export async function initDesktopBridge(
   });
 
   await nativeCommand<unknown>("ready").then(handleScreenshot).catch(() => {});
+  handlers.onBridgeReady?.();
 }

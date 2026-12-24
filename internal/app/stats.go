@@ -56,14 +56,15 @@ type LiveStoreCache struct {
 }
 
 type LiveSnapshot struct {
-	StatsVersion   uint64                 `json:"stats_version"`
-	PrimaryRoute   PrimaryRoute           `json:"primary_route"`
-	RouteHealth    map[string]RouteHealth `json:"route_health"`
-	Window1m       LiveWindow1m           `json:"window_1m"`
-	RecentSegments []LiveSegmentEvent     `json:"recent_segments"`
-	CurateRunning  bool                   `json:"curate_running"`
-	InflightUnique int                    `json:"inflight_unique"`
-	StoreCache     LiveStoreCache         `json:"store_cache"`
+	StatsVersion      uint64                 `json:"stats_version"`
+	PrimaryRoute      PrimaryRoute           `json:"primary_route"`
+	RouteHealth       map[string]RouteHealth `json:"route_health"`
+	Window1m          LiveWindow1m           `json:"window_1m"`
+	RecentSegments    []LiveSegmentEvent     `json:"recent_segments"`
+	CurateRunning     bool                   `json:"curate_running"`
+	InflightUnique    int                    `json:"inflight_unique"`
+	InflightCoalesced int                    `json:"inflight_coalesced,omitempty"`
+	StoreCache        LiveStoreCache         `json:"store_cache"`
 }
 
 type liveSecBucket struct {
@@ -256,6 +257,39 @@ func (s *translationStats) liveSnapshot(now time.Time, grantLabels map[string]st
 	s.mu.Unlock()
 	win.P50Ms = histogramPercentileMs(hist, 0.50)
 	return ver, win, recent
+}
+
+func (s *translationStats) nextWindowExpiry(now time.Time) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	nowSec := now.Unix()
+	cutoff := nowSec - liveWindowSeconds
+	var earliestSec int64
+	has := false
+	s.mu.Lock()
+	for i := range s.windowBuckets {
+		b := &s.windowBuckets[i]
+		if b.sec <= cutoff || b.sec > nowSec {
+			continue
+		}
+		if b.segments == 0 && b.chars == 0 && b.requests == 0 && b.successes == 0 && b.failures == 0 && b.cacheHits == 0 && b.fallbacks == 0 {
+			continue
+		}
+		if !has || b.sec < earliestSec {
+			earliestSec = b.sec
+			has = true
+		}
+	}
+	s.mu.Unlock()
+	if !has {
+		return time.Time{}, false
+	}
+	exp := time.Unix(earliestSec+liveWindowSeconds, 0).UTC()
+	if !now.Before(exp) {
+		return time.Time{}, false
+	}
+	return exp, true
 }
 
 func newTranslationStats() *translationStats {
@@ -1295,6 +1329,7 @@ func (t *proxyStatTracker) finish(status int, errCode string) {
 		t.status = status
 	}
 	if errCode != "" {
+		t.stats.recordRequest(time.Now(), t.client, "local", t.model, 1)
 		t.stats.recordFailure(time.Now(), t.client, "local", t.model, errCode)
 		return
 	}

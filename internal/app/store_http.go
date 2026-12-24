@@ -44,8 +44,9 @@ func (a *App) ensureTranslationStore() *store.Store {
 		_, _ = st.MigrateLegacyScopes(pendingMig)
 	}
 	// One-time data repair (H1): scan and delete cached cloud refusals / non-translations once per marker version.
+	customTerms := root.customProtectedTerms()
 	if deleted, ran, purgeErr := st.PurgeBadCloudCache(cloudBadCachePurgeVersion, func(source, translation, targetLang string) bool {
-		return looksLikeNonTranslation(source, translation, targetLang)
+		return looksLikeNonTranslationWithTerms(source, translation, targetLang, customTerms)
 	}); purgeErr != nil {
 		slog.Warn("store.bad_cloud_cache_purge_failed", "version", cloudBadCachePurgeVersion, "error", purgeErr)
 	} else if ran {
@@ -172,8 +173,10 @@ func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	a.root().invalidateStoreStatusCache()
 	ss := st.Status()
 	a.root().setStoreStatusCache(ss)
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"cleared":  cleared,

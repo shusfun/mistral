@@ -1424,6 +1424,22 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "找不到对应的术语词条，请刷新列表后重试。",
     en: "Glossary entry not found. Refresh the list and try again.",
   },
+  glossary_term_exists: {
+    zh: "该目标语言下已存在相同术语，请直接编辑现有词条。",
+    en: "A glossary entry for this term already exists in the target language. Edit the existing entry instead.",
+  },
+  payload_too_large: {
+    zh: "请求内容超出大小限制，请拆分后重试。",
+    en: "Request payload exceeds the size limit. Split it into smaller batches and retry.",
+  },
+  purge_scan_no_progress: {
+    zh: "缓存清理扫描未取得进展，已中止以避免死循环，请检查本地数据库状态。",
+    en: "Cache purge scan made no progress and was stopped to avoid looping. Check local database health.",
+  },
+  streaming_unsupported: {
+    zh: "当前运行通道不支持 HTTP SSE 流式推送，请改用原生事件桥或普通请求。",
+    en: "This transport does not support HTTP SSE streaming. Use the native event bridge or a standard request.",
+  },
   glossary_batch_not_found: {
     zh: "找不到对应的整理批次记录。",
     en: "Glossary curation batch not found.",

@@ -41,38 +41,38 @@ type FailureRecord struct {
 }
 
 type Config struct {
-	Theme                 string        `json:"theme"`
-	Deployments           []Deployment  `json:"deployments,omitempty"`
-	Tuning                Tuning        `json:"tuning"`
-	Token                 string        `json:"token"`
-	Language              string        `json:"language"`
-	Backend               string        `json:"backend"`
-	Model                 string        `json:"model"`
-	ModelVersion          string        `json:"model_version,omitempty"`
-	PreviousModel         string        `json:"previous_model"`
-	PreviousModelVersion  string        `json:"previous_model_version,omitempty"`
-	AutoStart             bool          `json:"auto_start"`
-	IdleMinutes           int           `json:"idle_minutes"`
-	Mirrors               []string      `json:"mirrors"`
-	Engine                string        `json:"engine"`
-	PreviousEngine        string        `json:"previous_engine"`
-	EngineVersion         string        `json:"engine_version"`
-	AllowedExtensions     []string      `json:"allowed_extensions,omitempty"`
-	MaxRunningDeployments int           `json:"max_running_deployments,omitempty"`
-	HighestSeenVersion    string        `json:"highest_seen_version,omitempty"`
-	UpdateReleaseEpoch    int           `json:"update_release_epoch,omitempty"`
-	Channels              []Channel     `json:"channels,omitempty"`
-	RouteOrder            []string      `json:"route_order,omitempty"`
-	ColdStartFastlane     bool          `json:"cold_start_fastlane"`
-	CacheFallbackAny      bool          `json:"cache_fallback_any"`
-	DefaultTargetLang     string        `json:"default_target_lang,omitempty"`
+	Theme                 string                `json:"theme"`
+	Deployments           []Deployment          `json:"deployments,omitempty"`
+	Tuning                Tuning                `json:"tuning"`
+	Token                 string                `json:"token"`
+	Language              string                `json:"language"`
+	Backend               string                `json:"backend"`
+	Model                 string                `json:"model"`
+	ModelVersion          string                `json:"model_version,omitempty"`
+	PreviousModel         string                `json:"previous_model"`
+	PreviousModelVersion  string                `json:"previous_model_version,omitempty"`
+	AutoStart             bool                  `json:"auto_start"`
+	IdleMinutes           int                   `json:"idle_minutes"`
+	Mirrors               []string              `json:"mirrors"`
+	Engine                string                `json:"engine"`
+	PreviousEngine        string                `json:"previous_engine"`
+	EngineVersion         string                `json:"engine_version"`
+	AllowedExtensions     []string              `json:"allowed_extensions,omitempty"`
+	MaxRunningDeployments int                   `json:"max_running_deployments,omitempty"`
+	HighestSeenVersion    string                `json:"highest_seen_version,omitempty"`
+	UpdateReleaseEpoch    int                   `json:"update_release_epoch,omitempty"`
+	Channels              []Channel             `json:"channels,omitempty"`
+	RouteOrder            []string              `json:"route_order,omitempty"`
+	ColdStartFastlane     bool                  `json:"cold_start_fastlane"`
+	CacheFallbackAny      bool                  `json:"cache_fallback_any"`
+	DefaultTargetLang     string                `json:"default_target_lang,omitempty"`
 	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
 	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
 	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
-	ClientTokens          []ClientGrant `json:"client_tokens,omitempty"`
-	ScreenshotHotkey      string        `json:"screenshot_hotkey,omitempty"`
-	LaunchAtLogin         bool          `json:"launch_at_login,omitempty"`
-	CloudImageConfirmed   bool          `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
+	ClientTokens          []ClientGrant         `json:"client_tokens,omitempty"`
+	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
+	LaunchAtLogin         bool                  `json:"launch_at_login,omitempty"`
+	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
 }
 
 type State struct {
@@ -165,6 +165,9 @@ type App struct {
 	glossaryByLang           map[string]*glossaryLangIndex
 	curateMu                 sync.Mutex
 	curateRunning            bool
+	curateWakeCh             chan struct{}
+	curateLastSkip           string
+	curateLastSkipAt         time.Time
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
@@ -184,16 +187,9 @@ type App struct {
 	lastOpNotify             time.Time
 	opNotifyPending          bool
 	hub                      *sseHub
-	statusCacheMu            sync.Mutex
-	tempStorageCache         TempStorageSummary
-	tempStorageAt            time.Time
-	tempStorageValid         bool
-	storeStatusCache         store.StoreStatus
-	storeStatusAt            time.Time
-	storeStatusValid         bool
-	updateStatusCache        map[string]any
-	updateStatusAt           time.Time
-	updateStatusValid        bool
+	tempStorageCache         statusCacheEntry[TempStorageSummary]
+	storeStatusCache         statusCacheEntry[store.StoreStatus]
+	updateStatusCache        statusCacheEntry[map[string]any]
 	deployFPMu               sync.Mutex
 	deployFPCache            map[string]string
 	tempScanCount            atomic.Int64
@@ -278,6 +274,7 @@ func New(addr, dir string) (*App, error) {
 		exchangeCodes: map[string]exchangeTicket{},
 		runtimeLog:    newRingLogBuffer(defaultRingLogCapacity),
 		closed:        make(chan struct{}),
+		curateWakeCh:  make(chan struct{}, 1),
 		client:        &http.Client{},
 		state:         State{State: "stopped", UpdatedAt: time.Now().UTC()},
 	}
@@ -294,7 +291,7 @@ func New(addr, dir string) (*App, error) {
 		ColdStartFastlane: true,
 		CacheFallbackAny:  true,
 	}
-	a.breakers = newBreakerRegistry()
+	a.breakers = a.newBoundBreakerRegistry()
 
 	needsSave := false
 	d, scopeMappings, migrated, err := loadPersistedFileWithMigration(a.statePath)

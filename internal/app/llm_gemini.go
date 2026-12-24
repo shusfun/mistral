@@ -61,11 +61,8 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey string, prompt Tra
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
-			if opts.isLocal {
-				return chatUsageResult{}, errLocalNonTranslation
-			}
-			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
+			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
 		}
 		if !ValidTranslatedSegment(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
@@ -102,7 +99,7 @@ func extractGeminiWithUsage(body []byte, sourceChars int) (chatUsageResult, erro
 		}
 		b.WriteString(p.Text)
 	}
-	txt := stripCodeFences(b.String())
+	txt := stripWrappedSourceDelimiters(stripCodeFences(b.String()))
 	if txt == "" {
 		return chatUsageResult{}, errors.New("empty_response")
 	}

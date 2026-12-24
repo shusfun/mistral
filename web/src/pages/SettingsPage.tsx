@@ -27,6 +27,7 @@ import { OperationProgress } from "../components/OperationProgress";
 import { GlossarySection } from "../components/GlossarySection";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import {
+  normalizeTempStorage,
   resolveTaskTriggerError,
   selectUpdateCard,
 } from "../long-task";
@@ -60,10 +61,10 @@ export function SettingsPage({
   onThemePreview: (theme: "system" | "light" | "dark") => void;
   onManagerQuit: () => void;
 }) {
-  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const tempStorage = normalizeTempStorage(data.temp_storage);
 
   const cfg = data.settings;
   const [freshCheck, setFreshCheck] = useState<{
@@ -311,8 +312,8 @@ export function SettingsPage({
   const handleCleanupTemp = async () => {
     const ok = await confirmAction({
       message: en
-        ? `Delete ${data.temp_storage.files} unfinished download file(s) (${formatBytes(data.temp_storage.bytes, uiLang)})? Installed models are not affected.`
-        : `删除 ${data.temp_storage.files} 个未完成的下载文件（${formatBytes(data.temp_storage.bytes, uiLang)}）？已安装的模型不受影响。`,
+        ? `Delete ${tempStorage.files} unfinished download file(s) (${formatBytes(tempStorage.bytes, uiLang)})? Installed models are not affected.`
+        : `删除 ${tempStorage.files} 个未完成的下载文件（${formatBytes(tempStorage.bytes, uiLang)}）？已安装的模型不受影响。`,
       danger: true,
       lang: uiLang,
     });
@@ -664,6 +665,7 @@ export function SettingsPage({
         targetLang={defaultTargetLang}
         operations={data.operations}
         uiLang={uiLang}
+        active={active}
         onRefreshStatus={onRefresh}
       />
 
@@ -875,10 +877,10 @@ export function SettingsPage({
         <SettingRow
           title={en ? "Unfinished downloads" : "未完成的下载"}
           description={
-            data.temp_storage.files
+            tempStorage.files
               ? en
-                ? `${data.temp_storage.files} file(s) · ${formatBytes(data.temp_storage.bytes, uiLang)}`
-                : `${data.temp_storage.files} 个文件 · ${formatBytes(data.temp_storage.bytes, uiLang)}`
+                ? `${tempStorage.files} file(s) · ${formatBytes(tempStorage.bytes, uiLang)}`
+                : `${tempStorage.files} 个文件 · ${formatBytes(tempStorage.bytes, uiLang)}`
               : en
                 ? "Nothing to clean."
                 : "没有需要清理的文件。"
@@ -887,7 +889,7 @@ export function SettingsPage({
           <Button
             size="sm"
             variant="ghost"
-            disabled={data.temp_storage.files === 0}
+            disabled={tempStorage.files === 0}
             busy={store.isBusy("updates:cleanup-temp")}
             onClick={() => void handleCleanupTemp()}
           >

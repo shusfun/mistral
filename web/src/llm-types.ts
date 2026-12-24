@@ -149,7 +149,7 @@ export interface CacheStatsResponse {
 
 export type CacheClearTarget =
   | { scope: string }
-  | { route_id: string }
+  | { route_id: string; model?: string }
   | { model: string }
   | { all: true };
 

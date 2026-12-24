@@ -242,6 +242,8 @@ func (a *App) Handler() http.Handler {
 			return
 		}
 		_ = a.save()
+		a.root().invalidateTempStorageCache()
+		a.root().notifyEventSubscribers()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/v1/models/rollback", a.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +268,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().notifyEventSubscribers()
 		a.status(w, r)
 	}))
 	mux.HandleFunc("POST /api/v1/runtime/select", a.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +311,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().notifyEventSubscribers()
 		a.status(w, r)
 	}))
 	mux.HandleFunc("POST /api/v1/runtime/start", a.auth(a.runtimeAction("start")))
@@ -331,6 +335,7 @@ func (a *App) Handler() http.Handler {
 		}
 		a.mu.Unlock()
 		_ = a.save()
+		a.root().notifyEventSubscribers()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/v1/settings", a.auth(a.settings))
@@ -342,6 +347,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().closeHTTPSSE()
 		a.setCookie(w)
 		writeJSON(w, 200, map[string]string{"token": a.token()})
 	}))
@@ -376,7 +382,15 @@ func (a *App) Handler() http.Handler {
 		requestID := randomToken()[:16]
 		w.Header().Set("X-Request-ID", requestID)
 		rw := &recordingWriter{ResponseWriter: w}
-		w = rw
+		if !isDesktopInProcessRequest(r) {
+			if _, ok := w.(http.Flusher); ok {
+				w = &flushingRecordingWriter{recordingWriter: rw}
+			} else {
+				w = rw
+			}
+		} else {
+			w = rw
+		}
 		started := time.Now()
 		defer func() {
 			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", time.Since(started).Milliseconds())
@@ -796,17 +810,23 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			desktop.RefreshMenus()
 		}
 	}
+	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 func (a *App) events(w http.ResponseWriter, r *http.Request) {
+	if isDesktopInProcessRequest(r) {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
+		return
+	}
+	f, ok := w.(http.Flusher)
+	if !ok {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
+		return
+	}
 	isAdmin := a.isAdminRequest(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	f, ok := w.(http.Flusher)
-	if !ok {
-		return
-	}
 	sub, unsub := a.subscribeSSE(isAdmin)
 	defer unsub()
 	flushPending := func() bool {

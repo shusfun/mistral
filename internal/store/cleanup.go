@@ -160,6 +160,9 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 				})
 			}
 		}
+		if batchRows > 0 && !advanced {
+			return 0, false, errors.New("purge_scan_no_progress")
+		}
 		if !advanced || batchRows < scanBatchSize {
 			break
 		}
@@ -175,10 +178,10 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 			s.pendingBytes -= it.bytes
 			delete(s.pending, k)
 			if pn, ok := s.pendingNorm[it.normCompound]; ok && pn.ownerCompound == k {
-				delete(s.pendingNorm, it.normCompound)
+				s.deletePendingNormLocked(it.normHex, it.normCompound)
 			}
 			if pt, ok := s.pendingTpl[it.tplCompound]; ok && pt.ownerCompound == k {
-				delete(s.pendingTpl, it.tplCompound)
+				s.deletePendingTplLocked(it.tplHex, it.tplCompound)
 			}
 		}
 	}
@@ -193,6 +196,7 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 	}
 	var deleted int64
 	affectedBlocks := make(map[string]bool)
+	affectedBaseScopes := make(map[string]bool)
 	for _, v := range victims {
 		res, execErr := tx.Exec(`DELETE FROM model_cache WHERE base_k = ? AND scope = ?`, v.baseKey, v.scope)
 		if execErr != nil {
@@ -214,23 +218,35 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 			if v.blockID != "" {
 				affectedBlocks[v.blockID] = true
 			}
+			if base := BaseScopeWithoutGlossary(v.scope); base != "" {
+				affectedBaseScopes[base] = true
+			}
 		}
 	}
 
-	var orphanModelBlocks []string
-	for bid := range affectedBlocks {
-		var cnt int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM model_cache WHERE block_id = ?`, bid).Scan(&cnt); err != nil {
-			_ = tx.Rollback()
-			return 0, false, err
-		}
-		if cnt == 0 {
-			if _, err := tx.Exec(`DELETE FROM model_blocks WHERE block_id = ?`, bid); err != nil {
-				_ = tx.Rollback()
-				return 0, false, err
+	orphanModelBlocks, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, false, err
+	}
+
+	var staleStatsScopes []string
+	if len(affectedBaseScopes) > 0 {
+		sRows, sErr := tx.Query(`SELECT DISTINCT scope FROM model_cache`)
+		if sErr == nil {
+			aliveBases := make(map[string]bool)
+			for sRows.Next() {
+				var sc string
+				if sRows.Scan(&sc) == nil && sc != "" {
+					aliveBases[BaseScopeWithoutGlossary(sc)] = true
+				}
 			}
-			orphanModelBlocks = append(orphanModelBlocks, bid)
-			deleteUnreferencedBlockTx(tx, s.decoded, bid)
+			_ = sRows.Close()
+			for base := range affectedBaseScopes {
+				if !aliveBases[base] {
+					staleStatsScopes = append(staleStatsScopes, base)
+				}
+			}
 		}
 	}
 
@@ -247,10 +263,13 @@ func (s *Store) PurgeBadCloudCache(markerVersion string, isBad func(source, tran
 		return 0, false, err
 	}
 
-	if len(orphanModelBlocks) > 0 {
+	if len(orphanModelBlocks) > 0 || len(staleStatsScopes) > 0 {
 		s.mu.Lock()
 		for _, bid := range orphanModelBlocks {
 			delete(s.dirtyUsed, bid)
+		}
+		for _, sc := range staleStatsScopes {
+			delete(s.cacheStats, sc)
 		}
 		s.mu.Unlock()
 	}

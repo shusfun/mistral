@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -27,17 +26,18 @@ const (
 )
 
 type GlossaryCurateConfig struct {
-	Enabled        bool    `json:"enabled"`
-	ChannelID      string  `json:"channel_id,omitempty"`
-	Model          string  `json:"model,omitempty"`
-	Frequency      string  `json:"frequency"`      // "daily" | "interval" | "manual"
-	IntervalHours  int     `json:"interval_hours"` // 1..168
-	ScheduleMode   string  `json:"schedule_mode"`  // "idle" | "window"
-	WindowStart    string  `json:"window_start"`   // "HH:MM"
-	WindowEnd      string  `json:"window_end"`     // "HH:MM"
-	DailyCallLimit int     `json:"daily_call_limit"`
-	AutoAdoptMode  string  `json:"auto_adopt_mode"` // "high_confidence" | "all_pending"
-	ConfidenceMin  float64 `json:"confidence_min"`
+	Enabled           bool    `json:"enabled"`
+	ChannelID         string  `json:"channel_id,omitempty"`
+	Model             string  `json:"model,omitempty"`
+	Frequency         string  `json:"frequency"`      // "daily" | "interval" | "manual"
+	IntervalHours     int     `json:"interval_hours"` // 1..168
+	ScheduleMode      string  `json:"schedule_mode"`  // "idle" | "window"
+	WindowStart       string  `json:"window_start"`   // "HH:MM"
+	WindowEnd         string  `json:"window_end"`     // "HH:MM"
+	DailyCallLimit    int     `json:"daily_call_limit"`
+	DailyCallLimitSet bool    `json:"daily_call_limit_set,omitempty"`
+	AutoAdoptMode     string  `json:"auto_adopt_mode"` // "high_confidence" | "all_pending"
+	ConfidenceMin     float64 `json:"confidence_min"`
 }
 
 type CurateModelOption struct {
@@ -96,6 +96,25 @@ var curateStopwords = map[string]bool{
 	"though": true, "although": true, "either": true, "neither": true, "these": true,
 	"those": true, "please": true, "hello": true, "world": true, "check": true,
 	"runs": true, "cleanly": true, "daily": true, "quickly": true, "keep": true,
+	// Everyday verbs, adjectives, nouns, and time expressions (ADR 0021).
+	"told": true, "hide": true, "hour": true, "hours": true, "ago": true,
+	"apple": true, "tree": true, "trees": true, "mountain": true, "road": true,
+	"fresh": true, "bread": true, "post": true, "office": true, "wild": true,
+	"flower": true, "flowers": true, "concert": true, "hall": true, "link": true,
+	"said": true, "show": true, "open": true, "close": true, "back": true,
+	"home": true, "page": true, "click": true, "send": true, "read": true,
+	"write": true, "move": true, "call": true, "line": true, "part": true,
+	"case": true, "point": true, "group": true, "number": true, "system": true,
+	"change": true, "start": true, "stop": true, "help": true, "note": true,
+	"list": true, "item": true, "items": true, "file": true, "files": true,
+	"text": true, "word": true, "words": true, "user": true, "users": true,
+	"name": true, "data": true, "info": true, "test": true, "code": true,
+	"view": true, "edit": true, "save": true, "copy": true, "paste": true,
+	"find": true, "look": true, "come": true, "went": true, "know": true,
+	"think": true, "feel": true, "seem": true, "turn": true, "left": true,
+	"right": true, "full": true, "empty": true, "true": true, "false": true,
+	"yes": true, "minute": true, "minutes": true, "week": true, "weeks": true,
+	"month": true, "months": true, "near": true, "down": true, "away": true,
 }
 
 func defaultGlossaryCurateConfig() GlossaryCurateConfig {
@@ -107,7 +126,7 @@ func defaultGlossaryCurateConfig() GlossaryCurateConfig {
 		WindowStart:    "02:00",
 		WindowEnd:      "06:00",
 		DailyCallLimit: curateMaxCallsDefault,
-		AutoAdoptMode:  "high_confidence",
+		AutoAdoptMode:  "all_pending",
 		ConfidenceMin:  curateDefaultConfMin,
 	}
 }
@@ -135,8 +154,12 @@ func normalizeGlossaryCurateConfig(in *GlossaryCurateConfig) GlossaryCurateConfi
 	if in.WindowEnd != "" {
 		cfg.WindowEnd = strings.TrimSpace(in.WindowEnd)
 	}
-	if in.DailyCallLimit >= 0 {
+	if in.DailyCallLimit > 0 {
 		cfg.DailyCallLimit = in.DailyCallLimit
+		cfg.DailyCallLimitSet = in.DailyCallLimitSet
+	} else if in.DailyCallLimit == 0 && in.DailyCallLimitSet {
+		cfg.DailyCallLimit = 0
+		cfg.DailyCallLimitSet = true
 	}
 	if in.AutoAdoptMode != "" {
 		cfg.AutoAdoptMode = strings.TrimSpace(in.AutoAdoptMode)
@@ -462,7 +485,7 @@ func buildCuratePrompt(targetLang string, batch []curateCandidate) string {
 	}
 	encoded, _ := json.Marshal(items)
 	return fmt.Sprintf(
-		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」给出准确、简洁、一致的术语译名或判断是否保留原文。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个词应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
+		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」仅筛选软件工程、架构、产品或专业领域术语，给出准确、简洁、一致的术语译名或判断是否保留原文。\n严格禁止收录：日常通用英语词或短语（如 told、hide、fresh bread、apple trees、concert hall）、时间表达（如 hour ago）、测试例句短语、普通人名或地名。对日常词请直接跳过不要输出，或标记 \"reject\":true。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"reject\":false,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个专业术语应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
 		lang.PromptName,
 		string(encoded),
 	)
@@ -477,6 +500,7 @@ func parseCurateJSON(raw string) ([]store.CurateItemDecision, error) {
 		EN           string   `json:"en"`
 		Translation  string   `json:"translation"`
 		KeepOriginal bool     `json:"keep_original"`
+		Reject       bool     `json:"reject"`
 		Confidence   *float64 `json:"confidence"`
 		Inconsistent []string `json:"inconsistent_translations"`
 	}
@@ -485,6 +509,9 @@ func parseCurateJSON(raw string) ([]store.CurateItemDecision, error) {
 	}
 	out := make([]store.CurateItemDecision, 0, len(parsed))
 	for _, it := range parsed {
+		if it.Reject {
+			continue
+		}
 		en := strings.TrimSpace(it.EN)
 		if en == "" {
 			continue
@@ -583,8 +610,12 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		return CurateRunResult{Error: "storage_unavailable"}
 	}
 
-	// Check new cache entries FIRST so idle runs perform zero API calls and zero writes.
-	samples, maxCreatedAt, err := st.ReadNewCacheSamples(state.LastCacheCreatedAt, targetLang, curateMaxSamplesPerRun)
+	// Check new cloud-only cache entries FIRST using composite cursor so idle runs perform zero API calls and zero writes.
+	cursor, err := st.GetGlossaryCursor()
+	if err != nil {
+		return CurateRunResult{Error: "storage_unavailable"}
+	}
+	samples, nextCursor, err := st.ReadNewCacheSamplesPage(ctx, cursor, targetLang, curateMaxSamplesPerRun, true)
 	if err != nil {
 		return CurateRunResult{Error: "storage_unavailable"}
 	}
@@ -603,9 +634,9 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		return CurateRunResult{SkippedReason: "daily_limit_reached"}
 	}
 
-	// Resolve manual and rejected entries to skip.
+	// Skip ALL existing glossary entries (manual, auto, seed, active, pending, rejected) to avoid re-mining and wasting calls.
 	skipNorms := make(map[string]bool)
-	if existing, _, lErr := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang, Source: "manual"}); lErr == nil {
+	if existing, _, lErr := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang}); lErr == nil {
 		for _, e := range existing {
 			skipNorms[e.ENNorm] = true
 		}
@@ -618,7 +649,8 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 
 	candidates := extractCurateCandidates(samples, protectedTerms, skipNorms)
 	if len(candidates) == 0 {
-		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "no_candidates", 0, today, maxCreatedAt)
+		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "no_candidates", 0, today, nextCursor.CreatedAt)
+		_ = st.SetGlossaryCursor(nextCursor)
 		return CurateRunResult{SkippedReason: "no_candidates"}
 	}
 
@@ -641,6 +673,8 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 
 	curateClient := statsClient{Key: "glossary_curate", Type: "glossary_curate", ID: "glossary_curate"}
 	stats := root.ensureStats()
+	br := root.ensureBreakers()
+	chLim := root.ensureChannelLimiter(ch.ID)
 
 	var allDecisions []store.CurateItemDecision
 	candByNorm := make(map[string]curateCandidate, len(candidates))
@@ -649,10 +683,18 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 	}
 
 	callsUsed := 0
+	brokeEarly := false
 	var lastErr string
 	for bIdx := 0; bIdx < totalBatches; bIdx++ {
 		if ctx.Err() != nil {
 			lastErr = "cancelled"
+			brokeEarly = true
+			break
+		}
+		ok, isProbe := br.allow(ch.ID)
+		if !ok {
+			lastErr = "route_unavailable"
+			brokeEarly = true
 			break
 		}
 		start := bIdx * curateBatchSize
@@ -664,30 +706,48 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		prompt := buildCuratePrompt(targetLang, batch)
 
 		// Acquire channel semaphore at strictly lowest priority so translation is never blocked.
-		chSem := root.ensureChannelLimiter(ch.ID).sem
+		chSem := chLim.sem
 		waiter := chSem.reserve(curateSemaphorePriority)
 		if waitErr := chSem.wait(ctx, waiter); waitErr != nil {
+			if isProbe {
+				br.releaseProbe(ch.ID)
+			}
 			lastErr = "cancelled"
+			brokeEarly = true
 			break
 		}
-		callStarted := time.Now()
 		res, _, _, callErr := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, TranslationPrompt{User: prompt}, prompt, targetLang, "", true, true)
-		chSem.release()
-		callsUsed++
-
 		if callErr != nil {
-			stats.recordFailure(time.Now(), curateClient, ch.ID, modelID, callErr.Error())
+			if isPermanentRouteError(callErr) {
+				br.recordPermanentDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey))
+			} else if isTransientRouteError(callErr) {
+				br.recordTransientDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey), routeErrorRetryAfter(callErr))
+				if isAdaptiveBackoffError(callErr) && chLim.recordBackoff(br.cooldownUntil(ch.ID)) {
+					root.notifyEventSubscribers()
+				}
+			} else if isProbe {
+				br.releaseProbe(ch.ID)
+			}
+			chSem.release()
+			callsUsed++
+			stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
 			lastErr = callErr.Error()
+			brokeEarly = true
 			slog.Warn("glossary.curate_call_failed", "channel", ch.ID, "model", modelID, "error", callErr)
 			break
 		}
-		stats.recordSuccess(time.Now(), curateClient, ch.ID, modelID, prompt, time.Since(callStarted).Milliseconds(), false)
+		br.recordSuccess(ch.ID)
+		chSem.release()
+		callsUsed++
+
+		// Decouple curate calls from translation segment/char/window_1m/recent_segments stats.
+		stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
 		_ = st.RecordUsage(store.UsageAttempt{
 			Channel:          "cloud",
 			ModelKey:         modelID,
 			PromptTokens:     res.promptTokens,
 			CompletionTokens: res.completionTokens,
-			Chars:            int64(utf8.RuneCountInString(prompt)),
+			Chars:            0,
 			Estimated:        res.estimated,
 		})
 
@@ -724,16 +784,23 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		}
 	}
 
-	applied, err := st.ApplyCurateBatch(ctx, store.CurateBatchInput{
+	in := store.CurateBatchInput{
 		OperationID:   opID,
 		TargetLang:    targetLang,
 		Items:         allDecisions,
 		AutoAdoptMode: cfg.AutoAdoptMode,
 		ConfidenceMin: cfg.ConfidenceMin,
 		CallsUsed:     callsUsed,
-		CursorMS:      maxCreatedAt,
 		Day:           today,
-	})
+	}
+	// Only advance the composite cursor when every planned batch completed cleanly;
+	// on early break, keep the cursor intact so unprocessed batches are never skipped.
+	if !brokeEarly {
+		curCopy := nextCursor
+		in.Cursor = &curCopy
+		in.CursorMS = nextCursor.CreatedAt
+	}
+	applied, err := st.ApplyCurateBatch(ctx, in)
 	if err != nil {
 		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable"}
 	}
@@ -775,30 +842,131 @@ func inScheduleWindow(now time.Time, startStr, endStr string) bool {
 	return cur >= start || cur < end
 }
 
-func (a *App) shouldAutoCurateNow(now time.Time) bool {
+func (a *App) wakeGlossaryCurate() {
+	root := a.root()
+	if root.curateWakeCh == nil {
+		return
+	}
+	select {
+	case root.curateWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) recordCurateSkip(now time.Time, reason string) {
+	root := a.root()
+	root.curateMu.Lock()
+	changed := root.curateLastSkip != reason
+	root.curateLastSkip = reason
+	root.curateLastSkipAt = now
+	root.curateMu.Unlock()
+	if changed && reason != "" {
+		slog.Info("glossary.curate.skip", "reason", reason)
+	}
+}
+
+func computeNextCurateRunAt(now time.Time, cfg GlossaryCurateConfig, state store.GlossaryCurateState) string {
+	if !cfg.Enabled || cfg.Frequency == "manual" || cfg.DailyCallLimit <= 0 {
+		return ""
+	}
+	loc := now.Location()
+	var next time.Time
+	switch cfg.Frequency {
+	case "daily":
+		if state.LastRunAt > 0 && time.UnixMilli(state.LastRunAt).In(loc).Format("2006-01-02") == now.In(loc).Format("2006-01-02") {
+			localNow := now.In(loc)
+			next = time.Date(localNow.Year(), localNow.Month(), localNow.Day()+1, 0, 0, 0, 0, loc)
+		} else {
+			next = now.Add(curateLoopInterval)
+		}
+	case "interval":
+		hours := cfg.IntervalHours
+		if hours < 1 {
+			hours = 24
+		}
+		if state.LastRunAt > 0 {
+			candidate := time.UnixMilli(state.LastRunAt).Add(time.Duration(hours) * time.Hour)
+			if candidate.After(now) {
+				next = candidate
+			} else {
+				next = now.Add(curateLoopInterval)
+			}
+		} else {
+			next = now.Add(curateLoopInterval)
+		}
+	default:
+		return ""
+	}
+	if cfg.ScheduleMode == "window" {
+		if !inScheduleWindow(next, cfg.WindowStart, cfg.WindowEnd) {
+			if startMin, ok := parseHHMMMinutes(cfg.WindowStart); ok {
+				ln := next.In(loc)
+				winToday := time.Date(ln.Year(), ln.Month(), ln.Day(), startMin/60, startMin%60, 0, 0, loc)
+				if !winToday.After(next) {
+					winToday = winToday.Add(24 * time.Hour)
+				}
+				next = winToday
+			}
+		}
+	}
+	return next.UTC().Format(time.RFC3339)
+}
+
+func (a *App) curateScheduleSnapshot(now time.Time, state store.GlossaryCurateState) map[string]any {
 	root := a.root()
 	cfg := root.effectiveGlossaryCurateConfig()
-	if !cfg.Enabled || cfg.Frequency == "manual" || cfg.DailyCallLimit <= 0 {
-		return false
+	root.curateMu.Lock()
+	reason := root.curateLastSkip
+	skipAt := root.curateLastSkipAt
+	root.curateMu.Unlock()
+
+	out := map[string]any{}
+	if nextAt := computeNextCurateRunAt(now, cfg, state); nextAt != "" {
+		out["next_run_at"] = nextAt
+	}
+	if reason != "" {
+		out["last_skip_reason"] = reason
+	}
+	if !skipAt.IsZero() {
+		out["last_skip_at"] = skipAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+func (a *App) shouldAutoCurateNow(now time.Time) (bool, string) {
+	root := a.root()
+	cfg := root.effectiveGlossaryCurateConfig()
+	if !cfg.Enabled {
+		return false, "disabled"
+	}
+	if cfg.Frequency == "manual" {
+		return false, "manual_mode"
+	}
+	if cfg.DailyCallLimit <= 0 {
+		return false, "daily_limit_reached"
 	}
 	if cfg.ScheduleMode == "idle" && root.activeRequestCount() > 0 {
-		return false
+		return false, "busy"
 	}
 	if cfg.ScheduleMode == "window" && !inScheduleWindow(now, cfg.WindowStart, cfg.WindowEnd) {
-		return false
+		return false, "outside_window"
 	}
 	st := root.ensureTranslationStore()
 	if st == nil {
-		return false
+		return false, "storage_unavailable"
 	}
 	state, err := st.GetGlossaryCurateState()
 	if err != nil {
-		return false
+		return false, "storage_unavailable"
+	}
+	today := now.Format("2006-01-02")
+	if state.DailyDay == today && state.DailyCalls >= cfg.DailyCallLimit {
+		return false, "daily_limit_reached"
 	}
 	switch cfg.Frequency {
 	case "daily":
-		if state.LastRunAt > 0 && time.UnixMilli(state.LastRunAt).In(now.Location()).Format("2006-01-02") == now.Format("2006-01-02") {
-			return false
+		if state.LastRunAt > 0 && time.UnixMilli(state.LastRunAt).In(now.Location()).Format("2006-01-02") == today {
+			return false, "not_due"
 		}
 	case "interval":
 		hours := cfg.IntervalHours
@@ -806,36 +974,49 @@ func (a *App) shouldAutoCurateNow(now time.Time) bool {
 			hours = 24
 		}
 		if state.LastRunAt > 0 && now.Sub(time.UnixMilli(state.LastRunAt)) < time.Duration(hours)*time.Hour {
-			return false
+			return false, "not_due"
 		}
 	default:
-		return false
+		return false, "manual_mode"
 	}
-	// Quick read-only check: don't even spawn an operation if no new cache exists.
+	// Quick read-only check: don't even spawn an operation if no new cloud cache exists.
 	root.mu.Lock()
 	targetLang := root.config.DefaultTargetLang
 	root.mu.Unlock()
 	if targetLang == "" {
 		targetLang = "zh-CN"
 	}
-	samples, _, err := st.ReadNewCacheSamples(state.LastCacheCreatedAt, targetLang, 1)
-	if err != nil || len(samples) == 0 {
-		return false
+	cursor, err := st.GetGlossaryCursor()
+	if err != nil {
+		return false, "storage_unavailable"
 	}
-	return true
+	samples, _, err := st.ReadNewCacheSamplesPage(context.Background(), cursor, targetLang, 1, true)
+	if err != nil || len(samples) == 0 {
+		return false, "no_new_cloud_cache"
+	}
+	return true, ""
 }
 
 func (a *App) glossaryCurateLoop() {
 	ticker := time.NewTicker(curateLoopInterval)
 	defer ticker.Stop()
+	evaluate := func(now time.Time) {
+		ok, reason := a.shouldAutoCurateNow(now)
+		if !ok {
+			a.recordCurateSkip(now, reason)
+			return
+		}
+		a.recordCurateSkip(now, "")
+		_, _ = a.triggerGlossaryCurateOperation("")
+	}
 	for {
 		select {
 		case <-a.closed:
 			return
 		case now := <-ticker.C:
-			if a.shouldAutoCurateNow(now) {
-				_, _ = a.triggerGlossaryCurateOperation("")
-			}
+			evaluate(now)
+		case <-a.curateWakeCh:
+			evaluate(time.Now())
 		}
 	}
 }

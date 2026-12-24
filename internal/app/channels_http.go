@@ -287,6 +287,8 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 			strings.TrimSpace(prevKey) != strings.TrimSpace(ch.APIKey) ||
 			prevParams != ch.Params
 		shouldResetLimiter = prevKind != ch.Kind ||
+			prevProto != normalizedProtocolOrAuto(ch.Protocol) ||
+			prevModel != ch.Model ||
 			prevBase != ch.BaseURL ||
 			strings.TrimSpace(prevKey) != strings.TrimSpace(ch.APIKey)
 
@@ -979,24 +981,11 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !stale && isCurrentModel {
-		br := root.ensureBreakers()
-		if err != nil {
-			if isPermanentRouteError(err) {
-				br.recordPermanentDetail(id, scrubbedErr, detail)
-			} else if isTransientRouteError(err) {
-				br.recordTransientDetail(id, scrubbedErr, detail, routeErrorRetryAfter(err))
-				if isAdaptiveBackoffError(err) && root.ensureChannelLimiter(id).recordBackoff(br.cooldownUntil(id)) {
-					root.notifyEventSubscribers()
-				}
-			}
-		} else {
-			br.recordSuccess(id)
-			if root.ensureChannelLimiter(id).recordSuccess() {
-				root.notifyEventSubscribers()
-			}
-		}
-	}
+	// Manual drawer tests stay isolated from the live circuit breaker and adaptive concurrency limiter.
+	_ = isCurrentModel
+	_ = stale
+	_ = scrubbedErr
+	_ = detail
 	if persisted {
 		root.notifyEventSubscribers()
 	}

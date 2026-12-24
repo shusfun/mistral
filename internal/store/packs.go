@@ -46,19 +46,19 @@ type PackManifest struct {
 }
 
 type PackSummary struct {
-	ID          string `json:"id"`
-	Active      int    `json:"active"`
-	Previous    *int   `json:"previous,omitempty"`
-	Root        int    `json:"root"`
-	Staging     *int   `json:"staging,omitempty"`
-	SourceLang  string `json:"source_lang"`
-	TargetLang  string `json:"target_lang"`
-	Domain      string `json:"domain"`
-	Enabled     bool   `json:"enabled"`
-	Priority    int    `json:"priority"`
-	Entries     int    `json:"entries"`
-	RawBytes    int64  `json:"raw_bytes"`
-	SourceURL   string `json:"source_url,omitempty"`
+	ID         string `json:"id"`
+	Active     int    `json:"active"`
+	Previous   *int   `json:"previous,omitempty"`
+	Root       int    `json:"root"`
+	Staging    *int   `json:"staging,omitempty"`
+	SourceLang string `json:"source_lang"`
+	TargetLang string `json:"target_lang"`
+	Domain     string `json:"domain"`
+	Enabled    bool   `json:"enabled"`
+	Priority   int    `json:"priority"`
+	Entries    int    `json:"entries"`
+	RawBytes   int64  `json:"raw_bytes"`
+	SourceURL  string `json:"source_url,omitempty"`
 }
 
 type packState struct {

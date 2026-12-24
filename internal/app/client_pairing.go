@@ -142,6 +142,7 @@ func (a *App) recordClientSeen(clientType, clientID, version string) {
 		}
 	}
 	entry := root.clientPresence[key]
+	dirty := false
 	if entry == nil {
 		for len(root.clientPresence) >= maxClientPresenceEntries {
 			var oldestKey string
@@ -159,12 +160,19 @@ func (a *App) recordClientSeen(clientType, clientID, version string) {
 		}
 		entry = &clientPresenceEntry{}
 		root.clientPresence[key] = entry
+		dirty = true
+	} else if entry.lastSeenAt.IsZero() || now.Sub(entry.lastSeenAt) >= 5*time.Minute {
+		dirty = true
 	}
 	entry.lastSeenAt = now
-	if v := strings.TrimSpace(version); v != "" {
+	if v := strings.TrimSpace(version); v != "" && v != entry.reportedVersion {
 		entry.reportedVersion = v
+		dirty = true
 	}
 	root.mu.Unlock()
+	if dirty {
+		root.markStatusDirty()
+	}
 }
 
 func (a *App) findClientGrantByBearer(r *http.Request, bearer string) (ClientGrant, bool) {

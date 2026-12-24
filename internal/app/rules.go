@@ -54,8 +54,10 @@ const (
 )
 
 var (
-	batchSegOpenRe  = regexp.MustCompile(`<<<SEG:`)
-	batchSegCloseRe = regexp.MustCompile(`SEG:([A-Za-z0-9_-]+)>>>`)
+	batchSegOpenRe     = regexp.MustCompile(`<<<SEG:`)
+	batchSegCloseRe    = regexp.MustCompile(`SEG:([A-Za-z0-9_-]+)>>>`)
+	batchSegOpenEscRe  = regexp.MustCompile(`<<<\\SEG:`)
+	batchSegCloseEscRe = regexp.MustCompile(`SEG\\:([A-Za-z0-9_-]+)>>>`)
 )
 
 // TranslationPrompt separates system instructions from untrusted delimited user data.
@@ -72,10 +74,10 @@ type PromptOptions struct {
 }
 
 type TranslationRules struct {
-	Version                int    `json:"version"`
-	SingleTextModelPattern string `json:"singleTextModelPattern"`
-	SplitLimit             int    `json:"splitLimit"`
-	PlaceholderPattern     string `json:"placeholderPattern"`
+	Version                int      `json:"version"`
+	SingleTextModelPattern string   `json:"singleTextModelPattern"`
+	SplitLimit             int      `json:"splitLimit"`
+	PlaceholderPattern     string   `json:"placeholderPattern"`
 	ProtectedTerms         []string `json:"protectedTerms"`
 	Policies               struct {
 		Default   PolicySpec `json:"default"`
@@ -88,6 +90,8 @@ type TranslationRules struct {
 		DefaultBatch         string `json:"defaultBatch"`
 		DefaultSystemSingle  string `json:"defaultSystemSingle"`
 		DefaultSystemBatch   string `json:"defaultSystemBatch"`
+		DefaultUserSingleAnc string `json:"defaultUserSingleAnchor"`
+		DefaultUserBatchAnc  string `json:"defaultUserBatchAnchor"`
 		StrictRetryReminder  string `json:"strictRetryReminder"`
 		SourceDelimiterStart string `json:"sourceDelimiterStart"`
 		SourceDelimiterEnd   string `json:"sourceDelimiterEnd"`
@@ -195,6 +199,27 @@ func escapeBatchSegmentText(s, start, end string) string {
 	return s
 }
 
+func unescapeSourceDelimiters(s, start, end string) string {
+	escStart := strings.Replace(start, "SOURCE", `\SOURCE`, 1)
+	if escStart == start {
+		escStart = `\` + start
+	}
+	escEnd := strings.Replace(end, "SOURCE", `SOURCE\`, 1)
+	if escEnd == end {
+		escEnd = end + `\`
+	}
+	s = strings.ReplaceAll(s, escStart, start)
+	s = strings.ReplaceAll(s, escEnd, end)
+	return s
+}
+
+func unescapeBatchSegmentText(s, start, end string) string {
+	s = batchSegCloseEscRe.ReplaceAllString(s, `SEG:$1>>>`)
+	s = batchSegOpenEscRe.ReplaceAllString(s, `<<<SEG:`)
+	s = unescapeSourceDelimiters(s, start, end)
+	return s
+}
+
 func wrapBatchSources(sources []string, start, end string) string {
 	var sb strings.Builder
 	for i, s := range sources {
@@ -242,14 +267,26 @@ func BuildTranslationPromptWithOptions(model string, sources []string, targetLan
 		keepRule = defaultKeepRule
 	}
 
-	var sysTpl, userText string
+	var sysTpl, userText, userAnchorTpl string
 	if len(sources) > 1 {
 		sysTpl = r.Templates.DefaultSystemBatch
+		userAnchorTpl = strings.TrimSpace(r.Templates.DefaultUserBatchAnc)
+		if userAnchorTpl == "" {
+			userAnchorTpl = "翻译为{{promptName}}，仅返回 JSON 对象数组 [{\"id\":\"t0\",\"text\":\"译文\"}]，不要对话或解释："
+		}
 		userText = wrapBatchSources(sources, delimStart, delimEnd)
 	} else {
 		sysTpl = r.Templates.DefaultSystemSingle
+		userAnchorTpl = strings.TrimSpace(r.Templates.DefaultUserSingleAnc)
+		if userAnchorTpl == "" {
+			userAnchorTpl = "翻译为{{promptName}}，仅输出 {{delimiterStart}} 与 {{delimiterEnd}} 之间的译文，不要对话或解释："
+		}
 		userText = wrapSourceText(sources[0], delimStart, delimEnd)
 	}
+	userAnchor := strings.ReplaceAll(userAnchorTpl, "{{promptName}}", lang.PromptName)
+	userAnchor = strings.ReplaceAll(userAnchor, "{{delimiterStart}}", delimStart)
+	userAnchor = strings.ReplaceAll(userAnchor, "{{delimiterEnd}}", delimEnd)
+	userText = userAnchor + "\n" + userText
 
 	system := strings.ReplaceAll(sysTpl, "{{promptName}}", lang.PromptName)
 	system = strings.ReplaceAll(system, "{{delimiterStart}}", delimStart)

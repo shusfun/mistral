@@ -204,8 +204,12 @@ func TestH1RetryOnceAndNoBadCache_OpenAIAndAnthropic(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&raw)
 				mu.Lock()
 				if tc.proto == "anthropic" {
-					if s, ok := raw["system"].(string); ok {
-						seenSystems = append(seenSystems, s)
+					if blocks, ok := raw["system"].([]any); ok && len(blocks) > 0 {
+						if b0, ok := blocks[0].(map[string]any); ok {
+							if s, ok := b0["text"].(string); ok {
+								seenSystems = append(seenSystems, s)
+							}
+						}
 					}
 				} else {
 					if msgs, ok := raw["messages"].([]any); ok {
@@ -477,13 +481,18 @@ func TestH1PromptStructureAndDelimiterEscaping(t *testing.T) {
 		if !strings.Contains(systemText, "待翻译的数据") || !strings.Contains(systemText, SourceDelimiterStart) || !strings.Contains(systemText, SourceDelimiterEnd) {
 			t.Fatalf("%s system prompt missing instructions/delimiters: %q", proto, systemText)
 		}
-		if strings.Contains(userText, "翻译为") || strings.Contains(userText, "待翻译的数据") {
-			t.Fatalf("%s user prompt must NOT contain instructions: %q", proto, userText)
+		if strings.Contains(userText, "待翻译的数据") {
+			t.Fatalf("%s user prompt must NOT contain full system rules: %q", proto, userText)
 		}
-		if !strings.HasPrefix(userText, SourceDelimiterStart+"\n") || !strings.HasSuffix(userText, "\n"+SourceDelimiterEnd) {
+		startIdx := strings.Index(userText, SourceDelimiterStart+"\n")
+		if startIdx < 0 || !strings.HasSuffix(userText, "\n"+SourceDelimiterEnd) {
 			t.Fatalf("%s user prompt must be wrapped in delimiters: %q", proto, userText)
 		}
-		inner := strings.TrimPrefix(userText, SourceDelimiterStart+"\n")
+		anchor := strings.TrimSpace(userText[:startIdx])
+		if anchor == "" || !strings.Contains(anchor, "翻译为") {
+			t.Fatalf("%s user prompt missing short anti-drift anchor: %q", proto, userText)
+		}
+		inner := userText[startIdx+len(SourceDelimiterStart+"\n"):]
 		inner = strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
 		if strings.Contains(inner, SourceDelimiterStart) || strings.Contains(inner, SourceDelimiterEnd) {
 			t.Fatalf("%s inner source delimiters were not escaped: %q", proto, inner)
@@ -509,9 +518,14 @@ func TestH1PromptStructureAndDelimiterEscaping(t *testing.T) {
 	inp, _ := pResp["input"].(string)
 	assertUserWrapped("openai_responses", inst, inp)
 
-	// Anthropic
+	// Anthropic (ADR 0020: system is a standard content block array)
 	pAnth := seenBodies["/v1/messages"]
-	aSys, _ := pAnth["system"].(string)
+	aSys := ""
+	if aBlocks, ok := pAnth["system"].([]any); ok && len(aBlocks) > 0 {
+		if b0, ok := aBlocks[0].(map[string]any); ok {
+			aSys, _ = b0["text"].(string)
+		}
+	}
 	aMsgs, _ := pAnth["messages"].([]any)
 	if len(aMsgs) != 1 {
 		t.Fatalf("anthropic expected 1 user message, got %d", len(aMsgs))

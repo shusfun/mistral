@@ -13,9 +13,9 @@ const (
 	cloudChannelConcurrencyRaiseAfter = 20
 )
 
-// isAdaptiveBackoffError reports whether err indicates rate limiting (429 / cloud_rate_limited)
-// or explicit upstream overload (503 / 529). Permanent errors (such as insufficient_quota 429
-// or upstream_forbidden 503) do not trigger concurrency backoff.
+// isAdaptiveBackoffError reports whether err indicates rate limiting (429 / cloud_rate_limited),
+// explicit upstream overload (503 / 529), gateway instability (502 / 504), or timeouts.
+// Permanent errors (such as insufficient_quota 429 or upstream_forbidden 503) do not trigger concurrency backoff.
 func isAdaptiveBackoffError(err error) bool {
 	if err == nil {
 		return false
@@ -26,12 +26,16 @@ func isAdaptiveBackoffError(err error) bool {
 			return false
 		}
 		return pe.Code == "cloud_rate_limited" ||
+			pe.Code == "cloud_timeout" ||
+			pe.Code == "deadline_exceeded" ||
 			pe.StatusCode == 429 ||
+			pe.StatusCode == 502 ||
 			pe.StatusCode == 503 ||
+			pe.StatusCode == 504 ||
 			pe.StatusCode == 529
 	}
 	switch err.Error() {
-	case "cloud_rate_limited", "http_503", "http_529":
+	case "cloud_rate_limited", "cloud_timeout", "deadline_exceeded", "http_502", "http_503", "http_504", "http_529", "502", "504":
 		return true
 	default:
 		return false
@@ -79,10 +83,21 @@ func (l *cloudChannelLimiter) nowTime() time.Time {
 	return time.Now().UTC()
 }
 
-// recordSuccess increments the consecutive success counter outside cooldown windows.
-// After cloudChannelConcurrencyRaiseAfter consecutive successes, limit increases by 1
-// up to cloudChannelConcurrencyMax and waiting requests are woken immediately.
+// recordSuccess increments the consecutive success counter by 1 outside cooldown windows.
 func (l *cloudChannelLimiter) recordSuccess() bool {
+	return l.recordSuccessWeight(1)
+}
+
+// recordSuccessWeight increments the consecutive success counter by clamped weight (1..4)
+// outside cooldown windows so multi-segment batches recover faster without spiking to max in one batch.
+func (l *cloudChannelLimiter) recordSuccessWeight(n int) bool {
+	w := n
+	if w < 1 {
+		w = 1
+	}
+	if w > 4 {
+		w = 4
+	}
 	now := l.nowTime()
 	l.mu.Lock()
 	if !l.cooldownUntil.IsZero() && now.Before(l.cooldownUntil) {
@@ -98,7 +113,7 @@ func (l *cloudChannelLimiter) recordSuccess() bool {
 		}
 		return false
 	}
-	l.successStreak++
+	l.successStreak += w
 	if l.successStreak < cloudChannelConcurrencyRaiseAfter {
 		l.mu.Unlock()
 		l.notify(false)

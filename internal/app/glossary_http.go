@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -65,6 +66,17 @@ func (a *App) glossaryListHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	curateState, _ := st.GetGlossaryCurateState()
+	curateSchedule := root.curateScheduleSnapshot(time.Now(), curateState)
+	stateView := map[string]any{
+		"last_cache_created_at": curateState.LastCacheCreatedAt,
+		"last_run_at":           curateState.LastRunAt,
+		"daily_day":             curateState.DailyDay,
+		"daily_calls":           curateState.DailyCalls,
+		"total_runs":            curateState.TotalRuns,
+	}
+	for k, v := range curateSchedule {
+		stateView[k] = v
+	}
 	batches, _ := st.ListGlossaryBatches(30)
 	writeJSON(w, 200, map[string]any{
 		"target_lang":     store.NormalizeTargetLang(lang),
@@ -73,7 +85,8 @@ func (a *App) glossaryListHandler(w http.ResponseWriter, r *http.Request) {
 		"limit":           store.MaxGlossaryEntries,
 		"protected_terms": dedupProtected,
 		"curate_config":   root.effectiveGlossaryCurateConfig(),
-		"curate_state":    curateState,
+		"curate_state":    stateView,
+		"curate_schedule": curateSchedule,
 		"curate_models":   root.listCurateModelOptions(),
 		"batches":         batches,
 	})
@@ -141,6 +154,10 @@ func (a *App) glossarySaveHandler(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "glossary_entry_not_found")
 			return
 		}
+		if errors.Is(err, store.ErrGlossaryTermExists) {
+			fail(w, 409, "glossary_term_exists")
+			return
+		}
 		fail(w, 500, "storage_unavailable")
 		return
 	}
@@ -168,6 +185,10 @@ func (a *App) glossaryDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if err := st.DeleteGlossaryEntry(req.ID); err != nil {
 		if errors.Is(err, store.ErrGlossaryNotFound) {
 			fail(w, 404, "glossary_entry_not_found")
+			return
+		}
+		if errors.Is(err, store.ErrGlossaryTermExists) {
+			fail(w, 409, "glossary_term_exists")
 			return
 		}
 		fail(w, 500, "storage_unavailable")
@@ -252,6 +273,10 @@ func (a *App) glossaryRejectHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrGlossaryNotFound) {
 			fail(w, 404, "glossary_entry_not_found")
+			return
+		}
+		if errors.Is(err, store.ErrGlossaryTermExists) {
+			fail(w, 409, "glossary_term_exists")
 			return
 		}
 		fail(w, 500, "storage_unavailable")
@@ -424,6 +449,7 @@ func (a *App) glossaryCurateConfigHandler(w http.ResponseWriter, r *http.Request
 	}
 	if patch.DailyCallLimit != nil {
 		next.DailyCallLimit = *patch.DailyCallLimit
+		next.DailyCallLimitSet = true
 	}
 	if patch.AutoAdoptMode != nil {
 		next.AutoAdoptMode = strings.TrimSpace(*patch.AutoAdoptMode)
@@ -447,6 +473,7 @@ func (a *App) glossaryCurateConfigHandler(w http.ResponseWriter, r *http.Request
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+	root.wakeGlossaryCurate()
 	writeJSON(w, 200, map[string]any{"ok": true, "curate_config": next})
 }
 

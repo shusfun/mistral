@@ -1,7 +1,9 @@
 // 实时快照合并、状态轮询调度与统计刷新控制器（纯 TS，零 DOM/Preact 依赖）。
-import type { LiveSnapshot, StatusResponse } from "./types";
+import type { RouteHealth } from "./llm-types";
+import type { LiveSnapshot, PrimaryRoute, StatusResponse } from "./types";
 
 export const STATUS_FALLBACK_POLL_MS = 30_000;
+export const SSE_CONNECT_TIMEOUT_MS = 10_000;
 export const STATS_REFRESH_DEBOUNCE_MS = 1000;
 
 export interface TimerApi {
@@ -34,9 +36,67 @@ export function mergeLiveIntoStatus(
   };
 }
 
+/**
+ * 状态拉取与实时推送代际序号守卫：
+ * 飞行中的慢 `loadStatus()` 返回时，若期间已有更新的实时 `status`/`live` 推送到达，
+ * 保留更新的 `primary_route` 与 `route_health` 不回退。
+ */
+export interface StatusGenerationGuard {
+  beginFetch: () => number;
+  recordPush: (patch: { primary_route?: PrimaryRoute; route_health?: Record<string, RouteHealth> }) => void;
+  mergeFetched: (fetchGen: number, fetched: StatusResponse) => StatusResponse;
+  reset: () => void;
+}
+
+export function createStatusGenerationGuard(): StatusGenerationGuard {
+  let seq = 0;
+  let primaryRouteGen = 0;
+  let latestPrimaryRoute: PrimaryRoute | undefined;
+  let routeHealthGen = 0;
+  let latestRouteHealth: Record<string, RouteHealth> | undefined;
+
+  return {
+    beginFetch: () => {
+      seq += 1;
+      return seq;
+    },
+    recordPush: (patch) => {
+      seq += 1;
+      const g = seq;
+      if (patch.primary_route && typeof patch.primary_route === "object") {
+        primaryRouteGen = g;
+        latestPrimaryRoute = patch.primary_route;
+      }
+      if (patch.route_health && typeof patch.route_health === "object") {
+        routeHealthGen = g;
+        latestRouteHealth = patch.route_health;
+      }
+    },
+    mergeFetched: (fetchGen, fetched) => {
+      let next = fetched;
+      if (primaryRouteGen > fetchGen && latestPrimaryRoute) {
+        next = { ...next, primary_route: latestPrimaryRoute };
+      }
+      if (routeHealthGen > fetchGen && latestRouteHealth) {
+        next = { ...next, route_health: latestRouteHealth };
+      }
+      return next;
+    },
+    reset: () => {
+      seq = 0;
+      primaryRouteGen = 0;
+      latestPrimaryRoute = undefined;
+      routeHealthGen = 0;
+      latestRouteHealth = undefined;
+    },
+  };
+}
+
 export interface StatusSyncSchedulerOptions {
   fallbackIntervalMs?: number;
-  timers?: Pick<TimerApi, "setInterval" | "clearInterval">;
+  connectTimeoutMs?: number;
+  timers?: Pick<TimerApi, "setInterval" | "clearInterval"> &
+    Partial<Pick<TimerApi, "setTimeout" | "clearTimeout">>;
   isHidden: () => boolean;
   onRefresh: () => void;
 }
@@ -44,6 +104,7 @@ export interface StatusSyncSchedulerOptions {
 export interface StatusSyncScheduler {
   start: () => void;
   stop: () => void;
+  onSseConnecting: () => void;
   onSseOpen: () => void;
   onSseError: () => void;
   onVisibilityChange: (hidden: boolean) => void;
@@ -52,22 +113,34 @@ export interface StatusSyncScheduler {
 /**
  * `/api/v1/status` 同步调度器：
  * - SSE 连通时零轮询；
- * - SSE 断开且页面可见时按低频（默认 30 秒）轮询，恢复后立即停止并补拉一次；
+ * - SSE 长期停在 CONNECTING（默认超过 10 秒）或断开且页面可见时按低频（默认 30 秒）轮询，恢复后立即停止并补拉一次；
  * - 页面隐藏期间不发任何请求；切回可见时立即拉取一次。
  */
 export function createStatusSyncScheduler(
   options: StatusSyncSchedulerOptions,
 ): StatusSyncScheduler {
   const intervalMs = options.fallbackIntervalMs ?? STATUS_FALLBACK_POLL_MS;
-  const timers = options.timers ?? defaultTimers;
+  const connectTimeoutMs = options.connectTimeoutMs ?? SSE_CONNECT_TIMEOUT_MS;
+  const setIntervalFn = options.timers?.setInterval ?? defaultTimers.setInterval;
+  const clearIntervalFn = options.timers?.clearInterval ?? defaultTimers.clearInterval;
+  const setTimeoutFn = options.timers?.setTimeout ?? defaultTimers.setTimeout;
+  const clearTimeoutFn = options.timers?.clearTimeout ?? defaultTimers.clearTimeout;
   let running = false;
   let sseConnected = false;
   let needsReconnectSync = false;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let connectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const stopConnectTimer = () => {
+    if (connectTimer !== undefined) {
+      clearTimeoutFn(connectTimer);
+      connectTimer = undefined;
+    }
+  };
 
   const stopPoll = () => {
     if (pollTimer !== undefined) {
-      timers.clearInterval(pollTimer);
+      clearIntervalFn(pollTimer);
       pollTimer = undefined;
     }
   };
@@ -75,7 +148,7 @@ export function createStatusSyncScheduler(
   const startPollIfNeeded = () => {
     if (!running || sseConnected || options.isHidden()) return;
     if (pollTimer !== undefined) return;
-    pollTimer = timers.setInterval(() => {
+    pollTimer = setIntervalFn(() => {
       if (!running || sseConnected || options.isHidden()) {
         stopPoll();
         return;
@@ -91,12 +164,23 @@ export function createStatusSyncScheduler(
     },
     stop: () => {
       running = false;
+      stopConnectTimer();
       stopPoll();
+    },
+    onSseConnecting: () => {
+      if (sseConnected || connectTimer !== undefined) return;
+      connectTimer = setTimeoutFn(() => {
+        connectTimer = undefined;
+        if (!running || sseConnected) return;
+        needsReconnectSync = true;
+        startPollIfNeeded();
+      }, connectTimeoutMs);
     },
     onSseOpen: () => {
       const shouldSync = running && needsReconnectSync && !options.isHidden();
       sseConnected = true;
       needsReconnectSync = false;
+      stopConnectTimer();
       stopPoll();
       if (shouldSync) {
         options.onRefresh();
@@ -105,6 +189,7 @@ export function createStatusSyncScheduler(
     onSseError: () => {
       sseConnected = false;
       needsReconnectSync = true;
+      stopConnectTimer();
       startPollIfNeeded();
     },
     onVisibilityChange: (hidden) => {
@@ -131,6 +216,7 @@ export interface StatsRefreshControllerOptions {
 }
 
 export interface StatsRefreshController {
+  onInitialFetchComplete: () => void;
   onVersion: (version: number | undefined, isActive: boolean) => void;
   onActive: (isActive: boolean) => void;
   onWindowChange: () => void;
@@ -140,6 +226,7 @@ export interface StatsRefreshController {
 /**
  * `StatsCard` 刷新控制器：
  * - `stats_version` 变化后固定窗口（默认 1 秒，不重置防饿死）内聚合触发一次静默重拉，不进入加载态；
+ * - 若初始拉取先于首个 `live` 完成且首个 `stats_version > 0`，触发一次补拉避免漏刷首轮翻译；
  * - 隐藏期间只记录待刷新，切回可见时补拉一次；
  * - 切换时间窗时取消挂起的定时刷新并立即触发加载态拉取。
  */
@@ -148,6 +235,7 @@ export function createStatsRefreshController(
 ): StatsRefreshController {
   const debounceMs = options.debounceMs ?? STATS_REFRESH_DEBOUNCE_MS;
   const timers = options.timers ?? defaultTimers;
+  let initialFetchDone = false;
   let lastSeenVersion: number | null = null;
   let lastFetchedVersion: number | null = null;
   let pendingWhileHidden = false;
@@ -173,10 +261,23 @@ export function createStatsRefreshController(
   };
 
   return {
+    onInitialFetchComplete: () => {
+      initialFetchDone = true;
+    },
     onVersion: (version, isActive) => {
       if (disposed || typeof version !== "number" || !Number.isFinite(version)) return;
       if (lastSeenVersion === null) {
         lastSeenVersion = version;
+        if (initialFetchDone && version > 0) {
+          // 初始拉取完成时尚未收到首个 live，且已有翻译产生（version > 0），补拉一次对齐。
+          if (!isActive) {
+            clearTimer();
+            pendingWhileHidden = true;
+            return;
+          }
+          scheduleFetch();
+          return;
+        }
         lastFetchedVersion = version;
         return;
       }

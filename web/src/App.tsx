@@ -45,7 +45,9 @@ import {
 } from "./long-task";
 import { LiveSnapshotContext } from "./live-context";
 import {
+  SSE_CONNECT_TIMEOUT_MS,
   STATUS_FALLBACK_POLL_MS,
+  createStatusGenerationGuard,
   createStatusSyncScheduler,
   mergeLiveIntoStatus,
   type StatusSyncScheduler,
@@ -160,6 +162,8 @@ export function App() {
     () => new Set([routeState.route]),
   );
   const sseRef = useRef<EventSource | null>(null);
+  const desktopReadyRef = useRef(false);
+  const statusGenGuardRef = useRef(createStatusGenerationGuard());
   const syncSchedulerRef = useRef<StatusSyncScheduler | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const seenCompletedOpsRef = useRef<Set<string> | null>(null);
@@ -199,6 +203,8 @@ export function App() {
   const requestLogin = () => {
     sseRef.current?.close();
     sseRef.current = null;
+    desktopReadyRef.current = false;
+    statusGenGuardRef.current.reset();
     setLive(null);
     setSseConnected(false);
     syncSchedulerRef.current?.stop();
@@ -318,15 +324,79 @@ export function App() {
     }
   };
 
+  const applyIncomingStatusPush = (payload: Partial<StatusResponse>) => {
+    if (!payload || typeof payload !== "object") return;
+    checkServerIdentity({ instance: payload.instance, version: payload.version });
+    statusGenGuardRef.current.recordPush({
+      primary_route: payload.primary_route,
+      route_health: payload.route_health,
+    });
+    setData((prev) => {
+      if (!prev) return prev;
+      const loc = prev.settings.language
+        ? normalizeManagerLocale(prev.settings.language)
+        : locale;
+      if (Array.isArray(payload.operations)) {
+        handleIncomingOperations(payload.operations, loc);
+      }
+      return {
+        ...prev,
+        ...(payload.status ? { status: payload.status } : {}),
+        ...(Array.isArray(payload.operations) ? { operations: payload.operations } : {}),
+        ...(payload.deployments ? { deployments: payload.deployments } : {}),
+        ...(payload.ocr ? { ocr: payload.ocr } : {}),
+        ...(payload.extension ? { extension: payload.extension } : {}),
+        ...(payload.channels ? { channels: payload.channels } : {}),
+        ...(payload.route_order ? { route_order: payload.route_order } : {}),
+        ...(payload.primary_route ? { primary_route: payload.primary_route } : {}),
+        ...(payload.route_health ? { route_health: payload.route_health } : {}),
+        ...(typeof payload.cold_start_fastlane === "boolean"
+          ? { cold_start_fastlane: payload.cold_start_fastlane }
+          : {}),
+        ...(typeof payload.cache_fallback_any === "boolean"
+          ? { cache_fallback_any: payload.cache_fallback_any }
+          : {}),
+        ...(payload.extension_version
+          ? { extension_version: payload.extension_version }
+          : {}),
+      };
+    });
+  };
+
+  const applyIncomingLivePush = (payload: LiveSnapshot) => {
+    if (!payload || typeof payload !== "object") return;
+    statusGenGuardRef.current.recordPush({
+      primary_route: payload.primary_route,
+      route_health: payload.route_health,
+    });
+    setLive(payload);
+    setData((prev) => mergeLiveIntoStatus(prev, payload));
+  };
+
+  const loadLiveSnapshot = async () => {
+    try {
+      const snap = await api<LiveSnapshot>("/api/v1/overview/live", undefined, {
+        silent: true,
+      });
+      if (snap && typeof snap === "object") {
+        applyIncomingLivePush(snap);
+      }
+    } catch {
+      // non-fatal: desktop realtime push will deliver updates once available
+    }
+  };
+
   const loadStatus = async (
     trace?: string,
     options?: { silent?: boolean },
   ): Promise<StatusResponse | null> => {
-    const st = await api<StatusResponse>("/api/v1/status", undefined, {
+    const fetchGen = statusGenGuardRef.current.beginFetch();
+    const raw = await api<StatusResponse>("/api/v1/status", undefined, {
       suppressAuthTrigger: true,
       trace,
       silent: options?.silent,
     });
+    const st = statusGenGuardRef.current.mergeFetched(fetchGen, raw);
     checkServerIdentity({ instance: st.instance, version: st.version });
     setData(st);
     setFatalLoadError(null);
@@ -347,9 +417,15 @@ export function App() {
   };
 
   const startLiveStream = () => {
+    if (isDesktopMode) {
+      sseRef.current?.close();
+      sseRef.current = null;
+      return;
+    }
     sseRef.current?.close();
     const es = new EventSource("/api/v1/events");
     sseRef.current = es;
+    syncSchedulerRef.current?.onSseConnecting();
     es.addEventListener("open", () => {
       setSseConnected(true);
       syncSchedulerRef.current?.onSseOpen();
@@ -360,51 +436,8 @@ export function App() {
     });
     es.addEventListener("status", (ev: MessageEvent) => {
       try {
-        const payload = JSON.parse(ev.data) as {
-          status: StatusResponse["status"];
-          operations: OperationItem[];
-          deployments: StatusResponse["deployments"];
-          ocr?: StatusResponse["ocr"];
-          extension_version?: string;
-          extension?: StatusResponse["extension"];
-          channels?: StatusResponse["channels"];
-          route_order?: StatusResponse["route_order"];
-          primary_route?: StatusResponse["primary_route"];
-          route_health?: StatusResponse["route_health"];
-          cold_start_fastlane?: boolean;
-          cache_fallback_any?: boolean;
-          instance?: string;
-          version?: string;
-        };
-        checkServerIdentity({ instance: payload.instance, version: payload.version });
-        setData((prev) => {
-          if (!prev) return prev;
-          const loc = prev.settings.language
-            ? normalizeManagerLocale(prev.settings.language)
-            : locale;
-          handleIncomingOperations(payload.operations || [], loc);
-          return {
-            ...prev,
-            status: payload.status,
-            operations: payload.operations || [],
-            deployments: payload.deployments || prev.deployments,
-            ...(payload.ocr ? { ocr: payload.ocr } : {}),
-            ...(payload.extension ? { extension: payload.extension } : {}),
-            ...(payload.channels ? { channels: payload.channels } : {}),
-            ...(payload.route_order ? { route_order: payload.route_order } : {}),
-            ...(payload.primary_route ? { primary_route: payload.primary_route } : {}),
-            ...(payload.route_health ? { route_health: payload.route_health } : {}),
-            ...(typeof payload.cold_start_fastlane === "boolean"
-              ? { cold_start_fastlane: payload.cold_start_fastlane }
-              : {}),
-            ...(typeof payload.cache_fallback_any === "boolean"
-              ? { cache_fallback_any: payload.cache_fallback_any }
-              : {}),
-            ...(payload.extension_version
-              ? { extension_version: payload.extension_version }
-              : {}),
-          };
-        });
+        const payload = JSON.parse(ev.data) as Partial<StatusResponse>;
+        applyIncomingStatusPush(payload);
       } catch {
         // ignore malformed SSE frame
       }
@@ -412,9 +445,7 @@ export function App() {
     es.addEventListener("live", (ev: MessageEvent) => {
       try {
         const payload = JSON.parse(ev.data) as LiveSnapshot;
-        if (!payload || typeof payload !== "object") return;
-        setLive(payload);
-        setData((prev) => mergeLiveIntoStatus(prev, payload));
+        applyIncomingLivePush(payload);
       } catch {
         // ignore malformed live SSE frame
       }
@@ -436,6 +467,18 @@ export function App() {
           detectDevice({ silent: true }),
         ]);
         await initDesktopBridge(st.platform, {
+          onStatusEvent: (payload) => {
+            applyIncomingStatusPush(payload);
+          },
+          onLiveEvent: (payload) => {
+            applyIncomingLivePush(payload);
+          },
+          onBridgeReady: () => {
+            desktopReadyRef.current = true;
+            setSseConnected(true);
+            syncSchedulerRef.current?.onSseOpen();
+            void loadLiveSnapshot();
+          },
           onUpdateChecked: (payload) => {
             setRouteState({ route: "updates", subPath: "" });
             setTrayUpdateCheck({ ...payload });
@@ -450,7 +493,17 @@ export function App() {
             }
           },
         });
-        startLiveStream();
+        if (isDesktopMode) {
+          if (!desktopReadyRef.current) {
+            // Re-login after bridge was already initialized once
+            desktopReadyRef.current = true;
+            setSseConnected(true);
+            syncSchedulerRef.current?.onSseOpen();
+            void loadLiveSnapshot();
+          }
+        } else {
+          startLiveStream();
+        }
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -490,6 +543,7 @@ export function App() {
     let active = true;
     const scheduler = createStatusSyncScheduler({
       fallbackIntervalMs: STATUS_FALLBACK_POLL_MS,
+      connectTimeoutMs: SSE_CONNECT_TIMEOUT_MS,
       isHidden: () => document.hidden,
       onRefresh: () => {
         void loadStatus(undefined, { silent: true }).catch((err) => {
@@ -501,10 +555,16 @@ export function App() {
     });
     syncSchedulerRef.current = scheduler;
     scheduler.start();
-    if (sseRef.current?.readyState === EventSource.OPEN) {
+    if (isDesktopMode) {
+      if (desktopReadyRef.current) {
+        scheduler.onSseOpen();
+      }
+    } else if (sseRef.current?.readyState === EventSource.OPEN) {
       scheduler.onSseOpen();
     } else if (sseRef.current?.readyState === EventSource.CLOSED) {
       scheduler.onSseError();
+    } else if (sseRef.current?.readyState === EventSource.CONNECTING) {
+      scheduler.onSseConnecting();
     }
 
     const onVisibility = () => {
@@ -1079,6 +1139,8 @@ export function App() {
                           onManagerQuit={() => {
                             sseRef.current?.close();
                             sseRef.current = null;
+                            desktopReadyRef.current = false;
+                            statusGenGuardRef.current.reset();
                             setLive(null);
                             setSseConnected(false);
                             syncSchedulerRef.current?.stop();

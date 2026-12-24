@@ -480,19 +480,36 @@ func (a *App) resolveRoutePlan(routing, modelParam string) (scopes []string, rou
 	return scopes, routes, target
 }
 
+func (a *App) newBoundBreakerRegistry() *breakerRegistry {
+	root := a.root()
+	br := newBreakerRegistry()
+	br.onChange = func(urgent bool) {
+		if urgent {
+			root.notifyStatusAndLiveUrgent()
+		} else {
+			root.markLiveDirty()
+		}
+	}
+	return br
+}
+
 func (a *App) ensureBreakers() *breakerRegistry {
 	root := a.root()
 	root.mu.Lock()
 	if root.breakers == nil {
-		br := newBreakerRegistry()
-		br.onChange = func(urgent bool) {
-			if urgent {
-				root.notifyStatusAndLiveUrgent()
-			} else {
-				root.markLiveDirty()
+		root.breakers = root.newBoundBreakerRegistry()
+	} else {
+		root.breakers.mu.Lock()
+		if root.breakers.onChange == nil {
+			root.breakers.onChange = func(urgent bool) {
+				if urgent {
+					root.notifyStatusAndLiveUrgent()
+				} else {
+					root.markLiveDirty()
+				}
 			}
 		}
-		root.breakers = br
+		root.breakers.mu.Unlock()
 	}
 	br := root.breakers
 	root.mu.Unlock()
@@ -1017,7 +1034,9 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	health["local"] = lh
 	for _, ch := range channels {
 		h := channelRouteHealth(ch, inOrder[ch.ID], br)
-		if lim := limiters[ch.ID]; lim != nil {
+		if !ch.Enabled || !isChannelConfigured(ch) || ch.Kind == "deepl" {
+			h.ConcurrencyLimit = 0
+		} else if lim := limiters[ch.ID]; lim != nil {
 			var cdUntil time.Time
 			h.ConcurrencyLimit, h.Active, h.Waiting, h.SuccessStreak, cdUntil = lim.snapshotDetail()
 			if !cdUntil.IsZero() {

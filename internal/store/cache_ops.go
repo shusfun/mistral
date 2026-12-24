@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"math"
 	"sort"
@@ -45,8 +46,86 @@ type ClearCacheOpts struct {
 	All     bool
 }
 
+const glossaryScopeSuffixLen = 14 // "-g" + 12 lowercase hex chars
+
+// extractGlossarySuffix returns the trailing "-g[0-9a-f]{12}" suffix of scope, or "".
+func extractGlossarySuffix(scope string) string {
+	if len(scope) < glossaryScopeSuffixLen {
+		return ""
+	}
+	suf := scope[len(scope)-glossaryScopeSuffixLen:]
+	if suf[0] != '-' || suf[1] != 'g' {
+		return ""
+	}
+	for i := 2; i < glossaryScopeSuffixLen; i++ {
+		c := suf[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return suf
+}
+
+// BaseScopeWithoutGlossary strips a trailing "-g[0-9a-f]{12}" glossary digest suffix.
+func BaseScopeWithoutGlossary(scope string) string {
+	if extractGlossarySuffix(scope) != "" {
+		return scope[:len(scope)-glossaryScopeSuffixLen]
+	}
+	return scope
+}
+
+func requiredGlossarySuffixes(itemScopes []string, cloudOnly bool) map[string]bool {
+	var out map[string]bool
+	for _, sc := range itemScopes {
+		if cloudOnly && isLocalScope(sc) {
+			continue
+		}
+		if suf := extractGlossarySuffix(sc); suf != "" {
+			if out == nil {
+				out = make(map[string]bool, 2)
+			}
+			out[suf] = true
+		}
+	}
+	return out
+}
+
+func matchGlossaryFallbackScope(candScope string, required map[string]bool) bool {
+	suf := extractGlossarySuffix(candScope)
+	if len(required) == 0 {
+		return suf == ""
+	}
+	return required[suf]
+}
+
+// glossarySuffixSQLClause returns an SQL predicate (starting with " AND ") and args
+// so ORDER BY created_at DESC LIMIT 5 only considers scopes matching the required glossary suffix.
+func glossarySuffixSQLClause(required map[string]bool) (string, []any) {
+	if len(required) == 0 {
+		return ` AND NOT (length(scope) >= 14 AND substr(scope, -14) GLOB '-g[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')`, nil
+	}
+	if len(required) == 1 {
+		for suf := range required {
+			return ` AND length(scope) >= 14 AND substr(scope, -14) = ?`, []any{suf}
+		}
+	}
+	sufs := make([]string, 0, len(required))
+	for suf := range required {
+		sufs = append(sufs, suf)
+	}
+	sort.Strings(sufs)
+	placeholders := make([]string, len(sufs))
+	args := make([]any, len(sufs))
+	for i, suf := range sufs {
+		placeholders[i] = "?"
+		args[i] = suf
+	}
+	return ` AND length(scope) >= 14 AND substr(scope, -14) IN (` + strings.Join(placeholders, ",") + `)`, args
+}
+
 // ParseScopeRouteAndModel extracts route_id and model from a cache scope string.
 func ParseScopeRouteAndModel(scope string) (routeID, model string) {
+	scope = BaseScopeWithoutGlossary(scope)
 	if strings.HasPrefix(scope, "local:") {
 		rest := strings.TrimPrefix(scope, "local:")
 		if idx := strings.LastIndex(rest, ":"); idx > 0 {
@@ -93,6 +172,7 @@ func (s *Store) recordBlockHit(blockID string) {
 const maxCacheStatsScopes = 256
 
 func (s *Store) recordScopeStat(scope string, hit bool) {
+	scope = BaseScopeWithoutGlossary(strings.TrimSpace(scope))
 	if scope == "" {
 		return
 	}
@@ -153,6 +233,7 @@ func (s *Store) CacheStats() (CacheStats, error) {
 	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes), 0) FROM model_blocks`).Scan(&usedBytes)
 
 	byScope := make(map[string]*CacheScopeStat)
+	rawBytesByBase := make(map[string]float64)
 	rows, err := s.db.Query(`
 		SELECT mc.scope, COUNT(*), COALESCE(SUM(mb.bytes * 1.0 / bc.cnt), 0)
 		FROM model_cache mc
@@ -169,19 +250,28 @@ func (s *Store) CacheStats() (CacheStats, error) {
 		var entries int64
 		var b float64
 		if err := rows.Scan(&sc, &entries, &b); err == nil {
-			byScope[sc] = &CacheScopeStat{
-				Scope:   sc,
-				Entries: entries,
-				Bytes:   int64(math.Round(b)),
+			base := BaseScopeWithoutGlossary(sc)
+			st := byScope[base]
+			if st == nil {
+				st = &CacheScopeStat{Scope: base}
+				byScope[base] = st
 			}
+			st.Entries += entries
+			rawBytesByBase[base] += b
 		}
 	}
 	_ = rows.Close()
+	for base, b := range rawBytesByBase {
+		if st := byScope[base]; st != nil {
+			st.Bytes = int64(math.Round(b))
+		}
+	}
 
 	for sc, c := range statsCopy {
-		if st := byScope[sc]; st != nil {
-			st.Hits = c.hits
-			st.Misses = c.misses
+		base := BaseScopeWithoutGlossary(sc)
+		if st := byScope[base]; st != nil {
+			st.Hits += c.hits
+			st.Misses += c.misses
 		}
 	}
 
@@ -267,22 +357,44 @@ func (s *Store) MigrateLegacyScopes(mappings []LegacyScopeMapping) (int64, error
 	return moved, nil
 }
 
+func (s *Store) ClearCacheByRouteModel(ctx context.Context, routeID, model string) (int64, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	rid := strings.TrimSpace(routeID)
+	mod := strings.TrimSpace(model)
+	if rid == "" || mod == "" {
+		return 0, errors.New("invalid_clear_target")
+	}
+	cleared, _, err := s.ClearCache(ClearCacheOpts{RouteID: rid, Model: mod})
+	return cleared, err
+}
+
 func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
+
+	targetScope := strings.TrimSpace(opts.Scope)
+	targetRouteID := strings.TrimSpace(opts.RouteID)
+	targetModel := strings.TrimSpace(opts.Model)
+	hasRouteModel := targetRouteID != "" && targetModel != ""
 
 	setCount := 0
 	if opts.All {
 		setCount++
 	}
-	if strings.TrimSpace(opts.Scope) != "" {
+	if targetScope != "" {
 		setCount++
 	}
-	if strings.TrimSpace(opts.RouteID) != "" {
+	if hasRouteModel {
 		setCount++
-	}
-	if strings.TrimSpace(opts.Model) != "" {
-		setCount++
+	} else {
+		if targetRouteID != "" {
+			setCount++
+		}
+		if targetModel != "" {
+			setCount++
+		}
 	}
 	if setCount != 1 {
 		return 0, false, errors.New("invalid_clear_target")
@@ -302,25 +414,36 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 	}
 
 	matchScope := func(sc string) bool {
-		if opts.Scope != "" {
-			return sc == strings.TrimSpace(opts.Scope)
+		if targetScope != "" {
+			if extractGlossarySuffix(targetScope) != "" {
+				return sc == targetScope
+			}
+			return sc == targetScope || BaseScopeWithoutGlossary(sc) == targetScope
 		}
-		if opts.RouteID != "" {
-			rid := strings.TrimSpace(opts.RouteID)
-			if rid == "local" {
+		if hasRouteModel {
+			rid, m := ParseScopeRouteAndModel(sc)
+			return rid == targetRouteID && m == targetModel
+		}
+		if targetRouteID != "" {
+			if targetRouteID == "local" {
 				return strings.HasPrefix(sc, "local:")
 			}
-			return strings.HasPrefix(sc, "cloud:"+rid+":")
+			return strings.HasPrefix(sc, "cloud:"+targetRouteID+":")
 		}
-		if opts.Model != "" {
+		if targetModel != "" {
 			_, m := ParseScopeRouteAndModel(sc)
-			return m == strings.TrimSpace(opts.Model)
+			return m == targetModel
 		}
 		return false
 	}
 
-	// Collect matching scopes from DB.
-	rows, err := s.db.Query(`SELECT DISTINCT scope FROM model_cache`)
+	// Collect matching scopes from all model cache tables (including derived indexes).
+	rows, err := s.db.Query(`
+		SELECT DISTINCT scope FROM model_cache
+		UNION
+		SELECT DISTINCT scope FROM model_cache_norm
+		UNION
+		SELECT DISTINCT scope FROM cache_templates WHERE channel != 'pack'`)
 	if err != nil {
 		return 0, false, err
 	}
@@ -341,12 +464,12 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 			delete(s.pending, k)
 			if it.normCompound != "" {
 				if pn, ok := s.pendingNorm[it.normCompound]; ok && pn.ownerCompound == k {
-					delete(s.pendingNorm, it.normCompound)
+					s.deletePendingNormLocked(it.normHex, it.normCompound)
 				}
 			}
 			if it.tplCompound != "" {
 				if pt, ok := s.pendingTpl[it.tplCompound]; ok && pt.ownerCompound == k {
-					delete(s.pendingTpl, it.tplCompound)
+					s.deletePendingTplLocked(it.tplHex, it.tplCompound)
 				}
 			}
 		}
@@ -373,15 +496,21 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 	var deleted int64
 	affectedBlocks := map[string]bool{}
 	for _, sc := range targetScopes {
-		bRows, bErr := tx.Query(`SELECT DISTINCT block_id FROM model_cache WHERE scope = ?`, sc)
-		if bErr == nil {
-			for bRows.Next() {
-				var bid string
-				if bRows.Scan(&bid) == nil && bid != "" {
-					affectedBlocks[bid] = true
+		for _, bq := range []string{
+			`SELECT DISTINCT block_id FROM model_cache WHERE scope = ?`,
+			`SELECT DISTINCT block_id FROM model_cache_norm WHERE scope = ?`,
+			`SELECT DISTINCT block_id FROM cache_templates WHERE scope = ? AND channel != 'pack'`,
+		} {
+			bRows, bErr := tx.Query(bq, sc)
+			if bErr == nil {
+				for bRows.Next() {
+					var bid string
+					if bRows.Scan(&bid) == nil && bid != "" {
+						affectedBlocks[bid] = true
+					}
 				}
+				_ = bRows.Close()
 			}
-			_ = bRows.Close()
 		}
 		res, err := tx.Exec(`DELETE FROM model_cache WHERE scope = ?`, sc)
 		if err != nil {
@@ -401,27 +530,37 @@ func (s *Store) ClearCache(opts ClearCacheOpts) (int64, bool, error) {
 		}
 	}
 
-	var orphanModelBlocks []string
-	for bid := range affectedBlocks {
-		var cnt int
-		_ = tx.QueryRow(`SELECT COUNT(*) FROM model_cache WHERE block_id = ?`, bid).Scan(&cnt)
-		if cnt == 0 {
-			if _, err := tx.Exec(`DELETE FROM model_blocks WHERE block_id = ?`, bid); err != nil {
-				_ = tx.Rollback()
-				return 0, false, err
+	orphanModelBlocks, err := cleanupOrphanModelBlocksTx(tx, s.decoded, affectedBlocks)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, false, err
+	}
+
+	// If clearing a single glossary-suffixed scope emptied its base scope, drop its stats too.
+	var staleBaseStat string
+	if targetScope != "" {
+		base := BaseScopeWithoutGlossary(targetScope)
+		if base != targetScope {
+			var alive int
+			if err := tx.QueryRow(
+				`SELECT COUNT(*) FROM model_cache WHERE scope = ? OR (length(scope) = ? AND substr(scope, 1, ?) = ? AND substr(scope, -14) GLOB '-g[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')`,
+				base, len(base)+glossaryScopeSuffixLen, len(base), base,
+			).Scan(&alive); err == nil && alive == 0 {
+				staleBaseStat = base
 			}
-			orphanModelBlocks = append(orphanModelBlocks, bid)
-			deleteUnreferencedBlockTx(tx, s.decoded, bid)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
-	if len(orphanModelBlocks) > 0 {
+	if len(orphanModelBlocks) > 0 || staleBaseStat != "" {
 		s.mu.Lock()
 		for _, bid := range orphanModelBlocks {
 			delete(s.dirtyUsed, bid)
+		}
+		if staleBaseStat != "" {
+			delete(s.cacheStats, staleBaseStat)
 		}
 		s.mu.Unlock()
 	}

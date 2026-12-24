@@ -21,6 +21,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
+type downloadProgressKey struct{}
+
+type downloadProgressFunc func(done, total int64)
+
 type provider struct {
 	manager       *app.App
 	fetchManifest func(context.Context) (update.Manifest, error)
@@ -112,6 +116,8 @@ func (p *provider) Download(ctx context.Context, r *updater.Release, dst io.Writ
 		headers.Set("traceparent", trace)
 	}
 	source := ""
+	dlProgress, _ := ctx.Value(downloadProgressKey{}).(downloadProgressFunc)
+	total := r.Artifact.Size
 	err := download.Download(ctx, download.Request{KeepSourceOrder: true, OnSourceResult: func(host string, elapsed time.Duration, err error) {
 		cause := ""
 		if err != nil {
@@ -143,7 +149,17 @@ func (p *provider) Download(ctx context.Context, r *updater.Release, dst io.Writ
 			}
 			update.Phase(ctx, phase, source)
 		},
-		OnProgress: func(v download.Progress) { progress(v.Done, v.Total) }})
+		OnProgress: func(v download.Progress) {
+			if v.Total > 0 {
+				total = v.Total
+			}
+			if dlProgress != nil {
+				dlProgress(v.Done, total)
+			}
+			if progress != nil {
+				progress(0, total)
+			}
+		}})
 	if err != nil {
 		return err
 	}
@@ -153,6 +169,12 @@ func (p *provider) Download(ctx context.Context, r *updater.Release, dst io.Writ
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(dst, f)
+	copied, err := io.Copy(dst, f)
+	if err == nil && progress != nil {
+		if total <= 0 {
+			total = copied
+		}
+		progress(copied, total)
+	}
 	return err
 }

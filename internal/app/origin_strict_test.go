@@ -13,11 +13,11 @@ type fakeDesktopShowRoute struct {
 	lastRoute string
 }
 
-func (f *fakeDesktopShowRoute) Ready() bool                                     { return true }
-func (f *fakeDesktopShowRoute) Show()                                           { f.shows++ }
-func (f *fakeDesktopShowRoute) ShowRoute(route string)                          { f.shows++; f.lastRoute = route }
-func (f *fakeDesktopShowRoute) RefreshMenus()                                   {}
-func (f *fakeDesktopShowRoute) CheckUpdate(context.Context) (any, error)        { return nil, nil }
+func (f *fakeDesktopShowRoute) Ready() bool                                         { return true }
+func (f *fakeDesktopShowRoute) Show()                                               { f.shows++ }
+func (f *fakeDesktopShowRoute) ShowRoute(route string)                              { f.shows++; f.lastRoute = route }
+func (f *fakeDesktopShowRoute) RefreshMenus()                                       {}
+func (f *fakeDesktopShowRoute) CheckUpdate(context.Context) (any, error)            { return nil, nil }
 func (f *fakeDesktopShowRoute) InstallUpdate(context.Context, string, string) error { return nil }
 
 func TestStrictOriginAndHostAndCORS(t *testing.T) {

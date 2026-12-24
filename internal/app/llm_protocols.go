@@ -350,16 +350,28 @@ type llmCallOptions struct {
 	disableThinking       bool
 	useThinkingLevel      bool
 	isLocal               bool
+	isBatch               bool
 	skipSegmentValidation bool
 	targetLang            string
+	protectedTerms        []string
 }
 
 func buildLLMCallOptions(params ChannelParams, source string, adaptations []string) llmCallOptions {
+	return buildLLMCallOptionsEx(params, source, adaptations, false, nil)
+}
+
+func buildLLMCallOptionsEx(params ChannelParams, source string, adaptations []string, isBatch bool, protectedTerms []string) llmCallOptions {
+	maxTok := resolveMaxTokens(params.MaxTokens, source)
+	if isBatch {
+		maxTok = resolveBatchMaxTokens(params.MaxTokens, source)
+	}
 	opts := llmCallOptions{
 		temp:            params.Temperature,
 		sendTemp:        params.TemperatureSet,
-		maxTokens:       resolveMaxTokens(params.MaxTokens, source),
+		maxTokens:       maxTok,
 		disableThinking: params.DisableThinking,
+		isBatch:         isBatch,
+		protectedTerms:  protectedTerms,
 	}
 	if opts.temp < 0 {
 		opts.temp = 0
@@ -778,6 +790,20 @@ func resolveMaxTokens(param int, source string) int {
 	return n
 }
 
+func resolveBatchMaxTokens(param int, source string) int {
+	est := estimateSourceTokens(source)*3 + 512
+	if est < 1024 {
+		est = 1024
+	}
+	if est > 8192 {
+		est = 8192
+	}
+	if param > est {
+		return param
+	}
+	return est
+}
+
 func stripCodeFences(txt string) string {
 	txt = strings.TrimSpace(txt)
 	if strings.HasPrefix(txt, "```") && strings.HasSuffix(txt, "```") {
@@ -904,7 +930,11 @@ func callLLMProtocolWithAdaptations(ctx context.Context, proto, baseURL, apiKey,
 }
 
 func callLLMProtocolWithPromptAndAdaptations(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, targetLang, trace string, params ChannelParams, existingAdaptations []string, skipValidation bool) (chatUsageResult, []string, error) {
-	opts := buildLLMCallOptions(params, source, existingAdaptations)
+	return callLLMProtocolWithPromptAndAdaptationsEx(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, params, existingAdaptations, skipValidation, false, nil)
+}
+
+func callLLMProtocolWithPromptAndAdaptationsEx(ctx context.Context, proto, baseURL, apiKey, modelID string, prompt TranslationPrompt, source, targetLang, trace string, params ChannelParams, existingAdaptations []string, skipValidation, isBatch bool, protectedTerms []string) (chatUsageResult, []string, error) {
+	opts := buildLLMCallOptionsEx(params, source, existingAdaptations, isBatch, protectedTerms)
 	opts.skipSegmentValidation = skipValidation
 	opts.targetLang = targetLang
 	var learned []string
@@ -974,6 +1004,10 @@ func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, model
 }
 
 func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, modelID string, prompt TranslationPrompt, source, targetLang, trace string, persist, skipValidation bool) (chatUsageResult, string, []string, error) {
+	return a.callLLMChannelWithPromptOptsEx(ctx, ch, modelID, prompt, source, targetLang, trace, persist, skipValidation, false, nil)
+}
+
+func (a *App) callLLMChannelWithPromptOptsEx(ctx context.Context, ch Channel, modelID string, prompt TranslationPrompt, source, targetLang, trace string, persist, skipValidation, isBatch bool, protectedTerms []string) (chatUsageResult, string, []string, error) {
 	baseURL, _, err := NormalizeLLMBaseURL(ch.BaseURL)
 	if err != nil {
 		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
@@ -994,7 +1028,7 @@ func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, mode
 	var errs []error
 	var attempts []protocolAttempt
 	for idx, proto := range candidates {
-		res, learned, callErr := callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, ch.Params, existingAdaptations, skipValidation)
+		res, learned, callErr := callLLMProtocolWithPromptAndAdaptationsEx(ctx, proto, baseURL, apiKey, modelID, prompt, source, targetLang, trace, ch.Params, existingAdaptations, skipValidation, isBatch, protectedTerms)
 		if callErr == nil {
 			if persist {
 				detProto := ""

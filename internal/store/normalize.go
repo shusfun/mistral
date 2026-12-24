@@ -64,11 +64,11 @@ func InferScriptLang(text string) string {
 			return "ja"
 		case r >= 0xac00 && r <= 0xd7af:
 			return "ko"
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= 0x00c0 && r <= 0x024f):
 			latin++
 		case r >= 0x3400 && r <= 0x9fff:
 			han++
-		case (r >= 0x00c0 && r <= 0x024f) || (r >= 0x0370 && r <= 0x052f) || (r >= 0x0600 && r <= 0x06ff):
+		case (r >= 0x0370 && r <= 0x052f) || (r >= 0x0600 && r <= 0x06ff):
 			other++
 		}
 	}

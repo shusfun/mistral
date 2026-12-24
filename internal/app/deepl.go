@@ -119,6 +119,10 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 }
 
 func callDeepLSingleWithMeta(ctx context.Context, customURL, apiKey, source, targetLang, trace string) (deepLResult, error) {
+	return callDeepLSingleWithMetaTerms(ctx, customURL, apiKey, source, targetLang, trace, nil)
+}
+
+func callDeepLSingleWithMetaTerms(ctx context.Context, customURL, apiKey, source, targetLang, trace string, protectedTerms []string) (deepLResult, error) {
 	key := strings.TrimSpace(apiKey)
 	if key == "" {
 		return deepLResult{}, errors.New("deepl_key_required")
@@ -203,8 +207,8 @@ func callDeepLSingleWithMeta(ctx context.Context, customURL, apiKey, source, tar
 		return deepLResult{}, errors.New("invalid_response")
 	}
 	decoded := DecodeDeepLXML(parsed.Translations[0].Text, tokens)
-	if looksLikeNonTranslation(source, decoded, targetLang) {
-		return deepLResult{}, errors.New(errCodeCloudNonTranslation)
+	if looksLikeNonTranslationWithTerms(source, decoded, targetLang, protectedTerms) {
+		return deepLResult{}, newNonTranslationError(source, decoded, targetLang, protectedTerms, chatUsageResult{}, false)
 	}
 	if !ValidTranslatedSegment(source, decoded) {
 		return deepLResult{}, errors.New("invalid_response")

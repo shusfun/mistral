@@ -171,7 +171,7 @@ func (a *App) callChatModelSingle(ctx context.Context, endpoint, bearer, modelID
 		if err != nil {
 			return "", err
 		}
-		if looksLikeNonTranslation(source, translated, targetLang) {
+		if looksLikeNonTranslationWithTerms(source, translated, targetLang, a.customProtectedTerms()) {
 			if bearer == "" {
 				return "", errLocalNonTranslation
 			}
@@ -331,10 +331,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return "", "", errors.New("cancelled")
 		}
 		defer chSem.release()
-		if segStat != nil {
-			segStat.req(rt.id, rt.model, 1)
+		tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
+		if segStat != nil && callsMade > 0 {
+			segStat.req(rt.id, rt.model, callsMade)
 		}
-		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -661,12 +661,36 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Pre-translate multi-segment batches on the first route when it is a batchable cloud LLM channel.
-	if len(routes) > 0 && canBatchCloudRoute(routes[0]) && canSendCloud() && len(pending) > 1 {
-		rt := routes[0]
-		planItems := make([]batchPlanItem, len(pending))
+	// Pre-translate multi-segment batches on the first currently available route when it is a batchable cloud LLM channel.
+	brAll := root.ensureBreakers()
+	batchRouteIdx := -1
+	for rIdx, rt := range routes {
+		if brAll.isRouteAvailableNow(rt.id) {
+			batchRouteIdx = rIdx
+			break
+		}
+	}
+	if batchRouteIdx >= 0 && canBatchCloudRoute(routes[batchRouteIdx]) && canSendCloud() && len(pending) > 1 {
+		rt := routes[batchRouteIdx]
+		// Deduplicate identical source+glossary pairs so sync multi-segment batching translates each unique line once.
+		type syncGroup struct {
+			leaderPendingIdx int
+			memberIdxs       []int
+		}
+		groups := make([]syncGroup, 0, len(pending))
+		groupByKey := make(map[string]int, len(pending))
 		for k, p := range pending {
-			planItems[k] = batchPlanItem{Priority: 0, Runes: utf8.RuneCountInString(p.seg)}
+			gKey := p.seg + "\x00" + p.segSuffix
+			if gi, exists := groupByKey[gKey]; exists {
+				groups[gi].memberIdxs = append(groups[gi].memberIdxs, k)
+			} else {
+				groupByKey[gKey] = len(groups)
+				groups = append(groups, syncGroup{leaderPendingIdx: k, memberIdxs: []int{k}})
+			}
+		}
+		planItems := make([]batchPlanItem, len(groups))
+		for gi, g := range groups {
+			planItems[gi] = batchPlanItem{Priority: 0, Runes: utf8.RuneCountInString(pending[g.leaderPendingIdx].seg)}
 		}
 		for _, pb := range planCloudBatches(planItems) {
 			if len(pb) < 2 {
@@ -684,10 +708,12 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			br := root.ensureBreakers()
-			ok, isProbe := br.allow(rt.id)
+			ok, isProbe := br.allowOrWaitProbe(r.Context(), rt.id)
 			if !ok {
-				for _, k := range pb {
-					pending[k].prefilledErr = errors.New("route_unavailable")
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledErr = errors.New("route_unavailable")
+					}
 				}
 				continue
 			}
@@ -697,19 +723,22 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				if isProbe {
 					br.releaseProbe(rt.id)
 				}
-				for _, k := range pb {
-					pending[k].prefilledErr = errors.New("cancelled")
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledErr = errors.New("cancelled")
+					}
 				}
 				continue
 			}
 			sources := make([]string, len(pb))
 			glossaryLists := make([][]store.GlossaryEntry, len(pb))
-			for j, k := range pb {
-				sources[j] = pending[k].seg
-				glossaryLists[j] = pending[k].matchedGlossary
+			for j, gi := range pb {
+				pk := groups[gi].leaderPendingIdx
+				sources[j] = pending[pk].seg
+				glossaryLists[j] = pending[pk].matchedGlossary
 			}
 			bRes := root.translateCloudBatchOpts(r.Context(), rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
-			pending[pb[0]].segStat.req(rt.id, rt.model, bRes.calls)
+			pending[groups[pb[0]].leaderPendingIdx].segStat.req(rt.id, rt.model, bRes.calls)
 			if bRes.err != nil {
 				if isPermanentRouteError(bRes.err) {
 					br.recordPermanentDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey))
@@ -722,23 +751,36 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 					br.releaseProbe(rt.id)
 				}
 				chLim.sem.release()
-				for _, k := range pb {
-					pending[k].segStat.fail(rt.id, rt.model, bRes.err)
-					pending[k].prefilledErr = bRes.err
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].segStat.fail(rt.id, rt.model, bRes.err)
+						pending[k].prefilledErr = bRes.err
+					}
 				}
 				continue
 			}
+			if bRes.parsed.wholeFailed {
+				if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				chLim.sem.release()
+				continue
+			}
+			validCount := 0
+			for j, gi := range pb {
+				if bRes.parsed.valid[j] {
+					validCount++
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledTr = bRes.parsed.translations[j]
+						pending[k].prefilledOK = true
+					}
+				}
+			}
 			br.recordSuccess(rt.id)
-			if chLim.recordSuccess() {
+			if chLim.recordSuccessWeight(validCount) {
 				root.notifyEventSubscribers()
 			}
 			chLim.sem.release()
-			for j, k := range pb {
-				if bRes.parsed.valid[j] {
-					pending[k].prefilledTr = bRes.parsed.translations[j]
-					pending[k].prefilledOK = true
-				}
-			}
 		}
 	}
 
@@ -772,7 +814,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for rIdx, rt := range routes {
-			if rIdx == 0 && p.prefilledOK {
+			if rIdx == batchRouteIdx && p.prefilledOK {
 				segStat.ok(rt.id, rt.model)
 				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
 					if missed := countGlossaryMisses(p.prefilledTr, matchedGlossary); missed > 0 {
@@ -788,7 +830,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				}
 				break
 			}
-			if rIdx == 0 && p.prefilledErr != nil {
+			if rIdx == batchRouteIdx && p.prefilledErr != nil {
 				firstFail = p.prefilledErr.Error()
 				recordCandidate("cloud", rt.id, p.prefilledErr)
 				continue

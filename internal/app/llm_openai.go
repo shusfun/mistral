@@ -53,11 +53,8 @@ func callOpenAIChat(ctx context.Context, endpoint, apiKey, modelID string, promp
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
-			if opts.isLocal {
-				return chatUsageResult{}, errLocalNonTranslation
-			}
-			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
+			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
 		}
 		if !ValidTranslatedSegment(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
@@ -100,11 +97,8 @@ func callOpenAIResponses(ctx context.Context, endpoint, apiKey, modelID string, 
 		return chatUsageResult{}, err
 	}
 	if !opts.skipSegmentValidation {
-		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
-			if opts.isLocal {
-				return chatUsageResult{}, errLocalNonTranslation
-			}
-			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		if looksLikeNonTranslationWithTerms(source, out.text, opts.targetLang, opts.protectedTerms) {
+			return chatUsageResult{}, newNonTranslationError(source, out.text, opts.targetLang, opts.protectedTerms, out, opts.isLocal)
 		}
 		if !ValidTranslatedSegment(source, out.text) {
 			return chatUsageResult{}, errors.New("invalid_response")
@@ -139,9 +133,9 @@ func extractOpenAIResponsesWithUsage(body []byte, sourceChars int) (chatUsageRes
 			}
 		}
 	}
-	txt := stripCodeFences(b.String())
+	txt := stripWrappedSourceDelimiters(stripCodeFences(b.String()))
 	if txt == "" {
-		txt = stripCodeFences(parsed.OutputText)
+		txt = stripWrappedSourceDelimiters(stripCodeFences(parsed.OutputText))
 	}
 	if txt == "" {
 		return chatUsageResult{}, errors.New("empty_response")

@@ -171,7 +171,12 @@ export function ChannelsPage({
   }, [pushSignature]);
 
   const health: Record<string, RouteHealth> = { ...(state?.health || {}), ...(data.route_health || {}) };
-  const anyCooldown = Object.values(health).some((h) => h.state === "cooldown");
+  const initialNow = Date.now();
+  const anyCooldown = Object.values(health).some(
+    (h) =>
+      h.state === "cooldown" ||
+      (typeof h.limit_cooldown_until === "string" && Date.parse(h.limit_cooldown_until) > initialNow),
+  );
   const now = useNow(active && anyCooldown);
 
   const rows = useMemo<RouteRow[]>(() => {
@@ -517,7 +522,9 @@ export function ChannelsPage({
         : "";
     const fbError = fb && fb.tone !== "ok" ? fb.text : "";
     const sub = local ? local.sub : fbError || subError || hostOf(ch!.base_url);
-    const concurrencyLine = !isLocal ? formatConcurrencyLine(h, en) : "";
+    const concurrencyLine = !isLocal
+      ? formatConcurrencyLine(h, en, { enabled, kind: ch!.kind, now })
+      : "";
     const humanHealthDetail = normalizeErrorDetail(h?.last_error_detail);
     const subTitle = [sub, local?.detail || fb?.detail || humanHealthDetail].filter(Boolean).join(" · ");
     const subTone: "error" | "warn" | undefined = isLocal

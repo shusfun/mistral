@@ -1,6 +1,6 @@
 // 概览页纯逻辑：模式判定、异常路由置前露出、冷却检测、指标格式化与「最近活动」折叠持久化。
 // 零 DOM / Preact 运行时依赖，供单测直接覆盖。
-import type { RouteHealth } from "./llm-types";
+import { LOCAL_ROUTE_ID, type ChannelView, type RouteHealth } from "./llm-types";
 import type { LiveRecentSegment, PrimaryRoute, RouteId } from "./types";
 import type { Tone } from "./ui/primitives";
 
@@ -14,6 +14,122 @@ export function resolveOverviewMode(primaryRoute?: PrimaryRoute | null): Overvie
   if (primaryRoute?.kind === "cloud") return "cloud";
   if (primaryRoute?.kind === "local") return "local";
   return "none";
+}
+
+function findConfiguredFirstCloud(
+  routeOrder: readonly string[],
+  channels: readonly ChannelView[],
+): ChannelView | null {
+  const byId = new Map(channels.map((c) => [c.id, c]));
+  for (const id of routeOrder) {
+    if (id === LOCAL_ROUTE_ID) break;
+    const ch = byId.get(id);
+    if (ch && ch.enabled) return ch;
+  }
+  return null;
+}
+
+function formatCloudUnavailableReason(state: RouteHealth["state"] | undefined, en: boolean): string {
+  if (state === "cooldown") return en ? "cooling down" : "冷却中";
+  if (state === "half_open") return en ? "recovering" : "探测恢复中";
+  return en ? "unavailable" : "不可用";
+}
+
+/**
+ * 概览页头状态与说明：
+ * 若用户配置的第一顺位是已启用的云端渠道，但该渠道当前在冷却/半开/失败导致 `primary_route`
+ * 临时切到了本地模型或无可用路由（冷却/探测恢复中且无本地模型），明确提示云端优先与当前恢复状态。
+ */
+export function resolveOverviewHeaderState(input: {
+  routeOrder: readonly string[];
+  channels: readonly ChannelView[];
+  health: Record<string, RouteHealth>;
+  primaryRoute?: PrimaryRoute | null;
+  primaryRowText?: string;
+  primaryRowTone?: Tone;
+  stateText: string;
+  stateTone: Tone;
+  en: boolean;
+}): { tone: Tone; statusText: string; description: string } {
+  const {
+    routeOrder,
+    channels,
+    health,
+    primaryRoute,
+    primaryRowText,
+    primaryRowTone,
+    stateText,
+    stateTone,
+    en,
+  } = input;
+  const mode = resolveOverviewMode(primaryRoute);
+  const primaryLabel =
+    primaryRoute?.label ||
+    (mode === "local" ? (en ? "Local model" : "本地模型") : "");
+  const primaryModel = primaryRoute?.model || "";
+
+  if (mode === "none") {
+    const configuredFirstCloud = findConfiguredFirstCloud(routeOrder, channels);
+    if (configuredFirstCloud) {
+      const st = health[configuredFirstCloud.id]?.state;
+      if (st === "cooldown" || st === "half_open") {
+        const reason = formatCloudUnavailableReason(st, en);
+        return {
+          tone: "warn",
+          statusText: en
+            ? `Cloud first · ${configuredFirstCloud.label} ${reason} (auto-recovering)`
+            : `云端优先 · ${configuredFirstCloud.label} ${reason}（等待自动恢复）`,
+          description: en
+            ? `${configuredFirstCloud.label} is currently ${reason} and will resume automatically; no local standby model is installed.`
+            : `${configuredFirstCloud.label} 当前${reason}，恢复后自动恢复翻译；目前无备用本地模型可接管。`,
+        };
+      }
+    }
+    return {
+      tone: "error",
+      statusText: en ? "No active route" : "没有可用路由",
+      description: en
+        ? "No enabled route is available. Add and enable a cloud channel, or install the local model."
+        : "当前没有可用的已启用路由。请添加并启用云端渠道，或安装并启用本地模型。",
+    };
+  }
+
+  if (mode === "local") {
+    const configuredFirstCloud = findConfiguredFirstCloud(routeOrder, channels);
+    if (configuredFirstCloud) {
+      const st = health[configuredFirstCloud.id]?.state;
+      const reason = formatCloudUnavailableReason(st, en);
+      const tone: Tone = st === "cooldown" || st === "half_open" ? "warn" : "error";
+      return {
+        tone,
+        statusText: en
+          ? `Cloud first · ${configuredFirstCloud.label} ${reason} (local active temporarily)`
+          : `云端优先 · ${configuredFirstCloud.label} ${reason}（暂由本地接管）`,
+        description: en
+          ? `${configuredFirstCloud.label} is currently ${reason}; local model (${primaryModel || "local model"}) is handling translations until it recovers.`
+          : `${configuredFirstCloud.label} 当前${reason}，暂由本地模型（${primaryModel || "本地模型"}）接管翻译；恢复后自动切回云端。`,
+      };
+    }
+    return {
+      tone: primaryRowTone ?? stateTone,
+      statusText: en
+        ? `Local first · Local model ${stateText}`
+        : `本地优先 · 本地模型 ${stateText}`,
+      description: en
+        ? `New translations go to ${primaryModel || "local model"} and reuse local cache. Falls back to cloud if unavailable.`
+        : `当前由 ${primaryModel || "本地模型"} 承接新翻译，复用全部本地缓存；不可用时回退云端。`,
+    };
+  }
+
+  return {
+    tone: primaryRowTone ?? "ok",
+    statusText: en
+      ? `Cloud first · ${primaryLabel} ${primaryRowText || "Ready"}`
+      : `云端优先 · ${primaryLabel} ${primaryRowText || "正常"}`,
+    description: en
+      ? `New translations go to ${primaryLabel}${primaryModel ? ` / ${primaryModel}` : ""}. Local model stays on standby until needed.`
+      : `当前由 ${primaryLabel}${primaryModel ? ` / ${primaryModel}` : ""} 承接新翻译；本地模型备用，用到时才启动。`,
+  };
 }
 
 function parseFutureMs(iso: string | undefined, now: number): number | null {
@@ -156,9 +272,10 @@ export function formatLiveSyncLabel(
     : { tone: "off", text: en ? "Disconnected" : "已断开" };
 }
 
-/** 同段合并在飞计数文案。 */
+/** 同段合并在飞计数文案；仅在真正发生同段合并等待（>0）时返回非空文案。 */
 export function formatMergedInflightText(count: number | undefined, en: boolean): string {
   const n = typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  if (n <= 0) return "";
   return en ? `Merged ${n}` : `同段合并 ${n}`;
 }
 

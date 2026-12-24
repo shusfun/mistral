@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -13,19 +14,20 @@ import (
 )
 
 const (
-	MaxGlossaryEntries       = 2000
-	MaxGlossaryRejected      = 2000
-	MaxGlossaryBatches       = 100
-	MaxGlossaryExamples      = 2
-	MaxGlossaryExampleRunes  = 240
-	MaxGlossaryTermRunes     = 80
-	MaxGlossaryTransRunes    = 120
-	MaxGlossaryInconsistent  = 5
+	MaxGlossaryEntries      = 2000
+	MaxGlossaryRejected     = 2000
+	MaxGlossaryBatches      = 100
+	MaxGlossaryExamples     = 2
+	MaxGlossaryExampleRunes = 240
+	MaxGlossaryTermRunes    = 80
+	MaxGlossaryTransRunes   = 120
+	MaxGlossaryInconsistent = 5
 )
 
 var (
 	ErrGlossaryLimitReached = errors.New("glossary_limit_reached")
 	ErrGlossaryNotFound     = errors.New("glossary_entry_not_found")
+	ErrGlossaryTermExists   = errors.New("glossary_term_exists")
 	ErrGlossaryBatchMissing = errors.New("glossary_batch_not_found")
 	ErrGlossaryBatchUndone  = errors.New("glossary_batch_already_undone")
 	ErrGlossaryInvalidInput = errors.New("glossary_invalid_entry")
@@ -117,6 +119,7 @@ type CurateBatchInput struct {
 	ConfidenceMin float64
 	CallsUsed     int
 	CursorMS      int64
+	Cursor        *CacheSampleCursor
 	Day           string
 }
 
@@ -132,6 +135,45 @@ type CacheSample struct {
 	Translation string
 	TargetLang  string
 	CreatedAt   int64
+}
+
+type CacheSampleCursor struct {
+	CreatedAt int64  `json:"created_at"`
+	BaseK     []byte `json:"base_k,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+}
+
+const glossaryCurateCursorMetaKey = "glossary_curate_cursor"
+
+func compareCacheSampleCursor(a, b CacheSampleCursor) int {
+	if a.CreatedAt < b.CreatedAt {
+		return -1
+	}
+	if a.CreatedAt > b.CreatedAt {
+		return 1
+	}
+	if c := bytes.Compare(a.BaseK, b.BaseK); c != 0 {
+		return c
+	}
+	if a.Scope < b.Scope {
+		return -1
+	}
+	if a.Scope > b.Scope {
+		return 1
+	}
+	return 0
+}
+
+func cloneCacheSampleCursor(c CacheSampleCursor) CacheSampleCursor {
+	out := CacheSampleCursor{
+		CreatedAt: c.CreatedAt,
+		Scope:     c.Scope,
+	}
+	if len(c.BaseK) > 0 {
+		out.BaseK = make([]byte, len(c.BaseK))
+		copy(out.BaseK, c.BaseK)
+	}
+	return out
 }
 
 func NormalizeTargetLang(raw string) string {
@@ -408,6 +450,17 @@ func (s *Store) UpsertGlossaryEntry(in GlossaryUpsert) (GlossaryEntry, error) {
 		if findErr != nil {
 			return GlossaryEntry{}, findErr
 		}
+		var conflictID int64
+		cErr := tx.QueryRow(
+			`SELECT id FROM glossary_entries WHERE en_norm = ? AND target_lang = ? AND id != ?`,
+			enNorm, lang, existingID,
+		).Scan(&conflictID)
+		if cErr == nil {
+			return GlossaryEntry{}, ErrGlossaryTermExists
+		}
+		if !errors.Is(cErr, sql.ErrNoRows) {
+			return GlossaryEntry{}, cErr
+		}
 	} else {
 		findErr = tx.QueryRow(`SELECT id, status FROM glossary_entries WHERE en_norm = ? AND target_lang = ?`, enNorm, lang).Scan(&existingID, &existingStatus)
 		if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) {
@@ -435,6 +488,9 @@ func (s *Store) UpsertGlossaryEntry(in GlossaryUpsert) (GlossaryEntry, error) {
 			en, enNorm, lang, trans, keepInt, source, status, conf,
 			encodeStringSliceJSON(examples), encodeStringSliceJSON(inconsistent), now, existingID,
 		); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+				return GlossaryEntry{}, ErrGlossaryTermExists
+			}
 			return GlossaryEntry{}, err
 		}
 		savedID = existingID
@@ -742,20 +798,30 @@ func (s *Store) RecordGlossaryBatchMeta(operationID, targetLang, status, reason 
 	); err != nil {
 		return "", err
 	}
-	if callsUsed > 0 || cursorMS > 0 {
-		if _, err := tx.Exec(
-			`INSERT INTO glossary_curate_state(id, last_cache_created_at, last_run_at, daily_day, daily_calls, total_runs)
-			 VALUES(1, ?, ?, ?, ?, 1)
-			 ON CONFLICT(id) DO UPDATE SET
-			   last_cache_created_at = MAX(last_cache_created_at, excluded.last_cache_created_at),
-			   last_run_at = excluded.last_run_at,
-			   daily_calls = CASE WHEN daily_day = excluded.daily_day THEN daily_calls + excluded.daily_calls ELSE excluded.daily_calls END,
-			   daily_day = excluded.daily_day,
-			   total_runs = total_runs + 1`,
-			cursorMS, now, day, callsUsed,
-		); err != nil {
-			return "", err
-		}
+	cursorVal := cursorMS
+	if cursorVal < 0 {
+		cursorVal = 0
+	}
+	totalInc := 0
+	if callsUsed > 0 || cursorVal > 0 {
+		totalInc = 1
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO glossary_curate_state(id, last_cache_created_at, last_run_at, daily_day, daily_calls, total_runs)
+		 VALUES(1, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		   last_cache_created_at = CASE WHEN excluded.last_cache_created_at > 0 THEN MAX(last_cache_created_at, excluded.last_cache_created_at) ELSE last_cache_created_at END,
+		   last_run_at = excluded.last_run_at,
+		   daily_calls = CASE
+		     WHEN excluded.daily_day = '' THEN daily_calls
+		     WHEN daily_day = excluded.daily_day THEN daily_calls + excluded.daily_calls
+		     ELSE excluded.daily_calls
+		   END,
+		   daily_day = CASE WHEN excluded.daily_day = '' THEN daily_day ELSE excluded.daily_day END,
+		   total_runs = total_runs + excluded.total_runs`,
+		cursorVal, now, strings.TrimSpace(day), callsUsed, totalInc,
+	); err != nil {
+		return "", err
 	}
 	if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
 		return "", err
@@ -958,8 +1024,15 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 			return CurateBatchResult{}, err
 		}
 	}
-	if in.CallsUsed > 0 || in.CursorMS > 0 {
-		day := in.Day
+	effectiveCursorMS := in.CursorMS
+	if in.Cursor != nil && in.Cursor.CreatedAt > effectiveCursorMS {
+		effectiveCursorMS = in.Cursor.CreatedAt
+	}
+	if effectiveCursorMS < 0 {
+		effectiveCursorMS = 0
+	}
+	if in.CallsUsed > 0 || effectiveCursorMS > 0 || in.Cursor != nil {
+		day := strings.TrimSpace(in.Day)
 		if day == "" {
 			day = time.Now().Format("2006-01-02")
 		}
@@ -967,14 +1040,71 @@ func (s *Store) ApplyCurateBatch(_ context.Context, in CurateBatchInput) (Curate
 			`INSERT INTO glossary_curate_state(id, last_cache_created_at, last_run_at, daily_day, daily_calls, total_runs)
 			 VALUES(1, ?, ?, ?, ?, 1)
 			 ON CONFLICT(id) DO UPDATE SET
-			   last_cache_created_at = MAX(last_cache_created_at, excluded.last_cache_created_at),
+			   last_cache_created_at = CASE WHEN excluded.last_cache_created_at > 0 THEN MAX(last_cache_created_at, excluded.last_cache_created_at) ELSE last_cache_created_at END,
 			   last_run_at = excluded.last_run_at,
 			   daily_calls = CASE WHEN daily_day = excluded.daily_day THEN daily_calls + excluded.daily_calls ELSE excluded.daily_calls END,
 			   daily_day = excluded.daily_day,
 			   total_runs = total_runs + 1`,
-			in.CursorMS, now, day, in.CallsUsed,
+			effectiveCursorMS, now, day, in.CallsUsed,
 		); err != nil {
 			return CurateBatchResult{}, err
+		}
+		if in.Cursor != nil {
+			nextCur := cloneCacheSampleCursor(*in.Cursor)
+			if nextCur.CreatedAt < 0 {
+				nextCur.CreatedAt = 0
+			}
+			var existingRaw string
+			var hasExisting bool
+			if err := tx.QueryRow(`SELECT value FROM store_meta WHERE key = ?`, glossaryCurateCursorMetaKey).Scan(&existingRaw); err == nil {
+				hasExisting = true
+			}
+			var existingCur CacheSampleCursor
+			shouldWrite := true
+			if hasExisting && json.Unmarshal([]byte(existingRaw), &existingCur) == nil {
+				if compareCacheSampleCursor(nextCur, existingCur) <= 0 {
+					shouldWrite = false
+				}
+			}
+			if shouldWrite {
+				raw, err := json.Marshal(nextCur)
+				if err != nil {
+					return CurateBatchResult{}, err
+				}
+				if _, err := tx.Exec(
+					`INSERT INTO store_meta(key, value, updated_at) VALUES(?, ?, ?)
+					 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+					glossaryCurateCursorMetaKey, string(raw), now,
+				); err != nil {
+					return CurateBatchResult{}, err
+				}
+			}
+		} else if effectiveCursorMS > 0 {
+			var existingRaw string
+			var hasExisting bool
+			if err := tx.QueryRow(`SELECT value FROM store_meta WHERE key = ?`, glossaryCurateCursorMetaKey).Scan(&existingRaw); err == nil {
+				hasExisting = true
+			}
+			var existingCur CacheSampleCursor
+			shouldWrite := !hasExisting
+			if hasExisting {
+				if json.Unmarshal([]byte(existingRaw), &existingCur) != nil || effectiveCursorMS > existingCur.CreatedAt {
+					shouldWrite = true
+				}
+			}
+			if shouldWrite {
+				raw, err := json.Marshal(CacheSampleCursor{CreatedAt: effectiveCursorMS})
+				if err != nil {
+					return CurateBatchResult{}, err
+				}
+				if _, err := tx.Exec(
+					`INSERT INTO store_meta(key, value, updated_at) VALUES(?, ?, ?)
+					 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+					glossaryCurateCursorMetaKey, string(raw), now,
+				); err != nil {
+					return CurateBatchResult{}, err
+				}
+			}
 		}
 	}
 	if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
@@ -1087,6 +1217,141 @@ func (s *Store) UndoGlossaryBatch(batchID string) (int, error) {
 	}
 	s.dbWrites.Add(1)
 	return reverted, nil
+}
+
+// GetGlossaryCursor reads the composite curation cursor from store_meta.
+// When absent, it falls back to glossary_curate_state.last_cache_created_at.
+func (s *Store) GetGlossaryCursor() (CacheSampleCursor, error) {
+	raw, ok, err := s.GetMeta(glossaryCurateCursorMetaKey)
+	if err != nil {
+		return CacheSampleCursor{}, err
+	}
+	if ok && strings.TrimSpace(raw) != "" {
+		var cur CacheSampleCursor
+		if err := json.Unmarshal([]byte(raw), &cur); err == nil {
+			if cur.CreatedAt < 0 {
+				cur.CreatedAt = 0
+			}
+			return cur, nil
+		}
+	}
+	st, err := s.GetGlossaryCurateState()
+	if err != nil {
+		return CacheSampleCursor{}, err
+	}
+	createdAt := st.LastCacheCreatedAt
+	if createdAt < 0 {
+		createdAt = 0
+	}
+	return CacheSampleCursor{CreatedAt: createdAt}, nil
+}
+
+// SetGlossaryCursor persists the composite curation cursor in store_meta.
+func (s *Store) SetGlossaryCursor(cursor CacheSampleCursor) error {
+	cur := cloneCacheSampleCursor(cursor)
+	if cur.CreatedAt < 0 {
+		cur.CreatedAt = 0
+	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	return s.SetMeta(glossaryCurateCursorMetaKey, string(raw))
+}
+
+// ReadNewCacheSamplesPage reads up to limit cache entries strictly after cursor using
+// composite ordering (created_at, base_k, scope) so entries sharing the same millisecond
+// are never skipped. When cloudOnly is true, local cache entries are excluded.
+// Performs zero DB writes.
+func (s *Store) ReadNewCacheSamplesPage(ctx context.Context, cursor CacheSampleCursor, targetLang string, limit int, cloudOnly bool) ([]CacheSample, CacheSampleCursor, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, cursor, ctx.Err()
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	lang := NormalizeTargetLang(targetLang)
+	cloudFilter := ""
+	if cloudOnly {
+		cloudFilter = ` AND mc.channel != 'local' AND mc.scope NOT LIKE 'local:%'`
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if len(cursor.BaseK) == 0 && cursor.Scope == "" {
+		rows, err = s.db.Query(
+			`SELECT mc.block_id, mc.slot, mc.created_at, mc.base_k, mc.scope
+			 FROM model_cache mc
+			 WHERE mc.created_at > ?`+cloudFilter+`
+			 ORDER BY mc.created_at ASC, mc.base_k ASC, mc.scope ASC
+			 LIMIT ?`,
+			cursor.CreatedAt, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT mc.block_id, mc.slot, mc.created_at, mc.base_k, mc.scope
+			 FROM model_cache mc
+			 WHERE (mc.created_at > ? OR (mc.created_at = ? AND (mc.base_k > ? OR (mc.base_k = ? AND mc.scope > ?))))`+cloudFilter+`
+			 ORDER BY mc.created_at ASC, mc.base_k ASC, mc.scope ASC
+			 LIMIT ?`,
+			cursor.CreatedAt, cursor.CreatedAt, cursor.BaseK, cursor.BaseK, cursor.Scope, limit,
+		)
+	}
+	if err != nil {
+		return nil, cursor, err
+	}
+	type ref struct {
+		blockID   string
+		slot      int
+		createdAt int64
+		baseK     []byte
+		scope     string
+	}
+	var refs []ref
+	for rows.Next() {
+		var r ref
+		var rawBaseK []byte
+		if err := rows.Scan(&r.blockID, &r.slot, &r.createdAt, &rawBaseK, &r.scope); err != nil {
+			_ = rows.Close()
+			return nil, cursor, err
+		}
+		if len(rawBaseK) > 0 {
+			r.baseK = make([]byte, len(rawBaseK))
+			copy(r.baseK, rawBaseK)
+		}
+		refs = append(refs, r)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, cursor, err
+	}
+	if len(refs) == 0 {
+		return nil, cursor, nil
+	}
+	last := refs[len(refs)-1]
+	nextCursor := CacheSampleCursor{
+		CreatedAt: last.createdAt,
+		BaseK:     last.baseK,
+		Scope:     last.scope,
+	}
+	samples := make([]CacheSample, 0, len(refs))
+	for _, r := range refs {
+		rec, ok := s.readBlockRecord(r.blockID, r.slot)
+		if !ok || strings.TrimSpace(rec.Source) == "" {
+			continue
+		}
+		if rec.TargetLang != "" && NormalizeTargetLang(rec.TargetLang) != lang {
+			continue
+		}
+		samples = append(samples, CacheSample{
+			Source:      rec.Source,
+			Translation: rec.Translation,
+			TargetLang:  lang,
+			CreatedAt:   r.createdAt,
+		})
+	}
+	return samples, nextCursor, nil
 }
 
 // ReadNewCacheSamples returns up to limit cache entries strictly newer than sinceCreatedAt

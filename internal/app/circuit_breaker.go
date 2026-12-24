@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,10 +40,21 @@ type routeBreaker struct {
 }
 
 type breakerRegistry struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	breakers map[string]*routeBreaker
-	onChange func(urgent bool)
+	mu           sync.Mutex
+	now          func() time.Time
+	breakers     map[string]*routeBreaker
+	probeWaiters map[string]chan struct{}
+	onChange     func(urgent bool)
+}
+
+func (r *breakerRegistry) wakeProbeWaitersLocked(routeID string) {
+	if r.probeWaiters == nil {
+		return
+	}
+	if ch := r.probeWaiters[routeID]; ch != nil {
+		delete(r.probeWaiters, routeID)
+		close(ch)
+	}
 }
 
 func (r *breakerRegistry) notify(urgent bool) {
@@ -118,6 +130,65 @@ func (r *breakerRegistry) allow(routeID string) (ok bool, isProbe bool) {
 	}
 }
 
+func (r *breakerRegistry) isRouteAvailableNow(routeID string) bool {
+	now := r.nowTime()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.breakers[routeID]
+	if b == nil || b.state == "" || b.state == "ok" {
+		return true
+	}
+	if b.state == "failed" {
+		return false
+	}
+	if b.state == "cooldown" {
+		return !now.Before(b.until)
+	}
+	return true
+}
+
+func (r *breakerRegistry) isProbing(routeID string) bool {
+	now := r.nowTime()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.breakers[routeID]
+	return b != nil && b.state == "cooldown" && !now.Before(b.until) && b.probing && now.Before(b.probeUntil)
+}
+
+func (r *breakerRegistry) allowOrWaitProbe(ctx context.Context, routeID string) (ok bool, isProbe bool) {
+	for {
+		ok, isProbe = r.allow(routeID)
+		if ok {
+			return true, isProbe
+		}
+		if ctx == nil {
+			return false, false
+		}
+		now := r.nowTime()
+		r.mu.Lock()
+		b := r.breakers[routeID]
+		probingNow := b != nil && b.state == "cooldown" && !now.Before(b.until) && b.probing && now.Before(b.probeUntil)
+		if !probingNow {
+			r.mu.Unlock()
+			return false, false
+		}
+		if r.probeWaiters == nil {
+			r.probeWaiters = make(map[string]chan struct{})
+		}
+		ch := r.probeWaiters[routeID]
+		if ch == nil {
+			ch = make(chan struct{})
+			r.probeWaiters[routeID] = ch
+		}
+		r.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false, false
+		}
+	}
+}
+
 func (r *breakerRegistry) recordSuccess(routeID string) {
 	r.mu.Lock()
 	b := r.getLocked(routeID)
@@ -129,6 +200,7 @@ func (r *breakerRegistry) recordSuccess(routeID string) {
 	b.probeUntil = time.Time{}
 	b.lastError = ""
 	b.lastErrorDetail = ""
+	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if changed {
 		r.notify(true)
@@ -177,6 +249,7 @@ func (r *breakerRegistry) recordTransientDetail(routeID, errMsg, detail string, 
 		b.until = now.Add(cooldown)
 	}
 	changed := b.state != prevState || b.failures != prevFailures || !b.until.Equal(prevUntil) || b.probing != prevProbing || b.lastError != prevErr || b.lastErrorDetail != prevDetail
+	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if changed {
 		r.notify(true)
@@ -197,6 +270,7 @@ func (r *breakerRegistry) recordPermanentDetail(routeID, errMsg, detail string) 
 	b.until = time.Time{}
 	b.lastError = errMsg
 	b.lastErrorDetail = detail
+	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if changed {
 		r.notify(true)
@@ -211,6 +285,7 @@ func (r *breakerRegistry) remove(routeID string) {
 	r.mu.Lock()
 	_, existed := r.breakers[routeID]
 	delete(r.breakers, routeID)
+	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if existed {
 		r.notify(true)
@@ -225,6 +300,7 @@ func (r *breakerRegistry) releaseProbe(routeID string) {
 		b.probeUntil = time.Time{}
 		changed = true
 	}
+	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if changed {
 		r.notify(true)

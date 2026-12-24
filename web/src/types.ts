@@ -152,8 +152,13 @@ export interface CatalogAsset {
 }
 
 export interface TempStorageReport {
-  files: number;
-  bytes: number;
+  files?: number;
+  bytes?: number;
+  partial_bytes?: number;
+  partial_count?: number;
+  staging_bytes?: number;
+  staging_count?: number;
+  total_bytes?: number;
 }
 
 export interface PackSummary {
@@ -277,6 +282,7 @@ export interface LiveSnapshot {
   recent_segments: LiveRecentSegment[];
   curate_running: boolean;
   inflight_unique: number;
+  inflight_coalesced?: number;
   store_cache: LiveStoreCache;
 }
 

@@ -1,7 +1,7 @@
 import { formatBytes, normalizeUiLang, resolveError, type UiLang } from "@shared/design-system/errors";
 import type { ManagerLocale } from "./i18n";
 import { formatOperationKind } from "./operation-labels";
-import type { CatalogAsset, DeploymentView, OperationItem, RouteId } from "./types";
+import type { CatalogAsset, DeploymentView, OperationItem, RouteId, TempStorageReport } from "./types";
 import { formatVersionLabel } from "./update-check";
 
 export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
@@ -16,6 +16,41 @@ export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
   "activity",
   "updates",
 ]);
+
+/** 对齐后端 TempStorageSummary（partial/staging/total_bytes）并兼容旧字段（files/bytes）。 */
+export function normalizeTempStorage(
+  raw?: TempStorageReport | Record<string, unknown> | null,
+): { files: number; bytes: number } {
+  if (!raw || typeof raw !== "object") {
+    return { files: 0, bytes: 0 };
+  }
+  const r = raw as TempStorageReport;
+  const partialCount =
+    typeof r.partial_count === "number" && Number.isFinite(r.partial_count) && r.partial_count > 0
+      ? Math.floor(r.partial_count)
+      : 0;
+  const stagingCount =
+    typeof r.staging_count === "number" && Number.isFinite(r.staging_count) && r.staging_count > 0
+      ? Math.floor(r.staging_count)
+      : 0;
+  const legacyFiles =
+    typeof r.files === "number" && Number.isFinite(r.files) && r.files > 0
+      ? Math.floor(r.files)
+      : 0;
+  const hasNewCounts = r.partial_count !== undefined || r.staging_count !== undefined;
+  const files = hasNewCounts ? partialCount + stagingCount : legacyFiles;
+
+  const totalBytes =
+    typeof r.total_bytes === "number" && Number.isFinite(r.total_bytes) && r.total_bytes >= 0
+      ? Math.floor(r.total_bytes)
+      : undefined;
+  const legacyBytes =
+    typeof r.bytes === "number" && Number.isFinite(r.bytes) && r.bytes >= 0
+      ? Math.floor(r.bytes)
+      : 0;
+  const bytes = totalBytes !== undefined ? totalBytes : legacyBytes;
+  return { files, bytes };
+}
 
 export function sanitizeRouteId(raw?: string | null): RouteId | null {
   if (!raw || typeof raw !== "string") return null;

@@ -898,6 +898,25 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Glossary entry not found.",
     action: ACTION_MANAGER,
   },
+  glossary_term_exists: {
+    zh: "该目标语言下已存在相同术语，请在术语表中编辑现有词条。",
+    en: "This term already exists in the target language glossary.",
+    action: ACTION_MANAGER,
+  },
+  payload_too_large: {
+    zh: "请求内容超出大小限制，请拆分后重试。",
+    en: "Request payload is too large. Split it and retry.",
+  },
+  purge_scan_no_progress: {
+    zh: "缓存清理扫描未取得进展，已中止。",
+    en: "Cache purge scan made no progress and was stopped.",
+    action: ACTION_MANAGER,
+  },
+  streaming_unsupported: {
+    zh: "当前通道不支持流式推送。",
+    en: "Streaming is not supported on this transport.",
+    action: ACTION_MANAGER,
+  },
   glossary_batch_not_found: {
     zh: "找不到对应的整理批次记录。",
     en: "Glossary curation batch not found.",

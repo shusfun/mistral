@@ -75,7 +75,13 @@ func h3ParseProtocolReq(r *http.Request, proto string) h3RecordedReq {
 	rec := h3RecordedReq{Path: r.URL.Path, Raw: raw}
 	switch proto {
 	case "anthropic":
-		rec.System, _ = raw["system"].(string)
+		if blocks, ok := raw["system"].([]any); ok && len(blocks) > 0 {
+			if b0, ok := blocks[0].(map[string]any); ok {
+				rec.System, _ = b0["text"].(string)
+			}
+		} else {
+			rec.System, _ = raw["system"].(string)
+		}
 		if msgs, ok := raw["messages"].([]any); ok && len(msgs) > 0 {
 			if m, ok := msgs[0].(map[string]any); ok {
 				rec.User, _ = m["content"].(string)
@@ -176,6 +182,15 @@ func h3PostStream(t *testing.T, a *App, payload map[string]any) map[int]h3Stream
 	return out
 }
 
+func h3ExtractSingleSource(user string) string {
+	if start := strings.Index(user, SourceDelimiterStart+"\n"); start >= 0 {
+		inner := user[start+len(SourceDelimiterStart+"\n"):]
+		return strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
+	}
+	inner := strings.TrimPrefix(user, SourceDelimiterStart+"\n")
+	return strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
+}
+
 func h3EchoBatchOrSingle(proto string, r *http.Request) (h3RecordedReq, string) {
 	rec := h3ParseProtocolReq(r, proto)
 	if segs, ok := h3ExtractBatchSegments(rec.User); ok {
@@ -186,8 +201,7 @@ func h3EchoBatchOrSingle(proto string, r *http.Request) (h3RecordedReq, string) 
 		b, _ := json.Marshal(arr)
 		return rec, string(b)
 	}
-	inner := strings.TrimPrefix(rec.User, SourceDelimiterStart+"\n")
-	inner = strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
+	inner := h3ExtractSingleSource(rec.User)
 	return rec, "已译·" + strings.TrimSpace(inner)
 }
 
@@ -605,8 +619,7 @@ func TestH3BatchPartialFailuresRetryOnlyBadSegments(t *testing.T) {
 					h3WriteProtocolReply(w, "openai_chat", tc.buildReply(segs))
 					return
 				}
-				inner := strings.TrimPrefix(rec.User, SourceDelimiterStart+"\n")
-				inner = strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
+				inner := h3ExtractSingleSource(rec.User)
 				mu.Lock()
 				retriedSources = append(retriedSources, inner)
 				mu.Unlock()
@@ -675,8 +688,7 @@ func TestH3BatchWholeParseFailureFallsBackToSingle(t *testing.T) {
 			return
 		}
 		singleCalls.Add(1)
-		inner := strings.TrimPrefix(rec.User, SourceDelimiterStart+"\n")
-		inner = strings.TrimSuffix(inner, "\n"+SourceDelimiterEnd)
+		inner := h3ExtractSingleSource(rec.User)
 		h3WriteProtocolReply(w, "openai_chat", "单段:"+inner)
 	}))
 	defer srv.Close()

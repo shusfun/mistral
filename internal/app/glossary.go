@@ -33,12 +33,21 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return isASCIIAlpha(b) || isASCIIDigit(b)
+}
+
 func tokenizeWords(text string) []wordSpan {
 	var out []wordSpan
 	n := len(text)
 	i := 0
 	for i < n {
-		if !isASCIIAlpha(text[i]) {
+		// Allow tokens starting with ASCII letter, OR digit followed by ASCII letter (e.g. 2FA, 3D).
+		if !isASCIIAlpha(text[i]) && !(isASCIIDigit(text[i]) && i+1 < n && (isASCIIAlpha(text[i+1]) || (i+2 < n && isASCIIDigit(text[i+1]) && isASCIIAlpha(text[i+2])))) {
 			// Skip full UTF-8 rune safely.
 			for i < n && text[i] >= 0x80 && (text[i]&0xC0) == 0x80 {
 				i++
@@ -47,18 +56,42 @@ func tokenizeWords(text string) []wordSpan {
 			continue
 		}
 		start := i
-		for i < n && (isASCIIAlpha(text[i]) || (text[i] >= '0' && text[i] <= '9') || text[i] == '\'' || text[i] == '-') {
-			i++
+		hasAlpha := isASCIIAlpha(text[i])
+		for i < n {
+			b := text[i]
+			if isASCIIAlpha(b) {
+				hasAlpha = true
+				i++
+				continue
+			}
+			if isASCIIDigit(b) || b == '\'' || b == '-' {
+				i++
+				continue
+			}
+			// Internal '.', '/', '_' inside technical tokens like Node.js, Next.js, ASP.NET, CI/CD, foo_bar.
+			if (b == '.' || b == '/' || b == '_') && i+1 < n && isASCIIAlphaNum(text[i+1]) {
+				i++
+				continue
+			}
+			break
 		}
-		// Reject tokens glued to '_' or non-ASCII word chars (e.g. foo_bar or Chinese-adjacent identifiers).
-		prevWord := start > 0 && (text[start-1] == '_' || (text[start-1] >= '0' && text[start-1] <= '9') || isASCIIAlpha(text[start-1]))
-		nextWord := i < n && (text[i] == '_' || (text[i] >= '0' && text[i] <= '9') || isASCIIAlpha(text[i]))
-		if prevWord || nextWord {
+		// Include trailing language suffixes like C++, C#.
+		if hasAlpha && i < n {
+			if text[i] == '+' && i+1 < n && text[i+1] == '+' {
+				i += 2
+			} else if text[i] == '#' {
+				i++
+			}
+		}
+		// Reject tokens glued directly to surrounding ASCII word chars.
+		prevWord := start > 0 && (text[start-1] == '_' || isASCIIAlphaNum(text[start-1]))
+		nextWord := i < n && (text[i] == '_' || isASCIIAlphaNum(text[i]))
+		if prevWord || nextWord || !hasAlpha {
 			continue
 		}
-		// Trim trailing hyphens/apostrophes.
+		// Trim trailing hyphens/apostrophes/underscores.
 		end := i
-		for end > start && (text[end-1] == '-' || text[end-1] == '\'') {
+		for end > start && (text[end-1] == '-' || text[end-1] == '\'' || text[end-1] == '_') {
 			end--
 		}
 		if end <= start {

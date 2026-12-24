@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Badge,
   Button,
@@ -25,12 +25,19 @@ import {
 import type { UiLang } from "@shared/design-system/errors";
 import { api } from "../api";
 import {
+  buildGlossaryImportPayload,
   filterGlossaryEntries,
+  formatCurateBatchSummary,
   formatCurateModelValue,
+  formatCurateSaveStatus,
+  formatCurateSkipReason,
   formatGlossarySourceLabel,
+  isCurateConfigEqual,
   parseCurateModelValue,
+  resolveKeepOriginalToggleOff,
   selectGlossaryPrimaryAction,
   validateGlossaryCurateConfig,
+  type CurateSaveStatus,
   type GlossaryCurateConfigView,
   type GlossaryEntryView,
   type GlossaryListResponse,
@@ -58,11 +65,13 @@ export function GlossarySection({
   targetLang,
   operations,
   uiLang,
+  active = true,
   onRefreshStatus,
 }: {
   targetLang: string;
   operations: readonly OperationItem[];
   uiLang: UiLang;
+  active?: boolean;
   onRefreshStatus: () => Promise<void>;
 }) {
   const en = uiLang === "en";
@@ -74,6 +83,9 @@ export function GlossarySection({
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
+  const [editingDisableKeepId, setEditingDisableKeepId] = useState<number | null>(null);
+  const inlineEditWrapRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusEditIdRef = useRef<number | null>(null);
 
   // Add term dialog
   const [addOpen, setAddOpen] = useState(false);
@@ -85,10 +97,123 @@ export function GlossarySection({
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
 
-  // Curate config state
+  // Curate config state & autosave tracking
   const [curateCfg, setCurateCfg] = useState<GlossaryCurateConfigView>(DEFAULT_CURATE_CFG);
   const [curateSaved, setCurateSaved] = useState<GlossaryCurateConfigView>(DEFAULT_CURATE_CFG);
+  const [curateSaveStatus, setCurateSaveStatus] = useState<CurateSaveStatus>("idle");
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const mountedRef = useRef(true);
+  const curateCfgRef = useRef<GlossaryCurateConfigView>(DEFAULT_CURATE_CFG);
+  const curateSavedRef = useRef<GlossaryCurateConfigView>(DEFAULT_CURATE_CFG);
+  const savingCurateRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const saveSeqRef = useRef(0);
+  const prevActiveRef = useRef(active);
+
+  const isCurateDirty = () =>
+    saveTimerRef.current !== undefined ||
+    !isCurateConfigEqual(curateCfgRef.current, curateSavedRef.current);
+
+  const saveCurateNow = async (nextCfg: GlossaryCurateConfigView) => {
+    if (saveTimerRef.current !== undefined) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+    const errField = validateGlossaryCurateConfig(nextCfg);
+    if (errField) {
+      if (mountedRef.current) {
+        setCurateSaveStatus("error");
+        feedbackStore.setBanner("glossary-curate", {
+          tone: "error",
+          message: en
+            ? "Invalid curation schedule or daily limit (0–500)."
+            : "整理设置无效：请检查时间窗（HH:MM）、间隔小时（1–168）和每日上限（0–500）。",
+        });
+      }
+      return;
+    }
+    const seq = ++saveSeqRef.current;
+    savingCurateRef.current = true;
+    if (mountedRef.current) {
+      setCurateSaveStatus("saving");
+      feedbackStore.clearBanner("glossary-curate");
+    }
+    try {
+      await api("/api/v1/glossary/curate/config", nextCfg);
+      if (seq === saveSeqRef.current) {
+        curateSavedRef.current = nextCfg;
+        if (mountedRef.current) {
+          setCurateSaved(nextCfg);
+          setCurateSaveStatus("saved");
+        }
+      }
+    } catch (err) {
+      if (seq === saveSeqRef.current && mountedRef.current) {
+        setCurateSaveStatus("error");
+        feedbackStore.reportError("glossary-curate", err, uiLang);
+      }
+    } finally {
+      if (seq === saveSeqRef.current) {
+        savingCurateRef.current = false;
+      }
+    }
+  };
+
+  const updateCurateConfig = (
+    updater: (prev: GlossaryCurateConfigView) => GlossaryCurateConfigView,
+    delayMs: number,
+  ) => {
+    const next = updater(curateCfgRef.current);
+    curateCfgRef.current = next;
+    setCurateCfg(next);
+    if (saveTimerRef.current !== undefined) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+    if (delayMs <= 0) {
+      void saveCurateNow(next);
+      return;
+    }
+    setCurateSaveStatus("idle");
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = undefined;
+      void saveCurateNow(curateCfgRef.current);
+    }, delayMs);
+  };
+
+  const flushCurateSave = () => {
+    if (saveTimerRef.current !== undefined) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+      if (!isCurateConfigEqual(curateCfgRef.current, curateSavedRef.current)) {
+        void saveCurateNow(curateCfgRef.current);
+      }
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      flushCurateSave();
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevActiveRef.current && !active) {
+      flushCurateSave();
+    }
+    prevActiveRef.current = active;
+  }, [active]);
+
+  useEffect(() => {
+    if (editingId !== null && pendingFocusEditIdRef.current === editingId) {
+      pendingFocusEditIdRef.current = null;
+      const input = inlineEditWrapRef.current?.querySelector<HTMLInputElement>("input");
+      input?.focus();
+    }
+  }, [editingId]);
 
   const loadGlossary = async (options?: { silent?: boolean }) => {
     try {
@@ -99,9 +224,14 @@ export function GlossarySection({
         { silent: options?.silent },
       );
       setResp(data);
-      const cfg = { ...DEFAULT_CURATE_CFG, ...(data.curate_config || {}) };
-      setCurateCfg(cfg);
-      setCurateSaved(cfg);
+      // 正在编辑或有待保存改动/保存请求飞行中时，绝不覆盖本地表单。
+      if (!isCurateDirty() && !savingCurateRef.current) {
+        const cfg = { ...DEFAULT_CURATE_CFG, ...(data.curate_config || {}) };
+        curateCfgRef.current = cfg;
+        curateSavedRef.current = cfg;
+        setCurateCfg(cfg);
+        setCurateSaved(cfg);
+      }
     } catch (err) {
       feedbackStore.reportError("glossary", err, uiLang);
     } finally {
@@ -128,8 +258,10 @@ export function GlossarySection({
   );
 
   const pendingCount = resp?.counts?.pending ?? 0;
+  const keepCount = resp?.counts?.keep_original ?? 0;
   const primaryAction = selectGlossaryPrimaryAction(pendingCount);
-  const curateDirty = JSON.stringify(curateCfg) !== JSON.stringify(curateSaved);
+  const curateDirty = !isCurateConfigEqual(curateCfg, curateSaved);
+  const saveStatusText = formatCurateSaveStatus(curateSaveStatus, en);
 
   const modelOptions = useMemo(() => {
     const opts: { value: string; label: string }[] = [
@@ -187,36 +319,49 @@ export function GlossarySection({
 
   const handleSaveInline = (entry: GlossaryEntryView) =>
     runTracked({ key: `glossary:save:${entry.id}`, scope: "glossary", lang: uiLang }, async () => {
+      const nextKeep = editingDisableKeepId === entry.id ? false : entry.keep_original;
       const nextTrans = editingText.trim();
-      if (!entry.keep_original && !nextTrans) return;
+      if (!nextKeep && !nextTrans) return;
       await api("/api/v1/glossary/save", {
         id: entry.id,
         en: entry.en,
         target_lang: entry.target_lang,
-        translation: entry.keep_original ? "" : nextTrans,
-        keep_original: entry.keep_original,
+        translation: nextKeep ? "" : nextTrans,
+        keep_original: nextKeep,
         source: "manual",
         status: entry.status === "pending" ? "active" : entry.status,
       });
       setEditingId(null);
       setEditingText("");
+      setEditingDisableKeepId(null);
       await loadGlossary();
       toast(en ? "Term updated." : "术语已更新。", "success");
     });
 
-  const handleToggleKeep = (entry: GlossaryEntryView, keep: boolean) =>
-    runTracked({ key: `glossary:keep:${entry.id}`, scope: "glossary", lang: uiLang }, async () => {
+  const handleToggleKeep = (entry: GlossaryEntryView, keep: boolean) => {
+    if (!keep) {
+      const decision = resolveKeepOriginalToggleOff(entry);
+      if (decision.enterInlineEdit) {
+        pendingFocusEditIdRef.current = entry.id;
+        setEditingDisableKeepId(entry.id);
+        setEditingId(entry.id);
+        setEditingText("");
+        return;
+      }
+    }
+    return runTracked({ key: `glossary:keep:${entry.id}`, scope: "glossary", lang: uiLang }, async () => {
       await api("/api/v1/glossary/save", {
         id: entry.id,
         en: entry.en,
         target_lang: entry.target_lang,
-        translation: keep ? "" : entry.translation || entry.en,
+        translation: keep ? "" : entry.translation,
         keep_original: keep,
         source: "manual",
         status: entry.status,
       });
       await loadGlossary();
     });
+  };
 
   const handleDelete = async (entry: GlossaryEntryView) => {
     const ok = await confirmAction({
@@ -261,17 +406,13 @@ export function GlossarySection({
     runTracked({ key: "glossary:import", scope: "glossary", lang: uiLang }, async () => {
       const text = importText.trim();
       if (!text) return;
-      let res: { added: number; skipped_manual: number; skipped_limit: number; skipped_invalid: number };
-      if (text.startsWith("[") || text.startsWith("{")) {
-        const parsed = JSON.parse(text);
-        res = await api("/api/v1/glossary/import", parsed);
-      } else {
-        res = await api("/api/v1/glossary/import", {
-          target_lang: targetLang || "zh-CN",
-          format: "text",
-          text,
-        });
-      }
+      const payload = buildGlossaryImportPayload(text, targetLang || "zh-CN");
+      const res = await api<{
+        added: number;
+        skipped_manual: number;
+        skipped_limit: number;
+        skipped_invalid: number;
+      }>("/api/v1/glossary/import", payload);
       setImportText("");
       setImportOpen(false);
       await loadGlossary();
@@ -283,23 +424,9 @@ export function GlossarySection({
       );
     });
 
-  const handleSaveCurateConfig = () =>
-    runTracked({ key: "glossary:save-curate", scope: "glossary-curate", lang: uiLang }, async () => {
-      const errField = validateGlossaryCurateConfig(curateCfg);
-      if (errField) {
-        feedbackStore.setBanner("glossary-curate", {
-          tone: "error",
-          message: en
-            ? "Invalid curation schedule or daily limit (0–500)."
-            : "整理设置无效：请检查时间窗（HH:MM）、间隔小时（1–168）和每日上限（0–500）。",
-        });
-        return;
-      }
-      feedbackStore.clearBanner("glossary-curate");
-      await api("/api/v1/glossary/curate/config", curateCfg);
-      await loadGlossary();
-      toast(en ? "Curation settings saved." : "整理设置已保存。", "success");
-    });
+  const handleRetrySaveCurate = () => {
+    void saveCurateNow(curateCfgRef.current);
+  };
 
   const handleRunCurate = () =>
     runTracked({ key: "glossary:run-curate", scope: "glossary-curate", lang: uiLang }, async () => {
@@ -354,7 +481,17 @@ export function GlossarySection({
     });
 
   const latestBatch = resp?.batches?.[0] || null;
+  const latestBatchSummary = latestBatch ? formatCurateBatchSummary(latestBatch, en) : null;
   const counts = resp?.counts;
+  const nextRunAt = resp?.curate_state?.next_run_at || resp?.curate_schedule?.next_run_at || "";
+  const lastSkipReason =
+    resp?.curate_state?.last_skip_reason || resp?.curate_schedule?.last_skip_reason || "";
+  const lastSkipAt = resp?.curate_state?.last_skip_at || resp?.curate_schedule?.last_skip_at || "";
+  const formatScheduleTime = (iso: string) => {
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return iso;
+    return new Date(ts).toLocaleString(en ? "en-US" : "zh-CN");
+  };
 
   return (
     <>
@@ -417,6 +554,7 @@ export function GlossarySection({
               { value: "manual", label: en ? "Manual" : "手动" },
               { value: "auto", label: en ? "Auto" : "自动" },
               { value: "seed", label: en ? "Seed" : "种子" },
+              { value: "keep_original", label: en ? `Keep original (${keepCount})` : `保留原文 (${keepCount})` },
               { value: "pending", label: en ? `Pending (${pendingCount})` : `待确认 (${pendingCount})` },
             ]}
           />
@@ -483,20 +621,30 @@ export function GlossarySection({
                 key: "translation",
                 header: en ? "Translation" : "固定译名",
                 render: (e) => {
-                  if (e.keep_original) {
+                  const isEditingThis = editingId === e.id;
+                  const disablingKeep = editingDisableKeepId === e.id;
+                  if (e.keep_original && !(isEditingThis && disablingKeep)) {
                     return <Tag>{en ? "Keep original" : "保留原文"}</Tag>;
                   }
-                  if (editingId === e.id) {
+                  if (isEditingThis) {
                     return (
-                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <div ref={inlineEditWrapRef} style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                         <TextInput
                           value={editingText}
+                          placeholder={
+                            disablingKeep
+                              ? en
+                                ? "Enter translation to save"
+                                : "输入中文译名后保存"
+                              : undefined
+                          }
                           onValueInput={setEditingText}
                           aria-label={en ? `Edit ${e.en}` : `编辑 ${e.en}`}
                         />
                         <Button
                           size="sm"
                           variant="secondary"
+                          disabled={!editingText.trim()}
                           busy={store.isBusy(`glossary:save:${e.id}`)}
                           onClick={() => void handleSaveInline(e)}
                         >
@@ -508,6 +656,7 @@ export function GlossarySection({
                           onClick={() => {
                             setEditingId(null);
                             setEditingText("");
+                            setEditingDisableKeepId(null);
                           }}
                         >
                           {en ? "Cancel" : "取消"}
@@ -520,6 +669,7 @@ export function GlossarySection({
                       size="sm"
                       variant="ghost"
                       onClick={() => {
+                        setEditingDisableKeepId(null);
                         setEditingId(e.id);
                         setEditingText(e.translation);
                       }}
@@ -594,6 +744,25 @@ export function GlossarySection({
         }
         actions={
           <>
+            {saveStatusText ? (
+              <span
+                class="ui-field-note"
+                data-tone={curateSaveStatus === "error" ? "error" : undefined}
+                role="status"
+                style={{ fontSize: "12px", alignSelf: "center" }}
+              >
+                {saveStatusText}
+              </span>
+            ) : curateDirty ? (
+              <span class="ui-muted" style={{ fontSize: "12px", alignSelf: "center" }}>
+                {en ? "Pending save…" : "待保存…"}
+              </span>
+            ) : null}
+            {curateSaveStatus === "error" ? (
+              <Button size="sm" variant="ghost" onClick={handleRetrySaveCurate}>
+                {en ? "Retry" : "重试"}
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
@@ -603,24 +772,36 @@ export function GlossarySection({
             >
               {curateRunning ? (en ? "Curating…" : "整理中…") : en ? "Curate now" : "立即整理"}
             </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!curateDirty}
-              busy={store.isBusy("glossary:save-curate")}
-              onClick={() => void handleSaveCurateConfig()}
-            >
-              {en ? "Save settings" : "保存整理设置"}
-            </Button>
           </>
         }
       >
         <SettingRow title={en ? "Enable scheduled curation" : "启用定时整理"}>
           <Switch
             checked={curateCfg.enabled}
-            onChange={(enabled) => setCurateCfg((prev) => ({ ...prev, enabled }))}
+            onChange={(enabled) => updateCurateConfig((prev) => ({ ...prev, enabled }), 0)}
           />
         </SettingRow>
+        {(nextRunAt && curateCfg.enabled && curateCfg.frequency !== "manual") || lastSkipReason ? (
+          <SettingRow
+            title={en ? "Schedule status" : "调度状态"}
+            description={[
+              nextRunAt && curateCfg.enabled && curateCfg.frequency !== "manual"
+                ? en
+                  ? `Next planned run: ${formatScheduleTime(nextRunAt)}`
+                  : `下次计划整理：${formatScheduleTime(nextRunAt)}`
+                : "",
+              lastSkipReason
+                ? en
+                  ? `Last skipped: ${formatCurateSkipReason(lastSkipReason, true)}${lastSkipAt ? ` (${formatScheduleTime(lastSkipAt)})` : ""}`
+                  : `上次跳过：${formatCurateSkipReason(lastSkipReason, false)}${lastSkipAt ? `（${formatScheduleTime(lastSkipAt)}）` : ""}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          >
+            {null}
+          </SettingRow>
+        ) : null}
         <SettingRow
           title={en ? "Curation model" : "整理模型"}
           description={testResult ? testResult.text : undefined}
@@ -634,7 +815,7 @@ export function GlossarySection({
                 onValueChange={(val) => {
                   const parsed = parseCurateModelValue(val);
                   setTestResult(null);
-                  setCurateCfg((prev) => ({ ...prev, ...parsed }));
+                  updateCurateConfig((prev) => ({ ...prev, ...parsed }), 0);
                 }}
               />
             </div>
@@ -652,7 +833,7 @@ export function GlossarySection({
           <SegmentedControl
             value={curateCfg.frequency}
             ariaLabel={en ? "Curation frequency" : "整理频率"}
-            onChange={(frequency) => setCurateCfg((prev) => ({ ...prev, frequency }))}
+            onChange={(frequency) => updateCurateConfig((prev) => ({ ...prev, frequency }), 0)}
             options={[
               { value: "daily", label: en ? "Daily" : "每天" },
               { value: "interval", label: en ? "Every N hours" : "每 N 小时" },
@@ -669,7 +850,9 @@ export function GlossarySection({
               min={1}
               max={168}
               value={curateCfg.interval_hours}
-              onValueInput={(v) => setCurateCfg((prev) => ({ ...prev, interval_hours: Number(v) || 1 }))}
+              onValueInput={(v) =>
+                updateCurateConfig((prev) => ({ ...prev, interval_hours: Number(v) || 1 }), 500)
+              }
             />
           </SettingRow>
         ) : null}
@@ -677,7 +860,7 @@ export function GlossarySection({
           <SegmentedControl
             value={curateCfg.schedule_mode}
             ariaLabel={en ? "Schedule window mode" : "运行时段"}
-            onChange={(schedule_mode) => setCurateCfg((prev) => ({ ...prev, schedule_mode }))}
+            onChange={(schedule_mode) => updateCurateConfig((prev) => ({ ...prev, schedule_mode }), 0)}
             options={[
               { value: "idle", label: en ? "When idle" : "空闲时" },
               { value: "window", label: en ? "Time window" : "指定时段" },
@@ -691,14 +874,18 @@ export function GlossarySection({
                 value={curateCfg.window_start}
                 placeholder="02:00"
                 aria-label={en ? "Window start" : "开始时间"}
-                onValueInput={(window_start) => setCurateCfg((prev) => ({ ...prev, window_start }))}
+                onValueInput={(window_start) =>
+                  updateCurateConfig((prev) => ({ ...prev, window_start }), 500)
+                }
               />
               <span>–</span>
               <TextInput
                 value={curateCfg.window_end}
                 placeholder="06:00"
                 aria-label={en ? "Window end" : "结束时间"}
-                onValueInput={(window_end) => setCurateCfg((prev) => ({ ...prev, window_end }))}
+                onValueInput={(window_end) =>
+                  updateCurateConfig((prev) => ({ ...prev, window_end }), 500)
+                }
               />
             </div>
           </SettingRow>
@@ -724,17 +911,22 @@ export function GlossarySection({
             min={0}
             max={500}
             value={curateCfg.daily_call_limit}
-            onValueInput={(v) => setCurateCfg((prev) => ({ ...prev, daily_call_limit: Number(v) }))}
+            onValueInput={(v) =>
+              updateCurateConfig((prev) => ({ ...prev, daily_call_limit: Number(v) }), 500)
+            }
           />
         </SettingRow>
         <SettingRow title={en ? "Auto-adopt rule" : "自动生效门槛"} controlWidth="wide">
           <Select
             value={curateCfg.auto_adopt_mode}
             onValueChange={(val) =>
-              setCurateCfg((prev) => ({
-                ...prev,
-                auto_adopt_mode: val === "all_pending" ? "all_pending" : "high_confidence",
-              }))
+              updateCurateConfig(
+                (prev) => ({
+                  ...prev,
+                  auto_adopt_mode: val === "all_pending" ? "all_pending" : "high_confidence",
+                }),
+                0,
+              )
             }
             options={[
               {
@@ -763,29 +955,15 @@ export function GlossarySection({
             />
           </div>
         ) : null}
-        {latestBatch ? (
+        {latestBatch && latestBatchSummary ? (
           <SettingRow
             title={en ? "Last curation batch" : "最近整理记录"}
             description={
-              latestBatch.status === "skipped"
-                ? (() => {
-                    const reasonMap: Record<string, [string, string]> = {
-                      no_new_cache: ["无新缓存，无需整理", "No new cache entries"],
-                      daily_limit_reached: ["已达每日调用上限", "Daily call limit reached"],
-                      curate_model_unavailable: ["整理模型不可用", "Curation model unavailable"],
-                      no_candidates: ["未发现新的高频候选术语", "No new candidate terms"],
-                    };
-                    const pair = reasonMap[latestBatch.reason || ""];
-                    const msg = pair ? (en ? pair[1] : pair[0]) : en ? "Unknown" : "未知";
-                    return en ? `Skipped: ${msg}` : `已跳过：${msg}`;
-                  })()
-                : latestBatch.status === "undone"
-                  ? en
-                    ? "Undone"
-                    : "已撤销"
-                  : en
-                    ? `Added ${latestBatch.added_count}, updated ${latestBatch.updated_count}, pending ${latestBatch.pending_count}, ${latestBatch.calls_used} call(s)`
-                    : `新增 ${latestBatch.added_count} 条、修改 ${latestBatch.updated_count} 条、待确认 ${latestBatch.pending_count} 条、用掉 ${latestBatch.calls_used} 次调用`
+              latestBatchSummary.tone === "error" ? (
+                <span style={{ color: "var(--color-danger)" }}>{latestBatchSummary.text}</span>
+              ) : (
+                latestBatchSummary.text
+              )
             }
           >
             {latestBatch.status === "done" ? (

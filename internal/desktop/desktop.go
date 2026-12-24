@@ -39,12 +39,21 @@ type notificationSender interface {
 
 const pairingNotificationPrefix = "pairing:"
 
+type desktopStream struct {
+	cancel context.CancelFunc
+}
+
 type Service struct {
 	manager            *app.App
 	host               *application.App
 	updater            updateClient
 	window             *application.WebviewWindow
 	mu                 sync.Mutex
+	eventsMu           sync.Mutex
+	unsubEvents        func()
+	emitFn             func(name string, data ...any)
+	streams            map[string]*desktopStream
+	streamsWG          sync.WaitGroup
 	ready              bool
 	updating           bool
 	version            string
@@ -62,6 +71,60 @@ type Service struct {
 	imagePreview       imagePreviewState
 }
 
+func (s *Service) emitEvent(name string, data ...any) {
+	if s.emitFn != nil {
+		s.emitFn(name, data...)
+		return
+	}
+	if s.host != nil {
+		s.host.Event.Emit(name, data...)
+	}
+}
+
+func (s *Service) startDesktopEvents() {
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	if s.unsubEvents != nil || s.manager == nil || !s.Ready() {
+		return
+	}
+	s.unsubEvents = s.manager.SubscribeDesktopEvents(func(event string, payload []byte) {
+		s.emitEvent("desktop:"+event, string(payload))
+	})
+}
+
+func (s *Service) stopDesktopEvents() {
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	unsub := s.unsubEvents
+	s.unsubEvents = nil
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (s *Service) hideToTray() {
+	s.stopDesktopEvents()
+	if s.window != nil {
+		s.window.Hide()
+	}
+}
+
+func (s *Service) cancelAllStreams() {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.streams))
+	for id, st := range s.streams {
+		if st != nil && st.cancel != nil {
+			cancels = append(cancels, st.cancel)
+		}
+		delete(s.streams, id)
+	}
+	s.mu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+	s.streamsWG.Wait()
+}
+
 func (s *Service) RefreshMenus() {
 	if s.refreshMenus != nil {
 		s.refreshMenus()
@@ -74,7 +137,16 @@ func (s *Service) text(zh, en string) string {
 	}
 	return zh
 }
-func (s *Service) Show() { s.window.Show(); s.window.Restore(); s.window.Focus() }
+func (s *Service) Show() {
+	if s.window != nil {
+		s.window.Show()
+		s.window.Restore()
+		s.window.Focus()
+	}
+	if s.Ready() {
+		s.startDesktopEvents()
+	}
+}
 
 // ShowRoute 唤起窗口并让管理台切到指定页面；route 已由 /api/v1/manager/show 按白名单校验。
 func (s *Service) ShowRoute(route string) {
@@ -140,7 +212,76 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 		shot := s.pendingScreenshot
 		s.pendingScreenshot = nil
 		s.mu.Unlock()
+		s.startDesktopEvents()
 		return shot, nil
+	case "translate-stream-start":
+		var req struct {
+			StreamID string          `json:"stream_id"`
+			Body     json.RawMessage `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(value), &req); err != nil {
+			return nil, errors.New("invalid_json")
+		}
+		streamID := strings.TrimSpace(req.StreamID)
+		if streamID == "" {
+			return nil, errors.New("invalid_stream_id")
+		}
+		if strings.TrimSpace(string(req.Body)) == "" {
+			return nil, errors.New("invalid_json")
+		}
+		streamCtx, cancel := context.WithCancel(context.Background())
+		handle := &desktopStream{cancel: cancel}
+		s.mu.Lock()
+		if s.streams == nil {
+			s.streams = map[string]*desktopStream{}
+		}
+		if _, exists := s.streams[streamID]; exists {
+			s.mu.Unlock()
+			cancel()
+			return nil, errors.New("stream_id_conflict")
+		}
+		s.streams[streamID] = handle
+		s.streamsWG.Add(1)
+		s.mu.Unlock()
+		bodyCopy := append([]byte(nil), req.Body...)
+		go func() {
+			defer s.streamsWG.Done()
+			defer func() {
+				cancel()
+				s.mu.Lock()
+				if s.streams[streamID] == handle {
+					delete(s.streams, streamID)
+				}
+				s.mu.Unlock()
+			}()
+			err := s.manager.RunTranslateStreamDirect(streamCtx, bodyCopy, trace, func(line []byte) {
+				s.emitEvent("desktop:translate-stream", map[string]any{
+					"stream_id": streamID,
+					"line":      string(line),
+				})
+			})
+			if err != nil {
+				errLine, _ := json.Marshal(map[string]any{"type": "error", "error": err.Error()})
+				s.emitEvent("desktop:translate-stream", map[string]any{
+					"stream_id": streamID,
+					"line":      string(errLine),
+				})
+			}
+		}()
+		return map[string]any{"ok": true, "stream_id": streamID}, nil
+	case "translate-stream-cancel":
+		streamID := strings.TrimSpace(value)
+		if streamID == "" {
+			return nil, errors.New("invalid_stream_id")
+		}
+		s.mu.Lock()
+		handle := s.streams[streamID]
+		delete(s.streams, streamID)
+		s.mu.Unlock()
+		if handle != nil && handle.cancel != nil {
+			handle.cancel()
+		}
+		return map[string]any{"ok": handle != nil}, nil
 	case "confirm-result":
 		var reply struct {
 			ID       string `json:"id"`
@@ -219,6 +360,8 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 	case "read-image-preview":
 		return s.readImagePreview(ctx)
 	case "quit":
+		s.stopDesktopEvents()
+		s.cancelAllStreams()
 		s.manager.Close()
 		s.host.Quit()
 		return nil, nil
@@ -229,13 +372,15 @@ func (s *Service) Command(ctx context.Context, kind, value, trace string) (any, 
 func Run(manager *app.App, hidden bool) error {
 	s := &Service{manager: manager, notifier: notifications.New(), notified: map[string]bool{}, notificationRoutes: map[string]string{}, confirmations: map[string]chan bool{}}
 	s.host = application.New(application.Options{Name: "mistral", Icon: branding.Logo, Description: "Local model manager", Services: []application.Service{application.NewService(s), application.NewService(s.notifier)}, Assets: application.AssetOptions{Handler: manager.DesktopHandler()}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, OnShutdown: func() {
+		s.stopDesktopEvents()
+		s.cancelAllStreams()
 		manager.NativeTrace("application.shutdown", desktopTrace())
 		manager.Close()
 	}})
 	s.window = s.host.Window.NewWithOptions(application.WebviewWindowOptions{Title: "mistral", Width: 1121, Height: 821, MinWidth: 861, MinHeight: 621, Frameless: runtime.GOOS != "darwin", Windows: application.WindowsWindow{NonClientRegionSupport: true, WebView2CompositionHosting: true}, Mac: application.MacWindow{TitleBar: application.MacTitleBarHidden, InvisibleTitleBarHeight: 47}, URL: "/manage?desktop=1", Hidden: hidden})
 	s.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		manager.NativeTrace("window.close_to_tray", desktopTrace())
-		s.window.Hide()
+		s.hideToTray()
 		e.Cancel()
 	})
 	s.host.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) { s.Show() })
@@ -397,6 +542,9 @@ func cleanupWailsStagingDirs() {
 
 func (s *Service) InstallUpdate(ctx context.Context, trace, id string) error {
 	ctx = update.WithTrace(ctx, trace, func(step, source string) { s.manager.UpdatePhase(id, step, source) })
+	ctx = context.WithValue(ctx, downloadProgressKey{}, downloadProgressFunc(func(done, total int64) {
+		s.manager.UpdateProgress(id, done, total, "downloading")
+	}))
 	s.mu.Lock()
 	if s.updating {
 		s.mu.Unlock()
@@ -425,7 +573,7 @@ func (s *Service) InstallUpdate(ctx context.Context, trace, id string) error {
 		})
 		defer offCheck()
 		offProgress := s.host.Event.On(updater.EventDownloadProgress, func(e *application.CustomEvent) {
-			if p, ok := e.Data.(updater.Progress); ok {
+			if p, ok := e.Data.(updater.Progress); ok && p.Written > 0 {
 				s.manager.UpdateProgress(id, p.Written, p.Total, "downloading")
 			}
 		})

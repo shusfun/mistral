@@ -41,7 +41,7 @@ func TestSharedDesignSystemAndRulesParity(t *testing.T) {
 	if genSingle.System == "" || !strings.Contains(genSingle.System, "简体中文") || !strings.Contains(genSingle.System, "待翻译的数据") {
 		t.Fatalf("general single system prompt mismatch: %q", genSingle.System)
 	}
-	wantSingleUser := "<<<SOURCE\nKeep __QY0__ safe.\nSOURCE>>>"
+	wantSingleUser := "翻译为简体中文，仅输出 <<<SOURCE 与 SOURCE>>> 之间的译文，不要对话或解释：\n<<<SOURCE\nKeep __QY0__ safe.\nSOURCE>>>"
 	if genSingle.User != wantSingleUser {
 		t.Fatalf("general single user prompt mismatch:\ngot:  %q\nwant: %q", genSingle.User, wantSingleUser)
 	}
