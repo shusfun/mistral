@@ -36,7 +36,7 @@ Go / Wails v3.1.0 桌面本地模型与网页翻译工作台，通过独立的 [
 
 ## 本地构建与开发
 
-要求 Node.js 22+ 与 Go 1.26（工具链固定 Go 1.26.10；Windows 纯 Go 无 CGO 依赖，macOS 需 Xcode Command Line Tools）：
+要求 Node.js 22+ 与 Go 1.26 及以上（直接用本机系统安装的版本，项目不锁工具链；Windows 纯 Go 无 CGO 依赖，macOS 需 Xcode Command Line Tools）：
 
 ```powershell
 npm --prefix web ci
