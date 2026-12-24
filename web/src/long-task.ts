@@ -65,6 +65,8 @@ export function routeForOperation(
       return "instances";
     case "ocr_install":
       return op.source === "translate" ? "translate" : "updates";
+    case "glossary_curate":
+      return "updates";
     case "fallback_cpu":
       return "overview";
     default:

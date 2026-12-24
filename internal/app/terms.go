@@ -205,6 +205,40 @@ func unshieldTerms(text string, terms []string) string {
 	return text
 }
 
+func matchedProtectedTerms(source string, custom []string) []string {
+	list := termListMatcher(custom)
+	if list == nil || source == "" {
+		return nil
+	}
+	var pieces []termSpan
+	pos := 0
+	if _, err := LoadTranslationRules(); err == nil && placeholderRe != nil {
+		for _, loc := range placeholderRe.FindAllStringIndex(source, -1) {
+			pieces = append(pieces, termSpan{pos, loc[0]})
+			pos = loc[1]
+		}
+	}
+	pieces = append(pieces, termSpan{pos, len(source)})
+	seen := make(map[string]bool)
+	var out []string
+	for _, piece := range pieces {
+		text := source[piece.start:piece.end]
+		for _, loc := range list.FindAllStringIndex(text, -1) {
+			start, end := piece.start+loc[0], piece.start+loc[1]
+			bounded := (start == piece.start || !isWordByte(source[start-1])) && (end == piece.end || !isWordByte(source[end]))
+			if !bounded {
+				continue
+			}
+			term := source[start:end]
+			if !seen[term] {
+				seen[term] = true
+				out = append(out, term)
+			}
+		}
+	}
+	return out
+}
+
 func (a *App) customProtectedTerms() []string {
 	root := a.root()
 	root.mu.Lock()

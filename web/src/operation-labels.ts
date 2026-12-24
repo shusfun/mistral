@@ -17,6 +17,7 @@ export const OPERATION_KIND_LABELS: Record<string, OperationLabelPair> = {
   start: { zh: "启动实例", en: "Start instance" },
   stop: { zh: "停止实例", en: "Stop instance" },
   restart: { zh: "重启实例", en: "Restart instance" },
+  glossary_curate: { zh: "术语整理", en: "Glossary curation" },
 };
 
 export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
@@ -37,6 +38,11 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   update_ready: { zh: "更新包已就绪，等待重启", en: "Update ready, awaiting restart" },
   already_current: { zh: "已是最新版本", en: "Already up to date" },
   ready: { zh: "已就绪", en: "Ready" },
+  curating: { zh: "正在整理术语", en: "Curating glossary" },
+  no_new_cache: { zh: "无新缓存，无需整理", en: "No new cache entries" },
+  daily_limit_reached: { zh: "已达每日调用上限", en: "Daily call limit reached" },
+  curate_model_unavailable: { zh: "整理模型不可用，已跳过", en: "Curate model unavailable" },
+  no_candidates: { zh: "未发现新候选词", en: "No new candidates" },
 };
 
 export const OPERATION_STATE_LABELS: Record<string, OperationLabelPair> = {
@@ -135,6 +141,7 @@ export function formatOperationProgress(
   const uiLang = normalizeUiLang(lang);
   const en = uiLang === "en";
   const isFileCount = op.kind === "import" || op.step === "importing";
+  const isBatchCount = op.kind === "glossary_curate";
   const stepLabel = formatOperationStep(op.step, uiLang);
 
   const safeProgress = Number.isFinite(op.progress) && op.progress > 0 ? op.progress : 0;
@@ -142,6 +149,17 @@ export function formatOperationProgress(
 
   if (safeTotal > 0) {
     const percent = Math.min(100, Math.round((safeProgress / safeTotal) * 100));
+    if (isBatchCount) {
+      return {
+        stepLabel,
+        progressText: en
+          ? `${safeProgress} / ${safeTotal} batch(es) (${percent}%)`
+          : `${safeProgress} / ${safeTotal} 批（${percent}%）`,
+        percent,
+        indeterminate: false,
+        isFileCount: false,
+      };
+    }
     if (isFileCount) {
       return {
         stepLabel,
@@ -165,11 +183,15 @@ export function formatOperationProgress(
   if (safeProgress > 0) {
     return {
       stepLabel,
-      progressText: isFileCount
+      progressText: isBatchCount
         ? en
-          ? `${safeProgress} file(s)`
-          : `${safeProgress} 个文件`
-        : formatBytes(safeProgress, uiLang),
+          ? `${safeProgress} batch(es)`
+          : `${safeProgress} 批`
+        : isFileCount
+          ? en
+            ? `${safeProgress} file(s)`
+            : `${safeProgress} 个文件`
+          : formatBytes(safeProgress, uiLang),
       percent: null,
       indeterminate: true,
       isFileCount,

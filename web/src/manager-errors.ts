@@ -176,4 +176,45 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "下载的分词器文件无效或为空，已清理。",
     en: "The downloaded tokenizer file is invalid or empty and was discarded.",
   },
+  // G2 术语表与整理模型
+  admin_required: {
+    zh: "此操作仅限管理员执行。",
+    en: "Administrator access is required for this action.",
+  },
+  glossary_limit_reached: {
+    zh: "术语表已达 2000 条上限，请先删除或驳回部分词条后再新增。",
+    en: "Glossary limit of 2000 entries reached. Remove or reject entries before adding more.",
+  },
+  glossary_invalid_entry: {
+    zh: "术语或译名不能为空，且需符合长度限制。",
+    en: "Term and translation must be non-empty and within length limits.",
+  },
+  glossary_entry_not_found: {
+    zh: "找不到对应的术语词条，请刷新列表后重试。",
+    en: "Glossary entry not found. Refresh the list and try again.",
+  },
+  glossary_batch_not_found: {
+    zh: "找不到对应的整理批次记录。",
+    en: "Glossary curation batch not found.",
+  },
+  glossary_batch_already_undone: {
+    zh: "该整理批次已经撤销过了。",
+    en: "This curation batch has already been undone.",
+  },
+  glossary_invalid_curate_config: {
+    zh: "术语整理设置无效，请检查频率、时间窗与每日调用上限（0–500）。",
+    en: "Invalid curation settings. Check frequency, schedule window, and daily call limit (0–500).",
+  },
+  glossary_curate_running: {
+    zh: "术语整理正在进行中，请稍候完成后再试。",
+    en: "Glossary curation is already running. Please wait for it to finish.",
+  },
+  glossary_curate_invalid_json: {
+    zh: "整理模型返回的 JSON 格式无效，本次未写入任何词条。",
+    en: "Curate model returned invalid JSON; no glossary entries were written.",
+  },
+  curate_model_unavailable: {
+    zh: "所选整理模型当前不可用，已跳过本次整理。",
+    en: "The selected curation model is unavailable; this run was skipped.",
+  },
 });

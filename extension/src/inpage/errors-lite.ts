@@ -873,6 +873,56 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Failed to update login auto-start registration.",
     action: ACTION_MANAGER,
   },
+  admin_required: {
+    zh: "此操作仅限管理员执行。",
+    en: "Administrator access is required for this action.",
+    action: ACTION_MANAGER,
+  },
+  glossary_limit_reached: {
+    zh: "术语表已达 2000 条上限。",
+    en: "Glossary limit of 2000 entries reached.",
+    action: ACTION_MANAGER,
+  },
+  glossary_invalid_entry: {
+    zh: "术语或译名无效。",
+    en: "Invalid glossary entry.",
+    action: ACTION_MANAGER,
+  },
+  glossary_entry_not_found: {
+    zh: "找不到对应的术语词条。",
+    en: "Glossary entry not found.",
+    action: ACTION_MANAGER,
+  },
+  glossary_batch_not_found: {
+    zh: "找不到对应的整理批次记录。",
+    en: "Glossary curation batch not found.",
+    action: ACTION_MANAGER,
+  },
+  glossary_batch_already_undone: {
+    zh: "该整理批次已撤销。",
+    en: "This curation batch was already undone.",
+    action: ACTION_MANAGER,
+  },
+  glossary_invalid_curate_config: {
+    zh: "术语整理设置无效。",
+    en: "Invalid glossary curation settings.",
+    action: ACTION_MANAGER,
+  },
+  glossary_curate_running: {
+    zh: "术语整理正在进行中。",
+    en: "Glossary curation is already running.",
+    action: ACTION_MANAGER,
+  },
+  glossary_curate_invalid_json: {
+    zh: "整理模型返回的 JSON 格式无效。",
+    en: "Curate model returned invalid JSON.",
+    action: ACTION_MANAGER,
+  },
+  curate_model_unavailable: {
+    zh: "整理模型当前不可用。",
+    en: "Curation model is unavailable.",
+    action: ACTION_MANAGER,
+  },
 };
 
 const CANCEL_CODES = new Set([

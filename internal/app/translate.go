@@ -288,7 +288,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			_ = root.save()
 		}
 	}()
-	translateCloudRoute := func(rt routeEntry, source, targetLang string) (string, string, error) {
+	translateCloudRoute := func(rt routeEntry, source, targetLang string, matchedGlossary []store.GlossaryEntry) (string, string, error) {
 		if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
 			root.mu.Lock()
 			if !root.config.CloudImageConfirmed {
@@ -314,7 +314,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return "", "", errors.New("cancelled")
 		}
 		defer chSem.release(cloudChannelConcurrency)
-		tr, _, detectedLang, err := root.translateViaChannelWithMeta(r.Context(), rt.channel, "", source, targetLang, trace)
+		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -576,13 +576,19 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		logStage("dictionary.lookup", "started", i)
+		matchedGlossary := root.matchGlossary(tgtLang, seg)
+		segSuffix := glossaryScopeDigest(matchedGlossary)
+		segLookupOpts := lookupOpts
+		if segSuffix != "" {
+			segLookupOpts.Scopes = itemScopesWithGlossarySuffix(scopes, segSuffix)
+		}
 		if st != nil {
 			if lk, lkErr := st.LookupBatch(r.Context(), []store.LookupItem{{
 				Source:     seg,
 				SourceLang: srcLang,
 				TargetLang: tgtLang,
 				Domain:     "*",
-			}}, lookupOpts); lkErr == nil && lk.Hits > 0 && lk.Translations[0] != nil {
+			}}, segLookupOpts); lkErr == nil && lk.Hits > 0 && lk.Translations[0] != nil {
 				ch := "cache"
 				switch {
 				case lk.Sources[0] == "user":
@@ -645,13 +651,21 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
 				continue
 			}
-			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang)
+			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang, matchedGlossary)
 			if err == nil {
 				segStat.ok(rt.id, rt.model)
+				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+					if missed := countGlossaryMisses(cTr, matchedGlossary); missed > 0 {
+						segStat.termMissed(rt.id, rt.model, missed)
+					}
+				}
 				gotTr = cTr
 				gotCh = "cloud"
 				gotModel = rt.model
 				gotScope = rt.scope
+				if rt.kind != "deepl" && segSuffix != "" {
+					gotScope = rt.scope + segSuffix
+				}
 				gotDetectedLang = cDetected
 				break
 			}

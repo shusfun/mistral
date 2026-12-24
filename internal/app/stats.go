@@ -51,6 +51,7 @@ type statsBucket struct {
 	failureCount  int64
 	cacheHits     int64
 	termKept      int64
+	termMissed    int64
 	verbatimCount int64
 	fallbackCount int64
 	chars         int64
@@ -299,6 +300,16 @@ func (s *translationStats) recordTerm(now time.Time, client statsClient, source 
 	s.mu.Unlock()
 }
 
+func (s *translationStats) recordTermMissed(now time.Time, client statsClient, routeID, model string, count int) {
+	if count <= 0 {
+		return
+	}
+	s.mu.Lock()
+	_, b := s.ensureBucketLocked(now, client, routeID, model)
+	b.termMissed += int64(count)
+	s.mu.Unlock()
+}
+
 func (s *translationStats) recordVerbatim(now time.Time, client statsClient, source string) {
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, "verbatim", "")
@@ -387,6 +398,7 @@ func (s *translationStats) loadFromStore(st *store.Store, now time.Time) {
 		b.failureCount += r.FailureCount
 		b.cacheHits += r.CacheHits
 		b.termKept += r.TermKept
+		b.termMissed += r.TermMissed
 		b.verbatimCount += r.VerbatimCount
 		b.fallbackCount += r.FallbackCount
 		b.chars += r.Chars
@@ -446,6 +458,7 @@ func (s *translationStats) flush(st *store.Store, now time.Time) error {
 				FailureCount:  b.failureCount,
 				CacheHits:     b.cacheHits,
 				TermKept:      b.termKept,
+				TermMissed:    b.termMissed,
 				VerbatimCount: b.verbatimCount,
 				FallbackCount: b.fallbackCount,
 				Chars:         b.chars,
@@ -485,6 +498,7 @@ type RouteStatsView struct {
 	FailureCount  int64            `json:"failure_count"`
 	CacheHits     int64            `json:"cache_hits"`
 	TermKept      int64            `json:"term_kept"`
+	TermMissed    int64            `json:"term_missed"`
 	VerbatimCount int64            `json:"verbatim_count"`
 	FallbackCount int64            `json:"fallback_count"`
 	Chars         int64            `json:"chars"`
@@ -504,6 +518,7 @@ type ClientStatsView struct {
 	FailureCount      int64            `json:"failure_count"`
 	CacheHits         int64            `json:"cache_hits"`
 	TermKept          int64            `json:"term_kept"`
+	TermMissed        int64            `json:"term_missed"`
 	VerbatimCount     int64            `json:"verbatim_count"`
 	FallbackCount     int64            `json:"fallback_count"`
 	Chars             int64            `json:"chars"`
@@ -570,6 +585,8 @@ func defaultClientDisplayName(cType, cID string, grantLabels map[string]string) 
 		return "manager"
 	case "api":
 		return "api"
+	case "glossary_curate":
+		return "术语整理"
 	case statsOtherKey:
 		return statsOtherKey
 	default:
@@ -628,6 +645,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			ca.total.failureCount += b.failureCount
 			ca.total.cacheHits += b.cacheHits
 			ca.total.termKept += b.termKept
+			ca.total.termMissed += b.termMissed
 			ca.total.verbatimCount += b.verbatimCount
 			ca.total.fallbackCount += b.fallbackCount
 			ca.total.chars += b.chars
@@ -646,6 +664,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			rb.failureCount += b.failureCount
 			rb.cacheHits += b.cacheHits
 			rb.termKept += b.termKept
+			rb.termMissed += b.termMissed
 			rb.verbatimCount += b.verbatimCount
 			rb.fallbackCount += b.fallbackCount
 			rb.chars += b.chars
@@ -679,6 +698,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 				FailureCount:  rb.failureCount,
 				CacheHits:     rb.cacheHits,
 				TermKept:      rb.termKept,
+				TermMissed:    rb.termMissed,
 				VerbatimCount: rb.verbatimCount,
 				FallbackCount: rb.fallbackCount,
 				Chars:         rb.chars,
@@ -727,6 +747,7 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			FailureCount:      ca.total.failureCount,
 			CacheHits:         ca.total.cacheHits,
 			TermKept:          ca.total.termKept,
+			TermMissed:        ca.total.termMissed,
 			VerbatimCount:     ca.total.verbatimCount,
 			FallbackCount:     ca.total.fallbackCount,
 			Chars:             ca.total.chars,
@@ -927,6 +948,13 @@ func (t *segmentStatTracker) ok(routeID, model string) {
 		return
 	}
 	t.stats.recordSuccessN(time.Now(), t.client, routeID, model, t.source, t.count, time.Since(t.started).Milliseconds(), t.priorFailed)
+}
+
+func (t *segmentStatTracker) termMissed(routeID, model string, count int) {
+	if t == nil || count <= 0 {
+		return
+	}
+	t.stats.recordTermMissed(time.Now(), t.client, routeID, model, count)
 }
 
 func (t *segmentStatTracker) fail(routeID, model string, err error) {

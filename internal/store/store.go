@@ -32,6 +32,7 @@ type LookupItem struct {
 
 type LookupOptions struct {
 	Scopes         []string
+	ItemScopes     [][]string
 	PreferredScope string
 	FallbackScope  string
 	FallbackAny    bool
@@ -382,9 +383,13 @@ func (s *Store) LookupBatch(_ context.Context, items []LookupItem, opts LookupOp
 		}
 
 		// 3. Cross-site model cache (ordered scopes -> optional fallback any)
-		if resolved == "" && !opts.DictionaryOnly && (len(scopes) > 0 || opts.FallbackAny) {
+		itemScopes := scopes
+		if idx < len(opts.ItemScopes) && len(opts.ItemScopes[idx]) > 0 {
+			itemScopes = opts.ItemScopes[idx]
+		}
+		if resolved == "" && !opts.DictionaryOnly && (len(itemScopes) > 0 || opts.FallbackAny) {
 		modelLoop:
-			for _, sc := range scopes {
+			for _, sc := range itemScopes {
 				scopeMatched := false
 				for _, sl := range candidateLangs {
 					baseKey := ModelBaseKey(item.Source, sl, normTgtLang)

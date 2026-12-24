@@ -180,10 +180,62 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   };
   // 离线时保存过的设置（主题、语言等）覆盖在默认值上，刷新后仍生效。
   const offlineSettings: Record<string, unknown> = {};
+  const mockGlossaryNow = Date.now();
+  let mockGlossaryNextId = 10;
+  let mockGlossaryEntries = [
+    { id: 1, en: "contract", en_norm: "contract", target_lang: "zh-CN", translation: "契约", keep_original: false, source: "manual", status: "active", confidence: 1, examples: [] as string[], created_at: mockGlossaryNow - 86400000, updated_at: mockGlossaryNow - 86400000 },
+    { id: 2, en: "lane", en_norm: "lane", target_lang: "zh-CN", translation: "泳道", keep_original: false, source: "manual", status: "active", confidence: 1, examples: [] as string[], created_at: mockGlossaryNow - 86400000, updated_at: mockGlossaryNow - 86400000 },
+    { id: 3, en: "envelope", en_norm: "envelope", target_lang: "zh-CN", translation: "包络", keep_original: false, source: "manual", status: "active", confidence: 1, examples: [] as string[], created_at: mockGlossaryNow - 86400000, updated_at: mockGlossaryNow - 86400000 },
+    { id: 4, en: "runner", en_norm: "runner", target_lang: "zh-CN", translation: "运行器", keep_original: false, source: "manual", status: "active", confidence: 1, examples: [] as string[], created_at: mockGlossaryNow - 86400000, updated_at: mockGlossaryNow - 86400000 },
+    { id: 5, en: "pipeline", en_norm: "pipeline", target_lang: "zh-CN", translation: "流水线", keep_original: false, source: "auto", status: "active", confidence: 0.94, examples: ["The pipeline runs checks after push."], created_at: mockGlossaryNow - 3600000, updated_at: mockGlossaryNow - 3600000 },
+    { id: 6, en: "Qingyi", en_norm: "qingyi", target_lang: "zh-CN", translation: "", keep_original: true, source: "manual", status: "active", confidence: 1, examples: [] as string[], created_at: mockGlossaryNow - 7200000, updated_at: mockGlossaryNow - 7200000 },
+    { id: 7, en: "scheduler", en_norm: "scheduler", target_lang: "zh-CN", translation: "调度器", keep_original: false, source: "auto", status: "pending", confidence: 0.72, examples: ["The scheduler triggers nightly curation.", "Configure the scheduler window in settings."], created_at: mockGlossaryNow - 1800000, updated_at: mockGlossaryNow - 1800000 },
+    { id: 8, en: "worktree", en_norm: "worktree", target_lang: "zh-CN", translation: "工作树", keep_original: false, source: "seed", status: "pending", confidence: 0.85, examples: ["Run each task inside an isolated git worktree."], created_at: mockGlossaryNow - 1200000, updated_at: mockGlossaryNow - 1200000 },
+  ];
+  let mockCurateConfig = {
+    enabled: true,
+    channel_id: "",
+    model: "",
+    frequency: "daily",
+    interval_hours: 24,
+    schedule_mode: "idle",
+    window_start: "02:00",
+    window_end: "06:00",
+    daily_call_limit: 20,
+    auto_adopt_mode: "high_confidence",
+    confidence_min: 0.85,
+  };
+  let mockGlossaryBatches = [
+    {
+      id: "gb_mock_1",
+      operation_id: "op_cur_mock_1",
+      target_lang: "zh-CN",
+      added_count: 1,
+      updated_count: 0,
+      pending_count: 1,
+      rejected_count: 0,
+      calls_used: 1,
+      status: "done",
+      created_at: mockGlossaryNow - 1800000,
+    },
+  ];
+  const mockGlossaryCounts = () => {
+    const live = mockGlossaryEntries.filter((e) => e.status !== "rejected");
+    return {
+      total: live.length,
+      active: live.filter((e) => e.status === "active").length,
+      pending: live.filter((e) => e.status === "pending").length,
+      manual: live.filter((e) => e.source === "manual").length,
+      auto: live.filter((e) => e.source === "auto").length,
+      seed: live.filter((e) => e.source === "seed").length,
+      keep_original: live.filter((e) => e.keep_original).length,
+    };
+  };
   const isOpsScenario = () =>
     state.scenario.startsWith("ops_") ||
     state.scenario === "v7_no_source" ||
     state.scenario === "s2_stats" ||
+    state.scenario === "g2_glossary" ||
     state.scenario === "empty";
   const mockEngineAsset = (backendReq: string) => {
     const resolved =
@@ -1552,6 +1604,168 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
               channel: channelView(ch),
             },
       );
+      return true;
+    }
+
+    if (path === "/api/v1/glossary" && method === "GET") {
+      const enabledModels = state.channels
+        .filter((c) => c.enabled && c.kind === "llm")
+        .flatMap((c, ci) => {
+          const items = [c.model, ...(c.models?.items || []).map((m) => m.id)].filter(Boolean) as string[];
+          const uniq = [...new Set(items)].filter((m) => !/HY-MT|Hunyuan/i.test(m));
+          return uniq.map((m, mi) => ({
+            channel_id: c.id,
+            channel_label: c.label,
+            model: m,
+            label: `${c.label} · ${m}`,
+            is_default: ci === 0 && mi === 0,
+          }));
+        });
+      send(res, 200, {
+        target_lang: "zh-CN",
+        entries: mockGlossaryEntries.filter((e) => e.status !== "rejected"),
+        counts: mockGlossaryCounts(),
+        limit: 2000,
+        protected_terms: ["mistral"],
+        curate_config: mockCurateConfig,
+        curate_state: {
+          last_cache_created_at: mockGlossaryNow - 3600000,
+          last_run_at: mockGlossaryNow - 1800000,
+          daily_day: new Date().toISOString().slice(0, 10),
+          daily_calls: 1,
+          total_runs: 1,
+        },
+        curate_models: enabledModels,
+        batches: mockGlossaryBatches,
+      });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/save" && method === "POST") {
+      const body = parseJSON<any>(await readBody(req));
+      if (!body) return fail(res, 400, "invalid_json"), true;
+      const now = Date.now();
+      const idx = body.id ? mockGlossaryEntries.findIndex((e) => e.id === body.id) : -1;
+      if (idx >= 0) {
+        mockGlossaryEntries[idx] = {
+          ...mockGlossaryEntries[idx],
+          en: body.en ?? mockGlossaryEntries[idx].en,
+          en_norm: String(body.en ?? mockGlossaryEntries[idx].en).trim().toLowerCase(),
+          translation: body.keep_original ? "" : String(body.translation || ""),
+          keep_original: Boolean(body.keep_original),
+          source: "manual",
+          status: body.status || mockGlossaryEntries[idx].status,
+          updated_at: now,
+        };
+        send(res, 200, { ok: true, entry: mockGlossaryEntries[idx] });
+      } else {
+        const entry = {
+          id: mockGlossaryNextId++,
+          en: String(body.en || "").trim(),
+          en_norm: String(body.en || "").trim().toLowerCase(),
+          target_lang: body.target_lang || "zh-CN",
+          translation: body.keep_original ? "" : String(body.translation || ""),
+          keep_original: Boolean(body.keep_original),
+          source: "manual",
+          status: "active",
+          confidence: 1,
+          examples: [] as string[],
+          created_at: now,
+          updated_at: now,
+        };
+        mockGlossaryEntries.unshift(entry);
+        send(res, 200, { ok: true, entry });
+      }
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/delete" && method === "POST") {
+      const body = parseJSON<{ id?: number }>(await readBody(req));
+      mockGlossaryEntries = mockGlossaryEntries.filter((e) => e.id !== body?.id);
+      send(res, 200, { ok: true });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/adopt" && method === "POST") {
+      const body = parseJSON<{ id?: number; all?: boolean }>(await readBody(req));
+      let adopted = 0;
+      for (const e of mockGlossaryEntries) {
+        if (e.status === "pending" && (body?.all || e.id === body?.id)) {
+          e.status = "active";
+          e.updated_at = Date.now();
+          adopted++;
+        }
+      }
+      send(res, 200, { ok: true, adopted });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/reject" && method === "POST") {
+      const body = parseJSON<{ id?: number }>(await readBody(req));
+      const target = mockGlossaryEntries.find((e) => e.id === body?.id);
+      if (target) target.status = "rejected";
+      send(res, 200, { ok: true, entry: target });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/import" && method === "POST") {
+      const body = parseJSON<any>(await readBody(req));
+      const lines = typeof body?.text === "string"
+        ? body.text.split(/\r?\n/).map((s: string) => s.trim()).filter((s: string) => s && !s.startsWith("#") && s.includes("="))
+        : [];
+      let added = 0;
+      for (const line of lines) {
+        const [en, dst] = line.split("=", 2);
+        const norm = en.trim().toLowerCase();
+        if (mockGlossaryEntries.some((e) => e.en_norm === norm && e.source === "manual")) continue;
+        mockGlossaryEntries.unshift({
+          id: mockGlossaryNextId++,
+          en: en.trim(),
+          en_norm: norm,
+          target_lang: "zh-CN",
+          translation: dst.trim() === "保留原文" ? "" : dst.trim(),
+          keep_original: dst.trim() === "保留原文",
+          source: "seed",
+          status: "pending",
+          confidence: 0.85,
+          examples: [],
+          created_at: Date.now(),
+          updated_at: Date.now(),
+        });
+        added++;
+      }
+      send(res, 200, { ok: true, added, skipped_manual: 0, skipped_limit: 0, skipped_invalid: 0 });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/curate/config" && method === "POST") {
+      const body = parseJSON<any>(await readBody(req));
+      if (body) Object.assign(mockCurateConfig, body);
+      send(res, 200, { ok: true, curate_config: mockCurateConfig });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/curate/run" && method === "POST") {
+      const op = {
+        id: "op_curate_" + Date.now(),
+        kind: "glossary_curate",
+        state: "running" as const,
+        progress: 1,
+        total: 3,
+        step: "curating",
+        trace_id: "mock",
+        updated_at: new Date().toISOString(),
+      };
+      state.operations = [...(state.operations || []), op];
+      send(res, 200, { ok: true, operation: op });
+      return true;
+    }
+
+    if (path === "/api/v1/glossary/batches/undo" && method === "POST") {
+      const body = parseJSON<{ batch_id?: string }>(await readBody(req));
+      const b = mockGlossaryBatches.find((x) => x.id === body?.batch_id);
+      if (b) b.status = "undone";
+      send(res, 200, { ok: true, reverted: 2 });
       return true;
     }
 

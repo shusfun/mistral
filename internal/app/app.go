@@ -65,8 +65,9 @@ type Config struct {
 	ColdStartFastlane     bool          `json:"cold_start_fastlane"`
 	CacheFallbackAny      bool          `json:"cache_fallback_any"`
 	DefaultTargetLang     string        `json:"default_target_lang,omitempty"`
-	ProtectedTerms        []string      `json:"protected_terms,omitempty"`
-	CacheBudgetBytes      int64         `json:"cache_budget_bytes,omitempty"`
+	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
+	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
+	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
 	ClientTokens          []ClientGrant `json:"client_tokens,omitempty"`
 	ScreenshotHotkey      string        `json:"screenshot_hotkey,omitempty"`
 	LaunchAtLogin         bool          `json:"launch_at_login,omitempty"`
@@ -159,6 +160,10 @@ type App struct {
 	evictedDeployments       []string
 	store                    *store.Store
 	stats                    *translationStats
+	glossaryMu               sync.Mutex
+	glossaryByLang           map[string]*glossaryLangIndex
+	curateMu                 sync.Mutex
+	curateRunning            bool
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
@@ -371,6 +376,10 @@ func cloneConfig(cfg Config) Config {
 	cp.Channels = cloneChannels(cfg.Channels)
 	cp.RouteOrder = append([]string(nil), cfg.RouteOrder...)
 	cp.ProtectedTerms = append([]string(nil), cfg.ProtectedTerms...)
+	if cfg.GlossaryCurate != nil {
+		gc := *cfg.GlossaryCurate
+		cp.GlossaryCurate = &gc
+	}
 	cp.ClientTokens = append([]ClientGrant(nil), cfg.ClientTokens...)
 	return cp
 }
@@ -560,6 +569,7 @@ func (a *App) ServeListener(l net.Listener) error {
 	go a.idleLoop()
 	_ = a.ensureStats()
 	go a.statsFlushLoop()
+	go a.glossaryCurateLoop()
 	slog.Info("mistral listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
 	err := srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {

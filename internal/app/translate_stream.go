@@ -242,8 +242,15 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 	fallbackAny := root.config.CacheFallbackAny
 	root.mu.Unlock()
 	scopes, _, target := root.resolveRoutePlan(routing, req.Model)
+	itemScopes := make([][]string, len(req.Items))
+	for i, it := range req.Items {
+		if suffix := glossaryScopeDigest(root.matchGlossary(it.TargetLang, it.Source)); suffix != "" {
+			itemScopes[i] = itemScopesWithGlossarySuffix(scopes, suffix)
+		}
+	}
 	res, err := st.LookupBatch(r.Context(), req.Items, store.LookupOptions{
 		Scopes:         scopes,
+		ItemScopes:     itemScopes,
 		FallbackAny:    fallbackAny,
 		DictionaryOnly: req.DictionaryOnly,
 	})
@@ -739,6 +746,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	// Fast check cache first in case another tab/stream just populated any segment
 	if st != nil {
 		lookupItems := make([]store.LookupItem, len(nonVerbatimSegs))
+		itemScopes := make([][]string, len(nonVerbatimSegs))
 		for i, seg := range nonVerbatimSegs {
 			lookupItems[i] = store.LookupItem{
 				Source:     seg.Source,
@@ -746,9 +754,13 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				TargetLang: tgtLang,
 				Domain:     req.Domain,
 			}
+			if suffix := glossaryScopeDigest(root.matchGlossary(tgtLang, seg.Source)); suffix != "" {
+				itemScopes[i] = itemScopesWithGlossarySuffix(scopes, suffix)
+			}
 		}
 		if cached, err := st.LookupBatch(streamCtx, lookupItems, store.LookupOptions{
 			Scopes:      scopes,
+			ItemScopes:  itemScopes,
 			FallbackAny: cfg.CacheFallbackAny,
 		}); err == nil {
 			for i, seg := range nonVerbatimSegs {
@@ -941,7 +953,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := root.ensureBreakers()
-	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter) (string, string, error) {
+	runCloudRoute := func(ctx context.Context, rt routeEntry, seg StreamSegmentInput, rw *routeWaiter, matchedGlossary []store.GlossaryEntry) (string, string, error) {
 		ok, isProbe := br.allow(rt.id)
 		if !ok {
 			return "", "", errors.New("route_unavailable")
@@ -966,7 +978,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			chSem.release(cloudChannelConcurrency)
 		}()
-		tr, _, detectedLang, err := root.translateViaChannelWithMeta(ctx, rt.channel, "", seg.Source, tgtLang, trace)
+		tr, _, detectedLang, err := root.translateViaChannelWithGlossary(ctx, rt.channel, "", seg.Source, tgtLang, trace, matchedGlossary)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
@@ -1136,6 +1148,8 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
 		seg := g.leader
 		segStat := root.newSegmentStat(r, seg.Source, len(g.members))
+		matchedGlossary := root.matchGlossary(tgtLang, seg.Source)
+		segSuffix := glossaryScopeDigest(matchedGlossary)
 		var res streamTranslateResult
 		var bestErr error
 		var bestChannel, bestRouteID string
@@ -1169,15 +1183,24 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					if rt.kind == "local" {
 						continue
 					}
-					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
+					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw, matchedGlossary)
 					if cErr == nil {
 						segStat.ok(rt.id, rt.model)
+						if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+							if missed := countGlossaryMisses(cTr, matchedGlossary); missed > 0 {
+								segStat.termMissed(rt.id, rt.model, missed)
+							}
+						}
+						scopeUsed := rt.scope
+						if rt.kind != "deepl" && segSuffix != "" {
+							scopeUsed = rt.scope + segSuffix
+						}
 						res = streamTranslateResult{
 							tr:                 cTr,
 							channel:            "cloud",
 							routeID:            rt.id,
 							modelName:          rt.model,
-							scopeUsed:          rt.scope,
+							scopeUsed:          scopeUsed,
 							detectedSourceLang: cDetected,
 							fallbackReason:     "cold_start_viewport",
 						}
@@ -1224,15 +1247,24 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				recordCandidate("local", "local", lErr)
 				continue
 			}
-			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
+			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw, matchedGlossary)
 			if cErr == nil {
 				segStat.ok(rt.id, rt.model)
+				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+					if missed := countGlossaryMisses(cTr, matchedGlossary); missed > 0 {
+						segStat.termMissed(rt.id, rt.model, missed)
+					}
+				}
+				scopeUsed := rt.scope
+				if rt.kind != "deepl" && segSuffix != "" {
+					scopeUsed = rt.scope + segSuffix
+				}
 				res = streamTranslateResult{
 					tr:                 cTr,
 					channel:            "cloud",
 					routeID:            rt.id,
 					modelName:          rt.model,
-					scopeUsed:          rt.scope,
+					scopeUsed:          scopeUsed,
 					detectedSourceLang: cDetected,
 					fallbackReason:     res.fallbackReason,
 				}

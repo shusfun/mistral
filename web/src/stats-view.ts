@@ -24,6 +24,8 @@ export function formatStatsClientName(
       return en ? "Workbench" : "管理台工作台";
     case "api":
       return en ? "OpenAI-compatible API" : "OpenAI 兼容 API";
+    case "glossary_curate":
+      return en ? "Glossary curation" : "术语整理";
     case "other":
       return en ? "Other clients" : "其他客户端";
     default:
