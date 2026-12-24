@@ -459,8 +459,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             }
           >
             {en
-              ? "Click Pair in the browser extension or in T3 PowerTools, then allow it here."
-              : "在浏览器扩展或 T3 PowerTools 里点「配对」，再回到这里允许。"}
+              ? "Click Pair in the browser extension, then allow it here. T3 PowerTools asks automatically while it is running."
+              : "在浏览器扩展里点「配对」，再回到这里允许；T3 PowerTools 开着时会自动发起。"}
           </EmptyState>
         ) : null}
       </Section>
