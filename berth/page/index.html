@@ -228,6 +228,8 @@
         <span id="svcVersion" class="v mono">未知</span>
         <span id="reasonLabel" class="k hidden">宿主原因</span>
         <span id="svcReason" class="v hidden"></span>
+        <span id="decisionLabel" class="k hidden">后端选择</span>
+        <span id="svcDecision" class="v hidden"></span>
         <span class="k">空闲休眠</span>
         <span class="v">关闭管理页 15 分钟无连接后自动休眠；保留管理页期间约 10 分钟空闲释放模型显存；下载大模型期间请勿休眠</span>
       </div>
@@ -282,6 +284,8 @@
         svcVersion: document.getElementById("svcVersion"),
         reasonLabel: document.getElementById("reasonLabel"),
         svcReason: document.getElementById("svcReason"),
+        decisionLabel: document.getElementById("decisionLabel"),
+        svcDecision: document.getElementById("svcDecision"),
         coldStartNote: document.getElementById("coldStartNote"),
         extensionDirBox: document.getElementById("extensionDirBox"),
         extDirPath: document.getElementById("extDirPath"),
@@ -382,6 +386,20 @@
         }
 
         var health = status && status.health && typeof status.health === "object" ? status.health : null;
+        var decisionReason = health && health.backend_decision && typeof health.backend_decision.reason === "string" ? health.backend_decision.reason.trim() : "";
+        if (decisionReason) {
+          els.decisionLabel.classList.remove("hidden");
+          els.svcDecision.classList.remove("hidden");
+          els.svcDecision.textContent = decisionReason;
+        } else {
+          els.decisionLabel.classList.add("hidden");
+          els.svcDecision.classList.add("hidden");
+          els.svcDecision.textContent = "";
+        }
+        var failSummary = health && typeof health.last_failure_summary === "string" ? health.last_failure_summary.trim() : "";
+        if (failSummary) {
+          setError(failSummary);
+        }
         if (statusRunning) {
           els.healthSummary.textContent = health && health.ok === true ? "正常（/healthz 200）" : "已响应（/healthz 200）";
         } else if (statusErr) {

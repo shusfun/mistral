@@ -1,3 +1,4 @@
+import { mapManagerErrorCode } from "./failure-summary";
 import { traceparent } from "./trace";
 import { decoder, type Trace } from "./types";
 
@@ -186,25 +187,6 @@ async function fetchWithWakeRetry(
   }
 }
 
-function mapManagerErrorCode(status: number, bodyCode?: string): string {
-  if (status === 401 || status === 403 || bodyCode === "invalid_token") {
-    return "MANAGER_UNPAIRED";
-  }
-  if (bodyCode === "manager_updating") return "MANAGER_UPDATING";
-  if (bodyCode === "DAILY_QUOTA_REACHED") return "DAILY_QUOTA_REACHED";
-  if (bodyCode === "cloud_not_configured" || bodyCode === "cloud_key_required") {
-    return "KEY_REQUIRED";
-  }
-  if (bodyCode === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
-  if (bodyCode === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
-  if (bodyCode === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
-  if (bodyCode === "install_engine_and_model_first" || bodyCode === "model_not_installed") {
-    return "LOCAL_MODEL_NOT_INSTALLED";
-  }
-  if (bodyCode) return bodyCode;
-  return `LOCAL_HTTP_${status}`;
-}
-
 export async function probeManagerHealth(
   localUrl: string,
   fetchImpl: typeof fetch = fetch,
@@ -255,7 +237,7 @@ export async function requestManagerPairing(
   );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   return {
     requestId: String(data.request_id || ""),
@@ -279,7 +261,7 @@ export async function pollManagerPairing(
   );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   return {
     status: data.status || "pending",
@@ -311,7 +293,7 @@ export async function sendManagerHeartbeat(
   );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   return data as {
     ok: boolean;
@@ -353,7 +335,7 @@ export async function lookupManagerBatch(
   );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   return data as ManagerLookupResponse;
 }
@@ -396,7 +378,7 @@ export async function streamManagerTranslate(
   );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   if (!resp.body) {
     throw new Error("INVALID_PROVIDER_RESPONSE");
@@ -459,7 +441,7 @@ export async function updateManagerStreamPriority(
   );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
 }
 
@@ -494,7 +476,7 @@ export async function saveRevisionToManager(
   );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code, data?.error?.last_failure?.category));
   }
   return data;
 }

@@ -595,7 +595,7 @@ func TestStaticSetLaunchAtLoginOnlyFromSettings(t *testing.T) {
 				}
 				continue
 			}
-			isSettingsHandler := relSlash == "internal/app/http.go" && fn.Recv != nil && fn.Name.Name == "settings"
+			isSettingsHandler := relSlash == "internal/app/http_settings.go" && fn.Recv != nil && fn.Name.Name == "settings"
 			if fn.Body == nil {
 				continue
 			}
@@ -607,7 +607,7 @@ func TestStaticSetLaunchAtLoginOnlyFromSettings(t *testing.T) {
 				ident, ok := call.Fun.(*ast.Ident)
 				if ok && ident.Name == "setLaunchAtLogin" && !isSettingsHandler {
 					pos := fset.Position(call.Pos())
-					violations = append(violations, fmt.Sprintf("%s:%d: call to setLaunchAtLogin inside %s (only allowed in internal/app/http.go:settings)", relSlash, pos.Line, fn.Name.Name))
+					violations = append(violations, fmt.Sprintf("%s:%d: call to setLaunchAtLogin inside %s (only allowed in internal/app/http_settings.go:settings)", relSlash, pos.Line, fn.Name.Name))
 				}
 				return true
 			})

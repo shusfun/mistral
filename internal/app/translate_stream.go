@@ -1,7 +1,6 @@
 package app
 
 import (
-	"container/heap"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,258 +15,6 @@ import (
 )
 
 var localRetryDelay = time.Second
-
-type priorityWaiter struct {
-	priority int
-	seq      int64
-	ready    chan struct{}
-	index    int
-}
-
-type priorityQueue []*priorityWaiter
-
-func (pq priorityQueue) Len() int { return len(pq) }
-func (pq priorityQueue) Less(i, j int) bool {
-	if pq[i].priority != pq[j].priority {
-		return pq[i].priority < pq[j].priority
-	}
-	return pq[i].seq < pq[j].seq
-}
-func (pq priorityQueue) Swap(i, j int) {
-	pq[i], pq[j] = pq[j], pq[i]
-	pq[i].index = i
-	pq[j].index = j
-}
-func (pq *priorityQueue) Push(x any) {
-	item := x.(*priorityWaiter)
-	item.index = len(*pq)
-	*pq = append(*pq, item)
-}
-func (pq *priorityQueue) Pop() any {
-	old := *pq
-	n := len(old)
-	item := old[n-1]
-	old[n-1] = nil
-	item.index = -1
-	*pq = old[:n-1]
-	return item
-}
-
-type prioritySemaphore struct {
-	mu      sync.Mutex
-	active  int
-	seq     int64
-	waiters priorityQueue
-}
-
-func newPrioritySemaphore() *prioritySemaphore {
-	return &prioritySemaphore{}
-}
-
-// reserve takes a place in line immediately, so places reserved in order are served in that order within a priority.
-func (s *prioritySemaphore) reserve(limit, priority int) *priorityWaiter {
-	if limit < 1 {
-		limit = 1
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.seq++
-	w := &priorityWaiter{
-		priority: priority,
-		seq:      s.seq,
-		ready:    make(chan struct{}),
-		index:    -1,
-	}
-	if s.active < limit && len(s.waiters) == 0 {
-		s.active++
-		close(w.ready)
-		return w
-	}
-	heap.Push(&s.waiters, w)
-	return w
-}
-
-// cancel gives back a reserved place that will not be used.
-func (s *prioritySemaphore) cancel(w *priorityWaiter, limit int) {
-	s.mu.Lock()
-	if w.index >= 0 {
-		heap.Remove(&s.waiters, w.index)
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
-	s.release(limit)
-}
-
-// reprioritize moves a place that is still waiting to a new priority, e.g. after the reader scrolls it into view.
-func (s *prioritySemaphore) reprioritize(w *priorityWaiter, priority int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if w.index < 0 || w.priority == priority {
-		return false
-	}
-	w.priority = priority
-	heap.Fix(&s.waiters, w.index)
-	return true
-}
-
-func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter, limit int) error {
-	select {
-	case <-w.ready:
-		return nil
-	case <-ctx.Done():
-		s.mu.Lock()
-		if w.index >= 0 {
-			heap.Remove(&s.waiters, w.index)
-			s.mu.Unlock()
-			return ctx.Err()
-		}
-		s.mu.Unlock()
-		// Already granted concurrently right as ctx cancelled — release immediately.
-		<-w.ready
-		s.release(limit)
-		return ctx.Err()
-	}
-}
-
-func (s *prioritySemaphore) release(limit int) {
-	if limit < 1 {
-		limit = 1
-	}
-	s.mu.Lock()
-	s.active--
-	for s.active < limit && len(s.waiters) > 0 {
-		next := heap.Pop(&s.waiters).(*priorityWaiter)
-		s.active++
-		close(next.ready)
-	}
-	s.mu.Unlock()
-}
-
-func (a *App) ensureLocalSemaphore() *prioritySemaphore {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.localSem == nil {
-		a.localSem = newPrioritySemaphore()
-	}
-	return a.localSem
-}
-
-func (a *App) effectiveSequences() int {
-	a.mu.Lock()
-	seq := a.config.Tuning.Sequences
-	a.mu.Unlock()
-	if seq <= 0 {
-		return 4
-	}
-	return seq
-}
-
-type BatchLookupRequest struct {
-	Items          []store.LookupItem `json:"items"`
-	Routing        string             `json:"routing,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	DictionaryOnly bool               `json:"dictionary_only,omitempty"`
-	Warmup         *bool              `json:"warmup,omitempty"`
-}
-
-func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	trace := r.Header.Get("traceparent")
-	started := time.Now()
-
-	var req BatchLookupRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if err := dec.Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
-		return
-	}
-	if len(req.Items) == 0 || len(req.Items) > 512 {
-		fail(w, 400, "translation_input_limit")
-		return
-	}
-	for i := range req.Items {
-		if strings.TrimSpace(req.Items[i].Source) == "" || len(req.Items[i].Source) > 24000 {
-			fail(w, 400, "translation_input_limit")
-			return
-		}
-		if strings.TrimSpace(req.Items[i].TargetLang) == "" {
-			root.mu.Lock()
-			defTgt := root.config.DefaultTargetLang
-			root.mu.Unlock()
-			if defTgt == "" {
-				defTgt = "zh-CN"
-			}
-			req.Items[i].TargetLang = defTgt
-		}
-	}
-
-	root.mu.Lock()
-	routing := strings.TrimSpace(req.Routing)
-	if routing == "" {
-		routing = root.config.TranslateRouting
-	}
-	if routing == "" {
-		routing = "local-first"
-	}
-	root.mu.Unlock()
-	if routing != "local-first" && routing != "local-only" && routing != "cloud-only" {
-		fail(w, 400, "invalid_routing")
-		return
-	}
-
-	st := root.ensureTranslationStore()
-	if st == nil {
-		fail(w, 500, "storage_unavailable")
-		return
-	}
-
-	prefScope, fallScope, _, _, target := root.resolveScopes(routing, req.Model)
-	res, err := st.LookupBatch(r.Context(), req.Items, store.LookupOptions{
-		PreferredScope: prefScope,
-		FallbackScope:  fallScope,
-		DictionaryOnly: req.DictionaryOnly,
-	})
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-
-	runtimeState := "stopped"
-	if target != nil {
-		runtimeState = target.stateSnapshot().State
-	}
-	warmupAllowed := req.Warmup == nil || *req.Warmup
-	if res.Hits < len(req.Items) && warmupAllowed && routing != "cloud-only" && target != nil {
-		target.mu.Lock()
-		autoStart := target.config.AutoStart
-		target.mu.Unlock()
-		if autoStart {
-			runtimeState = target.triggerAsyncWarmup(trace)
-		}
-	}
-
-	slog.Info(
-		"translation.stage",
-		"traceId", traceRoot(trace),
-		"phase", "translate.lookup",
-		"outcome", "success",
-		"items", len(req.Items),
-		"hits", res.Hits,
-		"runtimeState", runtimeState,
-		"durationMs", time.Since(started).Milliseconds(),
-		"code.file.path", "internal/app/translate_stream.go",
-		"code.function.name", "translateLookup",
-	)
-
-	writeJSON(w, 200, map[string]any{
-		"translations":      res.Translations,
-		"sources":           res.Sources,
-		"hits":              res.Hits,
-		"runtime_state":     runtimeState,
-		"extension_version": root.ExtensionBundleVersion(),
-	})
-}
 
 type StreamSegmentInput struct {
 	Index    int    `json:"index"`
@@ -285,68 +32,6 @@ type StreamTranslateRequest struct {
 	TabID      int                  `json:"tab_id,omitempty"`
 	SessionID  string               `json:"session_id,omitempty"`
 	StreamID   string               `json:"stream_id,omitempty"`
-}
-
-type streamPlaces struct {
-	sem    *prioritySemaphore
-	places map[int]*priorityWaiter
-}
-
-type StreamPriorityRequest struct {
-	StreamID string `json:"stream_id"`
-	Updates  []struct {
-		Index    int `json:"index"`
-		Priority int `json:"priority"`
-	} `json:"updates"`
-}
-
-func validStreamID(id string) bool {
-	if id == "" || len(id) > 64 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-func clampPriority(p int) int {
-	if p < 0 {
-		return 0
-	}
-	if p > 3 {
-		return 3
-	}
-	return p
-}
-
-// translatePriority lets the extension reorder segments it has already queued when the viewport or tab focus changes.
-func (a *App) translatePriority(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	var req StreamPriorityRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
-		return
-	}
-	if !validStreamID(req.StreamID) || len(req.Updates) == 0 || len(req.Updates) > 256 {
-		fail(w, 400, "translation_input_limit")
-		return
-	}
-	root.streamMu.Lock()
-	entry := root.streamQueues[req.StreamID]
-	root.streamMu.Unlock()
-	updated := 0
-	if entry != nil {
-		for _, u := range req.Updates {
-			if place := entry.places[u.Index]; place != nil && entry.sem.reprioritize(place, clampPriority(u.Priority)) {
-				updated++
-			}
-		}
-	}
-	slog.Info("translation.stage", "traceId", traceRoot(r.Header.Get("traceparent")), "phase", "translate.priority", "outcome", "success", "items", len(req.Updates), "updated", updated, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translatePriority")
-	writeJSON(w, 200, map[string]any{"updated": updated})
 }
 
 type tabSessionEntry struct {
@@ -463,165 +148,17 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(200)
 
-	var writeMu sync.Mutex
-	sendEvent := func(payload map[string]any) bool {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return false
-		}
-		b = append(b, '\n')
-		if _, err := w.Write(b); err != nil {
-			return false
-		}
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		return true
-	}
-
-	// Fast check cache first in case another tab/stream just populated any segment
-	pendingSegs := make([]StreamSegmentInput, 0, len(req.Segments))
-	completedCount := 0
+	emitter := &ndjsonEmitter{w: w}
+	pendingSegs, completedCount := a.emitCachedStreamSegments(streamCtx, st, req.Segments, srcLang, tgtLang, req.Domain, prefScope, fallScope, emitter)
 	failedCount := 0
 	var countMu sync.Mutex
 
-	if st != nil {
-		lookupItems := make([]store.LookupItem, len(req.Segments))
-		for i, seg := range req.Segments {
-			lookupItems[i] = store.LookupItem{
-				Source:     seg.Source,
-				SourceLang: srcLang,
-				TargetLang: tgtLang,
-				Domain:     req.Domain,
-			}
-		}
-		if cached, err := st.LookupBatch(streamCtx, lookupItems, store.LookupOptions{
-			PreferredScope: prefScope,
-			FallbackScope:  fallScope,
-		}); err == nil {
-			for i, seg := range req.Segments {
-				if cached.Translations[i] != nil {
-					completedCount++
-					_ = sendEvent(map[string]any{
-						"type":        "segment",
-						"index":       seg.Index,
-						"translation": *cached.Translations[i],
-						"channel":     "cache",
-						"source_kind": cached.Sources[i],
-					})
-				} else {
-					pendingSegs = append(pendingSegs, seg)
-				}
-			}
-		} else {
-			pendingSegs = append(pendingSegs, req.Segments...)
-		}
-	} else {
-		pendingSegs = append(pendingSegs, req.Segments...)
-	}
-
 	if len(pendingSegs) == 0 {
-		_ = sendEvent(map[string]any{
-			"type":      "done",
-			"completed": completedCount,
-			"failed":    0,
-		})
+		_ = emitter.send(map[string]any{"type": "done", "completed": completedCount, "failed": 0})
 		return
 	}
 
-	// Coordinate local engine readiness & cold-start state
-	localReadyCh := make(chan struct{})
-	var localStartErr error
-	var localErrMu sync.RWMutex
-	getLocalErr := func() error {
-		localErrMu.RLock()
-		defer localErrMu.RUnlock()
-		return localStartErr
-	}
-	setLocalErr := func(e error) {
-		localErrMu.Lock()
-		localStartErr = e
-		localErrMu.Unlock()
-	}
-
-	isLocalImmediatelyReady := false
-	if routing != "cloud-only" {
-		if target == nil {
-			setLocalErr(errors.New("deployment_unknown"))
-			close(localReadyCh)
-		} else if target.isEngineReady() {
-			isLocalImmediatelyReady = true
-			close(localReadyCh)
-		} else {
-			target.mu.Lock()
-			autoStart := target.config.AutoStart
-			target.mu.Unlock()
-			if !autoStart && target.stateSnapshot().State == "stopped" {
-				setLocalErr(errors.New("runtime_stopped"))
-				close(localReadyCh)
-			} else {
-				warmState := target.triggerAsyncWarmup(trace)
-				snap := target.stateSnapshot()
-				if warmState == "cooldown" {
-					setLocalErr(errors.New("runtime_cooldown"))
-					close(localReadyCh)
-				} else if warmState != "running" && warmState != "loading" {
-					setLocalErr(errors.New(warmState))
-					close(localReadyCh)
-				} else {
-					var elapsedMs int64
-					if snap.StartedAt != nil {
-						elapsedMs = time.Since(*snap.StartedAt).Milliseconds()
-					}
-					_ = sendEvent(map[string]any{
-						"type":         "stage",
-						"state":        "loading",
-						"stage":        snap.Stage,
-						"elapsed_ms":   elapsedMs,
-						"estimated_ms": snap.EstimatedMs,
-					})
-					go func() {
-						defer close(localReadyCh)
-						err := target.ensureEngine(streamCtx, trace)
-						if err != nil {
-							setLocalErr(err)
-						}
-					}()
-					if routing == "local-only" || !cloudReady {
-						go func() {
-							ticker := time.NewTicker(time.Second)
-							defer ticker.Stop()
-							for {
-								select {
-								case <-localReadyCh:
-									return
-								case <-streamCtx.Done():
-									return
-								case <-ticker.C:
-									sn := target.stateSnapshot()
-									var el int64
-									if sn.StartedAt != nil {
-										el = time.Since(*sn.StartedAt).Milliseconds()
-									}
-									_ = sendEvent(map[string]any{
-										"type":         "stage",
-										"state":        sn.State,
-										"stage":        sn.Stage,
-										"elapsed_ms":   el,
-										"estimated_ms": sn.EstimatedMs,
-									})
-								}
-							}
-						}()
-					}
-				}
-			}
-		}
-	} else {
-		close(localReadyCh)
-	}
+	localReadyCh, isLocalImmediatelyReady, getLocalErr := startStreamLocalWarmup(streamCtx, target, routing, trace, cloudReady, emitter)
 
 	if target != nil && routing != "cloud-only" {
 		target.mu.Lock()
@@ -830,7 +367,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				if fallbackReason != "" {
 					ev["fallback_reason"] = fallbackReason
 				}
-				_ = sendEvent(ev)
+				_ = emitter.send(ev)
 			} else {
 				errCode := "translation_failed"
 				if err != nil {
@@ -840,7 +377,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				failedCount++
 				countMu.Unlock()
 				slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.segment", "outcome", "failed", "index", seg.Index, "channel", channel, "error", errCode, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-				_ = sendEvent(map[string]any{
+				_ = emitter.send(map[string]any{
 					"type":  "segment",
 					"index": seg.Index,
 					"error": errCode,
@@ -866,7 +403,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		"code.file.path", "internal/app/translate_stream.go",
 		"code.function.name", "translateStream",
 	)
-	_ = sendEvent(map[string]any{
+	_ = emitter.send(map[string]any{
 		"type":      "done",
 		"completed": completedCount,
 		"failed":    failedCount,

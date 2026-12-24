@@ -4,14 +4,133 @@ package app
 
 /*
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
+#include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <stdlib.h>
-#include <string.h>
-static OSStatus readCredential(const char *service, const char *account, UInt32 accountLen, UInt32 *len, void **data) {
-    return SecKeychainFindGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
+
+static CFStringRef copyCFString(const char *buf, CFIndex len) {
+    return CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)buf, len, kCFStringEncodingUTF8, false);
 }
-static OSStatus writeCredential(const char *service, const char *account, UInt32 accountLen, const char *data, UInt32 len) {
-    return SecKeychainAddGenericPassword(NULL, (UInt32)strlen(service), service, accountLen, account, len, data, NULL);
+
+static CFDictionaryRef createGenericPasswordQuery(CFStringRef service, CFStringRef account, CFBooleanRef returnData, CFStringRef matchLimit) {
+    const void *keys[5];
+    const void *values[5];
+    CFIndex count = 0;
+
+    keys[count] = kSecClass;
+    values[count] = kSecClassGenericPassword;
+    count++;
+
+    keys[count] = kSecAttrService;
+    values[count] = service;
+    count++;
+
+    keys[count] = kSecAttrAccount;
+    values[count] = account;
+    count++;
+
+    if (returnData != NULL) {
+        keys[count] = kSecReturnData;
+        values[count] = returnData;
+        count++;
+    }
+    if (matchLimit != NULL) {
+        keys[count] = kSecMatchLimit;
+        values[count] = matchLimit;
+        count++;
+    }
+    return CFDictionaryCreate(kCFAllocatorDefault, keys, values, count,
+                              &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
+
+static OSStatus readCredential(const char *service, CFIndex serviceLen, const char *account, CFIndex accountLen, unsigned char **outBuf, CFIndex *outLen) {
+    *outBuf = NULL;
+    *outLen = 0;
+    CFStringRef cfService = copyCFString(service, serviceLen);
+    CFStringRef cfAccount = copyCFString(account, accountLen);
+    if (cfService == NULL || cfAccount == NULL) {
+        if (cfService != NULL) CFRelease(cfService);
+        if (cfAccount != NULL) CFRelease(cfAccount);
+        return errSecAllocate;
+    }
+    CFDictionaryRef query = createGenericPasswordQuery(cfService, cfAccount, kCFBooleanTrue, kSecMatchLimitOne);
+    CFRelease(cfService);
+    CFRelease(cfAccount);
+    if (query == NULL) {
+        return errSecAllocate;
+    }
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching(query, &result);
+    CFRelease(query);
+    if (status != errSecSuccess) {
+        if (result != NULL) CFRelease(result);
+        return status;
+    }
+    if (result == NULL || CFGetTypeID(result) != CFDataGetTypeID()) {
+        if (result != NULL) CFRelease(result);
+        return errSecInternalComponent;
+    }
+    CFDataRef data = (CFDataRef)result;
+    CFIndex len = CFDataGetLength(data);
+    unsigned char *buf = NULL;
+    if (len > 0) {
+        buf = (unsigned char *)malloc((size_t)len);
+        if (buf == NULL) {
+            CFRelease(result);
+            return errSecAllocate;
+        }
+        CFDataGetBytes(data, CFRangeMake(0, len), buf);
+    }
+    CFRelease(result);
+    *outBuf = buf;
+    *outLen = len;
+    return errSecSuccess;
+}
+
+static OSStatus writeCredential(const char *service, CFIndex serviceLen, const char *account, CFIndex accountLen, const char *data, CFIndex dataLen) {
+    CFStringRef cfService = copyCFString(service, serviceLen);
+    CFStringRef cfAccount = copyCFString(account, accountLen);
+    CFDataRef cfData = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)data, dataLen);
+    if (cfService == NULL || cfAccount == NULL || cfData == NULL) {
+        if (cfService != NULL) CFRelease(cfService);
+        if (cfAccount != NULL) CFRelease(cfAccount);
+        if (cfData != NULL) CFRelease(cfData);
+        return errSecAllocate;
+    }
+    const void *addKeys[4] = { kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData };
+    const void *addVals[4] = { kSecClassGenericPassword, cfService, cfAccount, cfData };
+    CFDictionaryRef addAttrs = CFDictionaryCreate(kCFAllocatorDefault, addKeys, addVals, 4,
+                                                  &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (addAttrs == NULL) {
+        CFRelease(cfService);
+        CFRelease(cfAccount);
+        CFRelease(cfData);
+        return errSecAllocate;
+    }
+    OSStatus status = SecItemAdd(addAttrs, NULL);
+    CFRelease(addAttrs);
+    if (status == errSecDuplicateItem) {
+        CFDictionaryRef matchQuery = createGenericPasswordQuery(cfService, cfAccount, NULL, NULL);
+        const void *updKeys[1] = { kSecValueData };
+        const void *updVals[1] = { cfData };
+        CFDictionaryRef updAttrs = CFDictionaryCreate(kCFAllocatorDefault, updKeys, updVals, 1,
+                                                      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if (matchQuery == NULL || updAttrs == NULL) {
+            if (matchQuery != NULL) CFRelease(matchQuery);
+            if (updAttrs != NULL) CFRelease(updAttrs);
+            CFRelease(cfService);
+            CFRelease(cfAccount);
+            CFRelease(cfData);
+            return errSecAllocate;
+        }
+        status = SecItemUpdate(matchQuery, updAttrs);
+        CFRelease(matchQuery);
+        CFRelease(updAttrs);
+    }
+    CFRelease(cfService);
+    CFRelease(cfAccount);
+    CFRelease(cfData);
+    return status;
 }
 */
 import "C"
@@ -20,6 +139,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"unsafe"
@@ -51,12 +171,15 @@ func writeKeychainItem(svc, account, plain string) error {
 	}
 	cService := C.CString(svc)
 	defer C.free(unsafe.Pointer(cService))
-	name := C.CString(account)
-	defer C.free(unsafe.Pointer(name))
-	secret := C.CString(plain)
-	defer C.free(unsafe.Pointer(secret))
-	status := C.writeCredential(cService, name, C.UInt32(len(account)), secret, C.UInt32(len(plain)))
-	if status != C.errSecSuccess && status != C.errSecDuplicateItem {
+	cAccount := C.CString(account)
+	defer C.free(unsafe.Pointer(cAccount))
+	var cSecret unsafe.Pointer
+	if len(plain) > 0 {
+		cSecret = C.CBytes([]byte(plain))
+		defer C.free(cSecret)
+	}
+	status := C.writeCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), (*C.char)(cSecret), C.CFIndex(len(plain)))
+	if status != C.errSecSuccess {
 		return errors.New("credential_store_failed")
 	}
 	return nil
@@ -78,15 +201,23 @@ func readKeychainItem(svc, account string) (string, error) {
 	}
 	cService := C.CString(svc)
 	defer C.free(unsafe.Pointer(cService))
-	name := C.CString(account)
-	defer C.free(unsafe.Pointer(name))
-	var size C.UInt32
-	var data unsafe.Pointer
-	status := C.readCredential(cService, name, C.UInt32(len(account)), &size, &data)
+	cAccount := C.CString(account)
+	defer C.free(unsafe.Pointer(cAccount))
+	var outBuf *C.uchar
+	var outLen C.CFIndex
+	status := C.readCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), &outBuf, &outLen)
 	switch status {
 	case C.errSecSuccess:
-		defer C.SecKeychainItemFreeContent(nil, data)
-		return C.GoStringN((*C.char)(data), C.int(size)), nil
+		if outBuf != nil {
+			defer C.free(unsafe.Pointer(outBuf))
+		}
+		if outLen < 0 || outLen > math.MaxInt32 {
+			return "", errCredentialDecryptFailed
+		}
+		if outLen == 0 {
+			return "", nil
+		}
+		return C.GoStringN((*C.char)(unsafe.Pointer(outBuf)), C.int(outLen)), nil
 	case C.errSecItemNotFound:
 		return "", errCredentialNotFound
 	case C.errSecInteractionNotAllowed:

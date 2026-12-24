@@ -1,23 +1,17 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -39,250 +33,6 @@ type engineMemoryProfile struct {
 }
 
 var errPagedAttentionMemoryUnsupported = errors.New("paged_attention_memory_unsupported")
-
-type startupOutput struct {
-	app     *App
-	process *engineProcess
-}
-
-func (w startupOutput) Write(b []byte) (int, error) {
-	chunk := string(b)
-	w.app.mu.Lock()
-	tok := w.app.config.Token
-	cloudKey := w.app.config.CloudAPIKey
-	if w.app.parent != nil {
-		w.app.mu.Unlock()
-		w.app.parent.mu.Lock()
-		tok = w.app.parent.config.Token
-		cloudKey = w.app.parent.config.CloudAPIKey
-		w.app.parent.mu.Unlock()
-		w.app.mu.Lock()
-	}
-	if w.process.runtimeLog != nil {
-		w.process.runtimeLog.Append(chunk, tok, cloudKey)
-	}
-	select {
-	case <-w.process.ready:
-		w.app.mu.Unlock()
-		return len(b), nil
-	default:
-	}
-	redacted := w.process.startupLog + chunk
-	if tok != "" {
-		redacted = strings.ReplaceAll(redacted, tok, "[redacted]")
-	}
-	if cloudKey != "" {
-		redacted = strings.ReplaceAll(redacted, cloudKey, "[redacted]")
-	}
-	w.process.startupLog = redacted
-	if len(w.process.startupLog) > 8192 {
-		w.process.startupLog = w.process.startupLog[len(w.process.startupLog)-8192:]
-	}
-	w.app.mu.Unlock()
-	return len(b), nil
-}
-
-func cooldownDurationForFailures(failures int) time.Duration {
-	switch {
-	case failures < 2:
-		return 0
-	case failures == 2:
-		return 30 * time.Second
-	case failures == 3:
-		return 120 * time.Second
-	default:
-		return 300 * time.Second
-	}
-}
-
-func (a *App) resetCooldown() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.state.FailureCount = 0
-	a.state.CooldownUntil = nil
-	if a.state.State == "cooldown" {
-		a.state.State = "stopped"
-		a.state.Error = ""
-		a.state.Detail = ""
-		a.state.UpdatedAt = time.Now().UTC()
-	}
-}
-
-func (a *App) recordEngineFailureLocked(code, detail string, exitCode int, logTail string, countTowardsCooldown bool) {
-	now := time.Now().UTC()
-	if logTail == "" && a.runtimeLog != nil {
-		logTail = a.runtimeLog.Tail(8192)
-	}
-	if countTowardsCooldown {
-		a.state.FailureCount++
-	}
-	a.state.LastFailure = &FailureRecord{
-		Code:     code,
-		Detail:   detail,
-		ExitCode: exitCode,
-		LogTail:  logTail,
-		Time:     now,
-	}
-	if countTowardsCooldown {
-		if d := cooldownDurationForFailures(a.state.FailureCount); d > 0 {
-			until := now.Add(d)
-			a.state.CooldownUntil = &until
-			a.state.State = "cooldown"
-		} else {
-			a.state.CooldownUntil = nil
-			a.state.State = "failed"
-		}
-	} else {
-		a.state.State = "failed"
-	}
-	a.state.Error = code
-	a.state.Detail = detail
-	a.state.Stage = ""
-	a.state.StartedAt = nil
-	a.state.UpdatedAt = now
-}
-
-func estimatedLoadMs(sizeBytes int64, backend string) int64 {
-	mib := sizeBytes >> 20
-	if mib <= 0 {
-		mib = 512
-	}
-	if backend == "cpu" {
-		est := mib * 28
-		if est < 5000 {
-			return 5000
-		}
-		if est > 240000 {
-			return 240000
-		}
-		return est
-	}
-	est := mib * 14
-	if est < 3500 {
-		return 3500
-	}
-	if est > 180000 {
-		return 180000
-	}
-	return est
-}
-
-func estimateModelVRAMBytes(model Installed, tuning Tuning) uint64 {
-	weight := uint64(0)
-	if model.Size > 0 {
-		weight = uint64(model.Size)
-	}
-	if model.Format == "safetensors" {
-		switch tuning.ISQ {
-		case "Q4K", "":
-			weight = weight / 3
-		case "Q6K":
-			weight = weight / 2
-		}
-	}
-	return weight + weight/4 + (384 << 20)
-}
-
-func (a *App) canonicalID() string {
-	if a.parent != nil && a.deploymentID != "" {
-		return a.deploymentID
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.config.Model
-}
-
-// coordinateResourcesBeforeStart enforces MaxRunningDeployments and GPU VRAM headroom by stopping LRU idle instances (M-R4).
-func (a *App) coordinateResourcesBeforeStart(ctx context.Context, target *App, backend string, model Installed, tuning Tuning) {
-	root := a.root()
-	all := append([]*App{root}, root.children()...)
-
-	type candidate struct {
-		app     *App
-		id      string
-		lastUse time.Time
-	}
-
-	collectRunning := func() (totalRunning int, idle []candidate) {
-		for _, inst := range all {
-			if inst == target {
-				continue
-			}
-			inst.mu.Lock()
-			running := inst.engine != nil && (inst.state.State == "running" || inst.state.State == "loading")
-			canEvict := inst.engine != nil && inst.state.State == "running" && inst.state.Active == 0
-			lu := inst.lastUse
-			inst.mu.Unlock()
-			if running {
-				totalRunning++
-			}
-			if canEvict {
-				idle = append(idle, candidate{app: inst, id: inst.canonicalID(), lastUse: lu})
-			}
-		}
-		sort.Slice(idle, func(i, j int) bool { return idle[i].lastUse.Before(idle[j].lastUse) })
-		return totalRunning, idle
-	}
-
-	recordEviction := func(id string) {
-		root.mu.Lock()
-		root.evictedDeployments = append(root.evictedDeployments, id)
-		if len(root.evictedDeployments) > 10 {
-			root.evictedDeployments = root.evictedDeployments[len(root.evictedDeployments)-10:]
-		}
-		root.mu.Unlock()
-		slog.Info("runtime.evicted_idle_deployment", "victim", id, "for", target.canonicalID())
-	}
-
-	root.mu.Lock()
-	maxRun := root.config.MaxRunningDeployments
-	root.mu.Unlock()
-
-	if maxRun > 0 {
-		for range len(all) {
-			totalRunning, idle := collectRunning()
-			if totalRunning < maxRun || len(idle) == 0 {
-				break
-			}
-			victim := idle[0]
-			if !victim.app.stopIfInactive() {
-				break
-			}
-			recordEviction(victim.id)
-		}
-	}
-
-	if (backend == "cuda" || backend == "metal") && model.Size > 0 {
-		required := estimateModelVRAMBytes(model, tuning)
-		for range len(all) {
-			_, idle := collectRunning()
-			if len(idle) == 0 {
-				break
-			}
-			detectCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			dev := detectDevice(detectCtx)
-			cancel()
-			var avail uint64
-			if dev.Unified {
-				avail = dev.Available
-			} else {
-				for _, g := range dev.GPUs {
-					if g.Available > avail {
-						avail = g.Available
-					}
-				}
-			}
-			if avail == 0 || avail >= required {
-				break
-			}
-			victim := idle[0]
-			if !victim.app.stopIfInactive() {
-				break
-			}
-			recordEviction(victim.id)
-		}
-	}
-}
 
 func (a *App) ensureEngine(ctx context.Context, trace string) error {
 	err := a.waitForEngine(ctx, trace)
@@ -328,32 +78,10 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 	}
 	p := a.engine
 	if p == nil {
-		backend := a.config.Backend
-		if backend == "auto" {
-			backend = "cpu"
-			if a.config.Engine != "" {
-				for _, in := range a.installed {
-					if in.Path == a.config.Engine {
-						backend = in.Backend
-					}
-				}
-			}
-		}
-		path := a.config.Engine
-		matched := false
-		for _, in := range a.installed {
-			if in.Kind == "engine" && in.Path == path && in.Backend == backend {
-				matched = true
-			}
-		}
-		if !matched {
-			path = ""
-			for _, in := range a.installed {
-				if in.Kind == "engine" && in.Backend == backend {
-					path = in.Path
-				}
-			}
-		}
+		a.mu.Unlock()
+		dec, path, effectiveTuning := a.resolveBackendDecision(ctx)
+		a.mu.Lock()
+		backend := dec.Backend
 		model := a.config.Model
 		var modelPath, revision string
 		in, ok := a.modelLocked(model, a.config.ModelVersion)
@@ -379,7 +107,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			a.lifecycle.Unlock()
 			return errors.New("model_not_installed")
 		}
-		tuning := a.config.Tuning
+		tuning := effectiveTuning
 		memoryProfile := engineMemoryProfile{path, modelPath, revision, backend}
 		useMemoryOptions := backend != "cpu" && a.unsupportedEngineMemory != memoryProfile && (tuning.GPUUtil > 0 || tuning.KVCache != "")
 		if a.runtimeLog == nil {
@@ -402,52 +130,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			a.lifecycle.Unlock()
 			return err
 		}
-		if tuning.Context == 0 {
-			tuning.Context = 4096
-		}
-		if tuning.Sequences == 0 {
-			tuning.Sequences = 4
-		}
-		args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--hf-cache", filepath.Join(a.dataDir, "hf-cache"), "--max-seqs", strconv.Itoa(tuning.Sequences), "--disable-access-log"}
-		if in.Format == "safetensors" {
-			overrides, _ := json.Marshal(map[string]int{"max_position_embeddings": tuning.Context})
-			args = append(args, "--format", "plain", "-m", modelPath, "--hf-overrides", string(overrides))
-			if tuning.ISQ != "" {
-				args = append(args, "--isq", strings.ToLower(tuning.ISQ))
-			}
-		} else {
-			args = append(args, "--max-model-len", strconv.Itoa(tuning.Context))
-			if len(in.Files) > 1 {
-				paths := make([]string, 0, len(in.Files))
-				root := filepath.Dir(modelPath)
-				for range strings.Split(in.Files[0].Path, "/")[1:] {
-					root = filepath.Dir(root)
-				}
-				for _, file := range in.Files {
-					paths = append(paths, filepath.Join(root, filepath.FromSlash(file.Path)))
-				}
-				modelPath = strings.Join(paths, ";")
-			}
-			args = append(args, "-f", modelPath)
-		}
-		if tuning.GPU > 0 && backend != "cpu" {
-			args = append(args, "--device-layers", "0:"+strconv.Itoa(tuning.GPU))
-		}
-		if useMemoryOptions && tuning.GPUUtil > 0 {
-			args = append(args, "--gpu-memory-utilization", strconv.FormatFloat(tuning.GPUUtil, 'f', 2, 64))
-		}
-		if useMemoryOptions && tuning.KVCache != "" {
-			args = append(args, "--kv-cache", tuning.KVCache)
-		}
-		if tuning.BatchTokens > 0 {
-			args = append(args, "--max-num-batched-tokens", strconv.Itoa(tuning.BatchTokens))
-		}
-		if strings.HasPrefix(model, "HY-MT") {
-			args = append(args, "--tok-model-id", "tencent/HY-MT1.5-1.8B")
-		}
-		if backend == "cpu" {
-			args = append(args, "--cpu")
-		}
+		args := buildEngineArgs(a.dataDir, port, backend, model, modelPath, in, tuning, useMemoryOptions)
 		cmd := exec.Command(path, args...)
 		setProcess(cmd)
 		cmd.Dir = filepath.Dir(path)
@@ -495,50 +178,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		a.state.UpdatedAt = now
 		a.mu.Unlock()
 		slog.Info("runtime.start", "traceId", traceRoot(trace), "generation", p.generation, "backend", backend, "model", model, "durationMs", time.Since(launchStarted).Milliseconds())
-		go func() {
-			defer release()
-			err := cmd.Wait()
-			exitCode := 0
-			if cmd.ProcessState != nil {
-				exitCode = cmd.ProcessState.ExitCode()
-			}
-			logTail := rlog.Tail(8192)
-			a.mu.Lock()
-			p.err = err
-			unexpected := a.engine == p && a.state.State != "stopping"
-			retryMemory := unexpected && useMemoryOptions &&
-				strings.Contains(p.startupLog, "an explicit memory goal requires supported paged attention")
-			if a.engine == p {
-				a.engine = nil
-				if retryMemory {
-					a.unsupportedEngineMemory = memoryProfile
-					p.err = errPagedAttentionMemoryUnsupported
-					slog.Warn("runtime.memory_options_unsupported", "traceId", traceRoot(trace), "generation", p.generation, "backend", backend, "model", model)
-				} else if unexpected {
-					code := a.state.Error
-					if code == "" {
-						code = "engine_exited"
-					}
-					detail := logTail
-					if detail == "" {
-						detail = p.startupLog
-					}
-					if err != nil {
-						detail = strings.TrimSpace(detail + "\n" + err.Error())
-					} else if detail == "" {
-						detail = "engine exited before being stopped"
-					}
-					a.recordEngineFailureLocked(code, detail, exitCode, logTail, true)
-				} else {
-					a.state.Stage = ""
-					a.state.StartedAt = nil
-					a.state.UpdatedAt = time.Now().UTC()
-				}
-			}
-			close(p.done)
-			a.mu.Unlock()
-			slog.Info("runtime.exit", "traceId", traceRoot(trace), "generation", p.generation, "failed", unexpected, "exitCode", exitCode)
-		}()
+		go a.watchEngineExit(p, cmd, release, rlog, memoryProfile, useMemoryOptions, trace, backend, model)
 		go a.readiness(p, trace)
 	} else {
 		a.mu.Unlock()
@@ -561,6 +201,51 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 	case <-p.ready:
 		return nil
 	}
+}
+
+func (a *App) watchEngineExit(p *engineProcess, cmd *exec.Cmd, release func(), rlog *ringLogBuffer, memoryProfile engineMemoryProfile, useMemoryOptions bool, trace, backend, model string) {
+	defer release()
+	err := cmd.Wait()
+	exitCode := 0
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+	logTail := rlog.Tail(8192)
+	a.mu.Lock()
+	p.err = err
+	unexpected := a.engine == p && a.state.State != "stopping"
+	retryMemory := unexpected && useMemoryOptions &&
+		strings.Contains(p.startupLog, "an explicit memory goal requires supported paged attention")
+	if a.engine == p {
+		a.engine = nil
+		if retryMemory {
+			a.unsupportedEngineMemory = memoryProfile
+			p.err = errPagedAttentionMemoryUnsupported
+			slog.Warn("runtime.memory_options_unsupported", "traceId", traceRoot(trace), "generation", p.generation, "backend", backend, "model", model)
+		} else if unexpected {
+			code := a.state.Error
+			if code == "" {
+				code = "engine_exited"
+			}
+			detail := logTail
+			if detail == "" {
+				detail = p.startupLog
+			}
+			if err != nil {
+				detail = strings.TrimSpace(detail + "\n" + err.Error())
+			} else if detail == "" {
+				detail = "engine exited before being stopped"
+			}
+			a.recordEngineFailureLocked(code, detail, exitCode, logTail, true)
+		} else {
+			a.state.Stage = ""
+			a.state.StartedAt = nil
+			a.state.UpdatedAt = time.Now().UTC()
+		}
+	}
+	close(p.done)
+	a.mu.Unlock()
+	slog.Info("runtime.exit", "traceId", traceRoot(trace), "generation", p.generation, "failed", unexpected, "exitCode", exitCode)
 }
 
 func (a *App) readiness(p *engineProcess, trace string) {
@@ -603,56 +288,60 @@ func (a *App) readiness(p *engineProcess, trace string) {
 				return
 			default:
 			}
-			req, _ := http.NewRequest("GET", p.target+"/v1/models", nil)
+			req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, p.target+"/v1/models", nil)
+			if reqErr != nil {
+				continue
+			}
 			req.Header.Set("traceparent", trace)
 			resp, err := c.Do(req)
-			if err == nil {
-				var models struct {
-					Data []struct {
-						ID string `json:"id"`
-					} `json:"data"`
-				}
-				decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models)
-				_ = resp.Body.Close()
-				if resp.StatusCode != 200 || decodeErr != nil || len(models.Data) == 0 || models.Data[0].ID == "" {
-					continue
-				}
-				select {
-				case <-p.done:
-					return
-				default:
-				}
-				a.mu.Lock()
-				if a.engine == p && a.state.State == "loading" {
-					p.modelID = models.Data[0].ID
-					p.startupLog = ""
-					a.state.State = "running"
-					a.state.Stage = "ready"
-					a.state.StartedAt = nil
-					a.state.Error = ""
-					a.state.Detail = ""
-					a.state.CooldownUntil = nil
-					a.state.UpdatedAt = time.Now().UTC()
-					a.lastUse = time.Now()
-					close(p.ready)
-					// Reset consecutive crash counter once the deployment stays up for 15s of stable operation.
-					gen := p.generation
-					go func() {
-						select {
-						case <-p.done:
-						case <-time.After(15 * time.Second):
-							a.mu.Lock()
-							if a.engine != nil && a.engine.generation == gen && a.state.State == "running" {
-								a.state.FailureCount = 0
-							}
-							a.mu.Unlock()
-						}
-					}()
-					slog.Info("runtime.ready", "traceId", traceRoot(trace), "generation", p.generation, "durationMs", time.Since(started).Milliseconds(), "polls", polls)
-				}
-				a.mu.Unlock()
-				return
+			if err != nil {
+				continue
 			}
+			var models struct {
+				Data []struct {
+					ID string `json:"id"`
+				} `json:"data"`
+			}
+			decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 200 || decodeErr != nil || len(models.Data) == 0 || models.Data[0].ID == "" {
+				continue
+			}
+			select {
+			case <-p.done:
+				return
+			default:
+			}
+			a.mu.Lock()
+			if a.engine == p && a.state.State == "loading" {
+				p.modelID = models.Data[0].ID
+				p.startupLog = ""
+				a.state.State = "running"
+				a.state.Stage = "ready"
+				a.state.StartedAt = nil
+				a.state.Error = ""
+				a.state.Detail = ""
+				a.state.CooldownUntil = nil
+				a.state.UpdatedAt = time.Now().UTC()
+				a.lastUse = time.Now()
+				close(p.ready)
+				// Reset consecutive crash counter once the deployment stays up for 15s of stable operation.
+				gen := p.generation
+				go func() {
+					select {
+					case <-p.done:
+					case <-time.After(15 * time.Second):
+						a.mu.Lock()
+						if a.engine != nil && a.engine.generation == gen && a.state.State == "running" {
+							a.state.FailureCount = 0
+						}
+						a.mu.Unlock()
+					}
+				}()
+				slog.Info("runtime.ready", "traceId", traceRoot(trace), "generation", p.generation, "durationMs", time.Since(started).Milliseconds(), "polls", polls)
+			}
+			a.mu.Unlock()
+			return
 		}
 	}
 }
@@ -668,50 +357,7 @@ func (a *App) stopEngine() {
 	a.stop(false)
 }
 
-func (a *App) stopIfInactive() bool {
-	a.lifecycle.Lock()
-	defer a.lifecycle.Unlock()
-	a.mu.Lock()
-	if a.engine == nil || a.state.Active > 0 {
-		a.mu.Unlock()
-		return false
-	}
-	p := a.engine
-	a.state.State = "stopping"
-	a.mu.Unlock()
-	terminateProcess(p.cmd)
-	select {
-	case <-p.done:
-	case <-time.After(5 * time.Second):
-		_ = p.cmd.Process.Kill()
-		<-p.done
-	}
-	a.mu.Lock()
-	a.engine = nil
-	a.state.State = "stopped"
-	a.state.Stage = ""
-	a.state.StartedAt = nil
-	a.state.Error = ""
-	a.state.Detail = ""
-	a.state.UpdatedAt = time.Now().UTC()
-	a.mu.Unlock()
-	return true
-}
-
-// stop transitions current runtime state to "stopped" without erasing LastFailure history (M-R5).
-func (a *App) stop(onlyIdle bool) {
-	a.lifecycle.Lock()
-	defer a.lifecycle.Unlock()
-	a.mu.Lock()
-	if onlyIdle && !a.isIdle() {
-		a.mu.Unlock()
-		return
-	}
-	p := a.engine
-	if p != nil {
-		a.state.State = "stopping"
-	}
-	a.mu.Unlock()
+func (a *App) stopProcessAndReset(p *engineProcess) {
 	if p != nil {
 		terminateProcess(p.cmd)
 		select {
@@ -730,6 +376,38 @@ func (a *App) stop(onlyIdle bool) {
 	a.state.Detail = ""
 	a.state.UpdatedAt = time.Now().UTC()
 	a.mu.Unlock()
+}
+
+func (a *App) stopIfInactive() bool {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.mu.Lock()
+	if a.engine == nil || a.state.Active > 0 {
+		a.mu.Unlock()
+		return false
+	}
+	p := a.engine
+	a.state.State = "stopping"
+	a.mu.Unlock()
+	a.stopProcessAndReset(p)
+	return true
+}
+
+// stop transitions current runtime state to "stopped" without erasing LastFailure history (M-R5).
+func (a *App) stop(onlyIdle bool) {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.mu.Lock()
+	if onlyIdle && !a.isIdle() {
+		a.mu.Unlock()
+		return
+	}
+	p := a.engine
+	if p != nil {
+		a.state.State = "stopping"
+	}
+	a.mu.Unlock()
+	a.stopProcessAndReset(p)
 }
 
 var idleLoopInterval = 15 * time.Second
@@ -802,32 +480,14 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 		}
 		a.state.CooldownUntil = nil
 	}
-	backend := a.config.Backend
-	if backend == "auto" {
-		backend = "cpu"
-		if a.config.Engine != "" {
-			for _, in := range a.installed {
-				if in.Path == a.config.Engine {
-					backend = in.Backend
-				}
-			}
-		}
+	a.mu.Unlock()
+	dec, enginePath, _ := a.resolveBackendDecision(context.Background())
+	a.mu.Lock()
+	if a.engine != nil || a.warmupPending {
+		a.mu.Unlock()
+		return "loading"
 	}
-	enginePath := a.config.Engine
-	matched := false
-	for _, in := range a.installed {
-		if in.Kind == "engine" && in.Path == enginePath && in.Backend == backend {
-			matched = true
-		}
-	}
-	if !matched {
-		enginePath = ""
-		for _, in := range a.installed {
-			if in.Kind == "engine" && in.Backend == backend {
-				enginePath = in.Path
-			}
-		}
-	}
+	backend := dec.Backend
 	in, modelOK := a.modelLocked(a.config.Model, a.config.ModelVersion)
 	if enginePath == "" || !modelOK || in.Path == "" {
 		a.mu.Unlock()
@@ -863,158 +523,6 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 		}
 	}()
 	return "loading"
-}
-
-func (a *App) writeCooldownError(w http.ResponseWriter) bool {
-	a.mu.Lock()
-	until := a.state.CooldownUntil
-	last := a.state.LastFailure
-	if until == nil || !time.Now().UTC().Before(*until) {
-		a.mu.Unlock()
-		return false
-	}
-	rem := int(math.Ceil(time.Until(*until).Seconds()))
-	if rem < 1 {
-		rem = 1
-	}
-	a.state.State = "cooldown"
-	a.mu.Unlock()
-	payload := map[string]any{
-		"code":                "runtime_cooldown",
-		"retry_after_seconds": rem,
-	}
-	if last != nil {
-		payload["last_failure"] = last
-	}
-	w.Header().Set("Retry-After", strconv.Itoa(rem))
-	writeJSON(w, 503, map[string]any{"error": payload})
-	return true
-}
-
-func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
-		fail(w, 404, "endpoint_unknown")
-		return
-	}
-	if a.root().isUpdating() {
-		fail(w, 503, "manager_updating")
-		return
-	}
-	a.mu.Lock()
-	auto := a.config.AutoStart
-	p := a.engine
-	running := p != nil
-	if !running && !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/ui" && !strings.HasPrefix(r.URL.Path, "/ui/") {
-		a.mu.Unlock()
-		fail(w, 404, "endpoint_unknown")
-		return
-	}
-	// GET/HEAD requests never auto-start a stopped engine (M-S13).
-	if !running && (r.Method == "GET" || r.Method == "HEAD") {
-		a.mu.Unlock()
-		fail(w, 503, "runtime_stopped")
-		return
-	}
-	a.mu.Unlock()
-
-	if !running && a.writeCooldownError(w) {
-		return
-	}
-	if !running && !auto {
-		fail(w, 503, "runtime_stopped")
-		return
-	}
-
-	a.mu.Lock()
-	a.state.Active++
-	a.lastUse = time.Now()
-	a.mu.Unlock()
-	defer func() { a.mu.Lock(); a.state.Active--; a.lastUse = time.Now(); a.mu.Unlock() }()
-
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
-	if err := a.ensureEngine(ctx, r.Header.Get("traceparent")); err != nil {
-		if err.Error() == "runtime_cooldown" && a.writeCooldownError(w) {
-			return
-		}
-		fail(w, 503, err.Error())
-		return
-	}
-	a.mu.Lock()
-	p = a.engine
-	if p == nil {
-		a.mu.Unlock()
-		fail(w, 503, "engine_exited")
-		return
-	}
-	a.state.Requests++
-	a.lastUse = time.Now()
-	a.mu.Unlock()
-	if r.URL.Path == "/v1/chat/completions" {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
-		var payload map[string]json.RawMessage
-		if err != nil || json.Unmarshal(body, &payload) != nil {
-			fail(w, 400, "invalid_json")
-			return
-		}
-		var model string
-		_ = json.Unmarshal(payload["model"], &model)
-		if model == a.stateSnapshot().Model || model == a.deploymentID {
-			payload["model"], _ = json.Marshal(p.modelID)
-			body, _ = json.Marshal(payload)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-	}
-	u, _ := url.Parse(p.target)
-	proxy := httputil.NewSingleHostReverseProxy(u)
-	old := proxy.Director
-	proxy.Director = func(out *http.Request) {
-		old(out)
-		out.Header.Del("Authorization")
-		out.Header.Del("Cookie")
-		out.Host = u.Host
-	}
-	proxy.ModifyResponse = func(resp *http.Response) error {
-		resp.Header.Set("X-Mistral-Model-Revision", a.stateSnapshot().Revision)
-		return nil
-	}
-	proxy.FlushInterval = -1
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) { fail(w, 502, "engine_connection_failed") }
-	proxy.ServeHTTP(w, r)
-}
-
-func (a *App) deploymentLogs(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
-	child, err := a.resolveDeployment(id)
-	if err != nil {
-		fail(w, 404, err.Error())
-		return
-	}
-	child.mu.Lock()
-	rlog := child.runtimeLog
-	st := child.state
-	child.mu.Unlock()
-	text := ""
-	if rlog != nil {
-		text = rlog.String()
-	}
-	if r.URL.Query().Get("download") == "1" {
-		safeName := id
-		if safeName == "" {
-			safeName = "default"
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-engine.log"`, safeName))
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte(text))
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"id":           child.canonicalID(),
-		"logs":         text,
-		"last_failure": st.LastFailure,
-	})
 }
 
 func freePort() (int, error) {

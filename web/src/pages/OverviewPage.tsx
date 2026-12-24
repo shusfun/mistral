@@ -289,7 +289,7 @@ export function OverviewPage({
       {st.error ? (
         <div class="feedback-banner" data-tone="error" role="alert">
           <div>
-            <strong>{resolveError(st.error, uiLang).message}</strong>
+            <strong>{st.last_failure?.summary || resolveError(st.error, uiLang).message}</strong>
             {st.cooldown_until ? (
               <span>
                 {" "}
@@ -332,6 +332,13 @@ export function OverviewPage({
           },
         ]}
       />
+
+      {data.backend_decision?.reason ? (
+        <div class="feedback-banner" data-tone="info" role="status">
+          <strong>{en ? "Auto-selection: " : "后端选择理由："}</strong>
+          <span>{data.backend_decision.reason}</span>
+        </div>
+      ) : null}
 
       {setupStep < 4 ? (
         <SettingGroup title={en ? "Setup Checklist" : "准备步骤"}>

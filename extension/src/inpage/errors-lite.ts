@@ -50,6 +50,22 @@ const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
     "本地模型连续启动失败处于冷却期，请在 mistral 查看原因或改用 CPU。",
     "Local model is in crash cooldown. Check mistral or switch to CPU.",
   ],
+  ENGINE_OUT_OF_MEMORY: [
+    "引擎启动失败：显存不足。请关闭占用显存的程序、降低量化档位或改用 CPU。",
+    "Engine failed: out of GPU memory. Close GPU apps, lower quantization, or use CPU.",
+  ],
+  ENGINE_DRIVER_TOO_OLD: [
+    "引擎启动失败：显卡驱动版本过低。请更新显卡驱动或临时改用 CPU。",
+    "Engine failed: GPU driver is too old. Update driver or switch to CPU.",
+  ],
+  ENGINE_MODEL_CORRUPT: [
+    "引擎启动失败：模型文件可能已损坏。请删除当前模型后重新下载。",
+    "Engine failed: model file appears corrupted. Delete and re-download the model.",
+  ],
+  ENGINE_PORT_CONFLICT: [
+    "引擎启动失败：本地端口冲突。请关闭占用端口的程序后重试。",
+    "Engine failed: local port already in use. Close the conflicting process and retry.",
+  ],
   DAILY_QUOTA_REACHED: [
     "今日云端用量已达上限，云端请求已暂停（本地模型不受影响）。",
     "Daily cloud quota reached; cloud requests paused.",
