@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -23,6 +24,7 @@ var guardStartupTimeout = 120 * time.Second
 var guardHealthTimeout = 60 * time.Second
 var guardPollInterval = 500 * time.Millisecond
 var configureGuardRelaunch func(*exec.Cmd)
+var onGuardRelaunched func(int)
 
 func launchPointer() string {
 	dir, e := os.UserConfigDir()
@@ -220,6 +222,38 @@ func RestoreLaunch() (bool, error) {
 	}
 	return t.Hidden, nil
 }
+// restoreTarget restores backup into target atomically. On Unix it prefers a
+// same-volume rename to avoid copying the binary and to preserve the backup
+// inode (and its OS execution/signature assessment metadata). On Windows (where
+// the running guard executes from backup) or on cross-volume rename failure, it
+// copies into a sibling staging path and atomically renames it into place.
+func restoreTarget(backup, target, id string) error {
+	if runtime.GOOS != "windows" {
+		err := safefs.Rename(backup, target)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+	}
+	return restoreTargetViaStaging(backup, target, id)
+}
+
+func restoreTargetViaStaging(backup, target, id string) error {
+	staging := target + ".restore-" + id
+	_ = safefs.RemoveAll(staging)
+	if err := copyTree(backup, staging); err != nil {
+		_ = safefs.RemoveAll(staging)
+		return err
+	}
+	if err := safefs.Rename(staging, target); err != nil {
+		_ = safefs.RemoveAll(staging)
+		return err
+	}
+	return nil
+}
+
 func RunGuard(path string) error {
 	if safefs.IsPluginMode() {
 		return errors.New("plugin_managed_lifecycle")
@@ -301,7 +335,7 @@ func RunGuard(path string) error {
 	if e != nil && !os.IsNotExist(e) {
 		return guardResult(t, "rollback_failed", e)
 	}
-	if e = copyTree(t.Backup, t.Target); e != nil {
+	if e = restoreTarget(t.Backup, t.Target, t.ID); e != nil {
 		return guardResult(t, "rollback_failed", e)
 	}
 	t.State = "rolled_back"
@@ -314,6 +348,10 @@ func RunGuard(path string) error {
 	}
 	if e = cmd.Start(); e != nil {
 		return guardResult(t, "rollback_failed", e)
+	}
+	t.PID = cmd.Process.Pid
+	if onGuardRelaunched != nil {
+		onGuardRelaunched(t.PID)
 	}
 	_ = cmd.Process.Release()
 	return guardResult(t, "rolled_back", errors.New("update_health_check_failed"))
@@ -364,6 +402,10 @@ func guardResult(t transaction, state string, cause error) error {
 	if cause != nil {
 		detail = cause.Error()
 	}
-	b, _ := json.Marshal(map[string]any{"state": state, "error": detail, "version": t.Version, "traceparent": t.Trace, "transaction": t.ID})
+	payload := map[string]any{"state": state, "error": detail, "version": t.Version, "traceparent": t.Trace, "transaction": t.ID}
+	if t.PID > 0 {
+		payload["pid"] = t.PID
+	}
+	b, _ := json.Marshal(payload)
 	return os.WriteFile(filepath.Join(t.Dir, "update-status.json"), b, 0600)
 }

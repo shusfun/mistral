@@ -64,6 +64,10 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			if e = copyTree(target, backup); e != nil {
 				t.Fatal(e)
 			}
+			var backupIno uint64
+			if runtime.GOOS != "windows" {
+				backupIno = fileInode(t, backup)
+			}
 			fixtureLogPath := filepath.Join(dir, "fixture.log")
 			fixtureLog, e := os.OpenFile(fixtureLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 			if e != nil {
@@ -78,7 +82,14 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				t.Fatal(e)
 			}
 			_ = fixtureLog.Close()
-			defer cmd.Process.Kill()
+			t.Cleanup(func() {
+				assertNoGuardFixtureChildren(t, filepath.Base(dir))
+			})
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				reapAndVerifyFixturePID(t, cmd.Process.Pid)
+			})
 			listener, e := net.Listen("tcp", "127.0.0.1:0")
 			if e != nil {
 				t.Fatal(e)
@@ -101,6 +112,7 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			tracePath := filepath.Join(dir, "trace.log")
 			relaunchLogPath := filepath.Join(dir, "relaunch.log")
 			var relaunchLog *os.File
+			var relaunchedPID int
 			if !healthy {
 				var openErr error
 				relaunchLog, openErr = os.OpenFile(relaunchLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
@@ -108,13 +120,19 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 					t.Fatal(openErr)
 				}
 				oldHook := configureGuardRelaunch
+				oldOnRelaunched := onGuardRelaunched
 				configureGuardRelaunch = func(c *exec.Cmd) {
 					c.Stdout = relaunchLog
 					c.Stderr = relaunchLog
 				}
+				onGuardRelaunched = func(pid int) {
+					relaunchedPID = pid
+				}
 				t.Cleanup(func() {
 					configureGuardRelaunch = oldHook
+					onGuardRelaunched = oldOnRelaunched
 					_ = relaunchLog.Close()
+					reapAndVerifyFixturePID(t, relaunchedPID)
 				})
 			}
 			t.Setenv("MISTRAL_GUARD_FIXTURE", "1")
@@ -142,6 +160,17 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				t.Fatal(string(b))
 			}
 			if !healthy {
+				if relaunchedPID <= 0 {
+					t.Fatalf("expected relaunched pid to be recorded (status=%s)", string(b))
+				}
+				if gotPID, ok := result["pid"].(float64); !ok || int(gotPID) != relaunchedPID {
+					t.Fatalf("update-status.json pid = %v, want %d (status=%s)", result["pid"], relaunchedPID, string(b))
+				}
+				if runtime.GOOS != "windows" {
+					if gotIno := fileInode(t, target); gotIno != backupIno {
+						t.Fatalf("rollback target inode = %d, want backup inode %d", gotIno, backupIno)
+					}
+				}
 				until := time.Now().Add(3 * time.Second)
 				for time.Now().Before(until) {
 					if _, e = os.Stat(receipt); e == nil {
@@ -179,8 +208,8 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				if exeInfo != nil {
 					exeSize = exeInfo.Size()
 				}
-				t.Fatalf("previous executable was not relaunched within 3s (runGuard=%s, lateReceiptAfterGuard=%s, receipt=%s, targetSize=%d, exeSize=%d, targetStatErr=%v, status=%s)\ntrace.log:\n%s\nmatched ps:\n%s\nrelaunch output:\n%s\nfixture output:\n%s",
-					guardDone.Sub(guardStart), lateAt, receipt, targetSize, exeSize, targetErr, string(b), string(traceOut), strings.Join(matchedPS, "\n"), string(relaunchOut), string(fixtureOut))
+				t.Fatalf("previous executable was not relaunched within 3s (runGuard=%s, lateReceiptAfterGuard=%s, relaunchedPID=%d, receipt=%s, targetSize=%d, exeSize=%d, targetStatErr=%v, status=%s)\ntrace.log:\n%s\nmatched ps:\n%s\nrelaunch output:\n%s\nfixture output:\n%s",
+					guardDone.Sub(guardStart), lateAt, relaunchedPID, receipt, targetSize, exeSize, targetErr, string(b), string(traceOut), strings.Join(matchedPS, "\n"), string(relaunchOut), string(fixtureOut))
 			}
 		})
 	}
