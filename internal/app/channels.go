@@ -833,6 +833,52 @@ func channelRouteHealth(ch Channel, inOrder bool, br *breakerRegistry) RouteHeal
 	return br.snapshot(ch.ID, true)
 }
 
+func isRouteAvailableForNewSegment(id string, h RouteHealth, channelsByID map[string]Channel) bool {
+	state := strings.TrimSpace(h.State)
+	if state == "disabled" || state == "cooldown" || state == "open" || state == "failed" {
+		return false
+	}
+	if id == "local" {
+		return true
+	}
+	ch, ok := channelsByID[id]
+	return ok && ch.Enabled && isChannelConfigured(ch)
+}
+
+func isLocalFirstAvailableRoute(order []string, health map[string]RouteHealth, channels []Channel) bool {
+	byID := make(map[string]Channel, len(channels))
+	for _, ch := range channels {
+		byID[ch.ID] = ch
+	}
+	for _, id := range order {
+		if !isRouteAvailableForNewSegment(id, health[id], byID) {
+			continue
+		}
+		return id == "local"
+	}
+	return false
+}
+
+func (a *App) shouldWarmLocal(routing string, target *App) bool {
+	r := strings.TrimSpace(routing)
+	if r == "cloud-only" || target == nil {
+		return false
+	}
+	if r == "local-first" || r == "local-only" {
+		return true
+	}
+	root := a.root()
+	health := root.routeHealthSnapshot()
+	root.mu.Lock()
+	cfg := root.config
+	channels := cloneChannels(root.config.Channels)
+	cfg.Channels = channels
+	cfg.RouteOrder = append([]string(nil), root.config.RouteOrder...)
+	root.mu.Unlock()
+	order := effectiveRouteOrder(cfg, r)
+	return isLocalFirstAvailableRoute(order, health, channels)
+}
+
 func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	root := a.root()
 	br := root.ensureBreakers()

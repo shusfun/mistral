@@ -489,8 +489,9 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		if tuning.BatchTokens > 0 {
 			args = append(args, "--max-num-batched-tokens", strconv.Itoa(tuning.BatchTokens))
 		}
-		if strings.HasPrefix(model, "HY-MT") {
-			args = append(args, "--tok-model-id", "tencent/HY-MT1.5-1.8B")
+		tokArgs, tokWarning, tokOffline := a.resolveHYMTTokenizerArgs(ctx, model, modelPath)
+		if len(tokArgs) > 0 {
+			args = append(args, tokArgs...)
 		}
 		if backend == "cpu" {
 			args = append(args, "--cpu")
@@ -498,7 +499,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		cmd := exec.Command(path, args...)
 		setProcess(cmd)
 		cmd.Dir = filepath.Dir(path)
-		cmd.Env = engineEnvironment(backend, a.dataDir)
+		cmd.Env = engineEnvironmentWithOffline(backend, a.dataDir, tokOffline)
 		rlog.Append(fmt.Sprintf("\n--- start generation (%s %s) ---\n", backend, model))
 		p = &engineProcess{
 			cmd:        cmd,
@@ -539,6 +540,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		a.state.Model = model
 		a.state.Revision = revision
 		a.state.Error = ""
+		a.state.Warning = tokWarning
 		a.state.Detail = ""
 		a.state.UpdatedAt = now
 		a.mu.Unlock()
@@ -594,7 +596,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			}
 			slog.Info("runtime.exit", "traceId", traceRoot(trace), "generation", p.generation, "failed", unexpected, "exitCode", exitCode)
 		}()
-		go a.readiness(p, trace)
+		go a.readiness(p, trace, launchStarted)
 	} else {
 		a.mu.Unlock()
 	}
@@ -618,8 +620,11 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 	}
 }
 
-func (a *App) readiness(p *engineProcess, trace string) {
-	started := time.Now()
+func (a *App) readiness(p *engineProcess, trace string, launchStarted time.Time) {
+	started := launchStarted
+	if started.IsZero() {
+		started = time.Now()
+	}
 	timer := time.NewTimer(5 * time.Minute)
 	defer timer.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -628,6 +633,7 @@ func (a *App) readiness(p *engineProcess, trace string) {
 	defer fastProbe.Stop()
 	c := http.Client{Timeout: 2 * time.Second}
 	polls := 0
+	var firstProbeMs int64 = -1
 	for {
 		select {
 		case <-p.done:
@@ -666,6 +672,20 @@ func (a *App) readiness(p *engineProcess, trace string) {
 			req, _ := http.NewRequest("GET", p.target+"/v1/models", nil)
 			req.Header.Set("traceparent", trace)
 			resp, err := c.Do(req)
+			if polls == 1 {
+				firstProbeMs = time.Since(started).Milliseconds()
+				outcome := "error"
+				statusCode := 0
+				if err == nil {
+					statusCode = resp.StatusCode
+					if resp.StatusCode == 200 {
+						outcome = "ok"
+					} else {
+						outcome = "http_status"
+					}
+				}
+				slog.Info("runtime.first_probe", "traceId", traceRoot(trace), "generation", p.generation, "firstProbeMs", firstProbeMs, "outcome", outcome, "statusCode", statusCode)
+			}
 			if err == nil {
 				var models struct {
 					Data []struct {
@@ -715,7 +735,12 @@ func (a *App) readiness(p *engineProcess, trace string) {
 							}
 						}
 					}()
-					slog.Info("runtime.ready", "traceId", traceRoot(trace), "generation", p.generation, "durationMs", time.Since(started).Milliseconds(), "polls", polls)
+					totalMs := time.Since(started).Milliseconds()
+					probeToReadyMs := totalMs
+					if firstProbeMs >= 0 {
+						probeToReadyMs = totalMs - firstProbeMs
+					}
+					slog.Info("runtime.ready", "traceId", traceRoot(trace), "generation", p.generation, "durationMs", totalMs, "firstProbeMs", firstProbeMs, "probeToReadyMs", probeToReadyMs, "polls", polls)
 				}
 				a.mu.Unlock()
 				if becameReady {

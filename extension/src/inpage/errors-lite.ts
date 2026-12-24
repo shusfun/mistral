@@ -57,6 +57,21 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     zh: "本地管理器正在更新并重启，请稍候数秒后再试。",
     en: "Local mistral manager is updating and restarting.",
   },
+  tokenizer_local_fallback: {
+    zh: "未找到本地分词器且补下载失败，本次已退回在线获取分词器。",
+    en: "Local tokenizer is missing and could not be downloaded; fell back to online tokenizer resolution.",
+    action: ACTION_INSTANCES,
+  },
+  tokenizer_metadata_missing: {
+    zh: "未能获取分词器文件的校验信息。",
+    en: "Could not retrieve tokenizer file metadata.",
+    action: ACTION_INSTANCES,
+  },
+  tokenizer_invalid: {
+    zh: "下载的分词器文件无效或为空。",
+    en: "The downloaded tokenizer file is invalid or empty.",
+    action: ACTION_INSTANCES,
+  },
   MANAGER_UNPAIRED: {
     zh: "轻译尚未与本地管理器 mistral 配对。",
     en: "Qingyi is not paired with local mistral manager yet.",

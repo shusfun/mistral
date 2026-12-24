@@ -38,6 +38,7 @@ export interface RuntimeState {
   model: string;
   revision: string;
   error?: string;
+  warning?: string;
   detail?: string;
   updated_at: string;
   active: number;

@@ -268,7 +268,7 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		runtimeState = target.stateSnapshot().State
 	}
 	warmupAllowed := req.Warmup == nil || *req.Warmup
-	if res.Hits < len(req.Items) && warmupAllowed && routing != "cloud-only" && target != nil {
+	if res.Hits < len(req.Items) && warmupAllowed && root.shouldWarmLocal(routing, target) {
 		target.mu.Lock()
 		autoStart := target.config.AutoStart
 		target.mu.Unlock()
@@ -797,8 +797,12 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Coordinate local engine readiness & cold-start state
-	localReadyCh := make(chan struct{})
+	// Coordinate local engine readiness & cold-start state.
+	// When local is NOT the first available route, localReadyCh is created lazily
+	// only if a segment actually fails preceding cloud routes and falls back to local.
+	var localReadyMu sync.Mutex
+	var localReadyCh chan struct{}
+	localStarted := false
 	var localStartErr error
 	var localErrMu sync.RWMutex
 	getLocalErr := func() error {
@@ -811,85 +815,115 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		localStartErr = e
 		localErrMu.Unlock()
 	}
-
-	isLocalImmediatelyReady := false
-	if hasLocalRoute {
-		if target == nil {
-			setLocalErr(errors.New("deployment_unknown"))
-			close(localReadyCh)
-		} else if target.isEngineReady() {
-			isLocalImmediatelyReady = true
-			close(localReadyCh)
-		} else {
-			target.mu.Lock()
-			autoStart := target.config.AutoStart
-			target.mu.Unlock()
-			if !autoStart && target.stateSnapshot().State == "stopped" {
-				setLocalErr(errors.New("runtime_stopped"))
-				close(localReadyCh)
-			} else {
-				warmState := target.triggerAsyncWarmup(trace)
-				snap := target.stateSnapshot()
-				if warmState == "cooldown" {
-					setLocalErr(errors.New("runtime_cooldown"))
-					close(localReadyCh)
-				} else if warmState != "running" && warmState != "loading" {
-					setLocalErr(errors.New(warmState))
-					close(localReadyCh)
-				} else {
-					var elapsedMs int64
-					if snap.StartedAt != nil {
-						elapsedMs = time.Since(*snap.StartedAt).Milliseconds()
-					}
-					_ = sendEvent(map[string]any{
-						"type":         "stage",
-						"state":        "loading",
-						"stage":        snap.Stage,
-						"elapsed_ms":   elapsedMs,
-						"estimated_ms": snap.EstimatedMs,
-					})
-					go func() {
-						defer close(localReadyCh)
-						err := target.ensureEngine(streamCtx, trace)
-						if err != nil {
-							setLocalErr(err)
-						}
-					}()
-					if !hasCloudRoute {
-						go func() {
-							ticker := time.NewTicker(time.Second)
-							defer ticker.Stop()
-							for {
-								select {
-								case <-localReadyCh:
-									return
-								case <-streamCtx.Done():
-									return
-								case <-ticker.C:
-									sn := target.stateSnapshot()
-									var el int64
-									if sn.StartedAt != nil {
-										el = time.Since(*sn.StartedAt).Milliseconds()
-									}
-									_ = sendEvent(map[string]any{
-										"type":         "stage",
-										"state":        sn.State,
-										"stage":        sn.Stage,
-										"elapsed_ms":   el,
-										"estimated_ms": sn.EstimatedMs,
-									})
-								}
-							}
-						}()
-					}
-				}
-			}
-		}
-	} else {
-		close(localReadyCh)
+	getLocalReadyCh := func() chan struct{} {
+		localReadyMu.Lock()
+		ch := localReadyCh
+		localReadyMu.Unlock()
+		return ch
 	}
 
-	if target != nil && hasLocalRoute {
+	isLocalImmediatelyReady := false
+	shouldWarmEager := hasLocalRoute && root.shouldWarmLocal(routing, target)
+	ensureLocalStarted := func() chan struct{} {
+		localReadyMu.Lock()
+		if localStarted {
+			ch := localReadyCh
+			localReadyMu.Unlock()
+			return ch
+		}
+		localStarted = true
+		ch := make(chan struct{})
+		localReadyCh = ch
+		localReadyMu.Unlock()
+
+		if target == nil {
+			setLocalErr(errors.New("deployment_unknown"))
+			close(ch)
+			return ch
+		}
+		if target.isEngineReady() {
+			close(ch)
+			return ch
+		}
+		target.mu.Lock()
+		autoStart := target.config.AutoStart
+		target.mu.Unlock()
+		if !autoStart && target.stateSnapshot().State == "stopped" {
+			setLocalErr(errors.New("runtime_stopped"))
+			close(ch)
+			return ch
+		}
+		warmState := target.triggerAsyncWarmup(trace)
+		snap := target.stateSnapshot()
+		if warmState == "cooldown" {
+			setLocalErr(errors.New("runtime_cooldown"))
+			close(ch)
+			return ch
+		}
+		if warmState != "running" && warmState != "loading" {
+			setLocalErr(errors.New(warmState))
+			close(ch)
+			return ch
+		}
+		var elapsedMs int64
+		if snap.StartedAt != nil {
+			elapsedMs = time.Since(*snap.StartedAt).Milliseconds()
+		}
+		_ = sendEvent(map[string]any{
+			"type":         "stage",
+			"state":        "loading",
+			"stage":        snap.Stage,
+			"elapsed_ms":   elapsedMs,
+			"estimated_ms": snap.EstimatedMs,
+		})
+		go func() {
+			defer close(ch)
+			err := target.ensureEngine(streamCtx, trace)
+			if err != nil {
+				setLocalErr(err)
+			}
+		}()
+		if !hasCloudRoute {
+			go func() {
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ch:
+						return
+					case <-streamCtx.Done():
+						return
+					case <-ticker.C:
+						sn := target.stateSnapshot()
+						var el int64
+						if sn.StartedAt != nil {
+							el = time.Since(*sn.StartedAt).Milliseconds()
+						}
+						_ = sendEvent(map[string]any{
+							"type":         "stage",
+							"state":        sn.State,
+							"stage":        sn.Stage,
+							"elapsed_ms":   el,
+							"estimated_ms": sn.EstimatedMs,
+						})
+					}
+				}
+			}()
+		}
+		return ch
+	}
+
+	if hasLocalRoute {
+		if target != nil && target.isEngineReady() {
+			isLocalImmediatelyReady = true
+			ensureLocalStarted()
+		} else if shouldWarmEager {
+			ensureLocalStarted()
+		}
+	}
+
+	localActiveEager := target != nil && (isLocalImmediatelyReady || shouldWarmEager)
+	if localActiveEager {
 		target.mu.Lock()
 		target.state.Active++
 		target.lastUse = time.Now()
@@ -1027,8 +1061,21 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	runLocal := func(ctx context.Context, seg StreamSegmentInput, place **priorityWaiter, rw *routeWaiter) (string, error) {
+		if target != nil && !localActiveEager {
+			target.mu.Lock()
+			target.state.Active++
+			target.lastUse = time.Now()
+			target.mu.Unlock()
+			defer func() {
+				target.mu.Lock()
+				target.state.Active--
+				target.lastUse = time.Now()
+				target.mu.Unlock()
+			}()
+		}
+		readyCh := ensureLocalStarted()
 		select {
-		case <-localReadyCh:
+		case <-readyCh:
 		case <-ctx.Done():
 			return "", errors.New("cancelled")
 		}
@@ -1103,10 +1150,12 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if localIsFirst && cfg.ColdStartFastlane && seg.Priority == 0 && firstCloudIdx >= 0 {
 			localCurrentlyReady := isLocalImmediatelyReady
 			if !localCurrentlyReady {
-				select {
-				case <-localReadyCh:
-					localCurrentlyReady = getLocalErr() == nil
-				default:
+				if ch := getLocalReadyCh(); ch != nil {
+					select {
+					case <-ch:
+						localCurrentlyReady = getLocalErr() == nil
+					default:
+					}
 				}
 			}
 			if !localCurrentlyReady {

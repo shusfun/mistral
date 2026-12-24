@@ -1264,6 +1264,21 @@ export function DeploymentsPage({
                   </div>
                 ) : null}
 
+                {d.status.warning && runtimeReady ? (
+                  <div
+                    class="feedback-banner"
+                    data-tone="warning"
+                    role="status"
+                    style={{ marginTop: "8px", marginBottom: 0 }}
+                  >
+                    <div class="feedback-banner-row">
+                      <div class="feedback-banner-content">
+                        <span>{resolveError(d.status.warning, uiLang).message}</span>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
                 {d.status.error && runtimeReady ? (
                   <div
                     class="feedback-banner"
