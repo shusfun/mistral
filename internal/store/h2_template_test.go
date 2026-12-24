@@ -85,9 +85,9 @@ func TestH2NormalizedHitTemplateHitAndLocalExcluded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Normalized hit: whitespace, case, and trailing punctuation differences.
+	// 1. Normalized hit: whitespace-only differences (case and punctuation are kept).
 	normRes, err := st.LookupBatch(context.Background(), []LookupItem{{
-		Source: "hello world", SourceLang: "en", TargetLang: "zh-CN", Domain: "*",
+		Source: "Hello World!", SourceLang: "en", TargetLang: "zh-CN", Domain: "*",
 	}}, LookupOptions{Scopes: []string{cloudScope}})
 	if err != nil {
 		t.Fatal(err)

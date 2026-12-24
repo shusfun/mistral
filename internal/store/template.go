@@ -92,23 +92,20 @@ var (
 		}, "|"))},
 		{"NUM", regexp.MustCompile(`\b\d{1,3}(?:,\d{3})+(?:\.\d+)?%?\b|\b\d+(?:\.\d+)?%?`)},
 	}
-	reLeadingTrailPunct = regexp.MustCompile(`^[\s.,!?;:…'"“”‘’()\[\]{}（）【】《》「」『』、，。！？；：—–\-·•▪▸◦‣⁃*]+|[\s.,!?;:…'"“”‘’()\[\]{}（）【】《》「」『』、，。！？；：—–\-·•▪▸◦‣⁃*]+$`)
-	reWord              = regexp.MustCompile(`[A-Za-z]{2,}`)
-	reHan               = regexp.MustCompile(`[\p{Han}]{2,}`)
-	reSlotToken         = regexp.MustCompile(`\{\{S(\d+):([A-Z]+)\}\}`)
+	reWord      = regexp.MustCompile(`[A-Za-z]{2,}`)
+	reHan       = regexp.MustCompile(`[\p{Han}]{2,}`)
+	reSlotToken = regexp.MustCompile(`\{\{S(\d+):([A-Z]+)\}\}`)
 )
 
-// NormalizeLooseSource normalizes whitespace, casing, and leading/trailing punctuation
-// on top of NormalizeSource without altering exact-cache ModelBaseKey hashing.
+// NormalizeLooseSource collapses whitespace on top of NormalizeSource without
+// altering exact-cache ModelBaseKey hashing. Case and punctuation are kept:
+// "US"/"us" or "Delete"/"Delete?" can need different translations.
 func NormalizeLooseSource(raw string) string {
 	s := NormalizeSource(raw)
 	if s == "" {
 		return ""
 	}
-	s = strings.ToLower(s)
 	s = reCollapseWS.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(s)
-	s = reLeadingTrailPunct.ReplaceAllString(s, "")
 	return strings.TrimSpace(s)
 }
 
@@ -140,12 +137,10 @@ func ModelTemplateKey(tpl, sourceLang, targetLang string) []byte {
 }
 
 func templatize(raw string) (string, []slotVal) {
-	// Trim leading/trailing punctuation BEFORE replacing slots so {{S0:KIND}} delimiters are never stripped.
 	s := NormalizeSource(raw)
 	if s == "" || len(s) > maxTemplateSourceBytes {
 		return "", nil
 	}
-	s = reLeadingTrailPunct.ReplaceAllString(s, "")
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", nil
@@ -210,17 +205,7 @@ func templatize(raw string) (string, []slotVal) {
 	}
 	b.WriteString(s[pos:])
 	tpl := reCollapseWS.ReplaceAllString(b.String(), " ")
-	tpl = strings.TrimSpace(tpl)
-	// Lowercase only non-slot parts so slot tokens remain canonical.
-	var nb strings.Builder
-	last := 0
-	for _, loc := range reSlotToken.FindAllStringIndex(tpl, -1) {
-		nb.WriteString(strings.ToLower(tpl[last:loc[0]]))
-		nb.WriteString(tpl[loc[0]:loc[1]])
-		last = loc[1]
-	}
-	nb.WriteString(strings.ToLower(tpl[last:]))
-	return strings.TrimSpace(nb.String()), vals
+	return strings.TrimSpace(tpl), vals
 }
 
 func hasProse(tpl string) bool {
