@@ -558,7 +558,9 @@ export function OverviewPage({
         ) : primaryLimit > 0 ? (
           <span class="ov-metric-inline">
             <span>{`${primaryActive} / ${primaryLimit}`}</span>
-            <span class="ov-metric-unit">{mode === "local" ? "local" : primaryLabel}</span>
+            <span class="ov-metric-unit" title={mode === "local" ? "local" : primaryLabel}>
+              {mode === "local" ? "local" : primaryLabel}
+            </span>
           </span>
         ) : (
           <span class="ov-metric-inline">
@@ -707,7 +709,9 @@ export function OverviewPage({
       header: en ? "Route / Model" : "路由 / 模型",
       render: (r) => (
         <span class="ov-route-name-cell">
-          <span class={r.participating ? "ov-route-name" : "ov-route-name ui-muted"}>{r.name}</span>
+          <span class={r.participating ? "ov-route-name" : "ov-route-name ui-muted"} title={r.name}>
+            {r.name}
+          </span>
           {r.model ? (
             <span class="ui-muted stats-model-sub ov-model-ellipsis" title={r.model}>
               {r.model}
@@ -768,7 +772,7 @@ export function OverviewPage({
       key: "detail",
       header: en ? "Activity & cooldown" : "运行与冷却",
       align: "end",
-      width: "240px",
+      width: "200px",
       render: (r) => {
         const repairTarget = formatRouteRepairTarget(r.id, ready);
         return (
@@ -851,8 +855,12 @@ export function OverviewPage({
                 : channels.find((c) => c.id === seg.route_id)?.label || seg.route_id || "–";
         return (
           <span class="ov-route-name-cell">
-            <span class="ov-route-name">{label}</span>
-            {seg.model ? <span class="ui-muted stats-model-sub">{seg.model}</span> : null}
+            <span class="ov-route-name" title={label}>{label}</span>
+            {seg.model ? (
+              <span class="ui-muted stats-model-sub ov-model-ellipsis" title={seg.model}>
+                {seg.model}
+              </span>
+            ) : null}
           </span>
         );
       },
@@ -1208,6 +1216,8 @@ export function OverviewPage({
           rows={displayedRoutes}
           rowKey={(r) => r.id}
           label={en ? "Route live status" : "路由实时状态"}
+          maxHeight="360px"
+          fixedLayout
           rowClassName={(r) =>
             !r.participating
               ? "ov-route-row-disabled"

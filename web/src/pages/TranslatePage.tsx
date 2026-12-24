@@ -2733,20 +2733,24 @@ export function TranslatePage({
                                 {en ? "Clear" : "清空"}
                               </button>
                             </div>
-                            {history.map((entry) => (
-                              <button
-                                key={entry.id}
-                                type="button"
-                                role="menuitem"
-                                class="mg-history-item"
-                                onClick={() => restoreHistoryEntry(entry)}
-                              >
-                                <span class="mg-history-src">{entry.source}</span>
-                                <span class="mg-history-trans">
-                                  {entry.translation}
-                                </span>
-                              </button>
-                            ))}
+                            <div class="mg-history-list">
+                              {history.map((entry) => (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  role="menuitem"
+                                  class="mg-history-item"
+                                  onClick={() => restoreHistoryEntry(entry)}
+                                >
+                                  <span class="mg-history-src" title={entry.source}>
+                                    {entry.source}
+                                  </span>
+                                  <span class="mg-history-trans" title={entry.translation}>
+                                    {entry.translation}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           </div>,
                           document.body,
                         )

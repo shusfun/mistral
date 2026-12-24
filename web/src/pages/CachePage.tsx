@@ -210,13 +210,13 @@ export function CachePage({
       header: en ? "Route / model" : "路由 / 模型",
       render: (r) => (
         <span class="ch-scope-name">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-            <span class="ui-truncate" style={{ fontWeight: 500 }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0, maxWidth: "100%" }}>
+            <span class="ui-truncate" style={{ fontWeight: 500 }} title={r.routeName}>
               {r.routeName}
             </span>
             {!r.routeKnown ? <Tag title={r.scopes.join("\n")}>{en ? "fallback only" : "仅回退"}</Tag> : null}
           </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%" }}>
             <span class="ui-truncate ui-mono ui-muted" title={r.scopes.join("\n")}>
               {r.model || (r.route_id ? "—" : r.scope)}
             </span>
@@ -368,7 +368,14 @@ export function CachePage({
             {!stats ? (
               <Skeleton rows={4} height={44} label={en ? "Loading cache" : "正在加载缓存"} />
             ) : rows.length ? (
-              <DataTable columns={columns} rows={rows} rowKey={(r) => r.key} label={en ? "Cache by route" : "按路由的缓存"} />
+              <DataTable
+                columns={columns}
+                rows={rows}
+                rowKey={(r) => r.key}
+                label={en ? "Cache by route" : "按路由的缓存"}
+                fixedLayout
+                maxHeight="420px"
+              />
             ) : (
               <EmptyState
                 icon={<IconDatabase size={20} />}

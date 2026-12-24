@@ -640,6 +640,113 @@ func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
 	return after, nil
 }
 
+func (s *Store) RejectAllPendingGlossary(targetLang string) (int64, string, error) {
+	now := time.Now().UnixMilli()
+	trimmedLang := strings.TrimSpace(targetLang)
+	var normLang string
+	if trimmedLang != "" {
+		normLang = NormalizeTargetLang(trimmedLang)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		rows *sql.Rows
+	)
+	if normLang != "" {
+		rows, err = tx.Query(
+			`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE status = 'pending' AND target_lang = ? ORDER BY id ASC`,
+			normLang,
+		)
+	} else {
+		rows, err = tx.Query(
+			`SELECT ` + glossarySelectCols + ` FROM glossary_entries WHERE status = 'pending' ORDER BY id ASC`,
+		)
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	var beforeList []GlossaryEntry
+	for rows.Next() {
+		e, err := scanGlossaryEntry(rows)
+		if err != nil {
+			_ = rows.Close()
+			return 0, "", err
+		}
+		beforeList = append(beforeList, e)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, "", err
+	}
+	_ = rows.Close()
+
+	if len(beforeList) == 0 {
+		return 0, "", nil
+	}
+
+	if normLang != "" {
+		if _, err := tx.Exec(
+			`UPDATE glossary_entries SET status = 'rejected', updated_at = ? WHERE status = 'pending' AND target_lang = ?`,
+			now, normLang,
+		); err != nil {
+			return 0, "", err
+		}
+	} else {
+		if _, err := tx.Exec(
+			`UPDATE glossary_entries SET status = 'rejected', updated_at = ? WHERE status = 'pending'`,
+			now,
+		); err != nil {
+			return 0, "", err
+		}
+	}
+
+	batchID := newBatchID()
+	batchLang := normLang
+	if batchLang == "" {
+		batchLang = beforeList[0].TargetLang
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO glossary_batches(id, operation_id, target_lang, rejected_count, status, created_at)
+		 VALUES(?, '', ?, ?, 'done', ?)`,
+		batchID, batchLang, len(beforeList), now,
+	); err != nil {
+		return 0, "", err
+	}
+	for _, before := range beforeList {
+		after := before
+		after.Status = "rejected"
+		after.UpdatedAt = now
+		beforeJSON, err := json.Marshal(before)
+		if err != nil {
+			return 0, "", err
+		}
+		afterJSON, err := json.Marshal(after)
+		if err != nil {
+			return 0, "", err
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO glossary_changes(batch_id, entry_id, en_norm, target_lang, action, before_json, after_json, created_at)
+			 VALUES(?, ?, ?, ?, 'reject', ?, ?, ?)`,
+			batchID, before.ID, before.ENNorm, before.TargetLang, string(beforeJSON), string(afterJSON), now,
+		); err != nil {
+			return 0, "", err
+		}
+	}
+	if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
+		return 0, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, "", err
+	}
+	s.dbWrites.Add(1)
+	return int64(len(beforeList)), batchID, nil
+}
+
 func pruneGlossaryRejectedAndBatchesTx(tx *sql.Tx) error {
 	if _, err := tx.Exec(
 		`DELETE FROM glossary_entries WHERE id IN (
@@ -1161,6 +1268,10 @@ func (s *Store) UndoGlossaryBatch(batchID string) (int, error) {
 			return 0, err
 		}
 		list = append(list, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
 	}
 	_ = rows.Close()
 

@@ -181,8 +181,14 @@ export function StatsCard({
       header: en ? "Channel / Route" : "渠道 / 路由",
       render: (rt) => (
         <span class="stats-route-cell">
-          <span class="stats-route-name">{formatStatsRouteName(rt.route_id, rt.route_label, en)}</span>
-          {rt.model ? <span class="ui-muted stats-model-sub">{rt.model}</span> : null}
+          <span class="stats-route-name" title={formatStatsRouteName(rt.route_id, rt.route_label, en)}>
+            {formatStatsRouteName(rt.route_id, rt.route_label, en)}
+          </span>
+          {rt.model ? (
+            <span class="ui-muted stats-model-sub" title={rt.model}>
+              {rt.model}
+            </span>
+          ) : null}
         </span>
       ),
     },
@@ -296,10 +302,14 @@ export function StatsCard({
       header: en ? "Primary channel" : "主要渠道",
       render: (c) => (
         <span class="stats-route-cell">
-          <span class="stats-route-name">
+          <span class="stats-route-name" title={formatStatsRouteName(c.primary_route_id, c.primary_route_label, en)}>
             {formatStatsRouteName(c.primary_route_id, c.primary_route_label, en)}
           </span>
-          {c.primary_model ? <span class="ui-muted stats-model-sub">{c.primary_model}</span> : null}
+          {c.primary_model ? (
+            <span class="ui-muted stats-model-sub" title={c.primary_model}>
+              {c.primary_model}
+            </span>
+          ) : null}
         </span>
       ),
     },
@@ -340,6 +350,7 @@ export function StatsCard({
           rows={c.routes}
           rowKey={(rt) => `${rt.route_id}:${rt.model}`}
           label={en ? "Route breakdown" : "渠道明细"}
+          maxHeight="280px"
         />
         {errEntries.length > 0 ? (
           <div class="stats-errors-block">

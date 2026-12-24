@@ -66,7 +66,20 @@ type curateCandidate struct {
 	Examples []string
 }
 
-var curateWindowRe = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)$`)
+var (
+	curateWindowRe        = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)$`)
+	qyInlinePlaceholderRe = regexp.MustCompile(`__QY\d+__`)
+	exSpaceBeforePunctRe  = regexp.MustCompile(`\s+([,.:;?!)\]}])`)
+	exSpaceAfterOpenRe    = regexp.MustCompile(`([(\[{])\s+`)
+)
+
+func cleanGlossaryExample(raw string) string {
+	s := qyInlinePlaceholderRe.ReplaceAllString(raw, " ")
+	s = strings.Join(strings.Fields(s), " ")
+	s = exSpaceBeforePunctRe.ReplaceAllString(s, "$1")
+	s = exSpaceAfterOpenRe.ReplaceAllString(s, "$1")
+	return truncateRunes(s, store.MaxGlossaryExampleRunes)
+}
 
 var curateStopwords = map[string]bool{
 	"the": true, "and": true, "for": true, "with": true, "that": true, "this": true,
@@ -389,7 +402,7 @@ func extractCurateCandidates(samples []store.CacheSample, protectedTerms []strin
 		}
 		a.count++
 		if len(a.examples) < store.MaxGlossaryExamples {
-			ex := truncateRunes(strings.Join(strings.Fields(sentence), " "), store.MaxGlossaryExampleRunes)
+			ex := cleanGlossaryExample(sentence)
 			if ex != "" && !a.exSeen[ex] {
 				a.exSeen[ex] = true
 				a.examples = append(a.examples, ex)

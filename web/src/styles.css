@@ -1253,6 +1253,159 @@ button.ui-icon-btn.ghost,
   background: var(--mg-hover);
 }
 
+.ui-table-wrap[data-scrollable="true"] {
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.ui-table-wrap[data-scrollable="true"] .ui-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--color-sunken) 55%, var(--color-panel));
+  box-shadow: inset 0 -1px 0 var(--color-border);
+}
+
+.ui-table[data-fixed="true"] {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.ui-table[data-fixed="true"] th,
+.ui-table[data-fixed="true"] td {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gl-table-wrap .ui-table tbody td {
+  height: auto;
+  min-height: 44px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.gl-table-wrap .ui-table th:last-child,
+.gl-table-wrap .ui-table td:last-child {
+  padding-inline: 8px;
+}
+
+.gl-term-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gl-term-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.gl-term-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gl-term-head .badge,
+.gl-term-head .hint {
+  flex: none;
+}
+
+.gl-example {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 3px;
+}
+
+.gl-translation-btn {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gl-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.gl-inline-edit input {
+  width: 100%;
+  min-width: 0;
+}
+
+.gl-inline-edit-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.gl-actions-cell {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.gl-actions-cell button.sm {
+  padding: 0 7px;
+}
+
+.gl-protected-terms {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.gl-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.gl-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.gl-pagination-controls .ds-select-wrap {
+  width: auto;
+  min-width: 108px;
+}
+
+.gl-pagination-controls .ds-select-wrap select {
+  min-height: 28px;
+  height: 28px;
+  padding-block: 0;
+  font-size: var(--font-xs);
+}
+
+.gl-pagination-page {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  min-width: 44px;
+  text-align: center;
+}
+
 
 
 
@@ -1971,8 +2124,9 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
   min-width: 0;
-  max-width: 320px;
+  max-width: 100%;
 }
 
 .ch-rate {
@@ -2550,6 +2704,8 @@ section.mg-translate-section {
 .mg-history-popover {
   width: 320px;
   max-width: min(320px, calc(100vw - 16px));
+  max-height: 360px;
+  overflow: hidden;
   padding: var(--space-2);
   display: flex;
   flex-direction: column;
@@ -2557,12 +2713,23 @@ section.mg-translate-section {
 }
 
 .mg-history-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: var(--space-1) var(--space-2);
   font-size: var(--font-xs);
   color: var(--color-muted);
+}
+
+.mg-history-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .mg-history-clear {
@@ -2578,11 +2745,14 @@ section.mg-translate-section {
 }
 
 .mg-history-item {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   padding: var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -3367,14 +3537,22 @@ textarea.mg-image-source-text:focus-visible,
   align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
 }
 
 .stats-route-name {
+  flex: none;
   color: var(--color-text);
   white-space: nowrap;
 }
 
 .stats-model-sub {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--font-xs);
   color: var(--color-muted);
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -3469,12 +3647,17 @@ textarea.mg-image-source-text:focus-visible,
   align-items: baseline;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .ov-metric-unit {
   font-size: var(--font-xs);
   font-weight: var(--weight-medium);
   color: var(--color-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ov-metric-sep {
@@ -3518,7 +3701,8 @@ textarea.mg-image-source-text:focus-visible,
 }
 
 .ov-route-name-cell {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -3527,6 +3711,8 @@ textarea.mg-image-source-text:focus-visible,
 
 .ov-model-ellipsis {
   max-width: 160px;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3535,6 +3721,10 @@ textarea.mg-image-source-text:focus-visible,
 .ov-route-name {
   font-weight: var(--weight-medium);
   color: var(--color-text);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -3568,7 +3758,7 @@ textarea.mg-image-source-text:focus-visible,
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  max-width: 228px;
+  max-width: 100%;
   font-size: var(--font-xs);
   font-variant-numeric: tabular-nums;
 }

@@ -228,6 +228,9 @@ export function DataTable<T>({
   renderExpanded,
   onRowClick,
   rowClassName,
+  maxHeight,
+  fixedLayout = false,
+  wrapClassName,
 }: {
   columns: Column<T>[];
   rows: readonly T[];
@@ -237,10 +240,22 @@ export function DataTable<T>({
   renderExpanded?: (row: T) => ComponentChildren;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string | undefined;
+  maxHeight?: string;
+  fixedLayout?: boolean;
+  wrapClassName?: string;
 }) {
+  const wrapClass = wrapClassName ? `ui-table-wrap ${wrapClassName}` : "ui-table-wrap";
   return (
-    <div class="ui-table-wrap">
-      <table class="ui-table" aria-label={label}>
+    <div
+      class={wrapClass}
+      data-scrollable={maxHeight ? "true" : undefined}
+      style={maxHeight ? { maxHeight } : undefined}
+    >
+      <table
+        class="ui-table"
+        data-fixed={fixedLayout ? "true" : undefined}
+        aria-label={label}
+      >
         <thead>
           <tr>
             {columns.map((c) => (

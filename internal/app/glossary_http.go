@@ -259,10 +259,22 @@ func (a *App) glossaryRejectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID int64 `json:"id"`
+		ID         int64  `json:"id"`
+		All        bool   `json:"all"`
+		TargetLang string `json:"target_lang"`
 	}
 	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
 		fail(w, status, code)
+		return
+	}
+	if req.All {
+		rejected, batchID, err := st.RejectAllPendingGlossary(req.TargetLang)
+		if err != nil {
+			fail(w, 500, "storage_unavailable")
+			return
+		}
+		root.invalidateGlossaryCache()
+		writeJSON(w, 200, map[string]any{"ok": true, "rejected": rejected, "batch_id": batchID})
 		return
 	}
 	if req.ID <= 0 {

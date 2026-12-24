@@ -31,8 +31,10 @@ import {
   formatCurateModelValue,
   formatCurateSaveStatus,
   formatCurateSkipReason,
+  formatGlossaryExamples,
   formatGlossarySourceLabel,
   isCurateConfigEqual,
+  paginateItems,
   parseCurateModelValue,
   resolveKeepOriginalToggleOff,
   selectGlossaryPrimaryAction,
@@ -81,6 +83,9 @@ export function GlossarySection({
   const [loading, setLoading] = useState(true);
   const [sourceFilter, setSourceFilter] = useState<GlossarySourceFilter>("all");
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
+  const [protectedExpanded, setProtectedExpanded] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [editingDisableKeepId, setEditingDisableKeepId] = useState<number | null>(null);
@@ -257,6 +262,15 @@ export function GlossarySection({
     [resp?.entries, sourceFilter, query],
   );
 
+  useEffect(() => {
+    setPage(1);
+  }, [sourceFilter, query]);
+
+  const paginated = useMemo(
+    () => paginateItems(filteredEntries, page, pageSize),
+    [filteredEntries, page, pageSize],
+  );
+
   const pendingCount = resp?.counts?.pending ?? 0;
   const keepCount = resp?.counts?.keep_original ?? 0;
   const primaryAction = selectGlossaryPrimaryAction(pendingCount);
@@ -402,6 +416,36 @@ export function GlossarySection({
       await loadGlossary();
     });
 
+  const handleRejectAll = async () => {
+    if (pendingCount <= 0) return;
+    const ok = await confirmAction({
+      danger: true,
+      title: en ? "Reject all pending terms?" : "驳回全部待确认术语？",
+      message: en
+        ? `This will reject all ${pendingCount} pending term(s). You can undo this batch from Last curation batch below.`
+        : `将驳回全部 ${pendingCount} 条待确认术语（可在下方最近整理记录中撤销本批）。`,
+      confirmLabel: en ? "Reject all" : "驳回全部",
+      lang: uiLang,
+    });
+    if (!ok) return;
+    await runTracked({ key: "glossary:reject-all", scope: "glossary", lang: uiLang }, async () => {
+      const r = await api<{ ok?: boolean; rejected: number; batch_id?: string }>(
+        "/api/v1/glossary/reject",
+        {
+          all: true,
+          target_lang: targetLang || "zh-CN",
+        },
+      );
+      await loadGlossary();
+      toast(
+        en
+          ? `Rejected ${r.rejected} pending term(s).`
+          : `已驳回全部 ${r.rejected} 条待确认术语。`,
+        "info",
+      );
+    });
+  };
+
   const handleImportSeed = () =>
     runTracked({ key: "glossary:import", scope: "glossary", lang: uiLang }, async () => {
       const text = importText.trim();
@@ -521,15 +565,25 @@ export function GlossarySection({
               {en ? "Import seed" : "导入种子"}
             </Button>
             {pendingCount > 0 ? (
-              <Button
-                size="sm"
-                variant={primaryAction === "adopt_all" ? "primary" : "secondary"}
-                icon={<IconCheck size={14} />}
-                busy={store.isBusy("glossary:adopt-all")}
-                onClick={() => void handleAdoptAll()}
-              >
-                {en ? `Adopt all (${pendingCount})` : `采纳全部待确认（${pendingCount}）`}
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant={primaryAction === "adopt_all" ? "primary" : "secondary"}
+                  icon={<IconCheck size={14} />}
+                  busy={store.isBusy("glossary:adopt-all")}
+                  onClick={() => void handleAdoptAll()}
+                >
+                  {en ? `Adopt all (${pendingCount})` : `采纳全部（${pendingCount}）`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={store.isBusy("glossary:reject-all")}
+                  onClick={() => void handleRejectAll()}
+                >
+                  {en ? "Reject all pending" : "驳回全部"}
+                </Button>
+              </>
             ) : null}
           </>
         }
@@ -569,11 +623,26 @@ export function GlossarySection({
         </div>
 
         {(resp?.protected_terms?.length ?? 0) > 0 ? (
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", marginBottom: "12px" }}>
+          <div class="gl-protected-terms">
             <span class="hint">{en ? "Kept as-is (deduped):" : "原样保留术语（已去重）："}</span>
-            {resp!.protected_terms.map((term) => (
+            {(protectedExpanded ? resp!.protected_terms : resp!.protected_terms.slice(0, 12)).map((term) => (
               <Tag key={term}>{term}</Tag>
             ))}
+            {resp!.protected_terms.length > 12 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setProtectedExpanded((prev) => !prev)}
+              >
+                {protectedExpanded
+                  ? en
+                    ? "Collapse"
+                    : "收起"
+                  : en
+                    ? `Show ${resp!.protected_terms.length - 12} more`
+                    : `展开其余 ${resp!.protected_terms.length - 12} 个`}
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
@@ -586,151 +655,210 @@ export function GlossarySection({
               : "可以手动新增术语、导入种子词条，或运行术语整理。"}
           </EmptyState>
         ) : (
-          <DataTable
-            label={en ? "Glossary entries" : "术语表"}
-            rows={filteredEntries}
-            rowKey={(e) => String(e.id)}
-            columns={[
-              {
-                key: "en",
-                header: en ? "Term" : "英文术语",
-                render: (e) => (
-                  <div>
-                    <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                      <strong>{e.en}</strong>
-                      <Badge tone={e.status === "pending" ? "warning" : e.source === "manual" ? "info" : "neutral"}>
-                        {e.status === "pending"
-                          ? en
-                            ? "Pending"
-                            : "待确认"
-                          : formatGlossarySourceLabel(e.source, en)}
-                      </Badge>
-                      {e.status === "pending" ? (
-                        <span class="hint">{Math.round((e.confidence || 0) * 100)}%</span>
-                      ) : null}
-                    </div>
-                    {e.status === "pending" && e.examples?.length > 0 ? (
-                      <div class="hint" style={{ marginTop: "4px" }}>
-                        {e.examples.slice(0, 2).join(" / ")}
-                      </div>
-                    ) : null}
-                  </div>
-                ),
-              },
-              {
-                key: "translation",
-                header: en ? "Translation" : "固定译名",
-                render: (e) => {
-                  const isEditingThis = editingId === e.id;
-                  const disablingKeep = editingDisableKeepId === e.id;
-                  if (e.keep_original && !(isEditingThis && disablingKeep)) {
-                    return <Tag>{en ? "Keep original" : "保留原文"}</Tag>;
-                  }
-                  if (isEditingThis) {
+          <>
+            <DataTable
+              label={en ? "Glossary entries" : "术语表"}
+              rows={paginated.items}
+              rowKey={(e) => String(e.id)}
+              fixedLayout
+              maxHeight="440px"
+              wrapClassName="gl-table-wrap"
+              columns={[
+                {
+                  key: "en",
+                  header: en ? "Term" : "英文术语",
+                  render: (e) => {
+                    const exampleText = e.status === "pending" ? formatGlossaryExamples(e.examples) : "";
                     return (
-                      <div ref={inlineEditWrapRef} style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                        <TextInput
-                          value={editingText}
-                          placeholder={
-                            disablingKeep
+                      <div class="gl-term-cell">
+                        <div class="gl-term-head">
+                          <strong class="gl-term-name ui-truncate" title={e.en}>{e.en}</strong>
+                          <Badge tone={e.status === "pending" ? "warning" : e.source === "manual" ? "info" : "neutral"}>
+                            {e.status === "pending"
                               ? en
-                                ? "Enter translation to save"
-                                : "输入中文译名后保存"
-                              : undefined
-                          }
-                          onValueInput={setEditingText}
-                          aria-label={en ? `Edit ${e.en}` : `编辑 ${e.en}`}
-                        />
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={!editingText.trim()}
-                          busy={store.isBusy(`glossary:save:${e.id}`)}
-                          onClick={() => void handleSaveInline(e)}
-                        >
-                          {en ? "Save" : "保存"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setEditingId(null);
-                            setEditingText("");
-                            setEditingDisableKeepId(null);
-                          }}
-                        >
-                          {en ? "Cancel" : "取消"}
-                        </Button>
+                                ? "Pending"
+                                : "待确认"
+                              : formatGlossarySourceLabel(e.source, en)}
+                          </Badge>
+                          {e.status === "pending" ? (
+                            <span class="hint">{Math.round((e.confidence || 0) * 100)}%</span>
+                          ) : null}
+                        </div>
+                        {exampleText ? (
+                          <div class="hint gl-example" title={exampleText}>
+                            {exampleText}
+                          </div>
+                        ) : null}
                       </div>
                     );
-                  }
-                  return (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setEditingDisableKeepId(null);
-                        setEditingId(e.id);
-                        setEditingText(e.translation);
-                      }}
-                    >
-                      {e.translation || "—"}
-                    </Button>
-                  );
+                  },
                 },
-              },
-              {
-                key: "keep",
-                header: en ? "Keep" : "保留原文",
-                align: "center",
-                width: "84px",
-                render: (e) => (
-                  <Switch
-                    checked={e.keep_original}
-                    onChange={(next) => void handleToggleKeep(e, next)}
-                  />
-                ),
-              },
-              {
-                key: "actions",
-                header: en ? "Actions" : "操作",
-                align: "end",
-                width: "160px",
-                render: (e) => (
-                  <div style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
-                    {e.status === "pending" ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          busy={store.isBusy(`glossary:adopt:${e.id}`)}
-                          onClick={() => void handleAdopt(e.id)}
-                        >
-                          {en ? "Adopt" : "采纳"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          busy={store.isBusy(`glossary:reject:${e.id}`)}
-                          onClick={() => void handleReject(e.id)}
-                        >
-                          {en ? "Reject" : "驳回"}
-                        </Button>
-                      </>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={en ? `Delete ${e.en}` : `删除 ${e.en}`}
-                      icon={<IconTrash size={14} />}
-                      busy={store.isBusy(`glossary:del:${e.id}`)}
-                      onClick={() => void handleDelete(e)}
+                {
+                  key: "translation",
+                  header: en ? "Translation" : "固定译名",
+                  width: "184px",
+                  render: (e) => {
+                    const isEditingThis = editingId === e.id;
+                    const disablingKeep = editingDisableKeepId === e.id;
+                    if (e.keep_original && !(isEditingThis && disablingKeep)) {
+                      return <Tag>{en ? "Keep original" : "保留原文"}</Tag>;
+                    }
+                    if (isEditingThis) {
+                      return (
+                        <div ref={inlineEditWrapRef} class="gl-inline-edit">
+                          <TextInput
+                            value={editingText}
+                            placeholder={
+                              disablingKeep
+                                ? en
+                                  ? "Enter translation to save"
+                                  : "输入中文译名后保存"
+                                : undefined
+                            }
+                            onValueInput={setEditingText}
+                            aria-label={en ? `Edit ${e.en}` : `编辑 ${e.en}`}
+                          />
+                          <div class="gl-inline-edit-actions">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={!editingText.trim()}
+                              busy={store.isBusy(`glossary:save:${e.id}`)}
+                              onClick={() => void handleSaveInline(e)}
+                            >
+                              {en ? "Save" : "保存"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditingText("");
+                                setEditingDisableKeepId(null);
+                              }}
+                            >
+                              {en ? "Cancel" : "取消"}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        class="gl-translation-btn"
+                        title={e.translation || undefined}
+                        onClick={() => {
+                          setEditingDisableKeepId(null);
+                          setEditingId(e.id);
+                          setEditingText(e.translation);
+                        }}
+                      >
+                        <span class="ui-truncate" title={e.translation || undefined}>
+                          {e.translation || "—"}
+                        </span>
+                      </Button>
+                    );
+                  },
+                },
+                {
+                  key: "keep",
+                  header: en ? "Keep" : "保留原文",
+                  align: "center",
+                  width: "80px",
+                  render: (e) => (
+                    <Switch
+                      checked={e.keep_original}
+                      onChange={(next) => void handleToggleKeep(e, next)}
                     />
-                  </div>
-                ),
-              },
-            ]}
-          />
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: en ? "Actions" : "操作",
+                  align: "end",
+                  width: "168px",
+                  render: (e) => (
+                    <div class="gl-actions-cell">
+                      {e.status === "pending" ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            busy={store.isBusy(`glossary:adopt:${e.id}`)}
+                            onClick={() => void handleAdopt(e.id)}
+                          >
+                            {en ? "Adopt" : "采纳"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            busy={store.isBusy(`glossary:reject:${e.id}`)}
+                            onClick={() => void handleReject(e.id)}
+                          >
+                            {en ? "Reject" : "驳回"}
+                          </Button>
+                        </>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={en ? `Delete ${e.en}` : `删除 ${e.en}`}
+                        icon={<IconTrash size={14} />}
+                        busy={store.isBusy(`glossary:del:${e.id}`)}
+                        onClick={() => void handleDelete(e)}
+                      />
+                    </div>
+                  ),
+                },
+              ]}
+            />
+            <div class="gl-pagination">
+              <span class="hint">
+                {en
+                  ? `Showing ${paginated.startIndex}–${paginated.endIndex} of ${paginated.total}`
+                  : `显示第 ${paginated.startIndex}–${paginated.endIndex} 条，共 ${paginated.total} 条`}
+              </span>
+              {paginated.total > 25 || pageSize > 25 ? (
+                <div class="gl-pagination-controls">
+                  <Select
+                    aria-label={en ? "Rows per page" : "每页条数"}
+                    value={String(pageSize)}
+                    options={[
+                      { value: "25", label: en ? "25 / page" : "25 条/页" },
+                      { value: "50", label: en ? "50 / page" : "50 条/页" },
+                      { value: "100", label: en ? "100 / page" : "100 条/页" },
+                    ]}
+                    onValueChange={(val) => {
+                      const n = Number(val);
+                      setPageSize(n === 50 || n === 100 ? n : 25);
+                      setPage(1);
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={paginated.page <= 1}
+                    onClick={() => setPage(Math.max(1, paginated.page - 1))}
+                  >
+                    {en ? "Previous" : "上一页"}
+                  </Button>
+                  <span class="ui-num gl-pagination-page">
+                    {paginated.page} / {paginated.totalPages}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={paginated.page >= paginated.totalPages}
+                    onClick={() => setPage(Math.min(paginated.totalPages, paginated.page + 1))}
+                  >
+                    {en ? "Next" : "下一页"}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </>
         )}
       </SettingGroup>
 

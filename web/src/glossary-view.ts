@@ -125,6 +125,75 @@ export function filterGlossaryEntries(
   });
 }
 
+export function cleanGlossaryExampleText(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/__QY\d+__/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/ ([.,:;?!)\]])/g, "$1")
+    .replace(/\( /g, "(")
+    .trim();
+}
+
+export function formatGlossaryExamples(
+  examples: readonly string[] | undefined,
+  maxCount = 2,
+): string {
+  if (!examples || examples.length === 0 || maxCount <= 0) return "";
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of examples) {
+    const cleaned = cleanGlossaryExampleText(raw);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= maxCount) break;
+  }
+  return out.join(" / ");
+}
+
+export function paginateItems<T>(
+  items: readonly T[],
+  page: number,
+  pageSize: number,
+): {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  startIndex: number;
+  endIndex: number;
+} {
+  const safeSize = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : 25;
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeSize));
+  const rawPage = Number.isFinite(page) ? Math.floor(page) : 1;
+  const safePage = Math.min(Math.max(1, rawPage), totalPages);
+  if (total === 0) {
+    return {
+      items: [],
+      page: 1,
+      pageSize: safeSize,
+      total: 0,
+      totalPages: 1,
+      startIndex: 0,
+      endIndex: 0,
+    };
+  }
+  const offset = (safePage - 1) * safeSize;
+  const slice = items.slice(offset, offset + safeSize);
+  return {
+    items: slice,
+    page: safePage,
+    pageSize: safeSize,
+    total,
+    totalPages,
+    startIndex: offset + 1,
+    endIndex: offset + slice.length,
+  };
+}
+
 export function selectGlossaryPrimaryAction(pendingCount: number): "adopt_all" | "none" {
   return pendingCount > 0 ? "adopt_all" : "none";
 }
@@ -259,6 +328,21 @@ export function formatCurateBatchSummary(
     return {
       tone: "muted",
       text: en ? "Undone" : "已撤销",
+    };
+  }
+  if (
+    batch.status === "done" &&
+    batch.rejected_count > 0 &&
+    batch.added_count === 0 &&
+    batch.updated_count === 0 &&
+    batch.pending_count === 0 &&
+    batch.calls_used === 0
+  ) {
+    return {
+      tone: "ok",
+      text: en
+        ? `Rejected ${batch.rejected_count} pending term(s)`
+        : `已驳回 ${batch.rejected_count} 条待确认`,
     };
   }
   return {
