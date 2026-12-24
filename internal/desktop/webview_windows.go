@@ -93,12 +93,12 @@ func EnsureWebView(language string) error {
 	verify := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$s=Get-AuthenticodeSignature -LiteralPath $env:MISTRAL_GUI_WEBVIEW2_INSTALLER; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation'){exit 1}`)
 	verify.Env = append(os.Environ(), "MISTRAL_GUI_WEBVIEW2_INSTALLER="+installer)
 	detach(verify)
-	if e = verify.Run(); e != nil {
-		return errors.New("webview2_signature_invalid")
+	if e = runCmdWithStderr(verify); e != nil {
+		return fmt.Errorf("webview2_signature_invalid: %w", e)
 	}
 	cmd := exec.CommandContext(ctx, installer, "/silent", "/install")
 	detach(cmd)
-	e = cmd.Run()
+	e = runCmdWithStderr(cmd)
 	if e != nil {
 		return fmt.Errorf("webview2_install_failed: %w", e)
 	}

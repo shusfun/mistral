@@ -2,12 +2,14 @@ package desktop
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,8 +18,18 @@ func TestGuardFixture(t *testing.T) {
 	if os.Getenv("MISTRAL_GUARD_FIXTURE") != "1" {
 		return
 	}
+	if trace := os.Getenv("MISTRAL_GUARD_TRACE"); trace != "" {
+		f, err := os.OpenFile(trace, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%s pid=%d args=%q receipt=%q\n", time.Now().Format(time.RFC3339Nano), os.Getpid(), os.Args, os.Getenv("MISTRAL_GUARD_RECEIPT"))
+			_ = f.Close()
+		}
+	}
 	if path := os.Getenv("MISTRAL_GUARD_RECEIPT"); path != "" {
-		_ = os.WriteFile(path, []byte("restarted"), 0600)
+		if err := os.WriteFile(path, []byte("restarted"), 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "guard fixture write receipt %q failed: %v\n", path, err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	time.Sleep(30 * time.Second)
@@ -52,11 +64,20 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 			if e = copyTree(target, backup); e != nil {
 				t.Fatal(e)
 			}
-			cmd := exec.Command(target, "-test.run=TestGuardFixture")
-			cmd.Env = append(os.Environ(), "MISTRAL_GUARD_FIXTURE=1")
-			if e = cmd.Start(); e != nil {
+			fixtureLogPath := filepath.Join(dir, "fixture.log")
+			fixtureLog, e := os.OpenFile(fixtureLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+			if e != nil {
 				t.Fatal(e)
 			}
+			cmd := exec.Command(target, "-test.run=TestGuardFixture")
+			cmd.Env = append(os.Environ(), "MISTRAL_GUARD_FIXTURE=1")
+			cmd.Stdout = fixtureLog
+			cmd.Stderr = fixtureLog
+			if e = cmd.Start(); e != nil {
+				_ = fixtureLog.Close()
+				t.Fatal(e)
+			}
+			_ = fixtureLog.Close()
 			defer cmd.Process.Kill()
 			listener, e := net.Listen("tcp", "127.0.0.1:0")
 			if e != nil {
@@ -77,10 +98,35 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 				t.Fatal(e)
 			}
 			receipt := filepath.Join(dir, "restarted")
+			tracePath := filepath.Join(dir, "trace.log")
+			relaunchLogPath := filepath.Join(dir, "relaunch.log")
+			var relaunchLog *os.File
+			if !healthy {
+				var openErr error
+				relaunchLog, openErr = os.OpenFile(relaunchLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				oldHook := configureGuardRelaunch
+				configureGuardRelaunch = func(c *exec.Cmd) {
+					c.Stdout = relaunchLog
+					c.Stderr = relaunchLog
+				}
+				t.Cleanup(func() {
+					configureGuardRelaunch = oldHook
+					_ = relaunchLog.Close()
+				})
+			}
 			t.Setenv("MISTRAL_GUARD_FIXTURE", "1")
 			t.Setenv("MISTRAL_GUARD_RECEIPT", receipt)
+			t.Setenv("MISTRAL_GUARD_TRACE", tracePath)
+			guardStart := time.Now()
 			if e = RunGuard(path); e != nil {
 				t.Fatal(e)
+			}
+			guardDone := time.Now()
+			if relaunchLog != nil {
+				_ = relaunchLog.Close()
 			}
 			b, e := os.ReadFile(filepath.Join(dir, "update-status.json"))
 			if e != nil {
@@ -103,7 +149,38 @@ func TestGuardRestoresAfterUnhealthyProcessAndAcceptsHealthyIdentity(t *testing.
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
-				t.Fatal("previous executable was not relaunched")
+				// Diagnostic-only post-timeout observation (test already failed at 3s).
+				psOut, _ := exec.Command("/bin/ps", "-axo", "pid,ppid,stat,etime,pcpu,command").Output()
+				var matchedPS []string
+				for _, line := range strings.Split(string(psOut), "\n") {
+					if strings.Contains(line, "TestGuardFixture") || strings.Contains(line, filepath.Base(dir)) {
+						matchedPS = append(matchedPS, line)
+					}
+				}
+				lateAt := "never(within +10s)"
+				lateUntil := time.Now().Add(10 * time.Second)
+				for time.Now().Before(lateUntil) {
+					if _, statErr := os.Stat(receipt); statErr == nil {
+						lateAt = time.Since(guardDone).String()
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				relaunchOut, _ := os.ReadFile(relaunchLogPath)
+				fixtureOut, _ := os.ReadFile(fixtureLogPath)
+				traceOut, _ := os.ReadFile(tracePath)
+				targetInfo, targetErr := os.Stat(target)
+				exeInfo, _ := os.Stat(exe)
+				targetSize := int64(-1)
+				if targetInfo != nil {
+					targetSize = targetInfo.Size()
+				}
+				exeSize := int64(-1)
+				if exeInfo != nil {
+					exeSize = exeInfo.Size()
+				}
+				t.Fatalf("previous executable was not relaunched within 3s (runGuard=%s, lateReceiptAfterGuard=%s, receipt=%s, targetSize=%d, exeSize=%d, targetStatErr=%v, status=%s)\ntrace.log:\n%s\nmatched ps:\n%s\nrelaunch output:\n%s\nfixture output:\n%s",
+					guardDone.Sub(guardStart), lateAt, receipt, targetSize, exeSize, targetErr, string(b), string(traceOut), strings.Join(matchedPS, "\n"), string(relaunchOut), string(fixtureOut))
 			}
 		})
 	}

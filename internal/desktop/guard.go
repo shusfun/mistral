@@ -22,6 +22,7 @@ const transactionEnv = "MISTRAL_GUI_UPDATE_TRANSACTION"
 var guardStartupTimeout = 120 * time.Second
 var guardHealthTimeout = 60 * time.Second
 var guardPollInterval = 500 * time.Millisecond
+var configureGuardRelaunch func(*exec.Cmd)
 
 func launchPointer() string {
 	dir, e := os.UserConfigDir()
@@ -245,7 +246,10 @@ func RunGuard(path string) error {
 			}
 		}
 		if !launched.IsZero() {
-			req, _ := http.NewRequest("GET", "http://"+t.Addr+"/healthz", nil)
+			req, reqErr := http.NewRequest("GET", "http://"+t.Addr+"/healthz", nil)
+			if reqErr != nil {
+				return guardResult(t, "failed", reqErr)
+			}
 			req.Header.Set("traceparent", t.Trace)
 			req.Header.Set("X-Mistral-Update-Transaction", t.ID)
 			resp, e := client.Do(req)
@@ -305,6 +309,9 @@ func RunGuard(path string) error {
 	cmd := exec.Command(t.Executable, t.Args...)
 	cmd.Env = withoutTransaction(os.Environ())
 	detach(cmd)
+	if configureGuardRelaunch != nil {
+		configureGuardRelaunch(cmd)
+	}
 	if e = cmd.Start(); e != nil {
 		return guardResult(t, "rollback_failed", e)
 	}
