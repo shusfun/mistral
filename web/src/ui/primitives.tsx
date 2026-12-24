@@ -1,6 +1,6 @@
 // 管理台公共原语：页面头、分区、状态点、空状态、骨架屏、图标按钮、用量条、小标签、表格。
 // 视觉变量统一来自 styles.css 的「管理台设计变量」一节。
-import type { ComponentChildren, JSX } from "preact";
+import { Fragment, type ComponentChildren, type JSX } from "preact";
 import { useId } from "preact/hooks";
 import { Button } from "@shared/design-system";
 
@@ -255,9 +255,8 @@ export function DataTable<T>({
             const key = rowKey(row);
             const expanded = Boolean(isExpanded?.(row) && renderExpanded);
             return (
-              <>
+              <Fragment key={key}>
                 <tr
-                  key={key}
                   class={rowClassName?.(row)}
                   data-expanded={expanded ? "true" : undefined}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -273,7 +272,7 @@ export function DataTable<T>({
                     <td colSpan={columns.length}>{renderExpanded!(row)}</td>
                   </tr>
                 ) : null}
-              </>
+              </Fragment>
             );
           })}
         </tbody>
