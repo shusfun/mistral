@@ -156,6 +156,7 @@ type App struct {
 	exchangeCodes            map[string]exchangeTicket
 	recoveredFromBackup      bool
 	updating                 bool
+	pluginMode               bool
 	evictedDeployments       []string
 	store                    *store.Store
 	ocr                      *OCRSupervisor
@@ -401,6 +402,20 @@ func (a *App) AttachLock(lock *DataDirLock) {
 
 func (a *App) token() string        { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
 func (a *App) stateSnapshot() State { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
+
+// SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
+// disabling self-update endpoints so updates are handled by the host.
+func (a *App) SetPluginMode(v bool) {
+	a.mu.Lock()
+	a.pluginMode = v
+	a.mu.Unlock()
+}
+
+func (a *App) isPluginMode() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pluginMode
+}
 
 var UpdateTransaction string
 

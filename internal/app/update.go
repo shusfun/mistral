@@ -76,6 +76,10 @@ func (a *App) acceptVerifiedUpdateManifest(ctx context.Context, m update.Manifes
 }
 
 func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
+	if a.isPluginMode() {
+		fail(w, 409, "plugin_managed_updates")
+		return
+	}
 	r = r.WithContext(update.WithTrace(r.Context(), r.Header.Get("traceparent"), nil))
 	a.mu.Lock()
 	desktop := a.desktop
@@ -116,6 +120,10 @@ func pruneOldUpdatePackages(updatesDir, keepFile string) {
 }
 
 func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
+	if a.isPluginMode() {
+		fail(w, 409, "plugin_managed_updates")
+		return
+	}
 	a.mu.Lock()
 	desktop := a.desktop
 	a.mu.Unlock()

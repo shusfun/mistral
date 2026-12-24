@@ -32,6 +32,17 @@ Go / Wails v3.1.0 桌面本地模型与网页翻译工作台，通过独立的 [
 - 默认只监听 `127.0.0.1:19820`。诊断与运行日志遵循 W3C `traceparent` 关联，严格脱敏，不记录原文、译文、云端 Key 与扩展配对凭证。
 - 从旧版升级的用户可在轻译扩展「诊断与清理」一键清除旧版浏览器 OPFS 缓存，在管理器「更新与设置」一键清理旧版 `mistral-gui` 残留目录。
 
+## 作为 Berth 插件安装
+
+除了独立安装版，本仓库也提供 [Berth](https://github.com/shusfun/berth) 外部插件打包入口（`berth/berth-plugin.json`、`berth/page/index.html`、`cmd/berth-sidecar` 与 `--plugin-mode`）：
+
+- **插件隔离模式（`--plugin-mode`）**：强制无窗口运行、必须显式传入 `--data-dir`、跳过内置浏览器扩展同步、跳过品牌快捷方式迁移、跳过托盘/GUI 与自更新检查（更新交由 Berth 托管）；支持通过 `MISTRAL_PORT` 指定端口（`--addr` 优先），仍强制仅监听回环地址。
+- **与单独安装版共存**：插件服务优先申请 `127.0.0.1:19820`，若单独安装版已占用该端口则自动退让到其他回环端口运行，两者数据目录彼此隔离；浏览器扩展默认连接 `19820`，仍指向单独安装版。
+- **打包与安装**：
+  - Windows：`pwsh -File scripts/berth-plugin-pack.ps1`
+  - macOS：`sh scripts/berth-plugin-pack.sh`
+  - 若环境变量 `BERTH_PLUGIN_SIGNING_DIR`（含 `root.key`、`publisher.key`）已设置且 `PATH` 中存在 `berth`，脚本会自动调用 `berth plugin pack` 生成签名包；否则只产出未签名 stage 目录，可通过 `berth plugin add <stage目录>` 作为本地开发插件安装。
+
 ## 本地构建与开发
 
 要求 Node.js 22+ 与 Go 1.26 及以上（直接用本机系统安装的版本，项目不锁工具链；Windows 纯 Go 无 CGO 依赖，macOS 需 Xcode Command Line Tools）：

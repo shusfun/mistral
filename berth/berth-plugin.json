@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "mistral",
+  "name": "mistral",
+  "publisher": "shusfun",
+  "summary": "本地模型推理与网页翻译工作台（mistral.rs），按需启动并在空闲时自动释放显存",
+  "category": "tools",
+  "ui": "external",
+  "slots": ["plugin_page"],
+  "license": "MIT",
+  "homepage": "https://github.com/shusfun/mistral",
+  "repo": "shusfun/mistral",
+  "version": "0.2.0",
+  "platforms": ["windows", "darwin"],
+  "permissions": ["sidecar:invoke", "services:run"],
+  "page": {
+    "title": "mistral",
+    "file": "page/index.html"
+  },
+  "sidecar": {
+    "command": "bin/mistral-berth-sidecar",
+    "mode": "oneshot",
+    "methods": ["mistral.status"],
+    "read_methods": ["mistral.status"],
+    "timeout_sec": 15
+  },
+  "services": [
+    {
+      "name": "infer",
+      "command": [
+        "bin/mistral",
+        "--plugin-mode",
+        "--no-open",
+        "--addr",
+        "127.0.0.1:{port}",
+        "--data-dir",
+        "{work_dir}/data"
+      ],
+      "port_env": "MISTRAL_PORT",
+      "port": {
+        "preferred": 19820,
+        "policy": "yield"
+      },
+      "health": {
+        "http": "/healthz",
+        "interval_s": 15,
+        "timeout_s": 3,
+        "fail_threshold": 3
+      },
+      "idle": {
+        "policy": "sleep_when_idle",
+        "idle_after_s": 900,
+        "wake_on_connect": true
+      },
+      "protection": "none",
+      "lease_kind": "service",
+      "est_mem_mb": 512
+    }
+  ]
+}

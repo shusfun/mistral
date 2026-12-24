@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>mistral</title>
+  <style>
+    :root {
+      --r-sm: 5px;
+      --r-md: 7px;
+      --sp-1: 5px;
+      --sp-2: 9px;
+      --sp-3: 13px;
+      --sp-4: 17px;
+    }
+    body {
+      margin: 0;
+      padding: var(--sp-3);
+      font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--color-text, #181a1f);
+      background: var(--color-canvas, #f4f6f9);
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-3);
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--sp-2);
+      flex-wrap: wrap;
+    }
+    .identity {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-2);
+      min-width: 0;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--color-border, rgba(0, 0, 0, 0.1));
+      background: var(--mat-sunken, rgba(0, 0, 0, 0.04));
+      color: var(--color-muted, #666b75);
+      white-space: nowrap;
+    }
+    .badge.ok {
+      color: var(--color-ok, #1d8348);
+      background: var(--color-ok-soft, rgba(29, 131, 72, 0.11));
+      border-color: transparent;
+    }
+    .badge.warn {
+      color: var(--color-warn, #d97706);
+      background: var(--color-warn-soft, rgba(217, 119, 6, 0.1));
+      border-color: transparent;
+    }
+    .badge.danger {
+      color: var(--color-danger, #dc2626);
+      background: var(--color-danger-soft, rgba(220, 38, 38, 0.1));
+      border-color: transparent;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: currentColor;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-1);
+      flex-wrap: wrap;
+    }
+    button {
+      appearance: none;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1;
+      padding: 7px 11px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--color-border, rgba(0, 0, 0, 0.14));
+      background: var(--color-panel, #fff);
+      color: var(--color-text, #181a1f);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+    button:hover:not(:disabled) {
+      background: var(--mat-hover, rgba(0, 0, 0, 0.045));
+    }
+    button:focus-visible {
+      outline: 2px solid var(--color-accent, #2563eb);
+      outline-offset: 1px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    button.primary {
+      background: var(--color-accent, #2563eb);
+      color: var(--mat-on-accent, #fff);
+      border-color: transparent;
+    }
+    button.primary:hover:not(:disabled) {
+      filter: brightness(0.95);
+      background: var(--color-accent, #2563eb);
+    }
+    .panel {
+      background: var(--color-panel, #fff);
+      border: 1px solid var(--color-border, rgba(0, 0, 0, 0.09));
+      border-radius: var(--r-md);
+      padding: var(--sp-3);
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-2);
+    }
+    .kv {
+      display: grid;
+      grid-template-columns: 91px minmax(0, 1fr);
+      gap: 7px var(--sp-2);
+      align-items: baseline;
+    }
+    .k {
+      color: var(--color-muted, #666b75);
+      font-size: 11px;
+    }
+    .v {
+      min-width: 0;
+      word-break: break-all;
+      font-size: 13px;
+    }
+    .mono {
+      font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+      font-size: 11px;
+    }
+    .url-row {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-2);
+      flex-wrap: wrap;
+    }
+    .notice {
+      border-radius: var(--r-sm);
+      padding: var(--sp-2) var(--sp-3);
+      font-size: 11px;
+      line-height: 1.55;
+      border: 1px solid var(--color-border, rgba(0, 0, 0, 0.09));
+      background: var(--mat-sunken, rgba(0, 0, 0, 0.03));
+      color: var(--color-muted, #525760);
+    }
+    .notice.warn {
+      background: var(--color-warn-soft, rgba(217, 119, 6, 0.09));
+      border-color: transparent;
+      color: var(--color-text, #181a1f);
+    }
+    .notice.error {
+      background: var(--color-danger-soft, rgba(220, 38, 38, 0.09));
+      border-color: transparent;
+      color: var(--color-danger, #dc2626);
+    }
+    .notice strong {
+      font-weight: 600;
+    }
+    .link-btn {
+      padding: 3px 7px;
+      font-size: 11px;
+    }
+    .muted {
+      color: var(--color-muted, #666b75);
+      font-size: 11px;
+    }
+    .hidden {
+      display: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      button {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="head">
+      <div class="identity">
+        <span class="title">mistral</span>
+        <span id="statusBadge" class="badge"><span class="dot"></span><span id="statusText">未知</span></span>
+      </div>
+      <div class="actions">
+        <button id="refreshBtn" type="button">刷新状态</button>
+        <button id="openBtn" class="primary" type="button">打开管理页</button>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="notice error hidden" role="alert"></div>
+
+    <section class="panel" aria-label="服务状态">
+      <div class="kv">
+        <span class="k">服务标识</span>
+        <span class="v mono">infer</span>
+        <span class="k">宿主状态</span>
+        <span id="svcState" class="v">未知</span>
+        <span class="k">监听地址</span>
+        <span class="v url-row">
+          <span id="svcUrl" class="mono">未运行</span>
+          <button id="copyUrlBtn" class="link-btn hidden" type="button">复制地址</button>
+        </span>
+        <span class="k">健康检查</span>
+        <span id="healthSummary" class="v">未检测</span>
+        <span class="k">版本</span>
+        <span id="svcVersion" class="v mono">未知</span>
+        <span class="k">空闲休眠</span>
+        <span class="v">15 分钟无连接自动休眠，访问时自动唤醒</span>
+      </div>
+      <div id="coldStartNote" class="notice">
+        <strong>未运行说明：</strong>首次打开管理页会自动启动本地服务并打开浏览器。
+      </div>
+    </section>
+
+    <section id="portRelationBox" class="notice" aria-label="端口与单独安装版关系">
+      <strong>与单独安装版的关系：</strong>默认优先使用 <span class="mono">127.0.0.1:19820</span>。若本机已有单独安装版 <span class="mono">mistral</span> 占用 <span class="mono">19820</span>，插件版会自动退让到其他回环端口运行，两者数据目录彼此隔离；浏览器扩展默认连接 <span class="mono">19820</span>，仍指向单独安装版。
+    </section>
+
+    <div id="feedbackLine" class="muted hidden" aria-live="polite"></div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var PREFERRED_PORT = "19820";
+      var STATE_LABELS = {
+        running: "运行中",
+        sleeping: "已休眠",
+        stopped: "已停止",
+        starting: "启动中",
+        stopping: "停止中",
+        unhealthy: "健康异常",
+        failed: "启动失败",
+        idle: "空闲",
+        unknown: "未知"
+      };
+
+      var els = {
+        badge: document.getElementById("statusBadge"),
+        statusText: document.getElementById("statusText"),
+        svcState: document.getElementById("svcState"),
+        svcUrl: document.getElementById("svcUrl"),
+        copyUrlBtn: document.getElementById("copyUrlBtn"),
+        healthSummary: document.getElementById("healthSummary"),
+        svcVersion: document.getElementById("svcVersion"),
+        coldStartNote: document.getElementById("coldStartNote"),
+        portRelationBox: document.getElementById("portRelationBox"),
+        errorBanner: document.getElementById("errorBanner"),
+        feedbackLine: document.getElementById("feedbackLine"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        openBtn: document.getElementById("openBtn")
+      };
+
+      var currentUrl = "";
+
+      function extractPort(urlStr) {
+        if (!urlStr) return "";
+        try {
+          var u = new URL(urlStr);
+          if (u.port) return u.port;
+          if (u.protocol === "https:") return "443";
+          if (u.protocol === "http:") return "80";
+          return "";
+        } catch (err) {
+          return "";
+        }
+      }
+
+      function setError(msg) {
+        if (!msg) {
+          els.errorBanner.textContent = "";
+          els.errorBanner.classList.add("hidden");
+          return;
+        }
+        els.errorBanner.textContent = msg;
+        els.errorBanner.classList.remove("hidden");
+      }
+
+      function setFeedback(msg) {
+        if (!msg) {
+          els.feedbackLine.textContent = "";
+          els.feedbackLine.classList.add("hidden");
+          return;
+        }
+        els.feedbackLine.textContent = msg;
+        els.feedbackLine.classList.remove("hidden");
+      }
+
+      function renderState(svc, status) {
+        var svcStateRaw = svc && typeof svc.state === "string" && svc.state ? svc.state.toLowerCase() : "";
+        var statusRunning = Boolean(status && status.running);
+        var url = (status && status.url) || (svc && svc.url) || "";
+        currentUrl = url;
+
+        var badgeClass = "badge";
+        var badgeLabel = "未知";
+        if (statusRunning || svcStateRaw === "running") {
+          badgeClass = "badge ok";
+          badgeLabel = statusRunning ? "运行中" : "启动中";
+        } else if (svcStateRaw === "failed" || svcStateRaw === "unhealthy") {
+          badgeClass = "badge danger";
+          badgeLabel = STATE_LABELS[svcStateRaw] || "异常";
+        } else if (svcStateRaw === "sleeping" || svcStateRaw === "stopped" || svcStateRaw === "idle") {
+          badgeClass = "badge warn";
+          badgeLabel = STATE_LABELS[svcStateRaw];
+        } else if (svcStateRaw) {
+          badgeLabel = STATE_LABELS[svcStateRaw] || svcStateRaw;
+        } else if (status && status.running === false) {
+          badgeClass = "badge warn";
+          badgeLabel = "未运行";
+        }
+
+        els.badge.className = badgeClass;
+        els.statusText.textContent = badgeLabel;
+        els.svcState.textContent = svcStateRaw ? (STATE_LABELS[svcStateRaw] || svcStateRaw) : "未知";
+
+        if (url) {
+          els.svcUrl.textContent = url;
+          els.copyUrlBtn.classList.remove("hidden");
+        } else {
+          els.svcUrl.textContent = "未运行";
+          els.copyUrlBtn.classList.add("hidden");
+        }
+
+        var health = status && status.health && typeof status.health === "object" ? status.health : null;
+        if (statusRunning) {
+          els.healthSummary.textContent = health && health.ok === true ? "正常（/healthz 200）" : "已响应（/healthz 200）";
+        } else if (status && status.error) {
+          els.healthSummary.textContent = "异常：" + status.error;
+        } else {
+          els.healthSummary.textContent = "未运行";
+        }
+
+        els.svcVersion.textContent = health && typeof health.version === "string" && health.version ? health.version : "未知";
+
+        if (statusRunning) {
+          els.coldStartNote.classList.add("hidden");
+        } else {
+          els.coldStartNote.classList.remove("hidden");
+        }
+
+        var port = extractPort(url);
+        if (port && port !== PREFERRED_PORT) {
+          els.portRelationBox.className = "notice warn";
+          els.portRelationBox.innerHTML =
+            "<strong>端口已退让（" + escapeHtml(port) + "）：</strong>默认端口 <span class=\"mono\">19820</span> 可能已被单独安装版 <span class=\"mono\">mistral</span> 占用。插件版已退让到 <span class=\"mono\">" +
+            escapeHtml(url) +
+            "</span>；浏览器扩展默认连接 <span class=\"mono\">19820</span>，仍指向单独安装版。";
+        } else {
+          els.portRelationBox.className = "notice";
+          els.portRelationBox.innerHTML =
+            "<strong>与单独安装版的关系：</strong>默认优先使用 <span class=\"mono\">127.0.0.1:19820</span>。若本机已有单独安装版 <span class=\"mono\">mistral</span> 占用 <span class=\"mono\">19820</span>，插件版会自动退让到其他回环端口运行，两者数据目录彼此隔离；浏览器扩展默认连接 <span class=\"mono\">19820</span>，仍指向单独安装版。";
+        }
+      }
+
+      function escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      async function refresh() {
+        var berth = window.berth;
+        if (!berth) {
+          setError("未检测到 Berth 宿主桥接，请在 Berth 客户端内打开此页面。");
+          renderState(null, null);
+          return;
+        }
+        els.refreshBtn.disabled = true;
+        setError("");
+        var svc = null;
+        var status = null;
+        var errs = [];
+
+        if (typeof berth.services === "function") {
+          try {
+            var list = await berth.services();
+            if (Array.isArray(list)) {
+              for (var i = 0; i < list.length; i++) {
+                if (list[i] && list[i].name === "infer") {
+                  svc = list[i];
+                  break;
+                }
+              }
+            }
+          } catch (err) {
+            errs.push("读取服务列表失败：" + (err && err.message ? err.message : String(err)));
+          }
+        } else {
+          errs.push("当前宿主版本不支持 services() 桥接。");
+        }
+
+        if (typeof berth.invoke === "function") {
+          try {
+            status = await berth.invoke("mistral.status", {});
+          } catch (err) {
+            errs.push("查询 mistral.status 失败：" + (err && err.message ? err.message : String(err)));
+          }
+        }
+
+        renderState(svc, status);
+        if (errs.length > 0) {
+          setError(errs.join("；"));
+        }
+        els.refreshBtn.disabled = false;
+      }
+
+      async function openManage() {
+        var berth = window.berth;
+        if (!berth || typeof berth.openService !== "function") {
+          setError("当前宿主版本不支持 openService() 桥接。");
+          return;
+        }
+        els.openBtn.disabled = true;
+        setError("");
+        setFeedback("正在唤醒服务并打开管理页…");
+        try {
+          await berth.openService("infer", "/manage/");
+          setFeedback("已请求在系统浏览器打开管理页。");
+          setTimeout(function () {
+            void refresh();
+          }, 800);
+        } catch (err) {
+          setFeedback("");
+          setError("打开管理页失败：" + (err && err.message ? err.message : String(err)));
+        } finally {
+          els.openBtn.disabled = false;
+        }
+      }
+
+      async function copyUrl() {
+        var berth = window.berth;
+        if (!currentUrl || !berth || typeof berth.copyText !== "function") return;
+        try {
+          await berth.copyText(currentUrl);
+          setFeedback("已复制地址：" + currentUrl);
+        } catch (err) {
+          setError("复制地址失败：" + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      els.refreshBtn.addEventListener("click", function () {
+        void refresh();
+      });
+      els.openBtn.addEventListener("click", function () {
+        void openManage();
+      });
+      els.copyUrlBtn.addEventListener("click", function () {
+        void copyUrl();
+      });
+
+      void refresh();
+    })();
+  </script>
+</body>
+</html>
