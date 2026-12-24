@@ -90,9 +90,10 @@ function randomId() {
 export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let state: MockState = createState("mixed");
   const streamFailedOnce = new Set<string>();
-  let mockOcrMode: "real" | "installed" | "missing" | "fail_all" | "partial_fail" | "confirm" = "real";
+  let mockOcrMode: "real" | "installed" | "missing" | "fail_all" | "partial_fail" | "confirm" | "no_source" = "real";
   let mockOcrSampleId: string | null = null;
   let mockOcrDownloadBytes = 0;
+  let mockOcrDownloadEstimated = true;
   let mockPlatformCapture = false;
   let mockOcrInstallFail = false;
   let mockOperations: any[] = [];
@@ -178,7 +179,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   };
   // 离线时保存过的设置（主题、语言等）覆盖在默认值上，刷新后仍生效。
   const offlineSettings: Record<string, unknown> = {};
-  const isOpsScenario = () => state.scenario.startsWith("ops_");
+  const isOpsScenario = () => state.scenario.startsWith("ops_") || state.scenario === "v7_no_source";
   const mockEngineAsset = (backendReq: string) => {
     const resolved =
       backendReq === "auto" ? "cuda" : backendReq || "cpu";
@@ -273,13 +274,16 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         installed: mockOcrMode === "installed" ||
           mockOcrMode === "fail_all" ||
           mockOcrMode === "partial_fail" ||
-          mockOcrMode === "confirm",
+          mockOcrMode === "confirm" ||
+          mockOcrMode === "no_source",
         running: false,
         state: mockOcrMode === "installed" ||
           mockOcrMode === "fail_all" ||
           mockOcrMode === "partial_fail" ||
-          mockOcrMode === "confirm" ? "ready" : "missing",
+          mockOcrMode === "confirm" ||
+          mockOcrMode === "no_source" ? "ready" : "missing",
         download_bytes: mockOcrDownloadBytes,
+        download_bytes_estimated: mockOcrDownloadEstimated,
         disk_bytes: mockOcrMode === "missing" ? 0 : 148 * 1024 * 1024,
         engine: "RapidOCR PP-OCRv4",
         license: "Apache-2.0",
@@ -389,7 +393,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     cold_start_fastlane: state.coldStartFastlane,
     cache_fallback_any: state.cacheFallbackAny,
     route_health: c3HealthView(),
-    ...(state.operations ? { operations: state.operations } : {}),
+    ...(state.operations ? { operations: [...state.operations, ...mockOperations] } : {}),
     ...(state.deployments ? { deployments: state.deployments } : {}),
     ...(state.ocrOverride ? { ocr: state.ocrOverride } : {}),
   });
@@ -436,6 +440,14 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         return true;
       }
       state = createState(name as ScenarioName);
+      stopMockOcrInstall();
+      mockOperations = [];
+      if (name === "v7_no_source") {
+        mockOcrMode = "no_source";
+        mockOcrDownloadBytes = 137 * 1024 * 1024;
+        mockOcrDownloadEstimated = true;
+        mockPlatformCapture = true;
+      }
       closeMockSse();
       send(res, 200, { ok: true, current: name });
       return true;
@@ -450,7 +462,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         mockOcrInstallFail = false;
         mockOcrCalls = [];
       }
-      if (modeParam && ["real", "installed", "missing", "fail_all", "partial_fail", "confirm"].includes(modeParam)) {
+      if (modeParam && ["real", "installed", "missing", "fail_all", "partial_fail", "confirm", "no_source"].includes(modeParam)) {
         mockOcrMode = modeParam as typeof mockOcrMode;
         mockOcrCalls = [];
       } else if (installed === "1") {
@@ -466,6 +478,47 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       if (url.searchParams.has("bytes")) {
         const b = Number(url.searchParams.get("bytes"));
         mockOcrDownloadBytes = Number.isFinite(b) && b >= 0 ? Math.floor(b) : 0;
+      }
+      if (url.searchParams.has("estimated")) {
+        mockOcrDownloadEstimated = url.searchParams.get("estimated") !== "0";
+      }
+      if (state.ocrOverride && (modeParam || installed !== null || url.searchParams.has("bytes") || url.searchParams.has("estimated"))) {
+        const isInst =
+          mockOcrMode === "installed" ||
+          mockOcrMode === "fail_all" ||
+          mockOcrMode === "partial_fail" ||
+          mockOcrMode === "confirm" ||
+          mockOcrMode === "no_source";
+        state.ocrOverride = {
+          ...state.ocrOverride,
+          installed: isInst,
+          state: isInst ? "ready" : "missing",
+          download_bytes: mockOcrDownloadBytes || state.ocrOverride.download_bytes,
+          download_bytes_estimated: mockOcrDownloadEstimated,
+          disk_bytes: isInst ? state.ocrOverride.disk_bytes || 292 * 1024 * 1024 : 0,
+        };
+      }
+      if (url.searchParams.has("downloading") && url.searchParams.get("downloading") === "1") {
+        stopMockOcrInstall();
+        const total = Math.round(137.06 * 1024 * 1024);
+        mockOperations = [
+          {
+            id: "op_ocr_mock_dl",
+            kind: "ocr_install",
+            state: "running",
+            progress: Math.round(34.91 * 1024 * 1024),
+            total,
+            step: "downloading",
+            source: "translate",
+            asset_kind: "ocr",
+            asset_id: "rapidocr-ppocrv4",
+            trace_id: "mock-ocr-dl",
+            updated_at: new Date().toISOString(),
+          },
+        ];
+        if (state.ocrOverride) {
+          state.ocrOverride = { ...state.ocrOverride, installed: false, state: "missing", disk_bytes: 0 };
+        }
       }
       if (url.searchParams.has("platform_capture")) {
         mockPlatformCapture = url.searchParams.get("platform_capture") === "1";
@@ -746,6 +799,11 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/translate/stream" && method === "POST") {
+      if (state.scenario === "v7_no_source") {
+        await readBody(req);
+        fail(res, 503, "install_engine_and_model_first");
+        return true;
+      }
       const body = parseJSON<{
         segments?: { index?: number; source?: string; priority?: number }[];
         target_lang?: string;
@@ -918,7 +976,8 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       (mockOcrMode === "installed" ||
         mockOcrMode === "fail_all" ||
         mockOcrMode === "partial_fail" ||
-        mockOcrMode === "confirm")
+        mockOcrMode === "confirm" ||
+        mockOcrMode === "no_source")
     ) {
       const raw = await readBody(req);
       const body = parseJSON<{
@@ -927,6 +986,24 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         routing?: string;
       }>(raw);
       if (body?.image_base64) {
+        if (mockOcrMode === "no_source") {
+          await sleep(140);
+          send(res, 200, {
+            segments: [
+              {
+                source: "Mistral OCR Test 2026 Hello world! Local OCR works. 你好世界，本地文字识别测试。 Order #12345 金额：99.50 元",
+                raw_source: "Mistral OCR Test 2026\nHello world! Local OCR works.\n你好世界，本地文字识别测试。\nOrder #12345 金额：99.50 元",
+                box: [0.08, 0.14, 0.92, 0.86],
+                error: "install_engine_and_model_first",
+              },
+            ],
+            ocr_text: "Mistral OCR Test 2026 Hello world! Local OCR works. 你好世界，本地文字识别测试。 Order #12345 金额：99.50 元",
+            ocr_raw_text: "Mistral OCR Test 2026\nHello world! Local OCR works.\n你好世界，本地文字识别测试。\nOrder #12345 金额：99.50 元",
+            ocr_ms: 82,
+            detected_source_lang: "en",
+          });
+          return true;
+        }
         if (mockOcrMode === "fail_all") {
           await sleep(140);
           send(res, 200, {

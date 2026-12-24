@@ -25,7 +25,7 @@ import (
 
 const (
 	ocrReleaseTag            = "ocr-v1.4.4"
-	ocrEstimatedArchiveBytes = 138 * 1024 * 1024 // Rounded up from the 137.1 MiB release archive
+	ocrEstimatedArchiveBytes = 137 * 1024 * 1024 // Rounded to nearest MiB from the 137.06 MiB release archive
 	ocrRequiredDiskBytes     = 640 * 1024 * 1024 // Archive + 358.2 MiB unpacked runtime + headroom
 	ocrIdleTimeout           = 10 * time.Minute
 )
@@ -134,6 +134,7 @@ type OCRSupervisor struct {
 	dir            string
 	proc           *ocrProcess
 	lastUse        time.Time
+	archiveBytes   int64  // Exact release archive size once resolved from metadata
 	customExecPath string // Optional override for offline integration tests
 }
 
@@ -203,6 +204,15 @@ func (o *OCRSupervisor) dirDiskBytes() int64 {
 	return total
 }
 
+func (o *OCRSupervisor) setArchiveBytes(size int64) {
+	if o == nil || size <= 0 {
+		return
+	}
+	o.mu.Lock()
+	o.archiveBytes = size
+	o.mu.Unlock()
+}
+
 func (o *OCRSupervisor) Status() map[string]any {
 	if o == nil {
 		return map[string]any{"installed": false, "running": false, "state": "not_installed"}
@@ -210,6 +220,7 @@ func (o *OCRSupervisor) Status() map[string]any {
 	o.mu.Lock()
 	_, _, installed := o.findInstalledBinaryLocked()
 	running := o.proc != nil
+	cachedArchiveBytes := o.archiveBytes
 	o.mu.Unlock()
 
 	state := "not_installed"
@@ -222,15 +233,22 @@ func (o *OCRSupervisor) Status() map[string]any {
 	if installed {
 		diskBytes = o.dirDiskBytes()
 	}
+	downloadBytes := int64(ocrEstimatedArchiveBytes)
+	estimated := true
+	if cachedArchiveBytes > 0 {
+		downloadBytes = cachedArchiveBytes
+		estimated = false
+	}
 	return map[string]any{
-		"installed":        installed,
-		"running":          running,
-		"state":            state,
-		"download_bytes":   int64(ocrEstimatedArchiveBytes),
-		"disk_bytes":       diskBytes,
-		"engine":           "RapidOCR v1.4.4 + PP-OCRv4 ONNX (CPU)",
-		"license":          "Apache-2.0 (RapidOCR & PP-OCRv4) / MIT (ONNX Runtime) / PSF (Python)",
-		"platform_capture": runtime.GOOS == "windows",
+		"installed":                installed,
+		"running":                  running,
+		"state":                    state,
+		"download_bytes":           downloadBytes,
+		"download_bytes_estimated": estimated,
+		"disk_bytes":               diskBytes,
+		"engine":                   "RapidOCR v1.4.4 + PP-OCRv4 ONNX (CPU)",
+		"license":                  "Apache-2.0 (RapidOCR & PP-OCRv4) / MIT (ONNX Runtime) / PSF (Python)",
+		"platform_capture":         runtime.GOOS == "windows",
 	}
 }
 
@@ -522,6 +540,9 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	asset, err := root.resolveOCRAsset(ctx)
 	if err != nil {
 		return err
+	}
+	if asset.Size > 0 {
+		sup.setArchiveBytes(asset.Size)
 	}
 	root.mu.Lock()
 	mirrors := append([]string(nil), root.config.Mirrors...)
