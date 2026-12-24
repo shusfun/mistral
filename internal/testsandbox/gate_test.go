@@ -88,6 +88,7 @@ func TestEntrySandboxIsolated(t *testing.T) {
 		"TMP",
 		"TEMP",
 		"TMPDIR",
+		"GOTMPDIR",
 	}
 	for _, k := range requiredVars {
 		v := os.Getenv(k)

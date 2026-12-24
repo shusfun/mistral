@@ -302,10 +302,18 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: defaultIdle, TranslateRouting: "local-first"}
 
 	var credRec credentialRecovery
+	var loadedHash [32]byte
+	var hasLoadedHash bool
+	pathsChanged := false
 	d, _, rec, err := loadPersistedFileDetailed(a.statePath, pluginMode)
 	if err == nil {
 		credRec = rec
+		if sum, sumErr := a.stateDigest(d.Config, d.Installed, d.Operations); sumErr == nil {
+			loadedHash = sum
+			hasLoadedHash = true
+		}
 		if resolvePersistedPaths(&d, dir) {
+			pathsChanged = true
 			slog.Info("state.paths_remapped", "data_dir", dir)
 		}
 		a.config = d.Config
@@ -321,6 +329,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		}
 		credRec = bakRec
 		if resolvePersistedPaths(&bak, dir) {
+			pathsChanged = true
 			slog.Info("state.paths_remapped", "data_dir", dir)
 		}
 		slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", err)
@@ -366,8 +375,15 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		}
 	}
 	cleanupStartupStaging(dir)
-	if err = a.save(); err != nil {
-		return nil, err
+	currentHash, hashErr := a.stateDigest(a.config, a.installed, a.operations)
+	needsSave := a.freshState || a.recoveredFromBackup || pathsChanged || credRec.reset || !hasLoadedHash || hashErr != nil || loadedHash != currentHash
+	if needsSave {
+		if err = a.save(); err != nil {
+			return nil, err
+		}
+	} else {
+		a.lastSavedHash = currentHash
+		a.hasSavedHash = true
 	}
 	if pluginMode {
 		if err = a.ensurePluginBootstrapKey(); err != nil {

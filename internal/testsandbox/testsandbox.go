@@ -115,6 +115,7 @@ func setupSandbox() (string, error) {
 		"TMP":             filepath.Join(root, "tmp"),
 		"TEMP":            filepath.Join(root, "tmp"),
 		"TMPDIR":          filepath.Join(root, "tmp"),
+		"GOTMPDIR":        filepath.Join(root, "tmp"),
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0700); err != nil {
