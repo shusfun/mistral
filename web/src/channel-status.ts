@@ -420,6 +420,32 @@ export function deriveChannelStatus(input: {
   return { tone: "ok", text: en ? "Ready" : "正常" };
 }
 
+/** 判断本地模型是否处于「排在可用云端之后、且当前未在运行」的备用状态。 */
+export function isLocalStandby(input: {
+  rows: RouteRowLike[];
+  health: Record<string, RouteHealth>;
+  localDeployed: boolean;
+  localState: string;
+}): boolean {
+  const { rows, health, localDeployed, localState } = input;
+  if (!localDeployed) return false;
+  if (localState === "running" || localState === "starting" || localState === "loading") {
+    return false;
+  }
+  const localIdx = rows.findIndex((r) => r.id === LOCAL_ROUTE_ID && isRouteParticipating(r, localDeployed));
+  if (localIdx <= 0) return false;
+  for (let i = 0; i < localIdx; i++) {
+    const r = rows[i];
+    if (r.id === LOCAL_ROUTE_ID || !isRouteParticipating(r, localDeployed)) continue;
+    const ch = r.channel;
+    if (!ch || !ch.enabled || !ch.has_key) continue;
+    const hs = health[r.id]?.state;
+    if (hs === "disabled" || hs === "cooldown" || hs === "failed" || (hs as string) === "open") continue;
+    return true;
+  }
+  return false;
+}
+
 /** 本地模型行主状态与副行推导。副行不重复模型名，展示加速后端或翻译后的错误。 */
 export function deriveLocalStatus(input: {
   hasModel: boolean;
@@ -430,10 +456,11 @@ export function deriveLocalStatus(input: {
   error?: string;
   health?: RouteHealth;
   backend?: string;
+  standby?: boolean;
   now: number;
   en: boolean;
 }): { tone: ChannelTone; text: string; sub: string; detail?: string } {
-  const { hasModel, hasEngine, autoStart, state, stateLabel, error, health, backend, now, en } = input;
+  const { hasModel, hasEngine, autoStart, state, stateLabel, error, health, backend, standby, now, en } = input;
   const lang = en ? "en" : "zh-CN";
   const detail = normalizeErrorDetail(health?.last_error_detail) || undefined;
   const backendText = backend ? backend.toUpperCase() : en ? "Auto backend" : "自动后端";
@@ -478,6 +505,14 @@ export function deriveLocalStatus(input: {
   }
   if (state === "starting" || state === "loading") {
     return { tone: "busy", text: stateLabel, sub: backendText, detail };
+  }
+  if (standby) {
+    return {
+      tone: "off",
+      text: en ? "Standby · starts when needed" : "备用 · 用到时才启动",
+      sub: backendText,
+      detail,
+    };
   }
   return {
     tone: autoStart ? "ok" : "off",

@@ -164,4 +164,16 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "翻译模型尚未就绪，请等待加载完成或检查部署状态。",
     en: "Translation model is not ready yet. Wait for loading or check deployments.",
   },
+  tokenizer_local_fallback: {
+    zh: "未找到本地分词器且补下载失败，本次已退回在线获取分词器（可能拖慢冷启动或受网络影响）。",
+    en: "Local tokenizer is missing and could not be downloaded; fell back to online tokenizer resolution (cold starts may be slower).",
+  },
+  tokenizer_metadata_missing: {
+    zh: "未能获取分词器文件的校验信息，请稍后重试。",
+    en: "Could not retrieve tokenizer file metadata. Please retry shortly.",
+  },
+  tokenizer_invalid: {
+    zh: "下载的分词器文件无效或为空，已清理。",
+    en: "The downloaded tokenizer file is invalid or empty and was discarded.",
+  },
 });

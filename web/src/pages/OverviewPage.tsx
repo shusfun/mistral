@@ -24,6 +24,7 @@ import {
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+  isLocalStandby,
   isRouteParticipating,
   pickLastTest,
   type RouteRowLike,
@@ -178,6 +179,12 @@ export function OverviewPage({
         error: st.error,
         health: health[LOCAL_ROUTE_ID],
         backend: st.backend || data.selected_backend,
+        standby: isLocalStandby({
+          rows: routeRows,
+          health,
+          localDeployed: ready,
+          localState: st.state,
+        }),
         now,
         en,
       });

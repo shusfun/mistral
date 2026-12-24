@@ -23,6 +23,7 @@ import {
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+  isLocalStandby,
   formatChannelModelLabel,
   formatRouteSummary,
   normalizeErrorDetail,
@@ -467,6 +468,12 @@ export function ChannelsPage({
           error: data.status.error,
           health: h,
           backend: data.status.backend || data.selected_backend,
+          standby: isLocalStandby({
+            rows,
+            health,
+            localDeployed,
+            localState: data.status.state,
+          }),
           now,
           en,
         })

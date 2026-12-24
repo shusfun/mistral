@@ -112,6 +112,18 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "本地管理器正在安装更新并重启，请稍候数秒后再试。",
     en: "Local manager is installing an update and restarting. Please wait a few seconds.",
   },
+  tokenizer_local_fallback: {
+    zh: "未找到本地分词器且补下载失败，本次已退回在线获取分词器（可能拖慢冷启动或受网络影响）。",
+    en: "Local tokenizer is missing and could not be downloaded; fell back to online tokenizer resolution (cold starts may be slower).",
+  },
+  tokenizer_metadata_missing: {
+    zh: "未能获取分词器文件的校验信息，请稍后重试。",
+    en: "Could not retrieve tokenizer file metadata. Please retry shortly.",
+  },
+  tokenizer_invalid: {
+    zh: "下载的分词器文件无效或为空，已清理。",
+    en: "The downloaded tokenizer file is invalid or empty and was discarded.",
+  },
   MANAGER_UNPAIRED: {
     zh: "轻译扩展尚未与本地管理器配对，请发起配对并在管理器窗口中确认。",
     en: "Qingyi extension is not paired with mistral yet. Request pairing and approve it in the manager window.",

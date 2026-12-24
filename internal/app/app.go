@@ -85,6 +85,7 @@ type State struct {
 	Model         string         `json:"model"`
 	Revision      string         `json:"revision"`
 	Error         string         `json:"error,omitempty"`
+	Warning       string         `json:"warning,omitempty"`
 	Detail        string         `json:"detail,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	Active        int            `json:"active"`
@@ -142,6 +143,7 @@ type App struct {
 	cancels                  map[string]context.CancelFunc
 	engine                   *engineProcess
 	unsupportedEngineMemory  engineMemoryProfile
+	tokenizerAttempted       map[string]bool
 	runtimeLog               *ringLogBuffer
 	lastUse                  time.Time
 	closed                   chan struct{}

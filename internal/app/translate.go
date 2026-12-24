@@ -266,7 +266,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	if req.ReadyOnly && routing != "cloud-only" {
 		routing = "local-only"
 	}
-	scopes, routes, _ := root.resolveRoutePlan(routing, req.Model)
+	scopes, routes, planTarget := root.resolveRoutePlan(routing, req.Model)
 	cloudConfigured := false
 	for _, rt := range routes {
 		if rt.kind != "local" {
@@ -420,7 +420,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		imgW, imgH := decodeImageDimensions(imgBytes)
-		if !req.ReadyOnly && routing != "cloud-only" && imgW > 0 && imgH > 0 {
+		if !req.ReadyOnly && root.shouldWarmLocal(routing, planTarget) && imgW > 0 && imgH > 0 {
 			prepareLocal()
 			if startDone != nil {
 				logStage("model.ocr_overlap", "started", -1)
