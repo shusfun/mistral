@@ -174,6 +174,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/store/status", a.auth(a.storeStatusHandler))
 	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
 	mux.HandleFunc("GET /api/v1/cache/stats", a.auth(a.cacheStatsHandler))
+	mux.HandleFunc("GET /api/v1/stats", a.auth(a.statsHandler))
 	mux.HandleFunc("POST /api/v1/cache/clear", a.auth(a.cacheClearHandler))
 	mux.HandleFunc("POST /api/v1/usage/clear", a.auth(a.usageClearHandler))
 	mux.HandleFunc("GET /api/v1/packs", a.auth(a.packsListHandler))

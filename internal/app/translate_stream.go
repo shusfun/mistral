@@ -290,6 +290,7 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		"code.function.name", "translateLookup",
 	)
 
+	root.recordStatLookupBatch(r, req.Items, res)
 	writeJSON(w, 200, map[string]any{
 		"translations":      res.Translations,
 		"sources":           res.Sources,
@@ -713,6 +714,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	nonVerbatimSegs := make([]StreamSegmentInput, 0, len(req.Segments))
 	for _, seg := range req.Segments {
 		if verbatimIdx[seg.Index] {
+			root.recordStatVerbatim(r, seg.Source)
 			completedCount++
 			_ = sendEvent(map[string]any{
 				"type":        "segment",
@@ -751,6 +753,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		}); err == nil {
 			for i, seg := range nonVerbatimSegs {
 				if cached.Translations[i] != nil {
+					root.recordStatLookupHit(r, seg.Source, cached.Sources[i])
 					completedCount++
 					_ = sendEvent(map[string]any{
 						"type":        "segment",
@@ -774,6 +777,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	modelSegs := pendingSegs[:0]
 	for _, seg := range pendingSegs {
 		if keepsOriginal(seg.Source, customTerms) {
+			root.recordStatTerm(r, seg.Source)
 			completedCount++
 			_ = sendEvent(map[string]any{
 				"type":        "segment",
@@ -1084,6 +1088,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 
 	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
 		seg := g.leader
+		segStat := root.newSegmentStat(r, seg.Source, len(g.members))
 		var res streamTranslateResult
 		var bestErr error
 		var bestChannel, bestRouteID string
@@ -1117,6 +1122,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					}
 					cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
 					if cErr == nil {
+						segStat.ok(rt.id, rt.model)
 						res = streamTranslateResult{
 							tr:                 cTr,
 							channel:            "cloud",
@@ -1128,6 +1134,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 						}
 						return res
 					}
+					segStat.fail(rt.id, rt.model, cErr)
 					triedFastlaneIdx = ci
 					recordCandidate("cloud", rt.id, cErr)
 					if cErr.Error() != "route_unavailable" {
@@ -1150,6 +1157,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if rt.kind == "local" {
 				lTr, lErr := runLocal(ctx, seg, place, rw)
 				if lErr == nil {
+					segStat.ok("local", rt.model)
 					res = streamTranslateResult{
 						tr:             lTr,
 						channel:        "local",
@@ -1160,6 +1168,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					}
 					return res
 				}
+				segStat.fail("local", rt.model, lErr)
 				if res.fallbackReason == "" && ri == 0 {
 					res.fallbackReason = lErr.Error()
 				}
@@ -1168,6 +1177,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, rw)
 			if cErr == nil {
+				segStat.ok(rt.id, rt.model)
 				res = streamTranslateResult{
 					tr:                 cTr,
 					channel:            "cloud",
@@ -1179,6 +1189,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				}
 				return res
 			}
+			segStat.fail(rt.id, rt.model, cErr)
 			if res.fallbackReason == "" && ri == 0 {
 				res.fallbackReason = cErr.Error()
 			}

@@ -156,6 +156,7 @@ type App struct {
 	updating                 bool
 	evictedDeployments       []string
 	store                    *store.Store
+	stats                    *translationStats
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
@@ -555,6 +556,8 @@ func (a *App) ServeListener(l net.Listener) error {
 		_ = srv.Shutdown(ctx)
 	}()
 	go a.idleLoop()
+	_ = a.ensureStats()
+	go a.statsFlushLoop()
 	slog.Info("mistral listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
 	err := srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -582,6 +585,7 @@ func (a *App) Close() {
 		lock := a.dataLock
 		a.dataLock = nil
 		a.mu.Unlock()
+		a.flushStatsOnClose(st)
 		if st != nil {
 			_ = st.Close()
 		}

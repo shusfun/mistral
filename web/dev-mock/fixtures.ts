@@ -13,6 +13,8 @@ import type {
   DeviceInfoResponse,
   OCRStatus,
   OperationItem,
+  StatsResponse,
+  StatsWindow,
 } from "../src/types";
 
 export const SCENARIOS = {
@@ -30,6 +32,7 @@ export const SCENARIOS = {
   ops_v6_current_failed: "V6 更新已最新：历史上有失败卡片（检查更新后收起）",
   ops_v6_nonretryable: "V6 更新不可重试：需下载完整安装包",
   v7_no_source: "V7 工作台：无可用翻译来源 + 截图翻译（OCR 估算体积与下载态）",
+  s2_stats: "S2 翻译统计：多客户端（T3 PowerTools、浏览器扩展、管理台工作台、API）+ 回退与失败原因",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -211,6 +214,84 @@ export function createState(scenario: ScenarioName): MockState {
       state.health = { local: { state: "ok" } };
       state.cache = { budget_bytes: 256 * MB, used_bytes: 0, scopes: [], since: iso(-60_000) };
       state.grants = [];
+      state.engineInstalled = true;
+      state.installedModels = [
+        {
+          id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          kind: "model",
+          version: "a1b2c3d4e5f6",
+          format: "gguf",
+          source: "huggingface",
+          repository: "tencent/HY-MT1.5-1.8B-GGUF",
+          size: 1138 * MB,
+          sha256: "abc123",
+        },
+      ];
+      state.deployments = [
+        {
+          id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          default: true,
+          model: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          model_version: "a1b2c3d4e5f6",
+          backend: "cuda",
+          auto_start: true,
+          idle_minutes: 30,
+          tuning: { context: 4096, sequences: 1 },
+          fingerprint: "mock-fp-default",
+          status: {
+            state: "running",
+            backend: "cuda",
+            model: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+            revision: "a1b2c3d4e5f6",
+            updated_at: iso(-10_000),
+            active: 0,
+            requests: 0,
+          },
+        },
+      ];
+      break;
+    case "s2_stats":
+      for (const c of channels) {
+        c.enabled = true;
+        c.has_key = true;
+        state.health[c.id] = { state: "ok" };
+      }
+      state.engineInstalled = true;
+      state.backend = "cuda";
+      state.installedModels = [
+        {
+          id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          kind: "model",
+          version: "a1b2c3d4e5f6",
+          format: "gguf",
+          source: "huggingface",
+          repository: "tencent/HY-MT1.5-1.8B-GGUF",
+          size: 1138 * MB,
+          sha256: "abc123",
+        },
+      ];
+      state.deployments = [
+        {
+          id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          default: true,
+          model: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+          model_version: "a1b2c3d4e5f6",
+          backend: "cuda",
+          auto_start: true,
+          idle_minutes: 30,
+          tuning: { context: 4096, sequences: 1 },
+          fingerprint: "mock-fp-default",
+          status: {
+            state: "running",
+            backend: "cuda",
+            model: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+            revision: "a1b2c3d4e5f6",
+            updated_at: iso(-5_000),
+            active: 0,
+            requests: 420,
+          },
+        },
+      ];
       break;
     case "full":
       state.cache = baseCache(0.962);
@@ -746,6 +827,297 @@ export function healthView(state: MockState): Record<string, RouteHealth> {
     }
   }
   return out;
+}
+
+export function buildMockStats(scenario: ScenarioName, windowKey: StatsWindow): StatsResponse {
+  const now = new Date();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
+  const start =
+    windowKey === "1h"
+      ? new Date(now.getTime() - 3600_000)
+      : windowKey === "24h"
+        ? new Date(now.getTime() - 24 * 3600_000)
+        : windowKey === "48h"
+          ? new Date(now.getTime() - 48 * 3600_000)
+          : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+
+  if (scenario === "empty") {
+    return {
+      window: windowKey,
+      window_start: start.toISOString(),
+      window_end: now.toISOString(),
+      timezone: tz,
+      total_segments: 0,
+      clients: [],
+    };
+  }
+
+  const mult = windowKey === "1h" ? 0.25 : windowKey === "24h" ? 1.4 : windowKey === "48h" ? 2.1 : 1;
+  const s = (n: number) => Math.max(0, Math.round(n * mult));
+
+  const t3SubOk = s(184);
+  const t3SubFail = s(6);
+  const t3LocalOk = s(52);
+  const t3Cache = s(74);
+  const t3Term = s(12);
+  const t3Verb = s(9);
+  const t3Fallback = s(5);
+
+  const extSubOk = s(96);
+  const extSubFail = s(2);
+  const extLocalOk = s(48);
+  const extCache = s(112);
+
+  const mgrLocalOk = s(24);
+  const mgrDeepLOk = s(18);
+  const mgrDeepLFail = s(1);
+
+  const apiLocalOk = s(36);
+
+  const clients: StatsResponse["clients"] = [
+    {
+      client_key: "t3_powertools:desktop-workstation",
+      client_type: "t3_powertools",
+      client_id: "desktop-workstation",
+      display_name: "T3 PowerTools",
+      total_segments: t3SubOk + t3SubFail + t3LocalOk + t3Cache + t3Term + t3Verb,
+      success_count: t3SubOk + t3LocalOk,
+      failure_count: t3SubFail,
+      cache_hits: t3Cache,
+      term_kept: t3Term,
+      verbatim_count: t3Verb,
+      fallback_count: t3Fallback,
+      chars: s(28420),
+      success_rate: (t3SubOk + t3LocalOk) / Math.max(1, t3SubOk + t3LocalOk + t3SubFail),
+      cache_hit_rate: t3Cache / Math.max(1, t3SubOk + t3LocalOk + t3SubFail + t3Cache),
+      p50_ms: 400,
+      p95_ms: 1600,
+      primary_route_id: "ch_sub2api1",
+      primary_route_label: "Sub2API",
+      primary_model: "claude-haiku-5-5",
+      errors: t3SubFail > 0 ? { cloud_rate_limited: Math.max(1, Math.round(t3SubFail * 0.67)), cloud_connection_failed: Math.max(1, t3SubFail - Math.max(1, Math.round(t3SubFail * 0.67))) } : {},
+      routes: [
+        {
+          route_id: "ch_sub2api1",
+          route_label: "Sub2API",
+          model: "claude-haiku-5-5",
+          total_segments: t3SubOk + t3SubFail,
+          success_count: t3SubOk,
+          failure_count: t3SubFail,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(19200),
+          success_rate: t3SubOk / Math.max(1, t3SubOk + t3SubFail),
+          p50_ms: 400,
+          p95_ms: 1600,
+          errors: t3SubFail > 0 ? { cloud_rate_limited: Math.max(1, Math.round(t3SubFail * 0.67)), cloud_connection_failed: Math.max(1, t3SubFail - Math.max(1, Math.round(t3SubFail * 0.67))) } : {},
+        },
+        {
+          route_id: "local",
+          route_label: "local",
+          model: "HY-MT1.5-1.8B-Q4_K_M",
+          total_segments: t3LocalOk,
+          success_count: t3LocalOk,
+          failure_count: 0,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: t3Fallback,
+          chars: s(4820),
+          success_rate: 1,
+          p50_ms: 800,
+          p95_ms: 3200,
+          errors: {},
+        },
+        {
+          route_id: "cache",
+          route_label: "cache",
+          model: "",
+          total_segments: t3Cache,
+          success_count: 0,
+          failure_count: 0,
+          cache_hits: t3Cache,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(3200),
+          success_rate: null,
+          p50_ms: 0,
+          p95_ms: 0,
+          errors: {},
+        },
+      ],
+    },
+    {
+      client_key: "browser_extension:epficbaecbjclndbkkkdoliihpnbdejm",
+      client_type: "browser_extension",
+      client_id: "epficbaecbjclndbkkkdoliihpnbdejm",
+      display_name: "轻译 Chromium (epficbae)",
+      total_segments: extSubOk + extSubFail + extLocalOk + extCache,
+      success_count: extSubOk + extLocalOk,
+      failure_count: extSubFail,
+      cache_hits: extCache,
+      term_kept: 0,
+      verbatim_count: 0,
+      fallback_count: s(2),
+      chars: s(15600),
+      success_rate: (extSubOk + extLocalOk) / Math.max(1, extSubOk + extLocalOk + extSubFail),
+      cache_hit_rate: extCache / Math.max(1, extSubOk + extLocalOk + extSubFail + extCache),
+      p50_ms: 200,
+      p95_ms: 800,
+      primary_route_id: "ch_openrtr2",
+      primary_route_label: "OpenRouter",
+      primary_model: "google/gemini-3-flash",
+      errors: extSubFail > 0 ? { cloud_rate_limited: extSubFail } : {},
+      routes: [
+        {
+          route_id: "ch_openrtr2",
+          route_label: "OpenRouter",
+          model: "google/gemini-3-flash",
+          total_segments: extSubOk + extSubFail,
+          success_count: extSubOk,
+          failure_count: extSubFail,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(9200),
+          success_rate: extSubOk / Math.max(1, extSubOk + extSubFail),
+          p50_ms: 200,
+          p95_ms: 800,
+          errors: extSubFail > 0 ? { cloud_rate_limited: extSubFail } : {},
+        },
+        {
+          route_id: "local",
+          route_label: "local",
+          model: "HY-MT1.5-1.8B-Q4_K_M",
+          total_segments: extLocalOk,
+          success_count: extLocalOk,
+          failure_count: 0,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: s(2),
+          chars: s(2800),
+          success_rate: 1,
+          p50_ms: 400,
+          p95_ms: 1600,
+          errors: {},
+        },
+      ],
+    },
+    {
+      client_key: "manager",
+      client_type: "manager",
+      client_id: "manager",
+      display_name: "manager",
+      total_segments: mgrLocalOk + mgrDeepLOk + mgrDeepLFail,
+      success_count: mgrLocalOk + mgrDeepLOk,
+      failure_count: mgrDeepLFail,
+      cache_hits: 0,
+      term_kept: 0,
+      verbatim_count: 0,
+      fallback_count: 0,
+      chars: s(6120),
+      success_rate: (mgrLocalOk + mgrDeepLOk) / Math.max(1, mgrLocalOk + mgrDeepLOk + mgrDeepLFail),
+      cache_hit_rate: 0,
+      p50_ms: 400,
+      p95_ms: 1600,
+      primary_route_id: "local",
+      primary_route_label: "local",
+      primary_model: "HY-MT1.5-1.8B-Q4_K_M",
+      errors: mgrDeepLFail > 0 ? { deepl_quota_exceeded: mgrDeepLFail } : {},
+      routes: [
+        {
+          route_id: "local",
+          route_label: "local",
+          model: "HY-MT1.5-1.8B-Q4_K_M",
+          total_segments: mgrLocalOk,
+          success_count: mgrLocalOk,
+          failure_count: 0,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(3400),
+          success_rate: 1,
+          p50_ms: 400,
+          p95_ms: 800,
+          errors: {},
+        },
+        {
+          route_id: "ch_deepl003",
+          route_label: "DeepL Free",
+          model: "deepl",
+          total_segments: mgrDeepLOk + mgrDeepLFail,
+          success_count: mgrDeepLOk,
+          failure_count: mgrDeepLFail,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(2720),
+          success_rate: mgrDeepLOk / Math.max(1, mgrDeepLOk + mgrDeepLFail),
+          p50_ms: 400,
+          p95_ms: 1600,
+          errors: mgrDeepLFail > 0 ? { deepl_quota_exceeded: mgrDeepLFail } : {},
+        },
+      ],
+    },
+    {
+      client_key: "api",
+      client_type: "api",
+      client_id: "api",
+      display_name: "api",
+      total_segments: apiLocalOk,
+      success_count: apiLocalOk,
+      failure_count: 0,
+      cache_hits: 0,
+      term_kept: 0,
+      verbatim_count: 0,
+      fallback_count: 0,
+      chars: s(3240),
+      success_rate: 1,
+      cache_hit_rate: 0,
+      p50_ms: 800,
+      p95_ms: 1600,
+      primary_route_id: "local",
+      primary_route_label: "local",
+      primary_model: "HY-MT1.5-1.8B-Q4_K_M",
+      errors: {},
+      routes: [
+        {
+          route_id: "local",
+          route_label: "local",
+          model: "HY-MT1.5-1.8B-Q4_K_M",
+          total_segments: apiLocalOk,
+          success_count: apiLocalOk,
+          failure_count: 0,
+          cache_hits: 0,
+          term_kept: 0,
+          verbatim_count: 0,
+          fallback_count: 0,
+          chars: s(3240),
+          success_rate: 1,
+          p50_ms: 800,
+          p95_ms: 1600,
+          errors: {},
+        },
+      ],
+    },
+  ];
+
+  const totalSegments = clients.reduce((acc, c) => acc + c.total_segments, 0);
+  return {
+    window: windowKey,
+    window_start: start.toISOString(),
+    window_end: now.toISOString(),
+    timezone: tz,
+    total_segments: totalSegments,
+    clients,
+  };
 }
 
 export function channelView(ch: MockState["channels"][number]): ChannelView {

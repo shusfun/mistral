@@ -224,11 +224,19 @@ export function DataTable<T>({
   rows,
   rowKey,
   label,
+  isExpanded,
+  renderExpanded,
+  onRowClick,
+  rowClassName,
 }: {
   columns: Column<T>[];
   rows: readonly T[];
   rowKey: (row: T) => string;
   label: string;
+  isExpanded?: (row: T) => boolean;
+  renderExpanded?: (row: T) => ComponentChildren;
+  onRowClick?: (row: T) => void;
+  rowClassName?: (row: T) => string | undefined;
 }) {
   return (
     <div class="ui-table-wrap">
@@ -243,15 +251,31 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr key={rowKey(row)}>
-              {columns.map((c) => (
-                <td key={c.key} data-align={c.align}>
-                  {c.render(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((row) => {
+            const key = rowKey(row);
+            const expanded = Boolean(isExpanded?.(row) && renderExpanded);
+            return (
+              <>
+                <tr
+                  key={key}
+                  class={rowClassName?.(row)}
+                  data-expanded={expanded ? "true" : undefined}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                >
+                  {columns.map((c) => (
+                    <td key={c.key} data-align={c.align}>
+                      {c.render(row)}
+                    </td>
+                  ))}
+                </tr>
+                {expanded ? (
+                  <tr key={`${key}:detail`} class="ui-table-detail-row">
+                    <td colSpan={columns.length}>{renderExpanded!(row)}</td>
+                  </tr>
+                ) : null}
+              </>
+            );
+          })}
         </tbody>
       </table>
     </div>

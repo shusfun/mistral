@@ -562,6 +562,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if item.Verbatim {
+			root.recordStatVerbatim(r, seg)
 			logStage("segment.end", "verbatim", i)
 			results[i] = TranslateSegmentResult{
 				Source:      seg,
@@ -590,6 +591,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 					ch = "dictionary"
 				}
 				logStage("dictionary.lookup", ch, i)
+				root.recordStatLookupHit(r, seg, lk.Sources[0])
 				results[i] = TranslateSegmentResult{
 					Source:      seg,
 					RawSource:   rawSrc,
@@ -608,6 +610,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		var bestCh, bestRouteID string
 		var gotTr, gotCh, gotModel, gotScope, gotDetectedLang string
 		needCloudConfirm := false
+		segStat := root.newSegmentStat(r, seg, 1)
 		recordCandidate := func(ch, routeID string, err error) {
 			if err == nil {
 				return
@@ -622,12 +625,14 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if rt.kind == "local" {
 				tr, mUsed, err := translateLocal(seg, i)
 				if err == nil {
+					segStat.ok("local", mUsed)
 					gotTr = tr
 					gotCh = "local"
 					gotModel = mUsed
 					gotScope = rt.scope
 					break
 				}
+				segStat.fail("local", "", err)
 				logStage("model.local_failed", err.Error(), i)
 				if firstFail == "" && rIdx == 0 {
 					firstFail = err.Error()
@@ -642,6 +647,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang)
 			if err == nil {
+				segStat.ok(rt.id, rt.model)
 				gotTr = cTr
 				gotCh = "cloud"
 				gotModel = rt.model
@@ -649,6 +655,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				gotDetectedLang = cDetected
 				break
 			}
+			segStat.fail(rt.id, rt.model, err)
 			if firstFail == "" && rIdx == 0 {
 				firstFail = err.Error()
 			}
