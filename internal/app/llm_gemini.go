@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+func callGeminiGenerate(ctx context.Context, endpoint, apiKey string, prompt TranslationPrompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	genCfg := map[string]any{
 		"maxOutputTokens": opts.maxTokens,
 	}
@@ -29,11 +29,18 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, t
 		"contents": []map[string]any{
 			{
 				"parts": []map[string]string{
-					{"text": prompt},
+					{"text": prompt.User},
 				},
 			},
 		},
 		"generationConfig": genCfg,
+	}
+	if strings.TrimSpace(prompt.System) != "" {
+		payload["systemInstruction"] = map[string]any{
+			"parts": []map[string]string{
+				{"text": prompt.System},
+			},
+		}
 	}
 	headers := map[string]string{}
 	if apiKey != "" {
@@ -53,8 +60,16 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, t
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
-		return chatUsageResult{}, errors.New("invalid_response")
+	if !opts.skipSegmentValidation {
+		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
+			if opts.isLocal {
+				return chatUsageResult{}, errLocalNonTranslation
+			}
+			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		}
+		if !ValidTranslatedSegment(source, out.text) {
+			return chatUsageResult{}, errors.New("invalid_response")
+		}
 	}
 	return out, nil
 }

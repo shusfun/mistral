@@ -12,13 +12,16 @@ import (
 
 const anthropicAPIVersion = "2023-06-01"
 
-func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, prompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
+func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID string, prompt TranslationPrompt, source, trace string, opts llmCallOptions) (chatUsageResult, error) {
 	payload := map[string]any{
 		"model":      modelID,
 		"max_tokens": opts.maxTokens,
 		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
+			{"role": "user", "content": prompt.User},
 		},
+	}
+	if strings.TrimSpace(prompt.System) != "" {
+		payload["system"] = prompt.System
 	}
 	if opts.sendTemp {
 		payload["temperature"] = opts.temp
@@ -43,8 +46,16 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, promp
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
-		return chatUsageResult{}, errors.New("invalid_response")
+	if !opts.skipSegmentValidation {
+		if looksLikeNonTranslation(source, out.text, opts.targetLang) {
+			if opts.isLocal {
+				return chatUsageResult{}, errLocalNonTranslation
+			}
+			return chatUsageResult{}, errors.New(errCodeCloudNonTranslation)
+		}
+		if !ValidTranslatedSegment(source, out.text) {
+			return chatUsageResult{}, errors.New("invalid_response")
+		}
 	}
 	return out, nil
 }

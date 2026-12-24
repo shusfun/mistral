@@ -401,6 +401,11 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Provider returned an empty response.",
     action: ACTION_MANAGER,
   },
+  cloud_non_translation: {
+    zh: "云端模型返回了非译文内容（如拒答或复述指令），已重试一次仍无效。",
+    en: "Cloud model returned a non-translation reply even after retrying.",
+    action: ACTION_CHANNELS,
+  },
   invalid_response: {
     zh: "翻译服务返回的数据格式异常。",
     en: "Provider returned an unexpected response format.",

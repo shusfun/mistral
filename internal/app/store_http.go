@@ -3,6 +3,7 @@ package app
 import (
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
+)
+
+const (
+	storeBadCloudCachePurgeMetaKey = "cloud_bad_cache_purge_version"
+	cloudBadCachePurgeVersion      = "h1-v1"
 )
 
 func (a *App) ensureTranslationStore() *store.Store {
@@ -36,6 +42,14 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	if len(pendingMig) > 0 {
 		_, _ = st.MigrateLegacyScopes(pendingMig)
+	}
+	// One-time data repair (H1): scan and delete cached cloud refusals / non-translations once per marker version.
+	if deleted, ran, purgeErr := st.PurgeBadCloudCache(cloudBadCachePurgeVersion, func(source, translation, targetLang string) bool {
+		return looksLikeNonTranslation(source, translation, targetLang)
+	}); purgeErr != nil {
+		slog.Warn("store.bad_cloud_cache_purge_failed", "version", cloudBadCachePurgeVersion, "error", purgeErr)
+	} else if ran {
+		slog.Info("store.bad_cloud_cache_purged", "version", cloudBadCachePurgeVersion, "deleted", deleted)
 	}
 
 	root.mu.Lock()

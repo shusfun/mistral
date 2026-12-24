@@ -669,7 +669,7 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 			break
 		}
 		callStarted := time.Now()
-		res, _, _, callErr := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, prompt, prompt, "", true, true)
+		res, _, _, callErr := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, TranslationPrompt{User: prompt}, prompt, targetLang, "", true, true)
 		chSem.release()
 		callsUsed++
 

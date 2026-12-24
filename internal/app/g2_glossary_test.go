@@ -108,7 +108,7 @@ func TestG2GlossaryPromptAndScopeIsolationAndStats(t *testing.T) {
 	// Seeded manual entries include contract=契约, lane=泳道, envelope=包络, runner=运行器.
 	// 1. Segment with NO glossary hits: prompt unchanged, scope unchanged.
 	plainSrc := "Hello plain morning world."
-	plainPrompt, err := BuildCloudTranslationPrompt(ch.Model, plainSrc, "zh-CN", nil, nil)
+	plainPrompt, err := BuildCloudTranslationPrompt(ch.Model, []string{plainSrc}, "zh-CN", nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestG2GlossaryPromptAndScopeIsolationAndStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plainPrompt != wantDefault {
-		t.Fatalf("prompt changed without glossary hit:\ngot:  %q\nwant: %q", plainPrompt, wantDefault)
+		t.Fatalf("prompt changed without glossary hit:\ngot:  %+v\nwant: %+v", plainPrompt, wantDefault)
 	}
 	baseScope := channelCacheScope(ch)
 	if got := glossaryScopeWithMatches(baseScope, nil); got != baseScope {

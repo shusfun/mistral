@@ -34,6 +34,10 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "连不上服务，请检查地址和网络。",
     en: "Could not reach the service. Check the address and your network.",
   },
+  cloud_non_translation: {
+    zh: "云端模型返回了非译文内容（如拒答或复述指令），已重试一次仍无效，请稍后重试或切换渠道。",
+    en: "Cloud model returned a non-translation reply (e.g., refusal or echoed instructions) even after retrying. Retry or switch channels.",
+  },
   models_fetch_failed: {
     zh: "拉不到模型列表。可以直接输入模型 ID。",
     en: "Could not fetch the model list. You can still type a model ID.",

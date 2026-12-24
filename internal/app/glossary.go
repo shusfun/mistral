@@ -371,50 +371,37 @@ func formatGlossaryPromptLine(matches []store.GlossaryEntry) string {
 	return "术语：" + strings.Join(parts, "；")
 }
 
-// BuildCloudTranslationPrompt builds a prompt for cloud LLM channels.
-// When neither protected terms nor glossary terms match, it preserves the base template unchanged
-// except upgrading the instruction to explicitly preserve code, identifiers, and paths when needed.
-func BuildCloudTranslationPrompt(model, source, targetLang string, matchedProtected []string, matchedGlossary []store.GlossaryEntry) (string, error) {
-	r, err := LoadTranslationRules()
-	if err != nil {
-		return "", err
+// BuildCloudTranslationPrompt builds structured system+user prompts for cloud LLM channels.
+// Supports both single-segment and batch (multiple sources) translation for H3 reuse.
+func BuildCloudTranslationPrompt(model string, sources []string, targetLang string, matchedProtected []string, matchedGlossary []store.GlossaryEntry, strictRetry bool) (TranslationPrompt, error) {
+	if len(sources) == 0 {
+		return TranslationPrompt{}, errors.New("empty_source")
 	}
-	if strings.TrimSpace(source) == "" {
-		return "", errors.New("empty_source")
+	hasContent := false
+	hasIdent := false
+	for _, s := range sources {
+		if strings.TrimSpace(s) != "" {
+			hasContent = true
+		}
+		if identifierRe.MatchString(s) {
+			hasIdent = true
+		}
 	}
-	lang := ResolveTargetLanguageRule(targetLang)
-	hasIdent := identifierRe.MatchString(source)
-	if len(matchedProtected) == 0 && len(matchedGlossary) == 0 && !hasIdent {
-		// No glossary hit, no matched protected terms, and no identifiers: keep exact default prompt.
-		out := strings.Replace(r.Templates.DefaultSingle, "{{promptName}}", lang.PromptName, 1)
-		out = strings.Replace(out, "{{source}}", source, 1)
-		return out, nil
+	if !hasContent {
+		return TranslationPrompt{}, errors.New("empty_source")
 	}
 
-	var extra []string
-	keepRule := ""
+	var opts PromptOptions
+	opts.StrictRetry = strictRetry
 	if len(matchedProtected) > 0 {
-		keepRule = "保留代码、标识符、路径、网址及占位符原文，以及下列术语原文：" + strings.Join(matchedProtected, "、") + "。"
+		opts.KeepRule = "保留代码、标识符、路径、网址及占位符原文，以及下列术语原文：" + strings.Join(matchedProtected, "、") + "。"
 	} else if hasIdent {
-		keepRule = "保留代码、标识符、路径、网址及占位符原文。"
+		opts.KeepRule = "保留代码、标识符、路径、网址及占位符原文。"
 	}
 	if gLine := formatGlossaryPromptLine(matchedGlossary); gLine != "" {
-		extra = append(extra, gLine)
+		opts.ExtraLines = append(opts.ExtraLines, gLine)
 	}
-	header := strings.Replace(r.Templates.DefaultSingle, "{{promptName}}", lang.PromptName, 1)
-	header = strings.TrimSuffix(header, "\n{{source}}")
-	if keepRule != "" {
-		header = strings.Replace(header, "保留 __QY数字__、网址、代码及占位符。", keepRule, 1)
-	}
-	var b strings.Builder
-	b.WriteString(header)
-	for _, line := range extra {
-		b.WriteByte('\n')
-		b.WriteString(line)
-	}
-	b.WriteByte('\n')
-	b.WriteString(source)
-	return b.String(), nil
+	return BuildTranslationPromptWithOptions(model, sources, targetLang, opts)
 }
 
 // countGlossaryMisses checks whether any matched active non-keep_original glossary term
