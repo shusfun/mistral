@@ -602,22 +602,38 @@ func (a *App) ocrStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) ocrInstall(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	root.taskStart.Lock()
-	defer root.taskStart.Unlock()
-	root.mu.Lock()
-	for _, op := range root.operations {
-		if (op.Kind == "ocr_install" || op.Kind == "install" || op.Kind == "update") && op.State == "running" {
-			root.mu.Unlock()
-			fail(w, 409, "installation_in_progress")
+	var req struct {
+		Source string `json:"source"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 4096, &req); status != 0 {
+			fail(w, status, code)
 			return
 		}
 	}
-	root.mu.Unlock()
+	source := strings.TrimSpace(req.Source)
+	if source != "" && source != "translate" && source != "settings" {
+		fail(w, 400, "invalid_source")
+		return
+	}
+	root := a.root()
+	root.taskStart.Lock()
+	defer root.taskStart.Unlock()
+	if conflict, ok := root.exclusiveTaskConflict("ocr_install"); ok {
+		failTaskConflict(w, conflict)
+		return
+	}
 	trace := r.Header.Get("traceparent")
 	op := root.operation("ocr_install", trace, func(ctx context.Context, id string) error {
+		if source != "" {
+			root.changeOp(id, func(o *Operation) { o.Source = source })
+		}
 		return root.installOCRBundle(ctx, id)
 	})
+	if source != "" {
+		op.Source = source
+		root.changeOp(op.ID, func(o *Operation) { o.Source = source })
+	}
 	writeJSON(w, 202, op)
 }
 

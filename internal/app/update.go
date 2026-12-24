@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/download"
@@ -75,6 +76,31 @@ func (a *App) acceptVerifiedUpdateManifest(ctx context.Context, m update.Manifes
 	return nil
 }
 
+var startUpdateHelper = func(a *App, helper, request string) error {
+	c := exec.Command(helper, "--request", request)
+	setProcess(c)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	go func() { time.Sleep(time.Second); a.Close(); os.Exit(0) }()
+	return nil
+}
+
+func (a *App) classifyUpdateCheckError(err error) (code, detail string) {
+	if err == nil {
+		return "", ""
+	}
+	raw := err.Error()
+	if isControlledErrorCode(raw) {
+		var inner string
+		if unwrapped := errors.Unwrap(err); unwrapped != nil && unwrapped.Error() != raw {
+			inner = a.sanitizeDetail(unwrapped.Error())
+		}
+		return raw, inner
+	}
+	return "update_check_failed", a.sanitizeDetail(raw)
+}
+
 func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(update.WithTrace(r.Context(), r.Header.Get("traceparent"), nil))
 	a.mu.Lock()
@@ -85,7 +111,21 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if desktop != nil {
 		v, e := desktop.CheckUpdate(r.Context())
 		if e != nil {
-			fail(w, 502, e.Error())
+			code, detail := a.classifyUpdateCheckError(e)
+			failDetail(w, 502, code, detail)
+			return
+		}
+		if m, ok := v.(map[string]any); ok {
+			if _, hasNotes := m["notes"]; !hasNotes {
+				notes := ""
+				if mf, ok := m["manifest"].(map[string]any); ok {
+					if n, ok := mf["notes"].(string); ok {
+						notes = n
+					}
+				}
+				m["notes"] = notes
+			}
+			writeJSON(w, 200, m)
 			return
 		}
 		writeJSON(w, 200, v)
@@ -93,10 +133,11 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	m, e := a.manifest(r.Context())
 	if e != nil {
-		fail(w, 502, e.Error())
+		code, detail := a.classifyUpdateCheckError(e)
+		failDetail(w, 502, code, detail)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"current": Version, "available": update.IsNewer(Version, m.Version), "manifest": m})
+	writeJSON(w, 200, map[string]any{"current": Version, "available": update.IsNewer(Version, m.Version), "notes": m.Notes, "manifest": m})
 }
 
 func pruneOldUpdatePackages(updatesDir, keepFile string) {
@@ -134,11 +175,9 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	a.taskStart.Lock()
 	defer a.taskStart.Unlock()
-	for _, o := range a.operationSnapshot() {
-		if o.State == "running" {
-			fail(w, 409, "task_in_progress")
-			return
-		}
+	if conflict, ok := a.exclusiveTaskConflict("update"); ok {
+		failTaskConflict(w, conflict)
+		return
 	}
 	// Protect active translation requests unless force: true is explicitly confirmed (M-S07).
 	if active := a.activeRequestCount(); active > 0 && !reqBody.Force {
@@ -151,10 +190,15 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := a.operation("update", r.Header.Get("traceparent"), func(ctx context.Context, id string) error {
+		a.changeOp(id, func(o *Operation) { o.Step = "checking" })
 		ctx = update.WithTrace(ctx, a.operationTrace(id), func(step, source string) { a.UpdatePhase(id, step, source) })
 		m, e := a.manifest(ctx)
 		if e != nil {
-			return e
+			code, detail := a.classifyUpdateCheckError(e)
+			if detail != "" {
+				return fmt.Errorf("%s: %s", code, detail)
+			}
+			return errors.New(code)
 		}
 		if !update.IsNewer(Version, m.Version) {
 			return fmt.Errorf("already_current")
@@ -184,12 +228,34 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			urls = append(urls, strings.TrimRight(mirror, "/")+"/"+asset.URL)
 		}
 		a.mu.Unlock()
-		e = download.Download(ctx, download.Request{Headers: http.Header{"Traceparent": []string{a.operationTrace(id)}}, URLs: urls, Dest: dest, SHA256: asset.SHA256, MaxSize: asset.Size, OnProgress: func(p download.Progress) {
-			a.changeOp(id, func(o *Operation) { o.Progress = p.Done; o.Total = p.Total; o.Step = "downloading" })
-		}})
+		e = download.Download(ctx, download.Request{
+			Headers: http.Header{"Traceparent": []string{a.operationTrace(id)}},
+			URLs:    urls,
+			Dest:    dest,
+			SHA256:  asset.SHA256,
+			MaxSize: asset.Size,
+			OnProgress: func(p download.Progress) {
+				a.changeOp(id, func(o *Operation) {
+					o.Progress = p.Done
+					o.Total = p.Total
+					o.Step = "downloading"
+				})
+			},
+			OnStep: func(s string) {
+				step := "downloading"
+				if strings.Contains(s, "校验") {
+					step = "verifying"
+				}
+				a.changeOp(id, func(o *Operation) { o.Step = step })
+			},
+		})
 		if e != nil {
-			return e
+			if isControlledErrorCode(e.Error()) || errors.Is(e, context.Canceled) {
+				return e
+			}
+			return fmt.Errorf("update_download_failed: %s", a.sanitizeDetail(e.Error()))
 		}
+		a.changeOp(id, func(o *Operation) { o.Step = "extracting" })
 		pruneOldUpdatePackages(updatesDir, keepName)
 		exe, e := os.Executable()
 		if e != nil {
@@ -243,15 +309,87 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		if e = os.WriteFile(request, b, 0600); e != nil {
 			return e
 		}
-		a.setUpdating(true)
-		c := exec.Command(helper, "--request", request)
-		setProcess(c)
-		if e = c.Start(); e != nil {
-			a.setUpdating(false)
+		if e = a.savePendingRestart(pendingRestartRecord{
+			Version:     m.Version,
+			Mode:        "web",
+			OperationID: id,
+			Target:      target,
+			Staged:      stage,
+			Helper:      helper,
+			Request:     request,
+			Archive:     dest,
+		}); e != nil {
 			return e
 		}
-		go func() { time.Sleep(time.Second); a.Close(); os.Exit(0) }()
-		return nil
+		a.changeOp(id, func(o *Operation) {
+			o.State = "pending_restart"
+			o.Step = "ready_to_restart"
+			o.AssetKind = "update"
+			o.AssetID = m.Version
+		})
+		return ErrPendingRestart
 	})
+	op.Step = "checking"
 	writeJSON(w, 202, op)
+}
+
+func (a *App) updateRestart(w http.ResponseWriter, r *http.Request) {
+	var reqBody struct {
+		Force bool `json:"force"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &reqBody); status != 0 {
+			fail(w, status, code)
+			return
+		}
+	}
+	if active := a.activeRequestCount(); active > 0 && !reqBody.Force {
+		writeJSON(w, 409, map[string]any{
+			"error": map[string]any{
+				"code":            "active_requests_running",
+				"active_requests": active,
+			},
+		})
+		return
+	}
+	rec, ok := a.loadPendingRestart()
+	if !ok || !isPendingRestartValid(rec) {
+		fail(w, 409, "update_not_ready")
+		return
+	}
+	a.mu.Lock()
+	desktop := a.desktop
+	a.mu.Unlock()
+	if desktop != nil {
+		restarter, ok := desktop.(interface {
+			RestartUpdate(context.Context, string) error
+		})
+		if !ok {
+			fail(w, 409, "desktop_action_required")
+			return
+		}
+		a.setUpdating(true)
+		if err := restarter.RestartUpdate(r.Context(), r.Header.Get("traceparent")); err != nil {
+			a.setUpdating(false)
+			code := "update_restart_failed"
+			detail := a.sanitizeDetail(err.Error())
+			if isControlledErrorCode(err.Error()) {
+				code = err.Error()
+				detail = ""
+			}
+			failDetail(w, 500, code, detail)
+			return
+		}
+		a.clearPendingRestart()
+		writeJSON(w, 202, map[string]bool{"ok": true})
+		return
+	}
+	a.setUpdating(true)
+	if err := startUpdateHelper(a, rec.Helper, rec.Request); err != nil {
+		a.setUpdating(false)
+		failDetail(w, 500, "update_restart_failed", a.sanitizeDetail(err.Error()))
+		return
+	}
+	a.clearPendingRestart()
+	writeJSON(w, 202, map[string]bool{"ok": true})
 }

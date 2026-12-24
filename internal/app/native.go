@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -37,14 +38,72 @@ func (a *App) ScreenshotHotkey() string {
 	defer a.mu.Unlock()
 	return a.config.ScreenshotHotkey
 }
-func (a *App) DesktopUpdate(trace string) Operation {
-	return a.operation("update", trace, func(ctx context.Context, id string) error { return a.desktop.InstallUpdate(ctx, trace, id) })
+func (a *App) StartDesktopUpdate(trace string, force bool) (Operation, error) {
+	a.taskStart.Lock()
+	defer a.taskStart.Unlock()
+	if _, ok := a.exclusiveTaskConflict("update"); ok {
+		return Operation{}, errors.New("installation_in_progress")
+	}
+	if active := a.activeRequestCount(); active > 0 && !force {
+		return Operation{}, errors.New("active_requests_running")
+	}
+	a.mu.Lock()
+	d := a.desktop
+	a.mu.Unlock()
+	if d == nil {
+		return Operation{}, errors.New("desktop_action_required")
+	}
+	op := a.operation("update", trace, func(ctx context.Context, id string) error {
+		a.changeOp(id, func(o *Operation) { o.Step = "checking" })
+		return d.InstallUpdate(ctx, trace, id)
+	})
+	op.Step = "checking"
+	return op, nil
+}
+func (a *App) MarkUpdatePendingRestart(id, version, staged string) error {
+	if err := a.savePendingRestart(pendingRestartRecord{
+		Version:     version,
+		Mode:        "desktop",
+		OperationID: id,
+		Staged:      staged,
+	}); err != nil {
+		return err
+	}
+	a.changeOp(id, func(o *Operation) {
+		o.State = "pending_restart"
+		o.Step = "ready_to_restart"
+		o.AssetKind = "update"
+		o.AssetID = version
+		o.Error = ""
+	})
+	return nil
+}
+func (a *App) ClearPendingRestart() {
+	a.clearPendingRestart()
+}
+func (a *App) PendingRestartVersion() string {
+	rec, ok := a.loadPendingRestart()
+	if !ok {
+		return ""
+	}
+	return rec.Version
 }
 func (a *App) UpdateProgress(id string, done, total int64, step string) {
-	a.changeOp(id, func(o *Operation) { o.Progress = done; o.Total = total; o.Step = step })
+	normalized := normalizeUpdateStep(step)
+	a.changeOp(id, func(o *Operation) {
+		o.Progress = done
+		o.Total = total
+		o.Step = normalized
+	})
 }
 func (a *App) UpdatePhase(id, step, source string) {
-	a.changeOp(id, func(o *Operation) { o.Step = step; o.Source = source })
+	normalized := normalizeUpdateStep(step)
+	a.changeOp(id, func(o *Operation) {
+		o.Step = normalized
+		if source != "" {
+			o.Source = source
+		}
+	})
 }
 func (a *App) NativeTrace(kind, trace string) {
 	slog.Info("desktop.action", "traceId", traceRoot(trace), "action", kind)

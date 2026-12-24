@@ -31,6 +31,8 @@ type Device struct {
 	GPUs      []GPU  `json:"gpus"`
 }
 
+var deviceDetector = detectDevice
+
 func detectDevice(ctx context.Context) Device {
 	total, available := memoryInfo()
 	d := Device{OS: runtime.GOOS, Arch: runtime.GOARCH, Cores: runtime.NumCPU(), Total: total, Available: available, Unified: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64", GPUs: []GPU{}}

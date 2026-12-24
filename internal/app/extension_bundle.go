@@ -19,6 +19,13 @@ import (
 var bundledExtensionFS embed.FS
 
 func resolveExtensionInstallDir(dataDir string) string {
+	if dataDir != "" {
+		absDir, err := filepath.Abs(dataDir)
+		defaultDir, defErr := resolveDataDir("")
+		if err == nil && defErr == nil && !sameDirPath(absDir, defaultDir) {
+			return filepath.Join(absDir, "extension")
+		}
+	}
 	if runtime.GOOS == "windows" {
 		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
 			return filepath.Join(localAppData, "mistral", "extension")
@@ -28,6 +35,15 @@ func resolveExtensionInstallDir(dataDir string) string {
 		return filepath.Join(cfgDir, "mistral", "extension")
 	}
 	return filepath.Join(dataDir, "extension")
+}
+
+func sameDirPath(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }
 
 func computeBundledExtensionVersion() (string, bool) {
