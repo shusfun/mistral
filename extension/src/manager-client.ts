@@ -606,15 +606,30 @@ export async function saveRevisionToManager(
   return data;
 }
 
+export interface ShowManagerResult {
+  ok: boolean;
+  opened: "window" | "browser" | "none";
+  reachable: boolean;
+  errorCode?: string;
+}
+
 export async function showManagerDesktopOrWeb(
   localUrl: string,
   token: string,
   hashRoute = "",
   fetchImpl: typeof fetch = fetch,
-): Promise<{ opened: "desktop" | "tab"; reachable: boolean }> {
+): Promise<ShowManagerResult> {
   const cleanRoute = sanitizeManagerRoute(hashRoute);
   const health = await probeManagerHealth(localUrl, fetchImpl);
-  if (health.reachable && token) {
+  if (!health.reachable) {
+    return {
+      ok: false,
+      opened: "none",
+      reachable: false,
+      errorCode: "MANAGER_OFFLINE",
+    };
+  }
+  if (token) {
     try {
       const r = await fetchImpl(`${localUrl}/api/v1/manager/show`, {
         method: "POST",
@@ -624,18 +639,54 @@ export async function showManagerDesktopOrWeb(
         },
         body: JSON.stringify(cleanRoute ? { route: cleanRoute } : {}),
       });
-      if (r.ok) {
-        return { opened: "desktop", reachable: true };
+      const data = (await r.json().catch(() => ({}))) as {
+        ok?: boolean;
+        opened?: string;
+        error?: { code?: string };
+      };
+      if (r.ok && data?.ok !== false) {
+        return {
+          ok: true,
+          opened: data?.opened === "browser" ? "browser" : "window",
+          reachable: true,
+        };
       }
+      return {
+        ok: false,
+        opened: "none",
+        reachable: true,
+        errorCode: mapManagerErrorCode(r.status, data?.error?.code),
+      };
     } catch {
-      // fall through to browser tab
+      return {
+        ok: false,
+        opened: "none",
+        reachable: false,
+        errorCode: "MANAGER_OFFLINE",
+      };
     }
   }
+  // Unpaired state has no auth token for POST /api/v1/manager/show; open the web page directly when reachable.
   const target = `${localUrl}/manage${cleanRoute ? `#${cleanRoute}` : ""}`;
   if (typeof chrome !== "undefined" && chrome.tabs?.create) {
-    await chrome.tabs.create({ url: target, active: true });
+    try {
+      await chrome.tabs.create({ url: target, active: true });
+      return { ok: true, opened: "browser", reachable: true };
+    } catch {
+      return {
+        ok: false,
+        opened: "none",
+        reachable: true,
+        errorCode: "manager_window_unavailable",
+      };
+    }
   }
-  return { opened: "tab", reachable: health.reachable };
+  return {
+    ok: false,
+    opened: "none",
+    reachable: true,
+    errorCode: "manager_window_unavailable",
+  };
 }
 
 export async function inspectLegacyBrowserCache(): Promise<LegacyCacheStatus> {

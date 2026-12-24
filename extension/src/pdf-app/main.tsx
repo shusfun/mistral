@@ -11,12 +11,14 @@ import {
   Button,
   ConfirmHost,
   FeedbackBanner,
+  IconCopy,
   IconFileText,
   IconSettings,
   IconSquare,
   IconTranslate,
   IconUpload,
   SegmentedControl,
+  Select,
   ToastViewport,
   applyTheme,
   feedbackStore,
@@ -25,6 +27,7 @@ import {
   useFeedbackStore,
   type UiLang,
 } from "@shared/design-system";
+import sharedRules from "@shared/translation-rules.json";
 import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";
@@ -132,6 +135,7 @@ function PdfApp() {
     "bilingual" | "chinese" | "original"
   >("bilingual");
   const [targetLang, setTargetLang] = useState("zh-CN");
+  const [translatedLang, setTranslatedLang] = useState<string | null>(null);
   const [docTitle, setDocTitle] = useState("");
   const [pages, setPages] = useState<PdfPageData[]>([]);
   const [translating, setTranslating] = useState(false);
@@ -237,6 +241,7 @@ function PdfApp() {
         });
       }
       setPages(loadedPages);
+      setTranslatedLang(null);
       const totalParas = loadedPages.reduce(
         (acc, p) => acc + p.paragraphs.length,
         0,
@@ -353,6 +358,9 @@ function PdfApp() {
         done += chunk.length;
       }
       if (!ac.signal.aborted) {
+        if (done > 0 && failed < done) {
+          setTranslatedLang(targetLang);
+        }
         if (failed) {
           feedbackStore.setBanner("pdf", {
             tone: "warning",
@@ -412,9 +420,47 @@ function PdfApp() {
   };
 
   const allParagraphs = pages.flatMap((p) => p.paragraphs);
-  const untranslatedParagraphs = allParagraphs.filter(
-    (p) => !p.translation && !p.verbatim,
+  const translatableParagraphs = allParagraphs.filter((p) => !p.verbatim);
+  const untranslatedParagraphs = translatableParagraphs.filter(
+    (p) => !p.translation,
   );
+  const translatedParagraphs = translatableParagraphs.filter(
+    (p) => Boolean(p.translation),
+  );
+  const langChanged =
+    translatedLang !== null &&
+    translatedParagraphs.length > 0 &&
+    targetLang !== translatedLang;
+  const targetLangOptions = sharedRules.targetLanguages.map((l) => ({
+    value: l.code,
+    label: en ? l.enLabel : l.zhLabel,
+  }));
+
+  const handleCopyAll = async () => {
+    const content = translatedParagraphs
+      .map((p) => (p.translation || "").trim())
+      .filter(Boolean)
+      .join("\n\n");
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      toast(
+        en
+          ? `Copied ${translatedParagraphs.length} translated paragraph(s).`
+          : `已复制全部译文（${translatedParagraphs.length} 段）。`,
+        "success",
+        { dedupeKey: "pdf-copy-all" },
+      );
+    } catch {
+      feedbackStore.setBanner("pdf", {
+        tone: "error",
+        message: en
+          ? "Could not copy to clipboard. Check browser clipboard permission."
+          : "无法写入剪贴板，请检查浏览器权限后重试。",
+        autoDismissMs: 0,
+      });
+    }
+  };
 
   return (
     <div
@@ -461,15 +507,26 @@ function PdfApp() {
             onChange={(e) => void handleFilePick(e)}
           />
           {pages.length > 0 ? (
-            <SegmentedControl
-              value={viewMode}
-              onChange={(v) => setViewMode(v)}
-              options={[
-                { value: "bilingual", label: en ? "Bilingual" : "双语对照" },
-                { value: "chinese", label: en ? "Translated" : "仅看译文" },
-                { value: "original", label: en ? "Original" : "仅看原文" },
-              ]}
-            />
+            <>
+              <div class="pdf-topbar-select">
+                <Select
+                  aria-label={en ? "Target language" : "目标语言"}
+                  value={targetLang}
+                  disabled={translating}
+                  options={targetLangOptions}
+                  onValueChange={(v) => setTargetLang(v)}
+                />
+              </div>
+              <SegmentedControl
+                value={viewMode}
+                onChange={(v) => setViewMode(v)}
+                options={[
+                  { value: "bilingual", label: en ? "Bilingual" : "双语对照" },
+                  { value: "chinese", label: en ? "Translated" : "仅看译文" },
+                  { value: "original", label: en ? "Original" : "仅看原文" },
+                ]}
+              />
+            </>
           ) : null}
           <Button
             size="sm"
@@ -483,18 +540,36 @@ function PdfApp() {
           {pages.length > 0 ? (
             <>
               <Button
+                size="sm"
+                icon={<IconCopy size={14} />}
+                disabled={translating || translatedParagraphs.length === 0}
+                onClick={() => void handleCopyAll()}
+              >
+                {en ? "Copy all" : "复制全部译文"}
+              </Button>
+              <Button
                 variant="primary"
                 size="sm"
                 icon={<IconTranslate size={14} />}
                 busy={translating}
-                disabled={untranslatedParagraphs.length === 0}
+                disabled={
+                  !langChanged && untranslatedParagraphs.length === 0
+                }
                 onClick={() =>
-                  void translateParagraphSubset(untranslatedParagraphs)
+                  void translateParagraphSubset(
+                    langChanged
+                      ? translatableParagraphs
+                      : untranslatedParagraphs,
+                  )
                 }
               >
-                {en
-                  ? `Translate (${untranslatedParagraphs.length})`
-                  : `翻译全文（${untranslatedParagraphs.length}）`}
+                {langChanged
+                  ? en
+                    ? `Retranslate (${translatableParagraphs.length})`
+                    : `重新翻译（${translatableParagraphs.length}）`
+                  : en
+                    ? `Translate (${untranslatedParagraphs.length})`
+                    : `翻译全文（${untranslatedParagraphs.length}）`}
               </Button>
               {translating ? (
                 <Button

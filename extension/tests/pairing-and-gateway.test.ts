@@ -154,7 +154,7 @@ test("C7: showManagerDesktopOrWeb sends route in POST /api/v1/manager/show and r
       );
     }
     sentBody = JSON.parse(String(init?.body || "{}"));
-    return new Response(JSON.stringify({ ok: true }), {
+    return new Response(JSON.stringify({ ok: true, opened: "window" }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -166,6 +166,7 @@ test("C7: showManagerDesktopOrWeb sends route in POST /api/v1/manager/show and r
     "channels",
     fetchImpl,
   );
-  assert.equal(res.opened, "desktop");
+  assert.equal(res.ok, true);
+  assert.equal(res.opened, "window");
   assert.deepEqual(sentBody, { route: "channels" });
 });

@@ -8,7 +8,10 @@ import {
   type Trace,
 } from "./types";
 import { ByteLRU } from "./memory";
-import { resolvePageError as resolveError } from "./inpage/errors-lite";
+import {
+  resolvePageError as resolveError,
+  shortErrorTitle,
+} from "./inpage/errors-lite";
 import {
   buildSkipSelector,
   detectMainArticleRoot,
@@ -725,6 +728,39 @@ async function launch() {
     markedUnits.add(unit);
   }
 
+  function openManagerWithFeedback(route = "") {
+    void send("OPEN_MANAGER", { route })
+      .then((res: any) => {
+        if (res && res.ok === false) {
+          const code = res.errorCode || "manager_window_unavailable";
+          const resolved = resolveError(code, overlay.getLang());
+          updateProgress(
+            shortErrorTitle(code, overlay.getLang()),
+            resolved.message,
+            "error",
+            true,
+            resolved.action?.label,
+            resolved.action?.kind === "open-settings"
+              ? () => {
+                  void send("OPEN_SETTINGS", {
+                    section: resolved.action!.route || "manager",
+                  }).catch(() => {});
+                }
+              : undefined,
+          );
+        }
+      })
+      .catch((err) => {
+        const resolved = resolveError(err, overlay.getLang());
+        updateProgress(
+          shortErrorTitle(err, overlay.getLang()),
+          resolved.message,
+          "error",
+          true,
+        );
+      });
+  }
+
   function showErrorMark(unit: Unit) {
     clearMark(unit);
     if (!unit.isConnected() || !wantsInlineMark(unit, 2)) return;
@@ -748,9 +784,7 @@ async function launch() {
                     section: resolved.action!.route || "manager",
                   }).catch(() => {});
                 } else {
-                  void send("OPEN_MANAGER", {
-                    route: resolved.action!.route || "",
-                  }).catch(() => {});
+                  openManagerWithFeedback(resolved.action!.route || "");
                 }
               }
             : undefined,
@@ -1484,8 +1518,8 @@ async function launch() {
       const resolved = resolveError(errorCode, overlay.getLang());
       const action = resolved.action;
       updateProgress(
+        shortErrorTitle(errorCode, overlay.getLang()),
         resolved.message,
-        "",
         resolved.isCancelled ? "neutral" : "error",
         !resolved.isCancelled,
         !resolved.isCancelled
@@ -1498,9 +1532,7 @@ async function launch() {
                   section: action.route || "manager",
                 }).catch(() => {});
               } else {
-                void send("OPEN_MANAGER", {
-                  route: action?.route || "",
-                }).catch(() => {});
+                openManagerWithFeedback(action?.route || "");
               }
             }
           : undefined,
@@ -1991,6 +2023,19 @@ async function launch() {
       case "notify-error":
         if (isTopFrame && m.code) {
           pause("error", m.code);
+        }
+        return;
+      case "notify-temp-never":
+        if (isTopFrame) {
+          const isEn = overlay.getLang() === "en";
+          updateProgress(
+            isEn ? "Temporary translation" : "本次已临时翻译",
+            isEn
+              ? "This site stays in your Never translate list."
+              : "该站点仍保持「永不翻译」规则，下次打开不会自动翻译。",
+            "warning",
+            true,
+          );
         }
         return;
     }

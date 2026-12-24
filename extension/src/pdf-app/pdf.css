@@ -29,6 +29,16 @@
   min-width: 0;
 }
 
+.pdf-topbar-select {
+  width: 128px;
+  min-width: 112px;
+}
+
+.pdf-topbar-select .ds-select-wrap select {
+  height: 30px;
+  font-size: var(--font-xs);
+}
+
 .pdf-brand {
   display: inline-flex;
   align-items: center;

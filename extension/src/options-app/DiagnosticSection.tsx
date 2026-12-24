@@ -18,6 +18,7 @@ import {
   type UiLang,
 } from "@shared/design-system";
 import type { TraceEvent } from "../types";
+import { resolvePageError } from "../inpage/errors-lite";
 import { runTracedUiOp, scopedRpc } from "./rpc";
 import type { LegacyBrowserCacheView, TracePage } from "./types";
 
@@ -283,13 +284,15 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
       >
         <div class="grid" style={{ padding: "var(--space-3)" }}>
           <TextInput
-            label="traceId"
+            label={en ? "Trace ID (traceId)" : "追踪 ID（traceId）"}
             value={traceIdFilter}
             onValueInput={(v) => setTraceIdFilter(v)}
-            placeholder={en ? "Filter by 32-hex traceId" : "按 32 位 traceId 过滤"}
+            placeholder={
+              en ? "Filter by 32-hex traceId" : "按 32 位追踪 ID 过滤"
+            }
           />
           <TextInput
-            label="batchId"
+            label={en ? "Batch ID (batchId)" : "批次 ID（batchId）"}
             value={batchIdFilter}
             onValueInput={(v) => setBatchIdFilter(v)}
             placeholder={en ? "Filter by batchId" : "按批次 ID 过滤"}
@@ -319,7 +322,11 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
           items={events}
           getKey={(ev, idx) => `${ev.traceId}-${ev.spanId}-${idx}`}
           emptyMessage={en ? "No trace events recorded." : "暂无诊断记录。"}
+          lang={lang}
           renderItem={(ev) => {
+            const localizedReason = ev.reason
+              ? resolvePageError(ev.reason, lang).message
+              : "";
             const parts = [
               ev.time
                 ? new Date(ev.time).toLocaleTimeString(en ? "en-US" : "zh-CN", {
@@ -342,10 +349,15 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
                   ? `cache ${ev.hits}`
                   : `缓存 ${ev.hits}`
                 : "",
-              ev.reason || "",
+              localizedReason,
             ].filter(Boolean);
             return (
-              <div class="qy-trace-line" title={parts.join(" · ")}>
+              <div
+                class="qy-trace-line"
+                title={[...parts, ev.reason ? `(${ev.reason})` : ""]
+                  .filter(Boolean)
+                  .join(" · ")}
+              >
                 <strong style={{ flexShrink: 0 }}>
                   {localizeEvent(ev.event, en)}
                 </strong>

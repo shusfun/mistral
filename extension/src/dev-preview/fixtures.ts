@@ -197,6 +197,16 @@ export const ROUTES = [
     kind: "llm",
     model: "gemini-2.5-flash",
     state: "half_open",
+    last_error: "TIMEOUT",
+  },
+  {
+    id: "ch_openai01",
+    label: "OpenAI",
+    kind: "llm",
+    model: "gpt-4.1-mini",
+    state: "cooldown",
+    until: new Date(Date.now() + 28_000).toISOString(),
+    last_error: "cloud_rate_limited",
   },
   {
     id: "ch_deepl001",

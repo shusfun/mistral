@@ -143,7 +143,9 @@ textarea:focus-visible {
   flex: 1;
   min-width: 0;
   font-weight: var(--weight-medium);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .box[data-tone="error"] .state {
@@ -190,10 +192,15 @@ textarea:focus-visible {
 .hint-line {
   display: block;
   font-size: var(--font-xs);
+  line-height: 1.5;
   color: var(--color-muted);
   overflow-wrap: anywhere;
-  margin-top: -4px;
+  margin-top: -2px;
   padding-inline-start: 2px;
+}
+
+.box[data-tone="error"] .hint-line {
+  color: var(--color-text);
 }
 
 .meter {
@@ -425,14 +432,62 @@ textarea:focus-visible {
   vertical-align: middle;
 }
 
+.popover.qy-rev-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.qy-rev-head {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+  border-bottom: var(--stroke) solid var(--color-border);
+  background: var(--color-raised);
+}
+
+.qy-rev-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+.qy-rev-body .popover-source {
+  flex-shrink: 0;
+  max-height: 84px;
+}
+
+.qy-rev-body .qy-rev-segments {
+  flex-shrink: 0;
+}
+
+.qy-rev-foot {
+  flex-shrink: 0;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  border-top: var(--stroke) solid var(--color-border);
+  background: var(--color-raised);
+}
+
+.qy-rev-foot .popover-actions {
+  margin-top: 0;
+  justify-content: flex-end;
+}
+
+.qy-rev-foot .popover-status[role="alert"] {
+  color: var(--color-danger);
+}
+
 .qy-rev-segments {
   display: grid;
   gap: 6px;
-}
-
-.qy-rev-segments textarea {
-  min-height: 42px;
-  padding: 6px 10px;
 }
 
 .qy-rev-sep {
@@ -488,6 +543,15 @@ textarea:focus-visible {
 
 .popover textarea:focus-visible {
   outline-offset: 0;
+}
+
+.popover .qy-rev-segments textarea {
+  min-height: 34px;
+  max-height: 180px;
+  padding: 5px 10px;
+  line-height: 1.45;
+  overflow-y: hidden;
+  resize: vertical;
 }
 
 .popover-actions {
