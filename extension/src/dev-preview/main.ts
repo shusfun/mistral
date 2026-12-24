@@ -33,8 +33,16 @@ const settings = {
   "ui.progressVisible": true,
   sites: { "https://example.com": true },
   siteRules: {
-    "https://example.com": { mode: "auto", display: "bilingual" },
-    "https://docs.python.org": { mode: "never" },
+    "https://example.com": {
+      mode: "auto",
+      display: "bilingual",
+      routing: "local-first",
+    },
+    "https://docs.python.org": {
+      mode: "never",
+      routing: "cloud-only",
+      skipSelector: ".code-viewer",
+    },
   },
 };
 
@@ -56,14 +64,14 @@ installChromeMock({
     code: "482913",
     status: "pending",
   }),
-  PAIR_POLL: () => ({
-    status:
-      state === "rejected"
-        ? "rejected"
-        : state === "expired"
-          ? "expired"
-          : "pending",
-  }),
+  PAIR_POLL: () => {
+    if (state === "expired") {
+      throw new Error("pairing_not_found");
+    }
+    return {
+      status: state === "rejected" ? "rejected" : "pending",
+    };
+  },
   TRACE_READ: () => ({
     events: traceEvents(),
     hasMore: false,
@@ -188,12 +196,19 @@ async function boot() {
         onAreaSelected: () => {},
       },
     );
+    const segs = Number(params.get("segs") || "3");
+    const revSource =
+      segs >= 6
+        ? "__QY0__First section __QY1__second link __QY2__third phrase __QY3__fourth clause __QY4__fifth detail __QY5__ending note."
+        : "__QY0__Read more in __QY1__the error handling guide__QY2__ or release notes.";
+    const revTrans =
+      segs >= 6
+        ? "__QY0__第一段内容 __QY1__第二个链接 __QY2__第三处短语 __QY3__第四个子句 __QY4__第五项细节 __QY5__结尾说明。"
+        : "__QY0__更多内容见 __QY1__错误处理指南__QY2__ 或发布说明。";
     ov.showRevisionEditor({
       rect: new DOMRect(120, 60, 420, 32),
-      source:
-        "__QY0__Read more in __QY1__the error handling guide__QY2__ or release notes.",
-      initialTranslation:
-        "__QY0__更多内容见 __QY1__错误处理指南__QY2__ 或发布说明。",
+      source: revSource,
+      initialTranslation: revTrans,
     });
     return;
   }

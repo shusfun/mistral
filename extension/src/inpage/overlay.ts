@@ -414,10 +414,18 @@ export function createInPageOverlay(
     if (snap.forceShow || snap.tone === "error") {
       forceVisible = true;
     }
-    stateEl.textContent = snap.statusText;
+    const isLongErrorTitle =
+      snap.tone === "error" && !snap.hintText && snap.statusText.length > 14;
+    const displayStatus = isLongErrorTitle
+      ? en()
+        ? "Translation error"
+        : "翻译出错"
+      : snap.statusText;
+    const displayHint = isLongErrorTitle ? snap.statusText : snap.hintText;
+    stateEl.textContent = displayStatus;
     stateEl.setAttribute("role", snap.tone === "error" ? "alert" : "status");
-    if (snap.hintText) {
-      hintEl.textContent = snap.hintText;
+    if (displayHint) {
+      hintEl.textContent = displayHint;
       hintEl.hidden = false;
     } else {
       hintEl.textContent = "";
@@ -519,7 +527,7 @@ export function createInPageOverlay(
   function closePopover() {
     popoverGuard = null;
     lastPopoverRect = null;
-    popoverEl.classList.remove("narrow");
+    popoverEl.classList.remove("narrow", "qy-rev-popover");
     popoverEl.hidden = true;
     popoverEl.replaceChildren();
     maybeUnmountIfIdle();
@@ -592,6 +600,7 @@ export function createInPageOverlay(
       showConfirm: closePopover,
       confirmOpen: false,
     };
+    popoverEl.classList.remove("narrow", "qy-rev-popover");
     popoverEl.replaceChildren();
 
     const head = document.createElement("div");
@@ -741,6 +750,13 @@ export function createInPageOverlay(
     positionPopoverNear(params.rect);
   }
 
+  function autoGrowTextarea(area: HTMLTextAreaElement) {
+    area.style.height = "auto";
+    const h = Math.max(34, Math.min(180, area.scrollHeight || 34));
+    area.style.height = `${h}px`;
+    area.style.overflowY = (area.scrollHeight || 0) > 180 ? "auto" : "hidden";
+  }
+
   function showRevisionEditor(params: {
     rect: DOMRect;
     source: string;
@@ -748,16 +764,21 @@ export function createInPageOverlay(
     onSaved?: (newTranslation: string) => void;
   }) {
     const isEn = en();
+    popoverEl.classList.remove("narrow");
+    popoverEl.classList.add("qy-rev-popover");
     popoverEl.replaceChildren();
 
     const head = document.createElement("div");
-    head.className = "popover-head";
+    head.className = "popover-head qy-rev-head";
     const title = document.createElement("div");
-    title.className = "popover-title";
+    title.className = "popover-title strong";
     title.textContent = isEn
       ? "Edit & Save Revision"
       : "修正译文并存为用户修订";
     head.append(title, closeButton(isEn));
+
+    const revBody = document.createElement("div");
+    revBody.className = "qy-rev-body";
 
     const srcBox = document.createElement("div");
     srcBox.className = "popover-source";
@@ -770,6 +791,7 @@ export function createInPageOverlay(
     let readCurrentValue: () => string;
     let focusFirst: () => void;
     let editorNode: HTMLElement;
+    const growAreas: HTMLTextAreaElement[] = [];
 
     if (tokens.length === 0) {
       const editor = document.createElement("textarea");
@@ -806,8 +828,10 @@ export function createInPageOverlay(
         segWrap.append(sep);
 
         const area = document.createElement("textarea");
-        area.rows = 2;
+        area.rows = 1;
         area.value = entry.text;
+        area.addEventListener("input", () => autoGrowTextarea(area));
+        growAreas.push(area);
         slots.push({ token: entry.token, area });
         segWrap.append(area);
       });
@@ -820,6 +844,8 @@ export function createInPageOverlay(
       focusFirst = () => slots[0]?.area.focus();
       editorNode = segWrap;
     }
+
+    revBody.append(srcBox, editorNode);
 
     const initialTrimmed = params.initialTranslation.trim();
     const confirmBar = document.createElement("div");
@@ -906,9 +932,16 @@ export function createInPageOverlay(
       }
     };
 
+    const revFoot = document.createElement("div");
+    revFoot.className = "qy-rev-foot";
     actions.append(cancelBtn, saveBtn);
-    popoverEl.append(head, srcBox, editorNode, confirmBar, actions, statusMsg);
+    revFoot.append(confirmBar, statusMsg, actions);
+    popoverEl.append(head, revBody, revFoot);
     positionPopoverNear(params.rect);
+    if (growAreas.length > 0) {
+      growAreas.forEach(autoGrowTextarea);
+      positionPopoverNear(params.rect);
+    }
     focusFirst();
   }
 
@@ -1069,6 +1102,7 @@ export function createInPageOverlay(
       showConfirm: closePopover,
       confirmOpen: false,
     };
+    popoverEl.classList.remove("qy-rev-popover");
     popoverEl.replaceChildren();
     popoverEl.classList.add("narrow");
     const head = document.createElement("div");

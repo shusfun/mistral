@@ -371,7 +371,7 @@
 
 .qy-route {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.2fr) 104px;
+  grid-template-columns: 24px minmax(0, 1.5fr) minmax(0, 0.85fr) 104px;
   align-items: center;
   gap: var(--space-3);
   min-height: 48px;
@@ -385,6 +385,12 @@
 .qy-route[data-state="disabled"] .qy-route-name,
 .qy-route[data-state="disabled"] .qy-mono {
   opacity: 0.55;
+}
+
+.qy-route-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .qy-route-index {
@@ -458,10 +464,19 @@
 
 .qy-route-reason {
   font-size: var(--font-xs);
+  line-height: 1.4;
   color: var(--color-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.qy-route-reason[data-tone="warning"] {
+  color: var(--color-warning);
+}
+
+.qy-route-reason[data-tone="error"] {
+  color: var(--color-danger);
 }
 
 .qy-trace-line {

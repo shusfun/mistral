@@ -26,6 +26,7 @@ import {
 import sharedRules from "@shared/translation-rules.json";
 import type { SiteRule, TranslationStyleConfig } from "../types";
 import { DEFAULT_UI_LANG, resolvePageError } from "../inpage/errors-lite";
+import { formatRoutingLabel } from "./format-labels";
 import {
   applyThemeDom,
   grantOriginsOnce,
@@ -301,9 +302,22 @@ export function ReadingSection({
     );
   };
 
+  const savedStyle: Required<TranslationStyleConfig> = {
+    ...DEFAULT_STYLE,
+    ...(config["ui.translationStyle"] || {}),
+  };
+  const isReadingDirty =
+    mode !== config.mode ||
+    targetLang !== (config.targetLang || "zh-CN") ||
+    translateAttributes !== (config.translateAttributes !== false) ||
+    styleCfg.opacity !== savedStyle.opacity ||
+    styleCfg.gapPx !== savedStyle.gapPx ||
+    styleCfg.strokePx !== savedStyle.strokePx ||
+    styleCfg.insetPx !== savedStyle.insetPx;
+
   const targetLangOptions = sharedRules.targetLanguages.map((l) => ({
     value: l.code,
-    label: en ? `${l.enLabel} (${l.code})` : `${l.zhLabel} (${l.code})`,
+    label: en ? l.enLabel : l.zhLabel,
   }));
 
   return (
@@ -316,6 +330,7 @@ export function ReadingSection({
           <Button
             size="sm"
             variant="primary"
+            disabled={!isReadingDirty}
             busy={store.isBusy("reading:save")}
             onClick={handleSaveReading}
           >
@@ -367,7 +382,7 @@ export function ReadingSection({
           description={
             en
               ? "Includes placeholder and title"
-              : "包含 placeholder 与 title"
+              : "包含输入框提示文字与悬停说明"
           }
         >
           <Switch
@@ -450,7 +465,7 @@ export function ReadingSection({
             </span>
           </p>
         </div>
-        <div class="actions" style={{ marginBottom: 0 }}>
+        <div class="actions" style={{ marginBottom: 0, alignItems: "center" }}>
           <Button
             size="sm"
             onClick={() => {
@@ -460,13 +475,13 @@ export function ReadingSection({
           >
             {en ? "Reset Style" : "恢复默认样式"}
           </Button>
-          <Button
-            size="sm"
-            busy={store.isBusy("reading:save")}
-            onClick={handleSaveReading}
-          >
-            {en ? "Apply Style" : "保存样式"}
-          </Button>
+          {isReadingDirty ? (
+            <span class="hint" style={{ margin: 0 }}>
+              {en
+                ? "Click 'Save Preferences' above to apply."
+                : "修改后点击上方「保存阅读设置」生效。"}
+            </span>
+          ) : null}
         </div>
       </Disclosure>
 
@@ -654,9 +669,18 @@ export function ReadingSection({
             value={siteRouting}
             options={[
               { value: "", label: en ? "Global default" : "跟随全局" },
-              { value: "local-first", label: en ? "Local-first" : "本地优先" },
-              { value: "local-only", label: en ? "Local-only" : "仅本地" },
-              { value: "cloud-only", label: en ? "Cloud-only" : "仅云端" },
+              {
+                value: "local-first",
+                label: formatRoutingLabel("local-first", lang),
+              },
+              {
+                value: "local-only",
+                label: formatRoutingLabel("local-only", lang),
+              },
+              {
+                value: "cloud-only",
+                label: formatRoutingLabel("cloud-only", lang),
+              },
             ]}
             onValueChange={(v) =>
               setSiteRouting(
@@ -666,7 +690,9 @@ export function ReadingSection({
           />
           <TextInput
             label={en ? "Source language" : "指定源语言（可选）"}
-            placeholder="auto"
+            placeholder={
+              en ? "e.g. en (blank = auto)" : "如 en（留空自动检测）"
+            }
             value={siteSourceLang}
             onValueInput={(v) => setSiteSourceLang(v)}
           />
@@ -731,9 +757,13 @@ export function ReadingSection({
                           ? "Translated"
                           : "仅译文"
                         : "",
-                    rule.routing || "",
+                    rule.routing ? formatRoutingLabel(rule.routing, lang) : "",
                     rule.articleOnly ? (en ? "Article only" : "仅正文") : "",
-                    rule.skipSelector ? `Skip: ${rule.skipSelector}` : "",
+                    rule.skipSelector
+                      ? en
+                        ? `Skip: ${rule.skipSelector}`
+                        : `跳过：${rule.skipSelector}`
+                      : "",
                   ]
                     .filter(Boolean)
                     .join(" · ")}

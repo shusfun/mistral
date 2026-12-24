@@ -20,6 +20,13 @@ import {
 } from "./trace";
 import { IndexedTraceSink } from "./trace-idb";
 import {
+  buildTempNeverSiteFeedback,
+  classifyActivationError,
+  isInjectablePageUrl,
+  shouldAllowNeverSiteTranslate,
+  type ActionFeedback,
+} from "./action-feedback";
+import {
   clearLegacyBrowserCache,
   fetchManagerCapabilities,
   inspectLegacyBrowserCache,
@@ -1232,6 +1239,7 @@ chrome.tabs.onRemoved.addListener((id) => {
   for (const [winId, activeId] of windowActiveTab) {
     if (activeId === id) windowActiveTab.delete(winId);
   }
+  clearTabActionBadge(id);
   cancelTabJobs(id, undefined, "tab-closed");
 });
 
@@ -1247,27 +1255,95 @@ chrome.webNavigation?.onHistoryStateUpdated.addListener(
   },
 );
 
-chrome.commands.onCommand.addListener((command) => {
-  void chrome.tabs
-    .query({ active: true, currentWindow: true })
-    .then(async ([tab]) => {
-      if (!tab?.id) return;
-      if (command === "translate-page") {
-        await activate(tab.id, "translate", (await config()).mode);
-      } else if (command === "toggle-mode") {
-        await activate(tab.id, "toggle-mode");
-      } else if (command === "restore-original") {
-        await activate(tab.id, "original");
-      } else if (command === "translate-selection") {
-        await activate(tab.id, "translate-selection");
-      }
-    })
+const TAB_BADGE_TIMER_CAP = 100;
+const tabBadgeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearTabActionBadge(tabId: number) {
+  const prev = tabBadgeTimers.get(tabId);
+  if (prev !== undefined) {
+    clearTimeout(prev);
+    tabBadgeTimers.delete(tabId);
+  }
+}
+
+async function isEnglishUi(): Promise<boolean> {
+  try {
+    const stored = await chrome.storage.local.get("ui.locale");
+    return String(
+      stored["ui.locale"] || chrome.i18n?.getUILanguage?.() || "",
+    ).startsWith("en");
+  } catch {
+    return false;
+  }
+}
+
+async function showTabActionFeedback(tabId: number, feedback: ActionFeedback) {
+  if (!chrome.action) return;
+  const en = await isEnglishUi();
+  const title = en ? feedback.enTitle : feedback.zhTitle;
+  const defaultTitle = en ? "Qingyi" : "轻译";
+  clearTabActionBadge(tabId);
+  if (tabBadgeTimers.size >= TAB_BADGE_TIMER_CAP) {
+    const oldest = tabBadgeTimers.keys().next().value;
+    if (oldest !== undefined) clearTabActionBadge(oldest);
+  }
+  void chrome.action
+    .setBadgeBackgroundColor({ tabId, color: feedback.badgeColor })
     .catch(() => {});
+  void chrome.action
+    .setBadgeText({ tabId, text: feedback.badgeText })
+    .catch(() => {});
+  void chrome.action.setTitle({ tabId, title }).catch(() => {});
+  const timer = setTimeout(() => {
+    tabBadgeTimers.delete(tabId);
+    void chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    void chrome.action
+      .setTitle({ tabId, title: defaultTitle })
+      .catch(() => {});
+  }, feedback.durationMs);
+  tabBadgeTimers.set(tabId, timer);
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  void (async () => {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (!tab?.id) return;
+    try {
+      if (command === "translate-page") {
+        await activate(tab.id, "translate", (await config()).mode, {
+          userInitiated: true,
+        });
+      } else if (command === "toggle-mode") {
+        await activate(tab.id, "toggle-mode", undefined, {
+          userInitiated: true,
+        });
+      } else if (command === "restore-original") {
+        await activate(tab.id, "original", undefined, {
+          userInitiated: true,
+        });
+      } else if (command === "translate-selection") {
+        await activate(tab.id, "translate-selection", undefined, {
+          userInitiated: true,
+        });
+      }
+    } catch (e) {
+      await showTabActionFeedback(tab.id, classifyActivationError(e, tab.url));
+    }
+  })();
 });
 
-async function activate(tab: number, command: string, mode?: string) {
+async function activate(
+  tab: number,
+  command: string,
+  mode?: string,
+  opts?: { userInitiated?: boolean },
+) {
   const trace = newTrace();
   record(trace, "control.start", { outcome: "started", resourceId: command });
+  let tempNeverSiteOverride = false;
   try {
     const tabInfo = await chrome.tabs.get(tab).catch(() => undefined);
     if (tabInfo?.url?.startsWith("file:")) {
@@ -1281,13 +1357,18 @@ async function activate(tab: number, command: string, mode?: string) {
         });
         throw new Error("FILE_ACCESS_REQUIRED");
       }
+    } else if (tabInfo?.url && !isInjectablePageUrl(tabInfo.url)) {
+      throw new Error("WEB_PAGE_REQUIRED");
     }
     if (tabInfo?.url && /^https?:/.test(tabInfo.url)) {
       const dom = new URL(tabInfo.url).origin;
       const d = await chrome.storage.local.get(["sites", "site.rules"]);
       const rules = normalizeSiteRules(d.sites, d["site.rules"]);
       if (rules[dom]?.mode === "never" && command === "translate") {
-        return;
+        if (!shouldAllowNeverSiteTranslate(opts)) {
+          return;
+        }
+        tempNeverSiteOverride = true;
       }
     }
     await chrome.scripting.executeScript({
@@ -1310,6 +1391,16 @@ async function activate(tab: number, command: string, mode?: string) {
       { type: "CONTROL", command, mode, trace },
       { frameId: 0 },
     );
+    if (tempNeverSiteOverride) {
+      await showTabActionFeedback(tab, buildTempNeverSiteFeedback());
+      void chrome.tabs
+        .sendMessage(
+          tab,
+          { type: "CONTROL", command: "notify-temp-never" },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+    }
     const frames = await chrome.webNavigation
       .getAllFrames({ tabId: tab })
       .catch(() => []);
@@ -1553,22 +1644,33 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     }
 
     if (action === "chinese" || action === "bilingual") {
-      return activate(tab!.id!, "translate", action);
+      return activate(tab!.id!, "translate", action, { userInitiated: true });
     }
-    return activate(tab!.id!, action);
-  })().catch((e) => {
+    return activate(tab!.id!, action, undefined, { userInitiated: true });
+  })().catch(async (e) => {
+    const tabUrl = tab?.url || info.pageUrl || "";
+    const feedback = classifyActivationError(e, tabUrl);
     if (tab?.id !== undefined) {
-      void chrome.tabs
-        .sendMessage(
-          tab.id,
-          {
-            type: "CONTROL",
-            command: "notify-error",
-            code: e instanceof Error ? e.message : "FAILED",
-          },
-          { frameId: 0 },
-        )
-        .catch(() => {});
+      let delivered = false;
+      if (isInjectablePageUrl(tabUrl)) {
+        try {
+          await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: "CONTROL",
+              command: "notify-error",
+              code: e instanceof Error ? e.message : "FAILED",
+            },
+            { frameId: 0 },
+          );
+          delivered = true;
+        } catch {
+          delivered = false;
+        }
+      }
+      if (!delivered) {
+        await showTabActionFeedback(tab.id, feedback);
+      }
     }
   });
 });

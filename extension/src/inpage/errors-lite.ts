@@ -1076,3 +1076,58 @@ export function resolvePageError(
     isCancelled: false,
   };
 }
+
+// Short single-line title for the in-page progress capsule header; full explanation goes in .hint-line.
+export function shortErrorTitle(
+  err: unknown,
+  locale?: string | null,
+): string {
+  const lang = normalizePageLang(locale);
+  const en = lang === "en";
+  const resolved = resolvePageError(err, lang);
+  if (resolved.isCancelled) return en ? "Cancelled" : "已取消";
+  const code = resolved.code;
+  if (/^(cloud_key_required|KEY_REQUIRED|deepl_key_required|DEEPL_KEY_REQUIRED)$/i.test(code)) {
+    return en ? "API key required" : "需要配置 Key";
+  }
+  if (/^(cloud_auth_rejected|deepl_auth_rejected|cloud_upstream_forbidden|forbidden|invalid_token)$/i.test(code)) {
+    return en ? "Access rejected" : "鉴权或权限失败";
+  }
+  if (/^(cloud_quota_exhausted|deepl_quota_exceeded)$/i.test(code)) {
+    return en ? "Quota exhausted" : "额度已用尽";
+  }
+  if (/^(cloud_rate_limited|rate_limited)$/i.test(code)) {
+    return en ? "Rate limited" : "服务限流";
+  }
+  if (/^TIMEOUT$/i.test(code)) {
+    return en ? "Timed out" : "请求超时";
+  }
+  if (/^(MANAGER_OFFLINE|manager_stopped|manager_connection_failed)$/i.test(code)) {
+    return en ? "mistral not running" : "mistral 未运行";
+  }
+  if (/^(MANAGER_UPDATING|manager_updating)$/i.test(code)) {
+    return en ? "Updating mistral" : "正在更新重启";
+  }
+  if (/^MANAGER_UNPAIRED$/i.test(code)) {
+    return en ? "Not paired yet" : "尚未配对";
+  }
+  if (/^manager_window_unavailable$/i.test(code)) {
+    return en ? "Cannot open mistral" : "无法打开 mistral";
+  }
+  if (/^(cloud_connection_failed|engine_connection_failed|NETWORK_OR_RESPONSE_ERROR)$/i.test(code)) {
+    return en ? "Connection failed" : "连接失败";
+  }
+  if (/^(LOCAL_RUNTIME_STOPPED|LOCAL_MODEL_NOT_INSTALLED|engine_missing|translation_model_not_ready)$/i.test(code)) {
+    return en ? "Local model not ready" : "本地模型未就绪";
+  }
+  if (/^LOCAL_RUNTIME_COOLDOWN$/i.test(code)) {
+    return en ? "Model cooling down" : "模型冷却中";
+  }
+  if (/^(LOCAL_RUNTIME_LOADING)$/i.test(code)) {
+    return en ? "Model starting" : "模型启动中";
+  }
+  if (/^cloud_param_unsupported$|^cloud_bad_request$/i.test(code)) {
+    return en ? "Parameter error" : "参数不兼容";
+  }
+  return en ? "Translation paused" : "翻译已暂停";
+}
