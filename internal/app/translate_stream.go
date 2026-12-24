@@ -288,6 +288,7 @@ func (a *App) translateLookup(w http.ResponseWriter, r *http.Request) {
 		ItemScopes:     itemScopes,
 		FallbackAny:    fallbackAny,
 		DictionaryOnly: req.DictionaryOnly,
+		MinCacheTier:   root.minCacheTierForRouting(routing),
 	})
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -794,9 +795,10 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if cached, err := st.LookupBatch(streamCtx, lookupItems, store.LookupOptions{
-			Scopes:      scopes,
-			ItemScopes:  itemScopes,
-			FallbackAny: cfg.CacheFallbackAny,
+			Scopes:       scopes,
+			ItemScopes:   itemScopes,
+			FallbackAny:  cfg.CacheFallbackAny,
+			MinCacheTier: root.minCacheTierForRouting(routing),
 		}); err == nil {
 			for i, seg := range nonVerbatimSegs {
 				if cached.Translations[i] != nil {

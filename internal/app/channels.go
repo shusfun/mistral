@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/store"
 )
 
 const (
@@ -887,6 +889,42 @@ func (a *App) shouldWarmLocal(routing string, target *App) bool {
 	root.mu.Unlock()
 	order := effectiveRouteOrder(cfg, r)
 	return isLocalFirstAvailableRoute(order, health, channels)
+}
+
+// minCacheTierForRouting returns store.CacheTierCloud when the first available route
+// is a cloud channel (or routing is explicitly "cloud-only"), so lower-tier local model
+// cache entries are skipped during lookup and cross-scope fallback.
+// When local is the first available route (or no route is available), returns "".
+func (a *App) minCacheTierForRouting(routing string) string {
+	r := strings.TrimSpace(routing)
+	if r == "local-only" {
+		return ""
+	}
+	if r == "cloud-only" {
+		return store.CacheTierCloud
+	}
+	root := a.root()
+	health := root.routeHealthSnapshot()
+	root.mu.Lock()
+	cfg := root.config
+	channels := cloneChannels(root.config.Channels)
+	cfg.Channels = channels
+	cfg.RouteOrder = append([]string(nil), root.config.RouteOrder...)
+	root.mu.Unlock()
+	order := effectiveRouteOrder(cfg, r)
+	if isLocalFirstAvailableRoute(order, health, channels) {
+		return ""
+	}
+	byID := make(map[string]Channel, len(channels))
+	for _, ch := range channels {
+		byID[ch.ID] = ch
+	}
+	for _, id := range order {
+		if id != "local" && isRouteAvailableForNewSegment(id, health[id], byID) {
+			return store.CacheTierCloud
+		}
+	}
+	return ""
 }
 
 func (a *App) routeHealthSnapshot() map[string]RouteHealth {
