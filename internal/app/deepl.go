@@ -171,12 +171,22 @@ func callDeepLSingleWithMeta(ctx context.Context, customURL, apiKey, source, tar
 			Permanent:   true,
 		}
 	}
-	if resp.StatusCode == 456 || resp.StatusCode == 429 {
+	if resp.StatusCode == 456 {
+		return deepLResult{}, &protocolHTTPError{
+			Code:        "deepl_quota_exceeded",
+			StatusCode:  resp.StatusCode,
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			MatchText:   extractErrorMatchText(respBytes),
+			Permanent:   true,
+		}
+	}
+	if resp.StatusCode == 429 {
 		return deepLResult{}, &protocolHTTPError{
 			Code:        "cloud_rate_limited",
 			StatusCode:  resp.StatusCode,
 			RetryAfter:  parseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC()),
 			BodySnippet: formatErrorDetail(string(respBytes), key),
+			MatchText:   extractErrorMatchText(respBytes),
 			Transient:   true,
 		}
 	}
