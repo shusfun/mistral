@@ -260,8 +260,8 @@ func TestStreamTranslateKeepsPlaceholdersWhenTheModelDropsThem(t *testing.T) {
 
 func TestStreamPriorityUpdateMovesQueuedSegmentsAhead(t *testing.T) {
 	sem := newPrioritySemaphore()
-	first := sem.reserve(1, 2)
-	later := []*priorityWaiter{sem.reserve(1, 2), sem.reserve(1, 2), sem.reserve(1, 2)}
+	first := sem.reserve(2)
+	later := []*priorityWaiter{sem.reserve(2), sem.reserve(2), sem.reserve(2)}
 	a := fixtureApp(t)
 	a.streamQueues = map[string]*streamPlaces{"scroll-1": {owner: "admin", places: map[int]*routeWaiter{7: {sem: sem, waiter: later[2]}}}}
 	req := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/priority", strings.NewReader(`{"stream_id":"scroll-1","updates":[{"index":7,"priority":0},{"index":99,"priority":0}]}`))
@@ -274,7 +274,7 @@ func TestStreamPriorityUpdateMovesQueuedSegmentsAhead(t *testing.T) {
 		t.Fatalf("priority update failed: %d %s", w.Code, w.Body.String())
 	}
 	<-first.ready
-	sem.release(1)
+	sem.release()
 	select {
 	case <-later[2].ready:
 	default:

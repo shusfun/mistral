@@ -378,6 +378,24 @@ export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): Las
   return !(fromItem.at > fromSession.at) ? fromSession : fromItem;
 }
 
+/** 格式化云端渠道的只读并发状态灰字：「并发 8 · 排队 0」。无有效上限时返回空串。 */
+export function formatConcurrencyLine(
+  health?: Pick<RouteHealth, "concurrency_limit" | "waiting"> | null,
+  en = false,
+): string {
+  const rawLimit = health?.concurrency_limit;
+  if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit < 1) {
+    return "";
+  }
+  const limit = Math.floor(rawLimit);
+  const rawWaiting = health?.waiting;
+  const waiting =
+    typeof rawWaiting === "number" && Number.isFinite(rawWaiting) && rawWaiting > 0
+      ? Math.floor(rawWaiting)
+      : 0;
+  return en ? `Concurrency ${limit} · Queue ${waiting}` : `并发 ${limit} · 排队 ${waiting}`;
+}
+
 /** 云端渠道单行主状态推导（唯一主状态）。 */
 export function deriveChannelStatus(input: {
   channel: ChannelView;

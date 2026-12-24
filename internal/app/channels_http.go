@@ -193,6 +193,7 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 	var orderCopy []string
 	var fastlane bool
 	shouldResetBreaker := false
+	shouldResetLimiter := false
 
 	_, err := root.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
 		if isNew {
@@ -285,6 +286,9 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 			prevEnabled != ch.Enabled ||
 			strings.TrimSpace(prevKey) != strings.TrimSpace(ch.APIKey) ||
 			prevParams != ch.Params
+		shouldResetLimiter = prevKind != ch.Kind ||
+			prevBase != ch.BaseURL ||
+			strings.TrimSpace(prevKey) != strings.TrimSpace(ch.APIKey)
 
 		saved = cloneChannel(*ch)
 		orderCopy = append([]string(nil), cfg.RouteOrder...)
@@ -313,6 +317,9 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 		// Changing connection/model/key/params resets its breaker so failed/auth-errored routes can be retried.
 		// Renaming alone preserves current breaker state.
 		root.ensureBreakers().reset(id)
+	}
+	if shouldResetLimiter {
+		root.resetChannelLimiter(id)
 	}
 	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{
@@ -389,7 +396,7 @@ func (a *App) channelsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	root.ensureBreakers().remove(id)
-	root.removeChannelSemaphore(id)
+	root.removeChannelLimiter(id)
 	root.notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"ok": true, "route_order": nextOrder})
 }
@@ -973,14 +980,21 @@ func (a *App) channelsTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !stale && isCurrentModel {
+		br := root.ensureBreakers()
 		if err != nil {
 			if isPermanentRouteError(err) {
-				root.ensureBreakers().recordPermanentDetail(id, scrubbedErr, detail)
+				br.recordPermanentDetail(id, scrubbedErr, detail)
 			} else if isTransientRouteError(err) {
-				root.ensureBreakers().recordTransientDetail(id, scrubbedErr, detail, routeErrorRetryAfter(err))
+				br.recordTransientDetail(id, scrubbedErr, detail, routeErrorRetryAfter(err))
+				if isAdaptiveBackoffError(err) && root.ensureChannelLimiter(id).recordBackoff(br.cooldownUntil(id)) {
+					root.notifyEventSubscribers()
+				}
 			}
 		} else {
-			root.ensureBreakers().recordSuccess(id)
+			br.recordSuccess(id)
+			if root.ensureChannelLimiter(id).recordSuccess() {
+				root.notifyEventSubscribers()
+			}
 		}
 	}
 	if persisted {

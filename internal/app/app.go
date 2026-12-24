@@ -162,7 +162,7 @@ type App struct {
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
-	channelSems              map[string]*prioritySemaphore
+	channelLimiters          map[string]*cloudChannelLimiter
 	breakers                 *breakerRegistry
 	streamMu                 sync.Mutex
 	streamQueues             map[string]*streamPlaces

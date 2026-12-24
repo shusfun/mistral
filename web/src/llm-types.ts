@@ -55,6 +55,8 @@ export interface RouteHealth {
   until?: string;
   last_error?: string;
   last_error_detail?: string;
+  concurrency_limit?: number;
+  waiting?: number;
 }
 
 export interface ChannelsResponse {

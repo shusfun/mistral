@@ -23,6 +23,7 @@ import {
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+  formatConcurrencyLine,
   isLocalStandby,
   formatChannelModelLabel,
   formatRouteSummary,
@@ -499,6 +500,7 @@ export function ChannelsPage({
         : "";
     const fbError = fb && fb.tone !== "ok" ? fb.text : "";
     const sub = local ? local.sub : fbError || subError || hostOf(ch!.base_url);
+    const concurrencyLine = !isLocal ? formatConcurrencyLine(h, en) : "";
     const humanHealthDetail = normalizeErrorDetail(h?.last_error_detail);
     const subTitle = [sub, local?.detail || fb?.detail || humanHealthDetail].filter(Boolean).join(" · ");
     const subTone: "error" | "warn" | undefined = isLocal
@@ -620,6 +622,7 @@ export function ChannelsPage({
           >
             {sub}
           </span>
+          {concurrencyLine ? <span class="rt-sub rt-concurrency">{concurrencyLine}</span> : null}
         </div>
         {isLocal ? (
           <span class="rt-latency" />

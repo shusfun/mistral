@@ -8,8 +8,6 @@ import (
 )
 
 const (
-	cloudChannelConcurrency = 4
-
 	adaptationOmitTemperature     = "omit_temperature"
 	adaptationMaxCompletionTokens = "max_completion_tokens"
 	adaptationOmitThinking        = "omit_thinking"
@@ -490,25 +488,37 @@ func (a *App) ensureBreakers() *breakerRegistry {
 	return root.breakers
 }
 
-func (a *App) ensureChannelSemaphore(channelID string) *prioritySemaphore {
+func (a *App) ensureChannelLimiter(channelID string) *cloudChannelLimiter {
 	root := a.root()
+	br := root.ensureBreakers()
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	if root.channelSems == nil {
-		root.channelSems = make(map[string]*prioritySemaphore)
+	if root.channelLimiters == nil {
+		root.channelLimiters = make(map[string]*cloudChannelLimiter)
 	}
-	sem := root.channelSems[channelID]
-	if sem == nil {
-		sem = newPrioritySemaphore()
-		root.channelSems[channelID] = sem
+	lim := root.channelLimiters[channelID]
+	if lim == nil {
+		lim = newCloudChannelLimiter()
+		lim.now = br.nowTime
+		root.channelLimiters[channelID] = lim
 	}
-	return sem
+	return lim
 }
 
-func (a *App) removeChannelSemaphore(channelID string) {
+func (a *App) resetChannelLimiter(channelID string) {
 	root := a.root()
 	root.mu.Lock()
-	delete(root.channelSems, channelID)
+	lim := root.channelLimiters[channelID]
+	root.mu.Unlock()
+	if lim != nil {
+		lim.reset()
+	}
+}
+
+func (a *App) removeChannelLimiter(channelID string) {
+	root := a.root()
+	root.mu.Lock()
+	delete(root.channelLimiters, channelID)
 	root.mu.Unlock()
 }
 
@@ -885,6 +895,10 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	root.mu.Lock()
 	channels := cloneChannels(root.config.Channels)
 	order := append([]string(nil), root.config.RouteOrder...)
+	limiters := make(map[string]*cloudChannelLimiter, len(root.channelLimiters))
+	for id, lim := range root.channelLimiters {
+		limiters[id] = lim
+	}
 	root.mu.Unlock()
 
 	inOrder := make(map[string]bool, len(order))
@@ -894,7 +908,13 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	health := make(map[string]RouteHealth, len(channels)+1)
 	health["local"] = localRouteHealth(root, br, inOrder["local"])
 	for _, ch := range channels {
-		health[ch.ID] = channelRouteHealth(ch, inOrder[ch.ID], br)
+		h := channelRouteHealth(ch, inOrder[ch.ID], br)
+		if lim := limiters[ch.ID]; lim != nil {
+			h.ConcurrencyLimit, h.Waiting = lim.snapshot()
+		} else {
+			h.ConcurrencyLimit = cloudChannelConcurrency
+		}
+		health[ch.ID] = h
 	}
 	return health
 }
