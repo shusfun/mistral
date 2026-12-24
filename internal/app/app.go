@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -182,6 +183,21 @@ type App struct {
 	eventSubs                map[chan struct{}]struct{}
 	lastOpNotify             time.Time
 	opNotifyPending          bool
+	hub                      *sseHub
+	statusCacheMu            sync.Mutex
+	tempStorageCache         TempStorageSummary
+	tempStorageAt            time.Time
+	tempStorageValid         bool
+	storeStatusCache         store.StoreStatus
+	storeStatusAt            time.Time
+	storeStatusValid         bool
+	updateStatusCache        map[string]any
+	updateStatusAt           time.Time
+	updateStatusValid        bool
+	deployFPMu               sync.Mutex
+	deployFPCache            map[string]string
+	tempScanCount            atomic.Int64
+	storeStatusCount         atomic.Int64
 	extensionBundleVer       string
 	extensionInstallDir      string
 }
@@ -582,6 +598,12 @@ func (a *App) ServeListener(l net.Listener) error {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		close(a.closed)
+		a.eventsMu.Lock()
+		hub := a.hub
+		a.eventsMu.Unlock()
+		if hub != nil {
+			hub.wake()
+		}
 		for _, child := range a.children() {
 			child.stopEngine()
 		}

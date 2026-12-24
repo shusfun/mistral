@@ -483,18 +483,26 @@ func (a *App) resolveRoutePlan(routing, modelParam string) (scopes []string, rou
 func (a *App) ensureBreakers() *breakerRegistry {
 	root := a.root()
 	root.mu.Lock()
-	defer root.mu.Unlock()
 	if root.breakers == nil {
-		root.breakers = newBreakerRegistry()
+		br := newBreakerRegistry()
+		br.onChange = func(urgent bool) {
+			if urgent {
+				root.notifyStatusAndLiveUrgent()
+			} else {
+				root.markLiveDirty()
+			}
+		}
+		root.breakers = br
 	}
-	return root.breakers
+	br := root.breakers
+	root.mu.Unlock()
+	return br
 }
 
 func (a *App) ensureChannelLimiter(channelID string) *cloudChannelLimiter {
 	root := a.root()
 	br := root.ensureBreakers()
 	root.mu.Lock()
-	defer root.mu.Unlock()
 	if root.channelLimiters == nil {
 		root.channelLimiters = make(map[string]*cloudChannelLimiter)
 	}
@@ -502,8 +510,19 @@ func (a *App) ensureChannelLimiter(channelID string) *cloudChannelLimiter {
 	if lim == nil {
 		lim = newCloudChannelLimiter()
 		lim.now = br.nowTime
+		lim.onChange = func(urgent bool) {
+			if urgent {
+				root.notifyStatusAndLiveUrgent()
+			} else {
+				root.markLiveDirty()
+			}
+		}
+		lim.sem.onChange = func() {
+			root.markLiveDirty()
+		}
 		root.channelLimiters[channelID] = lim
 	}
+	root.mu.Unlock()
 	return lim
 }
 
@@ -550,6 +569,7 @@ func (a *App) notifyEventSubscribers() {
 		}
 	}
 	root.eventsMu.Unlock()
+	root.markStatusDirty()
 }
 
 func mergeChannelModels(existing *ChannelModels, fetched []ChannelModelItem, fetchedAt string) *ChannelModels {
@@ -857,7 +877,15 @@ func isRouteAvailableForNewSegment(id string, h RouteHealth, channelsByID map[st
 	return ok && ch.Enabled && isChannelConfigured(ch)
 }
 
-func isLocalFirstAvailableRoute(order []string, health map[string]RouteHealth, channels []Channel) bool {
+type PrimaryRoute struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"` // "cloud" | "local" | "none"
+	Label        string `json:"label"`
+	Model        string `json:"model"`
+	MinCacheTier string `json:"min_cache_tier"` // "cloud" | ""
+}
+
+func resolvePrimaryRoute(order []string, health map[string]RouteHealth, channels []Channel, localModel string) PrimaryRoute {
 	byID := make(map[string]Channel, len(channels))
 	for _, ch := range channels {
 		byID[ch.ID] = ch
@@ -866,9 +894,74 @@ func isLocalFirstAvailableRoute(order []string, health map[string]RouteHealth, c
 		if !isRouteAvailableForNewSegment(id, health[id], byID) {
 			continue
 		}
-		return id == "local"
+		if id == "local" {
+			return PrimaryRoute{
+				ID:           "local",
+				Kind:         "local",
+				Label:        "本地模型",
+				Model:        localModel,
+				MinCacheTier: "",
+			}
+		}
+		ch := byID[id]
+		model := ch.Model
+		if ch.Kind == "deepl" {
+			model = "deepl"
+		}
+		return PrimaryRoute{
+			ID:           ch.ID,
+			Kind:         "cloud",
+			Label:        ch.Label,
+			Model:        model,
+			MinCacheTier: store.CacheTierCloud,
+		}
 	}
-	return false
+	return PrimaryRoute{
+		ID:           "",
+		Kind:         "none",
+		Label:        "",
+		Model:        "",
+		MinCacheTier: "",
+	}
+}
+
+func isLocalFirstAvailableRoute(order []string, health map[string]RouteHealth, channels []Channel) bool {
+	return resolvePrimaryRoute(order, health, channels, "").Kind == "local"
+}
+
+func (a *App) primaryRouteForRouting(routing string, health map[string]RouteHealth) PrimaryRoute {
+	r := strings.TrimSpace(routing)
+	root := a.root()
+	if health == nil {
+		health = root.routeHealthSnapshot()
+	}
+	root.mu.Lock()
+	cfg := root.config
+	channels := cloneChannels(root.config.Channels)
+	cfg.Channels = channels
+	cfg.RouteOrder = append([]string(nil), root.config.RouteOrder...)
+	localModel := root.config.Model
+	root.mu.Unlock()
+	order := effectiveRouteOrder(cfg, r)
+	return resolvePrimaryRoute(order, health, channels, localModel)
+}
+
+func (a *App) routeKind(routeID string) string {
+	if routeID == "local" {
+		return "local"
+	}
+	root := a.root()
+	root.mu.Lock()
+	defer root.mu.Unlock()
+	for _, ch := range root.config.Channels {
+		if ch.ID == routeID {
+			if ch.Kind == "deepl" {
+				return "deepl"
+			}
+			return "cloud"
+		}
+	}
+	return "cloud"
 }
 
 func (a *App) shouldWarmLocal(routing string, target *App) bool {
@@ -879,16 +972,7 @@ func (a *App) shouldWarmLocal(routing string, target *App) bool {
 	if r == "local-first" || r == "local-only" {
 		return true
 	}
-	root := a.root()
-	health := root.routeHealthSnapshot()
-	root.mu.Lock()
-	cfg := root.config
-	channels := cloneChannels(root.config.Channels)
-	cfg.Channels = channels
-	cfg.RouteOrder = append([]string(nil), root.config.RouteOrder...)
-	root.mu.Unlock()
-	order := effectiveRouteOrder(cfg, r)
-	return isLocalFirstAvailableRoute(order, health, channels)
+	return a.root().primaryRouteForRouting(r, nil).Kind == "local"
 }
 
 // minCacheTierForRouting returns store.CacheTierCloud when the first available route
@@ -903,28 +987,7 @@ func (a *App) minCacheTierForRouting(routing string) string {
 	if r == "cloud-only" {
 		return store.CacheTierCloud
 	}
-	root := a.root()
-	health := root.routeHealthSnapshot()
-	root.mu.Lock()
-	cfg := root.config
-	channels := cloneChannels(root.config.Channels)
-	cfg.Channels = channels
-	cfg.RouteOrder = append([]string(nil), root.config.RouteOrder...)
-	root.mu.Unlock()
-	order := effectiveRouteOrder(cfg, r)
-	if isLocalFirstAvailableRoute(order, health, channels) {
-		return ""
-	}
-	byID := make(map[string]Channel, len(channels))
-	for _, ch := range channels {
-		byID[ch.ID] = ch
-	}
-	for _, id := range order {
-		if id != "local" && isRouteAvailableForNewSegment(id, health[id], byID) {
-			return store.CacheTierCloud
-		}
-	}
-	return ""
+	return a.root().primaryRouteForRouting(r, nil).MinCacheTier
 }
 
 func (a *App) routeHealthSnapshot() map[string]RouteHealth {
@@ -933,6 +996,7 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 	root.mu.Lock()
 	channels := cloneChannels(root.config.Channels)
 	order := append([]string(nil), root.config.RouteOrder...)
+	localSem := root.localSem
 	limiters := make(map[string]*cloudChannelLimiter, len(root.channelLimiters))
 	for id, lim := range root.channelLimiters {
 		limiters[id] = lim
@@ -944,11 +1008,21 @@ func (a *App) routeHealthSnapshot() map[string]RouteHealth {
 		inOrder[id] = true
 	}
 	health := make(map[string]RouteHealth, len(channels)+1)
-	health["local"] = localRouteHealth(root, br, inOrder["local"])
+	lh := localRouteHealth(root, br, inOrder["local"])
+	if localSem != nil {
+		lh.ConcurrencyLimit, lh.Active, lh.Waiting = localSem.snapshot()
+	} else {
+		lh.ConcurrencyLimit = 1
+	}
+	health["local"] = lh
 	for _, ch := range channels {
 		h := channelRouteHealth(ch, inOrder[ch.ID], br)
 		if lim := limiters[ch.ID]; lim != nil {
-			h.ConcurrencyLimit, h.Waiting = lim.snapshot()
+			var cdUntil time.Time
+			h.ConcurrencyLimit, h.Active, h.Waiting, h.SuccessStreak, cdUntil = lim.snapshotDetail()
+			if !cdUntil.IsZero() {
+				h.LimitCooldownUntil = cdUntil.UTC().Format(time.RFC3339)
+			}
 		} else {
 			h.ConcurrencyLimit = cloudChannelConcurrency
 		}

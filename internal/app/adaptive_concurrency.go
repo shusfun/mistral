@@ -49,6 +49,19 @@ type cloudChannelLimiter struct {
 	successStreak int
 	cooldownUntil time.Time
 	now           func() time.Time
+	onChange      func(urgent bool)
+}
+
+func (l *cloudChannelLimiter) notify(urgent bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	cb := l.onChange
+	l.mu.Unlock()
+	if cb != nil {
+		cb(urgent)
+	}
 }
 
 func newCloudChannelLimiter() *cloudChannelLimiter {
@@ -72,21 +85,30 @@ func (l *cloudChannelLimiter) nowTime() time.Time {
 func (l *cloudChannelLimiter) recordSuccess() bool {
 	now := l.nowTime()
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if !l.cooldownUntil.IsZero() && now.Before(l.cooldownUntil) {
+		l.mu.Unlock()
 		return false
 	}
 	if l.limit >= cloudChannelConcurrencyMax {
+		hadStreak := l.successStreak != 0
 		l.successStreak = 0
+		l.mu.Unlock()
+		if hadStreak {
+			l.notify(false)
+		}
 		return false
 	}
 	l.successStreak++
 	if l.successStreak < cloudChannelConcurrencyRaiseAfter {
+		l.mu.Unlock()
+		l.notify(false)
 		return false
 	}
 	l.successStreak = 0
 	l.limit++
 	l.sem.setLimit(l.limit)
+	l.mu.Unlock()
+	l.notify(true)
 	return true
 }
 
@@ -96,13 +118,19 @@ func (l *cloudChannelLimiter) recordSuccess() bool {
 func (l *cloudChannelLimiter) recordBackoff(cooldownUntil time.Time) bool {
 	now := l.nowTime()
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	prevStreak := l.successStreak
+	prevCooldown := l.cooldownUntil
 	l.successStreak = 0
 	inCooldown := !l.cooldownUntil.IsZero() && now.Before(l.cooldownUntil)
 	if !cooldownUntil.IsZero() && cooldownUntil.After(l.cooldownUntil) {
 		l.cooldownUntil = cooldownUntil.UTC()
 	}
+	cooldownChanged := !l.cooldownUntil.Equal(prevCooldown)
 	if inCooldown {
+		l.mu.Unlock()
+		if cooldownChanged || prevStreak != 0 {
+			l.notify(cooldownChanged)
+		}
 		return false
 	}
 	next := l.limit / 2
@@ -110,10 +138,16 @@ func (l *cloudChannelLimiter) recordBackoff(cooldownUntil time.Time) bool {
 		next = cloudChannelConcurrencyMin
 	}
 	if next == l.limit {
+		l.mu.Unlock()
+		if cooldownChanged || prevStreak != 0 {
+			l.notify(cooldownChanged)
+		}
 		return false
 	}
 	l.limit = next
 	l.sem.setLimit(next)
+	l.mu.Unlock()
+	l.notify(true)
 	return true
 }
 
@@ -121,17 +155,41 @@ func (l *cloudChannelLimiter) recordBackoff(cooldownUntil time.Time) bool {
 // continue sharing the same active counter and waiter queue.
 func (l *cloudChannelLimiter) reset() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	changed := l.limit != cloudChannelConcurrency || l.successStreak != 0 || !l.cooldownUntil.IsZero()
 	l.limit = cloudChannelConcurrency
 	l.successStreak = 0
 	l.cooldownUntil = time.Time{}
 	l.sem.setLimit(cloudChannelConcurrency)
+	l.mu.Unlock()
+	if changed {
+		l.notify(true)
+	}
+}
+
+func (l *cloudChannelLimiter) nextEdge(now time.Time) (time.Time, bool) {
+	l.mu.Lock()
+	cd := l.cooldownUntil
+	l.mu.Unlock()
+	if !cd.IsZero() && now.Before(cd) {
+		return cd, true
+	}
+	return time.Time{}, false
 }
 
 func (l *cloudChannelLimiter) snapshot() (limit int, waiting int) {
+	limit, _, waiting, _, _ = l.snapshotDetail()
+	return limit, waiting
+}
+
+func (l *cloudChannelLimiter) snapshotDetail() (limit, active, waiting, successStreak int, cooldownUntil time.Time) {
+	now := l.nowTime()
 	l.mu.Lock()
 	limit = l.limit
+	successStreak = l.successStreak
+	if !l.cooldownUntil.IsZero() && now.Before(l.cooldownUntil) {
+		cooldownUntil = l.cooldownUntil
+	}
 	l.mu.Unlock()
-	_, _, waiting = l.sem.snapshot()
-	return limit, waiting
+	_, active, waiting = l.sem.snapshot()
+	return limit, active, waiting, successStreak, cooldownUntil
 }

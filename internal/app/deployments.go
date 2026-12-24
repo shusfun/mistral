@@ -121,12 +121,44 @@ func (a *App) deploymentViews() []DeploymentView {
 			s.State = "failed"
 			s.CooldownUntil = nil
 		}
-		b, _ := json.Marshal([]any{revision, d.Backend, d.Tuning})
-		sum := sha256.Sum256(b)
-		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: hex.EncodeToString(sum[:]), Path: path, ModelName: name})
+		fp := a.cachedDeploymentFingerprint(revision, d.Backend, d.Tuning)
+		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: fp, Path: path, ModelName: name})
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
+}
+
+func (a *App) cachedDeploymentFingerprint(revision, backend string, tuning Tuning) string {
+	root := a.root()
+	type fpKey struct {
+		revision string
+		backend  string
+		tuning   Tuning
+	}
+	keyStruct := fpKey{revision: revision, backend: backend, tuning: tuning}
+	keyJSON, _ := json.Marshal(keyStruct)
+	keyStr := string(keyJSON)
+
+	root.deployFPMu.Lock()
+	if root.deployFPCache != nil {
+		if fp, ok := root.deployFPCache[keyStr]; ok {
+			root.deployFPMu.Unlock()
+			return fp
+		}
+	}
+	root.deployFPMu.Unlock()
+
+	b, _ := json.Marshal([]any{revision, backend, tuning})
+	sum := sha256.Sum256(b)
+	fp := hex.EncodeToString(sum[:])
+
+	root.deployFPMu.Lock()
+	if root.deployFPCache == nil || len(root.deployFPCache) >= 64 {
+		root.deployFPCache = make(map[string]string, 8)
+	}
+	root.deployFPCache[keyStr] = fp
+	root.deployFPMu.Unlock()
+	return fp
 }
 func validateTuning(t Tuning) error {
 	if t.GPUUtil < 0 || t.GPUUtil > 1 || t.BatchTokens < 0 || t.BatchTokens > 1048576 {

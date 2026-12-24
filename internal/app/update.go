@@ -117,6 +117,7 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	// Clear stale update-status.json when user explicitly triggers a fresh update check (M-23).
 	_ = os.Remove(filepath.Join(a.dataDir, "update-status.json"))
+	a.root().invalidateUpdateStatusCache()
 	if desktop != nil {
 		v, e := desktop.CheckUpdate(r.Context())
 		if e != nil {
@@ -198,6 +199,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	a.root().invalidateUpdateStatusCache()
 	op := a.operation("update", r.Header.Get("traceparent"), func(ctx context.Context, id string) error {
 		a.changeOp(id, func(o *Operation) { o.Step = "checking" })
 		ctx = update.WithTrace(ctx, a.operationTrace(id), func(step, source string) { a.UpdatePhase(id, step, source) })
@@ -336,6 +338,8 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			o.AssetKind = "update"
 			o.AssetID = m.Version
 		})
+		a.root().invalidateTempStorageCache()
+		a.root().invalidateUpdateStatusCache()
 		return ErrPendingRestart
 	})
 	op.Step = "checking"
@@ -361,6 +365,7 @@ func (a *App) updateRestart(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	a.root().invalidateUpdateStatusCache()
 	rec, ok := a.loadPendingRestart()
 	if !ok || !isPendingRestartValid(rec) {
 		fail(w, 409, "update_not_ready")

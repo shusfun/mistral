@@ -231,10 +231,12 @@ func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
 		inc = *req.IncludePartials
 	}
 	freed := cleanupTempStorage(a.dataDir, inc)
+	temp := scanTempStorage(a.dataDir)
+	a.root().setTempStorageCache(temp)
 	writeJSON(w, 200, map[string]any{
 		"ok":          true,
 		"freed_bytes": freed,
-		"temp":        scanTempStorage(a.dataDir),
+		"temp":        temp,
 	})
 }
 

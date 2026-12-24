@@ -136,6 +136,9 @@ type OCRSupervisor struct {
 	lastUse        time.Time
 	archiveBytes   int64  // Exact release archive size once resolved from metadata
 	customExecPath string // Optional override for offline integration tests
+	diskBytesCache int64
+	diskBytesValid bool
+	lastInstalled  bool
 }
 
 func newOCRSupervisor(a *App) *OCRSupervisor {
@@ -213,6 +216,16 @@ func (o *OCRSupervisor) setArchiveBytes(size int64) {
 	o.mu.Unlock()
 }
 
+func (o *OCRSupervisor) invalidateDiskBytes() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.diskBytesValid = false
+	o.diskBytesCache = 0
+	o.mu.Unlock()
+}
+
 func (o *OCRSupervisor) Status() map[string]any {
 	if o == nil {
 		return map[string]any{"installed": false, "running": false, "state": "not_installed"}
@@ -221,6 +234,13 @@ func (o *OCRSupervisor) Status() map[string]any {
 	_, _, installed := o.findInstalledBinaryLocked()
 	running := o.proc != nil
 	cachedArchiveBytes := o.archiveBytes
+	if installed != o.lastInstalled {
+		o.diskBytesValid = false
+		o.diskBytesCache = 0
+		o.lastInstalled = installed
+	}
+	diskValid := o.diskBytesValid
+	diskBytes := o.diskBytesCache
 	o.mu.Unlock()
 
 	state := "not_installed"
@@ -229,9 +249,16 @@ func (o *OCRSupervisor) Status() map[string]any {
 	} else if installed {
 		state = "installed"
 	}
-	var diskBytes int64
-	if installed {
+	if installed && !diskValid {
 		diskBytes = o.dirDiskBytes()
+		o.mu.Lock()
+		if o.lastInstalled == installed {
+			o.diskBytesCache = diskBytes
+			o.diskBytesValid = true
+		}
+		o.mu.Unlock()
+	} else if !installed {
+		diskBytes = 0
 	}
 	downloadBytes := int64(ocrEstimatedArchiveBytes)
 	estimated := true
@@ -284,6 +311,9 @@ func (o *OCRSupervisor) Delete() error {
 	if err := os.RemoveAll(o.dir); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	o.diskBytesValid = false
+	o.diskBytesCache = 0
+	o.lastInstalled = false
 	return nil
 }
 
@@ -613,6 +643,8 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 		return err
 	}
 	_ = os.Remove(destArchive)
+	sup.invalidateDiskBytes()
+	root.invalidateTempStorageCache()
 	slog.Info("ocr.installed", "dir", sup.dir)
 	return nil
 }

@@ -1567,6 +1567,17 @@ func deleteUnreferencedBlockTx(tx *sql.Tx, decoded *ByteLRU[*decodedBlock], bloc
 	}
 }
 
+func (s *Store) Counters() (lookups, hits int64) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	lookups = s.lookups
+	hits = s.hits
+	s.mu.Unlock()
+	return lookups, hits
+}
+
 func (s *Store) Status() StoreStatus {
 	var revisions, packs, packEntries, localEntries, cloudEntries int
 	var modelCacheBytes, totalBlockBytes int64

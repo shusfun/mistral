@@ -519,12 +519,14 @@ func (a *App) triggerGlossaryCurateOperation(trace string) (Operation, bool) {
 	}
 	root.curateRunning = true
 	root.curateMu.Unlock()
+	root.markLiveDirtyUrgent()
 
 	op := root.operation("glossary_curate", trace, func(ctx context.Context, opID string) error {
 		defer func() {
 			root.curateMu.Lock()
 			root.curateRunning = false
 			root.curateMu.Unlock()
+			root.markLiveDirtyUrgent()
 		}()
 		res := root.runGlossaryCurateSync(ctx, opID)
 		summary := formatCurateSummary(res)

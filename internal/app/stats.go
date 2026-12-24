@@ -23,7 +23,60 @@ const (
 	statsOtherKey          = "other"
 	statsFlushInterval     = 5 * time.Minute
 	statsBucketCount       = 10 // 9 fixed upper bounds + 1 overflow (>12800ms)
+	liveWindowSeconds      = 60
+	liveRecentCapacity     = 30
 )
+
+type LiveWindow1m struct {
+	Segments  int64 `json:"segments"`
+	Chars     int64 `json:"chars"`
+	Requests  int64 `json:"requests"`
+	Successes int64 `json:"successes"`
+	Failures  int64 `json:"failures"`
+	CacheHits int64 `json:"cache_hits"`
+	Fallbacks int64 `json:"fallbacks"`
+	P50Ms     int64 `json:"p50_ms"`
+}
+
+type LiveSegmentEvent struct {
+	TS          string `json:"ts"`
+	ClientType  string `json:"client_type"` // t3pt|extension|manager|api|curate
+	ClientLabel string `json:"client_label"`
+	RouteID     string `json:"route_id"`
+	Model       string `json:"model"`
+	SourceKind  string `json:"source_kind"` // cloud|local|cache|cache-template|term|verbatim|deepl
+	DurationMs  int64  `json:"duration_ms"`
+	Fallback    bool   `json:"fallback"`
+	Error       string `json:"error"`
+}
+
+type LiveStoreCache struct {
+	Lookups int64 `json:"lookups"`
+	Hits    int64 `json:"hits"`
+}
+
+type LiveSnapshot struct {
+	StatsVersion   uint64                 `json:"stats_version"`
+	PrimaryRoute   PrimaryRoute           `json:"primary_route"`
+	RouteHealth    map[string]RouteHealth `json:"route_health"`
+	Window1m       LiveWindow1m           `json:"window_1m"`
+	RecentSegments []LiveSegmentEvent     `json:"recent_segments"`
+	CurateRunning  bool                   `json:"curate_running"`
+	InflightUnique int                    `json:"inflight_unique"`
+	StoreCache     LiveStoreCache         `json:"store_cache"`
+}
+
+type liveSecBucket struct {
+	sec       int64
+	segments  int64
+	chars     int64
+	requests  int64
+	successes int64
+	failures  int64
+	cacheHits int64
+	fallbacks int64
+	hist      [statsBucketCount]int64
+}
 
 // Fixed latency histogram upper bounds (ms). Bucket 9 holds values > 12800 ms.
 var latencyBucketBoundsMs = [statsBucketCount - 1]int64{
@@ -61,12 +114,148 @@ type statsBucket struct {
 }
 
 type translationStats struct {
-	mu          sync.Mutex
-	hours       map[int64]map[statsComboKey]*statsBucket
-	combos      map[statsComboKey]struct{}
-	dirtyHours  map[int64]struct{}
-	dirty       bool
-	lastFlushAt time.Time
+	mu              sync.Mutex
+	hours           map[int64]map[statsComboKey]*statsBucket
+	combos          map[statsComboKey]struct{}
+	dirtyHours      map[int64]struct{}
+	dirty           bool
+	lastFlushAt     time.Time
+	statsVersion    uint64
+	windowBuckets   [liveWindowSeconds]liveSecBucket
+	recentSegments  [liveRecentCapacity]LiveSegmentEvent
+	recentHead      int
+	recentCount     int
+	onLiveChange    func()
+	routeKindLookup func(routeID string) string
+}
+
+func (s *translationStats) notifyLive() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cb := s.onLiveChange
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (s *translationStats) resolveRouteSourceKind(routeID string) string {
+	if routeID == "local" {
+		return "local"
+	}
+	if routeID == "term" {
+		return "term"
+	}
+	if routeID == "verbatim" {
+		return "verbatim"
+	}
+	if routeID == "cache" {
+		return "cache"
+	}
+	s.mu.Lock()
+	fn := s.routeKindLookup
+	s.mu.Unlock()
+	if fn != nil {
+		if k := fn(routeID); k != "" {
+			return k
+		}
+	}
+	return "cloud"
+}
+
+func liveClientType(cType string) string {
+	switch cType {
+	case clientTypeT3PowerTools:
+		return "t3pt"
+	case clientTypeBrowserExtension:
+		return "extension"
+	case "glossary_curate":
+		return "curate"
+	case "manager":
+		return "manager"
+	case "api":
+		return "api"
+	default:
+		return clipStatField(cType)
+	}
+}
+
+func (s *translationStats) secBucketLocked(now time.Time) *liveSecBucket {
+	sec := now.Unix()
+	idx := int(sec % liveWindowSeconds)
+	if idx < 0 {
+		idx += liveWindowSeconds
+	}
+	b := &s.windowBuckets[idx]
+	if b.sec != sec {
+		*b = liveSecBucket{sec: sec}
+	}
+	return b
+}
+
+func (s *translationStats) pushRecentLocked(now time.Time, client statsClient, routeID, model, sourceKind string, durationMs int64, fallback bool, errCode string) {
+	if durationMs < 0 {
+		durationMs = 0
+	}
+	s.recentSegments[s.recentHead] = LiveSegmentEvent{
+		TS:          now.UTC().Format(time.RFC3339Nano),
+		ClientType:  liveClientType(client.Type),
+		ClientLabel: client.ID,
+		RouteID:     clipStatField(routeID),
+		Model:       clipStatField(model),
+		SourceKind:  sourceKind,
+		DurationMs:  durationMs,
+		Fallback:    fallback,
+		Error:       clipStatField(errCode),
+	}
+	s.recentHead = (s.recentHead + 1) % liveRecentCapacity
+	if s.recentCount < liveRecentCapacity {
+		s.recentCount++
+	}
+}
+
+func (s *translationStats) liveSnapshot(now time.Time, grantLabels map[string]string) (uint64, LiveWindow1m, []LiveSegmentEvent) {
+	nowSec := now.Unix()
+	cutoff := nowSec - liveWindowSeconds
+	var win LiveWindow1m
+	var hist [statsBucketCount]int64
+
+	s.mu.Lock()
+	ver := s.statsVersion
+	for i := range s.windowBuckets {
+		b := &s.windowBuckets[i]
+		if b.sec > cutoff && b.sec <= nowSec {
+			win.Segments += b.segments
+			win.Chars += b.chars
+			win.Requests += b.requests
+			win.Successes += b.successes
+			win.Failures += b.failures
+			win.CacheHits += b.cacheHits
+			win.Fallbacks += b.fallbacks
+			mergeHistogram(&hist, b.hist)
+		}
+	}
+	recent := make([]LiveSegmentEvent, s.recentCount)
+	for i := 0; i < s.recentCount; i++ {
+		idx := (s.recentHead - 1 - i + liveRecentCapacity) % liveRecentCapacity
+		ev := s.recentSegments[idx]
+		rawType := ev.ClientType
+		switch rawType {
+		case "t3pt":
+			rawType = clientTypeT3PowerTools
+		case "extension":
+			rawType = clientTypeBrowserExtension
+		case "curate":
+			rawType = "glossary_curate"
+		}
+		ev.ClientLabel = defaultClientDisplayName(rawType, ev.ClientLabel, grantLabels)
+		recent[i] = ev
+	}
+	s.mu.Unlock()
+	win.P50Ms = histogramPercentileMs(hist, 0.50)
+	return ver, win, recent
 }
 
 func newTranslationStats() *translationStats {
@@ -241,15 +430,7 @@ func (s *translationStats) ensureBucketLocked(now time.Time, client statsClient,
 }
 
 func (s *translationStats) recordSuccess(now time.Time, client statsClient, routeID, model, source string, durationMs int64, fallback bool) {
-	s.mu.Lock()
-	_, b := s.ensureBucketLocked(now, client, routeID, model)
-	b.successCount++
-	b.chars += int64(utf8.RuneCountInString(source))
-	b.hist[latencyBucketIndex(durationMs)]++
-	if fallback {
-		b.fallbackCount++
-	}
-	s.mu.Unlock()
+	s.recordSuccessN(now, client, routeID, model, source, 1, durationMs, fallback)
 }
 
 func (s *translationStats) recordSuccessN(now time.Time, client statsClient, routeID, model, source string, count int, durationMs int64, fallback bool) {
@@ -257,16 +438,29 @@ func (s *translationStats) recordSuccessN(now time.Time, client statsClient, rou
 		count = 1
 	}
 	n := int64(count)
+	charCount := int64(utf8.RuneCountInString(source)) * n
+	idx := latencyBucketIndex(durationMs)
+	sourceKind := s.resolveRouteSourceKind(routeID)
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.successCount += n
-	b.chars += int64(utf8.RuneCountInString(source)) * n
-	idx := latencyBucketIndex(durationMs)
+	b.chars += charCount
 	b.hist[idx] += n
 	if fallback {
 		b.fallbackCount += n
 	}
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments += n
+	wb.successes += n
+	wb.chars += charCount
+	wb.hist[idx] += n
+	if fallback {
+		wb.fallbacks += n
+	}
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, durationMs, fallback, "")
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordFailure(now time.Time, client statsClient, routeID, model, errCode string) {
@@ -278,11 +472,18 @@ func (s *translationStats) recordFailureN(now time.Time, client statsClient, rou
 		count = 1
 	}
 	n := int64(count)
+	sourceKind := s.resolveRouteSourceKind(routeID)
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.failureCount += n
 	b.errors = addErrorCode(b.errors, errCode, n)
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments += n
+	wb.failures += n
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, errCode)
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordRequest(now time.Time, client statsClient, routeID, model string, count int) {
@@ -292,23 +493,49 @@ func (s *translationStats) recordRequest(now time.Time, client statsClient, rout
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.requestCount += int64(count)
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.requests += int64(count)
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordCacheHit(now time.Time, client statsClient, routeID, model, source string) {
+	s.recordCacheHitKind(now, client, routeID, model, source, "cache")
+}
+
+func (s *translationStats) recordCacheHitKind(now time.Time, client statsClient, routeID, model, source, sourceKind string) {
+	if sourceKind != store.SourceCacheTemplate {
+		sourceKind = "cache"
+	}
+	charCount := int64(utf8.RuneCountInString(source))
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.cacheHits++
-	b.chars += int64(utf8.RuneCountInString(source))
+	b.chars += charCount
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments++
+	wb.cacheHits++
+	wb.chars += charCount
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, "")
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordTerm(now time.Time, client statsClient, source string) {
+	charCount := int64(utf8.RuneCountInString(source))
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, "term", "")
 	b.termKept++
-	b.chars += int64(utf8.RuneCountInString(source))
+	b.chars += charCount
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments++
+	wb.chars += charCount
+	s.pushRecentLocked(now, client, "term", "", "term", 0, false, "")
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordTermMissed(now time.Time, client statsClient, routeID, model string, count int) {
@@ -318,15 +545,24 @@ func (s *translationStats) recordTermMissed(now time.Time, client statsClient, r
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.termMissed += int64(count)
+	s.statsVersion++
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) recordVerbatim(now time.Time, client statsClient, source string) {
+	charCount := int64(utf8.RuneCountInString(source))
 	s.mu.Lock()
 	_, b := s.ensureBucketLocked(now, client, "verbatim", "")
 	b.verbatimCount++
-	b.chars += int64(utf8.RuneCountInString(source))
+	b.chars += charCount
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments++
+	wb.chars += charCount
+	s.pushRecentLocked(now, client, "verbatim", "", "verbatim", 0, false, "")
 	s.mu.Unlock()
+	s.notifyLive()
 }
 
 func (s *translationStats) hourCount() int {
@@ -815,6 +1051,10 @@ func (a *App) ensureStats() *translationStats {
 	root.mu.Unlock()
 
 	collector := newTranslationStats()
+	collector.onLiveChange = func() {
+		root.markLiveDirty()
+	}
+	collector.routeKindLookup = root.routeKind
 	if dbStore := root.ensureTranslationStore(); dbStore != nil {
 		collector.loadFromStore(dbStore, time.Now())
 	}
@@ -924,7 +1164,7 @@ func (a *App) recordStatLookupHit(r *http.Request, source, hitSource string) {
 	if parsedRID, parsedModel := store.ParseScopeRouteAndModel(hitSource); parsedRID != "" {
 		rid, model = parsedRID, parsedModel
 	}
-	a.root().ensureStats().recordCacheHit(time.Now(), a.statsClientFromRequest(r), rid, model, source)
+	a.root().ensureStats().recordCacheHitKind(time.Now(), a.statsClientFromRequest(r), rid, model, source, hitSource)
 }
 
 func (a *App) recordStatLookupBatch(r *http.Request, items []store.LookupItem, res store.LookupResult) {
@@ -950,7 +1190,7 @@ func (a *App) recordStatLookupBatch(r *http.Request, items []store.LookupItem, r
 		if parsedRID, parsedModel := store.ParseScopeRouteAndModel(src); parsedRID != "" {
 			rid, model = parsedRID, parsedModel
 		}
-		stats.recordCacheHit(now, client, rid, model, item.Source)
+		stats.recordCacheHitKind(now, client, rid, model, item.Source, src)
 	}
 }
 

@@ -97,7 +97,9 @@ func (a *App) cacheFlushHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
@@ -170,11 +172,13 @@ func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"cleared":  cleared,
 		"vacuumed": vacuumed,
-		"status":   st.Status(),
+		"status":   ss,
 	})
 }
 
@@ -188,7 +192,9 @@ func (a *App) usageClearHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func (a *App) packsListHandler(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +226,9 @@ func (a *App) packsImportHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"manifest": m, "status": st.Status()})
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, map[string]any{"manifest": m, "status": ss})
 }
 
 func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +254,9 @@ func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func (a *App) packsActionHandler(action string) http.HandlerFunc {
@@ -281,7 +291,9 @@ func (a *App) packsActionHandler(action string) http.HandlerFunc {
 			fail(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, st.Status())
+		ss := st.Status()
+		a.root().setStoreStatusCache(ss)
+		writeJSON(w, 200, ss)
 	}
 }
 
@@ -333,6 +345,7 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, strings.ToLower(err.Error()))
 		return
 	}
+	a.root().invalidateStoreStatusCache()
 	writeJSON(w, 200, map[string]any{"revision": rev, "unchanged": unchanged})
 }
 
@@ -375,7 +388,9 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func isStandardDataDir(currentDataDir string) bool {

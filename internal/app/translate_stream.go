@@ -56,11 +56,12 @@ func (pq *priorityQueue) Pop() any {
 }
 
 type prioritySemaphore struct {
-	mu      sync.Mutex
-	limit   int
-	active  int
-	seq     int64
-	waiters priorityQueue
+	mu       sync.Mutex
+	limit    int
+	active   int
+	seq      int64
+	waiters  priorityQueue
+	onChange func()
 }
 
 func newPrioritySemaphore() *prioritySemaphore {
@@ -97,9 +98,16 @@ func (s *prioritySemaphore) setLimit(limit int) {
 		limit = 1
 	}
 	s.mu.Lock()
+	changed := s.limit != limit
+	prevActive := s.active
 	s.limit = limit
 	s.wakeLocked()
+	changed = changed || s.active != prevActive
+	cb := s.onChange
 	s.mu.Unlock()
+	if changed && cb != nil {
+		cb()
+	}
 }
 
 func (s *prioritySemaphore) snapshot() (limit, active, waiting int) {
@@ -114,7 +122,6 @@ func (s *prioritySemaphore) snapshot() (limit, active, waiting int) {
 // reserve takes a place in line immediately, so places reserved in order are served in that order within a priority.
 func (s *prioritySemaphore) reserve(priority int) *priorityWaiter {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.seq++
 	w := &priorityWaiter{
 		priority: priority,
@@ -125,9 +132,19 @@ func (s *prioritySemaphore) reserve(priority int) *priorityWaiter {
 	if s.active < s.effectiveLimitLocked() && len(s.waiters) == 0 {
 		s.active++
 		close(w.ready)
+		cb := s.onChange
+		s.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
 		return w
 	}
 	heap.Push(&s.waiters, w)
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return w
 }
 
@@ -136,7 +153,11 @@ func (s *prioritySemaphore) cancel(w *priorityWaiter) {
 	s.mu.Lock()
 	if w.index >= 0 {
 		heap.Remove(&s.waiters, w.index)
+		cb := s.onChange
 		s.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
 		return
 	}
 	s.mu.Unlock()
@@ -163,7 +184,11 @@ func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter) error {
 		s.mu.Lock()
 		if w.index >= 0 {
 			heap.Remove(&s.waiters, w.index)
+			cb := s.onChange
 			s.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
 			return ctx.Err()
 		}
 		s.mu.Unlock()
@@ -178,16 +203,26 @@ func (s *prioritySemaphore) release() {
 	s.mu.Lock()
 	s.active--
 	s.wakeLocked()
+	cb := s.onChange
 	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 func (a *App) ensureLocalSemaphore() *prioritySemaphore {
+	root := a.root()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.localSem == nil {
-		a.localSem = newPrioritySemaphore()
+		sem := newPrioritySemaphore()
+		sem.onChange = func() {
+			root.markLiveDirty()
+		}
+		a.localSem = sem
 	}
-	return a.localSem
+	sem := a.localSem
+	a.mu.Unlock()
+	return sem
 }
 
 func (a *App) effectiveSequences() int {
@@ -593,6 +628,18 @@ func getAppInflight(root *App) *appInflightTable {
 	tbl := &appInflightTable{calls: make(map[string]*inflightTranslation)}
 	actual, _ := inflightRegistry.LoadOrStore(root, tbl)
 	return actual.(*appInflightTable)
+}
+
+func inflightUniqueCount(root *App) int {
+	v, ok := inflightRegistry.Load(root)
+	if !ok {
+		return 0
+	}
+	tbl := v.(*appInflightTable)
+	tbl.mu.Lock()
+	n := len(tbl.calls)
+	tbl.mu.Unlock()
+	return n
 }
 
 func (a *App) registerTabStream(ctx context.Context, tabID int, sessionID string) (context.Context, func()) {
@@ -1367,8 +1414,11 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		inflightTbl.mu.Lock()
 		if inflightTbl.calls[flightKey] == call {
 			delete(inflightTbl.calls, flightKey)
+			inflightTbl.mu.Unlock()
+			root.markLiveDirty()
+		} else {
+			inflightTbl.mu.Unlock()
 		}
-		inflightTbl.mu.Unlock()
 		close(call.done)
 	}
 
@@ -1502,6 +1552,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				}
 				inflightTbl.calls[flightKey] = call
 				inflightTbl.mu.Unlock()
+				root.markLiveDirty()
 				flights[i] = groupFlight{idx: i, flightKey: flightKey, call: call, flightCtx: flightCtx, flightCancel: flightCancel}
 				batchCandidates = append(batchCandidates, i)
 			}
@@ -1950,6 +2001,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					}
 					inflightTbl.calls[flightKey] = call
 					inflightTbl.mu.Unlock()
+					root.markLiveDirty()
 
 					leaderPlace := place
 					place = nil
