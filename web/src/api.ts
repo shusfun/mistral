@@ -1,12 +1,28 @@
 import { confirmAction } from "@shared/design-system";
+import { resolveExchangeHash } from "./long-task";
 
 export class ApiError extends Error {
   status: number;
   raw?: string;
-  constructor(code: string, status = 0, raw?: string) {
+  conflictKind?: string;
+  conflictId?: string;
+  activeRequests?: number;
+  constructor(
+    code: string,
+    status = 0,
+    raw?: string,
+    extra?: {
+      conflictKind?: string;
+      conflictId?: string;
+      activeRequests?: number;
+    },
+  ) {
     super(code);
     this.status = status;
     this.raw = raw;
+    this.conflictKind = extra?.conflictKind;
+    this.conflictId = extra?.conflictId;
+    this.activeRequests = extra?.activeRequests;
   }
 }
 
@@ -166,7 +182,20 @@ export async function api<T = any>(
     if (response.status === 401 && !options.suppressAuthTrigger) {
       onAuthRequiredCallback?.();
     }
-    throw new ApiError(code, response.status, data?.error?.detail);
+    throw new ApiError(code, response.status, data?.error?.detail, {
+      conflictKind:
+        typeof data?.error?.conflict_kind === "string"
+          ? data.error.conflict_kind
+          : undefined,
+      conflictId:
+        typeof data?.error?.conflict_id === "string"
+          ? data.error.conflict_id
+          : undefined,
+      activeRequests:
+        typeof data?.error?.active_requests === "number"
+          ? data.error.active_requests
+          : undefined,
+    });
   }
 
   return data as T;
@@ -175,30 +204,22 @@ export async function api<T = any>(
 // M-S02: Exchange one-time #exchange=<code> fragment into HttpOnly SameSite=Strict session cookie and scrub URL
 export async function consumeUrlExchangeCode(): Promise<string | null> {
   if (typeof window === "undefined") return null;
-  const rawHash = window.location.hash.replace(/^#/, "");
-  if (!rawHash.includes("exchange=")) return null;
-
-  const params = new URLSearchParams(rawHash);
-  const code = params.get("exchange");
-  const uiTarget = params.get("ui");
-  if (!code) return null;
+  const resolved = resolveExchangeHash(window.location.hash);
+  if (!resolved) return null;
 
   // Immediately scrub code from location bar and browser history
-  const nextHash = uiTarget
-    ? `#instances/${encodeURIComponent(uiTarget)}`
-    : "#overview";
   history.replaceState(
     null,
     "",
-    window.location.pathname + window.location.search + nextHash,
+    window.location.pathname + window.location.search + resolved.nextHash,
   );
 
   await api(
     "/api/v1/session/exchange",
-    { code },
+    { code: resolved.code },
     { suppressAuthTrigger: true },
   );
-  return nextHash;
+  return resolved.nextHash;
 }
 
 // --- Wails v3 Native Bridge (M-08, M-22, M-VC) ---

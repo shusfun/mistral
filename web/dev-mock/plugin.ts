@@ -93,6 +93,17 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let mockOcrMode: "real" | "installed" | "missing" = "real";
   let mockOcrSampleId: string | null = null;
   let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string; sample?: string }[] = [];
+  const mockSseClients = new Set<ServerResponse>();
+  const closeMockSse = () => {
+    for (const client of mockSseClients) {
+      try {
+        client.end();
+      } catch {
+        // ignore
+      }
+    }
+    mockSseClients.clear();
+  };
 
   const samplesDir = nodePath.resolve(import.meta.dirname, "ocr-samples");
   type MockOcrSample = {
@@ -138,50 +149,115 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return null;
     }
   };
-  const offlineFallbackStatus = () => ({
-    status: {
-      state: "stopped",
-      backend: "cpu",
-      model: "mock-local-model",
-      revision: "mock",
-      updated_at: new Date().toISOString(),
-      active: 0,
-      requests: 0,
+  const isOpsScenario = () => state.scenario.startsWith("ops_");
+  const mockEngineAsset = (backendReq: string) => {
+    const resolved =
+      backendReq === "auto" ? "cuda" : backendReq || "cpu";
+    const pkg =
+      resolved === "cuda"
+        ? "mistralrs-cuda-x86_64-pc-windows-msvc.zip"
+        : "mistralrs-cpu-x86_64-pc-windows-msvc.zip";
+    return {
+      engine: {
+        id: pkg,
+        kind: "engine",
+        version: "v0.9.5",
+        backend: resolved,
+        source: "supplement",
+        size: resolved === "cuda" ? 48 * 1024 * 1024 : 32.6 * 1024 * 1024,
+        sha256: "mock-sha256",
+      },
+      backend_requested: backendReq || "auto",
+      backend_resolved: resolved,
+      backend_reason: backendReq === "auto" || !backendReq ? "cuda_detected" : "explicit",
+      backend_gpu: backendReq === "auto" || !backendReq ? "NVIDIA GeForce RTX 3070" : "",
+    };
+  };
+  const mockCatalogModels = [
+    {
+      id: "HY-MT1.5-1.8B-Q4_K_M.gguf",
+      kind: "model",
+      version: "a1b2c3d4e5f6",
+      format: "gguf",
+      source: "huggingface",
+      repository: "tencent/HY-MT1.5-1.8B-GGUF",
+      size: 1138 * 1024 * 1024,
+      sha256: "mock-hy-mt",
+      recommended: true,
     },
-    settings: {
-      theme: "light",
-      language: "zh-CN",
-      backend: "auto",
-      model: "mock-local-model",
-      auto_start: false,
-      idle_minutes: 10,
-      engine: "mock",
-      default_target_lang: "zh-CN",
-      cloud_image_confirmed: true,
+    {
+      id: "Qwen3-4B-Q4_K_M.gguf",
+      kind: "model",
+      version: "f9e8d7c6b5a4",
+      format: "gguf",
+      source: "huggingface",
+      repository: "tencent/HY-MT1.5-1.8B-GGUF",
+      size: 2490 * 1024 * 1024,
+      sha256: "mock-qwen3-4b",
     },
-    recovered_from_backup: false,
-    temp_storage: { files: 0, bytes: 0 },
-    ocr: {
-      installed: mockOcrMode === "installed",
-      running: false,
-      state: mockOcrMode === "installed" ? "ready" : "missing",
-      download_bytes: 0,
-      disk_bytes: 0,
-      engine: "rapidocr",
-      license: "Apache-2.0",
-      platform_capture: false,
+    {
+      id: "Qwen3-8B-Q4_K_M.gguf",
+      kind: "model",
+      version: "123456789abc",
+      format: "gguf",
+      source: "huggingface",
+      repository: "tencent/HY-MT1.5-1.8B-GGUF",
+      size: 5020 * 1024 * 1024,
+      sha256: "mock-qwen3-8b",
     },
-    operations: [],
-    platform: "windows",
-    version: "0.2.2-mock",
-    model_revision: "mock",
-    deployment_revision: "mock",
-    deployments: [],
-    endpoint: "http://127.0.0.1:19852",
-    selected_backend: "cpu",
-    ...overrides(),
-    extension: extensionOverride({}),
-  });
+  ];
+  const offlineFallbackStatus = () => {
+    const installed = state.installedModels || [];
+    const hasEng = isOpsScenario() ? Boolean(state.engineInstalled) : true;
+    const hasModel = isOpsScenario() ? installed.length > 0 : true;
+    const selectedBackend = state.backend === "auto" || !state.backend ? "cuda" : state.backend;
+    return {
+      status: {
+        state: "stopped",
+        backend: selectedBackend,
+        model: hasModel ? installed[0]?.id || "HY-MT1.5-1.8B-Q4_K_M.gguf" : "",
+        revision: hasModel ? installed[0]?.version || "mock" : "",
+        updated_at: new Date().toISOString(),
+        active: 0,
+        requests: 0,
+      },
+      settings: {
+        theme: "light",
+        language: "zh-CN",
+        backend: state.backend || "auto",
+        model: hasModel ? installed[0]?.id || "HY-MT1.5-1.8B-Q4_K_M.gguf" : "",
+        model_version: hasModel ? installed[0]?.version || "" : "",
+        auto_start: true,
+        idle_minutes: 30,
+        engine: hasEng ? "mistralrs-cuda" : "",
+        engine_version: hasEng ? "v0.9.5" : "",
+        default_target_lang: "zh-CN",
+        cloud_image_confirmed: true,
+      },
+      recovered_from_backup: false,
+      temp_storage: { files: 0, bytes: 0 },
+      ocr: state.ocrOverride || {
+        installed: mockOcrMode === "installed",
+        running: false,
+        state: mockOcrMode === "installed" ? "ready" : "missing",
+        download_bytes: 148 * 1024 * 1024,
+        disk_bytes: 0,
+        engine: "RapidOCR PP-OCRv4",
+        license: "Apache-2.0",
+        platform_capture: true,
+      },
+      operations: state.operations || [],
+      platform: "windows/amd64",
+      version: "0.2.3",
+      model_revision: hasModel ? installed[0]?.version || "mock" : "",
+      deployment_revision: "mock",
+      deployments: state.deployments || [],
+      endpoint: "http://127.0.0.1:19852",
+      selected_backend: selectedBackend,
+      ...overrides(),
+      extension: extensionOverride({}),
+    };
+  };
 
   const mockLimits = {
     max_segments: 256,
@@ -274,6 +350,9 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     cold_start_fastlane: state.coldStartFastlane,
     cache_fallback_any: state.cacheFallbackAny,
     route_health: c3HealthView(),
+    ...(state.operations ? { operations: state.operations } : {}),
+    ...(state.deployments ? { deployments: state.deployments } : {}),
+    ...(state.ocrOverride ? { ocr: state.ocrOverride } : {}),
   });
 
   const extensionOverride = (real: any) => ({
@@ -318,6 +397,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         return true;
       }
       state = createState(name as ScenarioName);
+      closeMockSse();
       send(res, 200, { ok: true, current: name });
       return true;
     }
@@ -372,6 +452,131 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       } else {
         send(res, 200, { engine: "mock", features: {}, limits: mockLimits });
       }
+      return true;
+    }
+
+    if (path === "/api/v1/devices" && method === "GET" && isOpsScenario() && state.deviceInfo) {
+      send(res, 200, state.deviceInfo);
+      return true;
+    }
+
+    if (path === "/api/v1/catalog" && method === "GET" && isOpsScenario()) {
+      send(res, 200, {
+        repositories: [
+          { id: "tencent/HY-MT1.5-1.8B-GGUF", description: "推荐翻译模型（GGUF）", format: "gguf" },
+          { id: "Qwen/Qwen3-4B-GGUF", description: "多语言通用大模型", format: "gguf" },
+        ],
+      });
+      return true;
+    }
+
+    if (path === "/api/v1/assets" && method === "GET" && isOpsScenario()) {
+      const backendArg = url.searchParams.get("backend") || state.backend || "auto";
+      send(res, 200, {
+        ...mockEngineAsset(backendArg),
+        models: mockCatalogModels,
+        errors: {},
+      });
+      return true;
+    }
+
+    if (path === "/api/v1/models" && method === "GET" && isOpsScenario()) {
+      send(res, 200, { models: state.installedModels || [] });
+      return true;
+    }
+
+    if (path === "/api/v1/storage/legacy" && method === "GET" && isOpsScenario()) {
+      send(res, 200, { exists: false, path: "", bytes: 0 });
+      return true;
+    }
+
+    if (path === "/api/v1/update/check" && method === "POST" && isOpsScenario()) {
+      const upd = state.updateAvailable;
+      if (upd) {
+        send(res, 200, {
+          current: "0.2.3",
+          available: true,
+          notes: upd.notes,
+          manifest: { version: upd.version, notes: upd.notes },
+        });
+      } else {
+        send(res, 200, { current: "0.2.3", available: false, notes: "" });
+      }
+      return true;
+    }
+
+    if (path === "/api/v1/update/install" && method === "POST" && isOpsScenario()) {
+      const ops = (state.operations ||= []);
+      const op = {
+        id: `op_upd_${Date.now()}`,
+        kind: "update",
+        state: "running" as const,
+        progress: 12 * 1024 * 1024,
+        total: 100 * 1024 * 1024,
+        step: "downloading",
+        asset_kind: "update",
+        asset_id: state.updateAvailable?.version || "0.2.4",
+        trace_id: `t-${Date.now()}`,
+        updated_at: new Date().toISOString(),
+      };
+      ops.unshift(op);
+      send(res, 202, op);
+      return true;
+    }
+
+    if (path === "/api/v1/update/restart" && method === "POST" && isOpsScenario()) {
+      send(res, 202, { ok: true });
+      return true;
+    }
+
+    if (path === "/api/v1/ocr/install" && method === "POST" && isOpsScenario()) {
+      const body = parseJSON<{ source?: string }>(await readBody(req));
+      const ops = (state.operations ||= []);
+      const op = {
+        id: `op_ocr_${Date.now()}`,
+        kind: "ocr_install",
+        state: "running" as const,
+        progress: 16 * 1024 * 1024,
+        total: 148 * 1024 * 1024,
+        step: "downloading",
+        source: body?.source || "",
+        trace_id: `t-${Date.now()}`,
+        updated_at: new Date().toISOString(),
+      };
+      ops.unshift(op);
+      send(res, 202, op);
+      return true;
+    }
+
+    if (path === "/api/v1/assets/install" && method === "POST" && isOpsScenario()) {
+      const body = parseJSON<{ kind?: string; id?: string; repository?: string }>(await readBody(req));
+      const ops = (state.operations ||= []);
+      const op = {
+        id: `op_inst_${Date.now()}`,
+        kind: "install",
+        state: "running" as const,
+        progress: 8 * 1024 * 1024,
+        total: 1138 * 1024 * 1024,
+        step: "downloading",
+        asset_kind: body?.kind || "model",
+        asset_id: body?.id || "",
+        repository: body?.repository || "",
+        trace_id: `t-${Date.now()}`,
+        updated_at: new Date().toISOString(),
+      };
+      ops.unshift(op);
+      send(res, 202, op);
+      return true;
+    }
+
+    if (path === "/api/v1/tasks/cancel" && method === "POST" && isOpsScenario()) {
+      const body = parseJSON<{ id?: string }>(await readBody(req));
+      const op = (state.operations || []).find((o) => o.id === body?.id);
+      if (op && op.state === "running") {
+        op.state = "cancelled";
+        op.updated_at = new Date().toISOString();
+      }
+      send(res, 200, { ok: true });
       return true;
     }
 
@@ -595,6 +800,10 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/status" && method === "GET") {
+      if (isOpsScenario()) {
+        send(res, 200, offlineFallbackStatus());
+        return true;
+      }
       const upstream = await forwardJSON(backend, req).catch(() => null);
       if (!upstream) {
         send(res, 200, offlineFallbackStatus());
@@ -618,6 +827,24 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/events" && method === "GET") {
+      if (isOpsScenario()) {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders?.();
+        mockSseClients.add(res);
+        res.write(`event: status\ndata: ${JSON.stringify(offlineFallbackStatus())}\n\n`);
+        const keep = setInterval(() => {
+          if (res.writableEnded || res.destroyed) clearInterval(keep);
+          else res.write(": keepalive\n\n");
+        }, 15000);
+        res.on("close", () => {
+          clearInterval(keep);
+          mockSseClients.delete(res);
+        });
+        return true;
+      }
       const abort = new AbortController();
       res.on("close", () => abort.abort());
       const upstream = await fetch(backend + req.url, { headers: upstreamHeaders(req), signal: abort.signal }).catch(() => null);
@@ -908,6 +1135,14 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     if (path === "/api/v1/settings" && method === "POST") {
       const raw = await readBody(req);
       const body = parseJSON<Record<string, unknown>>(raw);
+      if (body && isOpsScenario() && typeof body.backend === "string") {
+        state.backend = body.backend as MockState["backend"];
+        delete body.backend;
+        if (!Object.keys(body).length) {
+          send(res, 200, { ok: true });
+          return true;
+        }
+      }
       if (body && typeof body.cache_fallback_any === "boolean") {
         state.cacheFallbackAny = body.cache_fallback_any;
         delete body.cache_fallback_any;

@@ -7,6 +7,13 @@ import type {
   ClientPairingTicket,
   RouteHealth,
 } from "../src/llm-types";
+import type {
+  CatalogAsset,
+  DeploymentView,
+  DeviceInfoResponse,
+  OCRStatus,
+  OperationItem,
+} from "../src/types";
 
 export const SCENARIOS = {
   mixed: "混合：冷却、失败、无 Key、停用、拉不到模型、多客户端在线与离线",
@@ -15,6 +22,10 @@ export const SCENARIOS = {
   full: "缓存接近预算上限",
   pairing: "有待审批的配对请求",
   loading: "接口延迟 6 秒返回（看骨架屏）",
+  ops_running: "长任务进行中：更新/OCR/引擎/模型/部署准备",
+  ops_failed: "长任务失败：更新/OCR/模型/部署失败与折叠详情",
+  ops_pending_restart: "更新待重启：pending_restart 与更新说明",
+  ops_uninstalled: "未装运行时与模型：首次引导与按钮禁用",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -32,6 +43,15 @@ export interface MockState {
   /** 这些渠道拉模型列表时失败。 */
   modelFetchFails: Set<string>;
   delayMs: number;
+  // V2-F1 长任务 mock 状态
+  operations?: OperationItem[];
+  deployments?: DeploymentView[];
+  installedModels?: CatalogAsset[];
+  engineInstalled?: boolean;
+  backend?: "auto" | "cpu" | "cuda" | "metal";
+  ocrOverride?: OCRStatus;
+  updateAvailable?: { version: string; notes: string } | null;
+  deviceInfo?: DeviceInfoResponse;
 }
 
 const MB = 1024 * 1024;
@@ -180,6 +200,345 @@ export function createState(scenario: ScenarioName): MockState {
       // 足够拍到骨架屏，又不会长期占住浏览器的同主机连接。
       state.delayMs = 6_000;
       break;
+    case "ops_running":
+    case "ops_failed":
+    case "ops_pending_restart":
+    case "ops_uninstalled": {
+      const defModel = "HY-MT1.5-1.8B-Q4_K_M.gguf";
+      state.backend = "auto";
+      state.updateAvailable = {
+        version: "0.2.4",
+        notes:
+          "- 新增更新、OCR、运行时与模型下载的就地进度与取消\n- 修复自动后端在 Windows 检测到 NVIDIA CUDA 时误选 CPU\n- 优化任务记录定位，支持折叠技术详情与精确冲突重试",
+      };
+      state.deviceInfo = {
+        os: "windows",
+        arch: "amd64",
+        cpu: true,
+        metal: false,
+        cuda: true,
+        cpu_cores: 16,
+        memory: "32.0 GiB",
+        memory_available: "19.4 GiB",
+        memory_bytes: 32 * 1024 * MB,
+        available_bytes: 19.4 * 1024 * MB,
+        gpus: ["NVIDIA GeForce RTX 3070"],
+        gpu_details: [
+          {
+            name: "NVIDIA GeForce RTX 3070",
+            driver: "621.47",
+            total_bytes: 8 * 1024 * MB,
+            available_bytes: 6.4 * 1024 * MB,
+          },
+        ],
+      };
+      const baseDep: DeploymentView = {
+        id: defModel,
+        default: true,
+        model: defModel,
+        model_version: "a1b2c3d4e5f6",
+        backend: "cuda",
+        auto_start: true,
+        idle_minutes: 30,
+        tuning: { context: 4096, sequences: 1 },
+        fingerprint: "mock-fp-default",
+        status: {
+          state: "stopped",
+          backend: "cuda",
+          model: defModel,
+          revision: scenario === "ops_uninstalled" ? "" : "a1b2c3d4e5f6",
+          updated_at: iso(-60_000),
+          active: 0,
+          requests: 12,
+        },
+      };
+      const namedDep: DeploymentView = {
+        id: "fast-slot",
+        default: false,
+        model: "Qwen3-4B-Q4_K_M.gguf",
+        model_version: "f9e8d7c6b5a4",
+        backend: "cuda",
+        auto_start: false,
+        idle_minutes: 15,
+        tuning: { context: 8192, sequences: 2 },
+        fingerprint: "mock-fp-fast",
+        status: {
+          state: scenario === "ops_pending_restart" ? "running" : "stopped",
+          backend: "cuda",
+          model: "Qwen3-4B-Q4_K_M.gguf",
+          revision: "f9e8d7c6b5a4",
+          updated_at: iso(-30_000),
+          active: 0,
+          requests: 38,
+        },
+      };
+
+      if (scenario === "ops_uninstalled") {
+        state.engineInstalled = false;
+        state.installedModels = [];
+        state.deployments = [{ ...baseDep, model: "", model_version: "" }];
+        state.operations = [];
+        state.ocrOverride = {
+          installed: false,
+          running: false,
+          state: "missing",
+          download_bytes: 148 * MB,
+          disk_bytes: 0,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
+      } else if (scenario === "ops_running") {
+        state.engineInstalled = true;
+        state.installedModels = [];
+        state.deployments = [baseDep, namedDep];
+        state.ocrOverride = {
+          installed: false,
+          running: false,
+          state: "missing",
+          download_bytes: 148 * MB,
+          disk_bytes: 0,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
+        state.operations = [
+          {
+            id: "op_upd_run",
+            kind: "update",
+            state: "running",
+            progress: 42 * MB,
+            total: 100 * MB,
+            step: "downloading",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            trace_id: "t-upd-run",
+            updated_at: iso(-2_000),
+          },
+          {
+            id: "op_ocr_run",
+            kind: "ocr_install",
+            state: "running",
+            progress: 81 * MB,
+            total: 148 * MB,
+            step: "downloading",
+            source: "settings",
+            trace_id: "t-ocr-run",
+            updated_at: iso(-3_000),
+          },
+          {
+            id: "op_eng_run",
+            kind: "install",
+            state: "running",
+            progress: 14 * MB,
+            total: 32.6 * MB,
+            step: "downloading",
+            asset_kind: "engine",
+            asset_id: "mistralrs-cuda-x86_64-pc-windows-msvc.zip",
+            trace_id: "t-eng-run",
+            updated_at: iso(-4_000),
+          },
+          {
+            id: "op_mdl_run",
+            kind: "install",
+            state: "running",
+            progress: 640 * MB,
+            total: 1138 * MB,
+            step: "downloading",
+            asset_kind: "model",
+            asset_id: defModel,
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            trace_id: "t-mdl-run",
+            updated_at: iso(-5_000),
+          },
+          {
+            id: "op_prep_run",
+            kind: "prepare",
+            state: "running",
+            progress: 365 * MB,
+            total: 1138 * MB,
+            step: "preparing_model",
+            deployment_id: defModel,
+            prepare: { id: "", model: defModel, backend: "auto", start: true },
+            trace_id: "t-prep-run",
+            updated_at: iso(-6_000),
+          },
+          {
+            id: "op_fb_old",
+            kind: "fallback_cpu",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "starting",
+            deployment_id: "fast-slot",
+            error: "engine_start_failed",
+            detail: "CUDA initialization failed: out of memory (exit code 101)",
+            trace_id: "t-fb-old",
+            updated_at: iso(-600_000),
+          },
+        ];
+      } else if (scenario === "ops_failed") {
+        state.engineInstalled = true;
+        state.installedModels = [
+          {
+            id: "Qwen3-4B-Q4_K_M.gguf",
+            kind: "model",
+            version: "f9e8d7c6b5a4",
+            format: "gguf",
+            source: "huggingface",
+            size: 2490 * MB,
+            sha256: "deadbeef",
+          },
+        ];
+        state.deployments = [baseDep, namedDep];
+        state.ocrOverride = {
+          installed: false,
+          running: false,
+          state: "missing",
+          download_bytes: 148 * MB,
+          disk_bytes: 0,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
+        state.operations = [
+          {
+            id: "op_upd_fail",
+            kind: "update",
+            state: "failed",
+            progress: 18 * MB,
+            total: 100 * MB,
+            step: "downloading",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            error: "update_download_failed",
+            detail: "GET https://example.com/release.zip: dial tcp timeout after 30s",
+            trace_id: "t-upd-fail",
+            updated_at: iso(-12_000),
+          },
+          {
+            id: "op_ocr_fail",
+            kind: "ocr_install",
+            state: "failed",
+            progress: 24 * MB,
+            total: 148 * MB,
+            step: "downloading",
+            source: "settings",
+            error: "download_connection_failed",
+            detail: "connection reset by peer while fetching rapidocr-bundle.zip",
+            trace_id: "t-ocr-fail",
+            updated_at: iso(-30_000),
+          },
+          {
+            id: "op_mdl_fail",
+            kind: "install",
+            state: "failed",
+            progress: 310 * MB,
+            total: 1138 * MB,
+            step: "verifying",
+            asset_kind: "model",
+            asset_id: defModel,
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            error: "sha256_mismatch",
+            detail: "expected 8f12aa... got 0c93ff... in part chunk 4",
+            trace_id: "t-mdl-fail",
+            updated_at: iso(-45_000),
+          },
+          {
+            id: "op_prep_fail",
+            kind: "prepare",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "preparing_engine",
+            deployment_id: defModel,
+            prepare: { id: "", model: defModel, backend: "auto", start: true },
+            error: "engine_start_failed",
+            detail: "exit status 1: libcublasLt.so not found",
+            trace_id: "t-prep-fail",
+            updated_at: iso(-90_000),
+          },
+          {
+            id: "op_eng_ok",
+            kind: "install",
+            state: "success",
+            progress: 32.6 * MB,
+            total: 32.6 * MB,
+            step: "ready",
+            asset_kind: "engine",
+            asset_id: "mistralrs-cuda-x86_64-pc-windows-msvc.zip",
+            trace_id: "t-eng-ok",
+            updated_at: iso(-300_000),
+          },
+        ];
+      } else {
+        // ops_pending_restart
+        state.engineInstalled = true;
+        state.installedModels = [
+          {
+            id: defModel,
+            kind: "model",
+            version: "a1b2c3d4e5f6",
+            format: "gguf",
+            source: "huggingface",
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            size: 1138 * MB,
+            sha256: "abc123",
+          },
+        ];
+        state.deployments = [baseDep, namedDep];
+        state.ocrOverride = {
+          installed: true,
+          running: true,
+          state: "ready",
+          download_bytes: 148 * MB,
+          disk_bytes: 292 * MB,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
+        state.operations = [
+          {
+            id: "op_upd_ready",
+            kind: "update",
+            state: "pending_restart",
+            progress: 100 * MB,
+            total: 100 * MB,
+            step: "ready_to_restart",
+            asset_kind: "update",
+            asset_id: "0.2.4",
+            detail: "v0.2.4",
+            trace_id: "t-upd-ready",
+            updated_at: iso(-5_000),
+          },
+          {
+            id: "op_mdl_done",
+            kind: "install",
+            state: "success",
+            progress: 1138 * MB,
+            total: 1138 * MB,
+            step: "ready",
+            asset_kind: "model",
+            asset_id: defModel,
+            repository: "tencent/HY-MT1.5-1.8B-GGUF",
+            trace_id: "t-mdl-done",
+            updated_at: iso(-120_000),
+          },
+          {
+            id: "op_ocr_done",
+            kind: "ocr_install",
+            state: "success",
+            progress: 148 * MB,
+            total: 148 * MB,
+            step: "ready",
+            source: "settings",
+            trace_id: "t-ocr-done",
+            updated_at: iso(-240_000),
+          },
+        ];
+      }
+      break;
+    }
   }
   return state;
 }
