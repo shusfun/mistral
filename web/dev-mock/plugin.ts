@@ -138,6 +138,19 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return null;
     }
   };
+  const offlineSettings: Record<string, unknown> = {
+    theme: "dark",
+    language: "zh-CN",
+    backend: "auto",
+    model: "mock-local-model",
+    auto_start: false,
+    idle_minutes: 10,
+    max_running_deployments: 0,
+    engine: "mock",
+    default_target_lang: "zh-CN",
+    cloud_image_confirmed: true,
+    cache_budget_bytes: 256 * 1024 * 1024,
+  };
   const offlineFallbackStatus = () => ({
     status: {
       state: "stopped",
@@ -148,17 +161,7 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       active: 0,
       requests: 0,
     },
-    settings: {
-      theme: "light",
-      language: "zh-CN",
-      backend: "auto",
-      model: "mock-local-model",
-      auto_start: false,
-      idle_minutes: 10,
-      engine: "mock",
-      default_target_lang: "zh-CN",
-      cloud_image_confirmed: true,
-    },
+    settings: { ...offlineSettings, cache_fallback_any: state.cacheFallbackAny },
     recovered_from_backup: false,
     temp_storage: { files: 0, bytes: 0 },
     ocr: {
@@ -705,9 +708,16 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         has_key: draft.api_key === null ? false : draft.api_key ? true : existing?.has_key ?? false,
         model: draft.kind === "llm" ? draft.model.trim() : undefined,
         enabled: draft.enabled,
-        detected: existing?.detected,
-        models: existing?.models,
-        params: draft.params || existing?.params || { temperature: 0, max_tokens: 0, disable_thinking: true },
+        detected: draft.detected ? { ...(existing?.detected || {}), ...draft.detected } : existing?.detected,
+        models: draft.models ?? existing?.models,
+        params: draft.params
+          ? {
+              temperature: draft.params.temperature ?? 0,
+              temperature_set: Boolean(draft.params.temperature_set),
+              max_tokens: draft.params.max_tokens ?? 0,
+              disable_thinking: draft.params.disable_thinking ?? true,
+            }
+          : existing?.params || { temperature: 0, temperature_set: false, max_tokens: 0, disable_thinking: true },
       };
       if (existing) {
         Object.assign(existing, next);
@@ -758,7 +768,16 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         if (body.api_key?.includes("bad-key")) {
           return fail(res, 502, "cloud_auth_rejected", "HTTP 401 Invalid API key"), true;
         }
-        const ids = ["claude-haiku-5-5", "claude-sonnet-5-5", "gpt-5.4-mini", "gemini-3-flash"];
+        const ids = [
+          "claude-haiku-5-5",
+          "claude-sonnet-5-5",
+          "forbidden-model",
+          "quota-model",
+          "param-fail-model",
+          "rate-limit-model",
+          "gpt-5.4-mini",
+          "gemini-3-flash",
+        ];
         send(res, 200, { ok: true, models: { fetched_at: new Date().toISOString(), items: ids.map((id) => ({ id, status: "untested" })) } });
         return true;
       }
@@ -777,9 +796,21 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       }
       if (effectiveKind !== "llm") return fail(res, 400, "models_not_supported"), true;
       if (!hasOverride && state.modelFetchFails.has(ch.id)) {
-        return fail(res, 502, "models_fetch_failed", "GET https://gateway.example.com/v1/models → 502 Bad Gateway"), true;
+        return fail(res, 502, "models_fetch_failed", "Bad Gateway"), true;
       }
-      const fetched = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "gpt-5.4-mini", "gpt-5.4", "gemini-3-flash", "deepseek-v4"];
+      const fetched = [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "forbidden-model",
+        "quota-model",
+        "param-fail-model",
+        "rate-limit-model",
+        "gpt-5.4-mini",
+        "gpt-5.4",
+        "gemini-3-flash",
+        "deepseek-v4",
+      ];
       if (hasOverride) {
         // C2 ③ 带覆盖字段：一律不落盘，不带 channel 视图。
         send(res, 200, {
@@ -800,9 +831,53 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
 
     if (path === "/api/v1/channels/test" && method === "POST") {
       const body = parseJSON<{ id?: string; model?: string; kind?: string; protocol?: string; base_url?: string; api_key?: string }>(await readBody(req));
+      const simulateModelProbe = (modelId: string, latencyMs: number, proto?: string) => {
+        if (modelId === "forbidden-model") {
+          return {
+            ok: false,
+            latency_ms: latencyMs,
+            error: "cloud_upstream_forbidden",
+            detail: "Upstream access forbidden, please contact administrator",
+          };
+        }
+        if (modelId === "quota-model") {
+          return {
+            ok: false,
+            latency_ms: latencyMs,
+            error: "cloud_quota_exhausted",
+            detail: "Insufficient quota",
+          };
+        }
+        if (modelId === "param-fail-model") {
+          return {
+            ok: false,
+            latency_ms: latencyMs,
+            error: "cloud_param_unsupported",
+            detail: "claude-haiku-5-5 does not support non-default temperature",
+          };
+        }
+        if (modelId === "rate-limit-model") {
+          return {
+            ok: false,
+            latency_ms: latencyMs,
+            error: "cloud_rate_limited",
+            detail: "Too many requests, please retry later",
+          };
+        }
+        if (modelId === "claude-haiku-5-5" || modelId === "adapt-temp-model") {
+          return {
+            ok: true,
+            protocol: proto,
+            latency_ms: latencyMs,
+            sample: "你好，世界。",
+            adaptations: ["omit_temperature"],
+          };
+        }
+        return null;
+      };
       if (!body?.id && body?.kind) {
         // C2 ① 草稿测试：不落盘，只回结果。
-        await sleep(600);
+        await sleep(500);
         if (!body.api_key?.trim()) {
           return fail(res, 400, body.kind === "deepl" ? "deepl_key_required" : "cloud_key_required"), true;
         }
@@ -811,12 +886,13 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
             ok: false,
             latency_ms: 210,
             error: body.kind === "deepl" ? "deepl_auth_rejected" : "cloud_auth_rejected",
-            detail: "HTTP 401 Invalid API key",
+            detail: "Invalid API key",
           });
           return true;
         }
         const protocol = body.kind === "deepl" ? undefined : body.protocol && body.protocol !== "auto" ? body.protocol : guessProtocol(body.model || "");
-        send(res, 200, { ok: true, protocol, latency_ms: 612, sample: "你好，世界。" });
+        const sim = simulateModelProbe(body.model || "", 420, protocol);
+        send(res, 200, sim ?? { ok: true, protocol, latency_ms: 612, sample: "你好，世界。" });
         return true;
       }
       const ch = state.channels.find((c) => c.id === body?.id);
@@ -830,12 +906,21 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       const effectiveProtocol = body?.protocol || ch.protocol;
       const effectiveHasKey = Boolean(body?.api_key?.trim()) || ch.has_key;
       const model = body?.model || ch.model || "";
-      const latency = 380 + Math.round(Math.random() * 600);
-      await sleep(Math.min(latency, 900));
+      const latency = 380 + Math.round(Math.random() * 400);
+      await sleep(Math.min(latency, 600));
       if (hasOverride) {
         // C2 ③ 带覆盖字段：一律不落盘、不改熔断、不写探测结果。
         if (!effectiveHasKey) {
           send(res, 200, { ok: false, latency_ms: latency, error: effectiveKind === "deepl" ? "deepl_key_required" : "cloud_key_required" });
+          return true;
+        }
+        if (body?.api_key?.includes("bad-key")) {
+          send(res, 200, {
+            ok: false,
+            latency_ms: latency,
+            error: effectiveKind === "deepl" ? "deepl_auth_rejected" : "cloud_auth_rejected",
+            detail: "Invalid API key",
+          });
           return true;
         }
         const protocol =
@@ -844,32 +929,45 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
             : effectiveProtocol && effectiveProtocol !== "auto"
               ? effectiveProtocol
               : guessProtocol(model);
-        send(res, 200, { ok: true, protocol, latency_ms: latency, sample: "你好，世界。" });
+        const sim = simulateModelProbe(model, latency, protocol);
+        send(res, 200, sim ?? { ok: true, protocol, latency_ms: latency, sample: "你好，世界。" });
         return true;
       }
       // C2 ② 无覆盖字段：写回测试结果与探测协议。
+      const protocol = ch.kind === "deepl" ? undefined : ch.protocol && ch.protocol !== "auto" ? ch.protocol : guessProtocol(model);
+      const sim = ch.has_key ? simulateModelProbe(model, latency, protocol) : null;
       const items = ch.models?.items || [];
       const item = items.find((m) => m.id === model);
       const authFailed = state.health[ch.id]?.state === "failed" && ch.has_key;
       const keyMissing = !ch.has_key;
-      const failed = keyMissing || authFailed || item?.status === "failed";
-      const error = keyMissing
-        ? ch.kind === "deepl"
-          ? "deepl_key_required"
-          : "cloud_key_required"
-        : authFailed
+      const failed = sim ? !sim.ok : keyMissing || authFailed || item?.status === "failed";
+      const error = sim
+        ? sim.error
+        : keyMissing
           ? ch.kind === "deepl"
-            ? "deepl_auth_rejected"
-            : "cloud_auth_rejected"
-          : item?.error || "http_404";
-      const detail = failed && !keyMissing ? (authFailed ? "HTTP 403 Invalid API key" : "model_not_found") : undefined;
-      const protocol = ch.kind === "deepl" ? undefined : ch.protocol && ch.protocol !== "auto" ? ch.protocol : guessProtocol(model);
+            ? "deepl_key_required"
+            : "cloud_key_required"
+          : authFailed
+            ? ch.kind === "deepl"
+              ? "deepl_auth_rejected"
+              : "cloud_auth_rejected"
+            : item?.error || "http_404";
+      const detail = sim
+        ? sim.detail
+        : failed && !keyMissing
+          ? authFailed
+            ? "Wrong endpoint or invalid API key"
+            : "model_not_found"
+          : undefined;
       if (!failed && protocol && model) ch.detected = { ...(ch.detected || {}), [model]: protocol };
       if (item) {
         item.status = failed ? "failed" : "ok";
         item.error = failed ? error : undefined;
         item.tested_at = new Date().toISOString();
         item.latency_ms = failed ? undefined : latency;
+        if (!failed && sim && "adaptations" in sim && sim.adaptations) {
+          item.adaptations = [...new Set([...(item.adaptations || []), ...sim.adaptations])];
+        }
       }
       if (!failed && model === ch.model && state.health[ch.id]?.state === "half_open") {
         state.health[ch.id] = { state: "ok" };
@@ -879,7 +977,14 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
         200,
         failed
           ? { ok: false, latency_ms: latency, error, detail, channel: channelView(ch) }
-          : { ok: true, protocol, latency_ms: latency, sample: "你好，世界。", channel: channelView(ch) },
+          : {
+              ok: true,
+              protocol,
+              latency_ms: latency,
+              sample: "你好，世界。",
+              ...(sim && "adaptations" in sim && sim.adaptations ? { adaptations: sim.adaptations } : {}),
+              channel: channelView(ch),
+            },
       );
       return true;
     }
@@ -916,7 +1021,13 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
           return true;
         }
       }
-      const { resp, text } = await forwardJSON(backend, req, body ? Buffer.from(JSON.stringify(body)) : raw);
+      const upstream = await forwardJSON(backend, req, body ? Buffer.from(JSON.stringify(body)) : raw).catch(() => null);
+      if (!upstream) {
+        if (body) Object.assign(offlineSettings, body);
+        send(res, 200, { ok: true });
+        return true;
+      }
+      const { resp, text } = upstream;
       res.statusCode = resp.status;
       res.setHeader("Content-Type", "application/json");
       res.end(text);

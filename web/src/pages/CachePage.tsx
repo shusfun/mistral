@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
   Button,
+  FeedbackBanner,
   IconRefresh,
   IconTrash,
   NumberStepper,
@@ -9,6 +10,7 @@ import {
   StateBlock,
   Switch,
   confirmAction,
+  feedbackStore,
   formatBytes,
   resolveError,
   toast,
@@ -62,9 +64,11 @@ export function CachePage({
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState<string | null>(null);
   const [fallback, setFallback] = useState<boolean>(data.cache_fallback_any ?? data.settings.cache_fallback_any ?? true);
+  const [fallbackError, setFallbackError] = useState<string | null>(null);
   const savedBudgetMiB = Math.round((stats?.budget_bytes || data.settings.cache_budget_bytes || 512 * MiB) / MiB);
   const [budgetMiB, setBudgetMiB] = useState<number>(savedBudgetMiB);
   const [savingBudget, setSavingBudget] = useState(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
 
   const load = async () => {
     setRefreshing(true);
@@ -132,10 +136,14 @@ export function CachePage({
     setClearing(row.scope);
     try {
       await llmApi.clearCache({ scope: row.scope });
+      feedbackStore.clearBanner("cache");
       await Promise.all([load(), onRefresh()]);
-      toast(en ? "Cache cleared." : "已清理。", "success");
+      toast(en ? "Cache cleared." : "已清理。", "success", { dedupeKey: "cache:clear" });
     } catch (err) {
-      toast(resolveError(err, lang).message, "error");
+      feedbackStore.setBanner("cache", {
+        tone: "error",
+        message: `${what}：${resolveError(err, lang).message}`,
+      });
     } finally {
       setClearing(null);
     }
@@ -145,8 +153,8 @@ export function CachePage({
     const ok = await confirmAction({
       title: en ? "Clear all cached translations?" : "清空全部缓存译文？",
       message: en
-        ? "Every model translation is removed and the database file is compacted. Dictionaries and your own revisions are kept."
-        : "所有模型译文都会删除，并压缩数据库文件。词库和你的人工修订会保留。",
+        ? "Every model translation is removed and disk space is reclaimed. Dictionaries and your own revisions are kept."
+        : "所有模型译文都会删除，并释放磁盘空间。词库和你的人工修订会保留。",
       danger: true,
       confirmLabel: en ? "Clear all" : "全部清空",
       lang,
@@ -155,33 +163,54 @@ export function CachePage({
     setClearing("*");
     try {
       await llmApi.clearCache({ all: true });
+      feedbackStore.clearBanner("cache");
       await Promise.all([load(), onRefresh()]);
-      toast(en ? "All cached translations cleared." : "缓存译文已全部清空。", "success");
+      toast(en ? "All cached translations cleared." : "缓存译文已全部清空。", "success", {
+        dedupeKey: "cache:clear",
+      });
     } catch (err) {
-      toast(resolveError(err, lang).message, "error");
+      feedbackStore.setBanner("cache", {
+        tone: "error",
+        message: resolveError(err, lang).message,
+      });
     } finally {
       setClearing(null);
     }
   };
 
   const saveFallback = async (next: boolean) => {
+    setFallbackError(null);
     setFallback(next);
     try {
       await llmApi.setCacheFallback(next);
+      toast(
+        next
+          ? en
+            ? "Fallback cache enabled."
+            : "已开启跨模型回退命中旧译文。"
+          : en
+            ? "Fallback cache disabled."
+            : "已关闭跨模型回退命中旧译文。",
+        "success",
+        { dedupeKey: "cache:fallback" },
+      );
     } catch (err) {
       setFallback(!next);
-      toast(resolveError(err, lang).message, "error");
+      setFallbackError(resolveError(err, lang).message);
     }
   };
 
   const saveBudget = async () => {
+    setBudgetError(null);
     setSavingBudget(true);
     try {
       await api("/api/v1/settings", { cache_budget_bytes: Math.max(32, Math.floor(budgetMiB)) * MiB });
       await Promise.all([onRefresh(), load()]);
-      toast(en ? "Cache limit saved." : "缓存上限已保存。", "success");
+      toast(en ? "Cache limit saved." : "缓存上限已保存。", "success", {
+        dedupeKey: "cache:budget",
+      });
     } catch (err) {
-      toast(resolveError(err, lang).message, "error");
+      setBudgetError(resolveError(err, lang).message);
     } finally {
       setSavingBudget(false);
     }
@@ -280,6 +309,8 @@ export function CachePage({
         }
       />
 
+      <FeedbackBanner scope="cache" lang={lang} />
+
       {loadError && !stats ? (
         <StateBlock kind="failed" title={en ? "Could not read the cache" : "读取缓存失败"} message={loadError} onRetry={() => void load()} lang={lang} />
       ) : (
@@ -364,9 +395,15 @@ export function CachePage({
             <SettingRow
               title={en ? "Reuse translations from other models" : "换模型时回退命中旧译文"}
               description={
-                en
-                  ? "When nothing in the current route has the text cached, use a translation any other model left for the same text. Turn off to only trust the current route."
-                  : "当前路由都没缓存时，借用其它模型或渠道对同一原文留下的译文。关掉后只认当前路由的缓存。"
+                fallbackError ? (
+                  <span class="ui-field-note" data-tone="error" role="alert" style={{ display: "block", marginTop: "4px" }}>
+                    {fallbackError}
+                  </span>
+                ) : en ? (
+                  "When nothing in the current route has the text cached, use a translation any other model left for the same text. Turn off to only trust the current route."
+                ) : (
+                  "当前路由都没缓存时，借用其它模型或渠道对同一原文留下的译文。关掉后只认当前路由的缓存。"
+                )
               }
             >
               <Switch checked={fallback} onChange={(v) => void saveFallback(v)} />
@@ -374,9 +411,15 @@ export function CachePage({
             <SettingRow
               title={en ? "Cache limit" : "缓存上限"}
               description={
-                en
-                  ? "Past this size, the least recently used model translations are removed. Dictionaries and revisions never are."
-                  : "超过后先淘汰最久没用到的模型译文；词库和人工修订不会被淘汰。"
+                budgetError ? (
+                  <span class="ui-field-note" data-tone="error" role="alert" style={{ display: "block", marginTop: "4px" }}>
+                    {budgetError}
+                  </span>
+                ) : en ? (
+                  "Past this size, the least recently used model translations are removed. Dictionaries and revisions never are."
+                ) : (
+                  "超过后先淘汰最久没用到的模型译文；词库和人工修订不会被淘汰。"
+                )
               }
               controlWidth="medium"
             >
@@ -388,7 +431,10 @@ export function CachePage({
                 max={16384}
                 step={32}
                 value={budgetMiB}
-                onValueInput={(v) => setBudgetMiB(Number(v) || 0)}
+                onValueInput={(v) => {
+                  setBudgetError(null);
+                  setBudgetMiB(Number(v) || 0);
+                }}
               />
               {budgetMiB !== savedBudgetMiB ? (
                 <Button size="sm" variant="primary" busy={savingBudget} onClick={() => void saveBudget()}>

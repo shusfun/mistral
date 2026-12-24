@@ -17,6 +17,8 @@ export interface ChannelModelItem {
   tested_at?: string;
   /** 最近一次测试的延迟；后端没记时为空，界面只显示相对时间。 */
   latency_ms?: number;
+  /** 后端自动适配后记住的参数策略（omit_temperature | max_completion_tokens | omit_thinking | thinking_level）。 */
+  adaptations?: string[];
 }
 
 export interface ChannelModels {
@@ -26,6 +28,8 @@ export interface ChannelModels {
 
 export interface ChannelParams {
   temperature: number;
+  /** false 时请求不发送 temperature（由模型决定）；true 时即使为 0 也发送。 */
+  temperature_set?: boolean;
   max_tokens: number;
   disable_thinking: boolean;
 }
@@ -109,6 +113,7 @@ export interface ChannelTestResult {
   error?: string;
   detail?: string;
   attempts?: ChannelTestAttempt[];
+  adaptations?: string[];
   channel?: ChannelView;
 }
 

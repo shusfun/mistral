@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
+  FeedbackBanner,
   IconPlus,
   IconRefresh,
   IconTrash,
@@ -8,16 +9,21 @@ import {
   Switch,
   confirmAction,
   createRequestGate,
+  feedbackStore,
   resolveError,
   toast,
 } from "@shared/design-system";
 import { ApiError } from "../api";
 import {
   channelPushSignature,
+  classifyChannelErrorTone,
+  coldStartBlockReason,
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+  formatChannelModelLabel,
   formatRouteSummary,
+  normalizeErrorDetail,
   pickLastTest,
   probeErrorMessage,
   type LastTestSummary,
@@ -56,6 +62,13 @@ function useNow(active: boolean) {
   return now;
 }
 
+interface RowFeedback {
+  tone: "ok" | "warn" | "error";
+  text: string;
+  detail?: string;
+  at: number;
+}
+
 export function ChannelsPage({
   data,
   locale,
@@ -73,6 +86,7 @@ export function ChannelsPage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ channel?: ChannelView } | null>(null);
   const [tests, setTests] = useState<Record<string, TestOutcome>>({});
+  const [rowFeedback, setRowFeedback] = useState<Record<string, RowFeedback>>({});
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [fetchingIds, setFetchingIds] = useState<Record<string, boolean>>({});
   const [dragId, setDragId] = useState<string | null>(null);
@@ -101,12 +115,16 @@ export function ChannelsPage({
       if (!mountedRef.current || !ticket.isCurrent()) return;
       setState(next);
       setLoadError(null);
+      feedbackStore.clearBanner("channels");
     } catch (err) {
       if (!mountedRef.current || !ticket.isCurrent()) return;
       const msg = resolveError(err, lang).message;
       setLoadError(msg);
       if (hasStateRef.current) {
-        toast(`${en ? "Could not refresh channels" : "刷新渠道列表失败"}：${msg}`, "error");
+        feedbackStore.setBanner("channels", {
+          tone: "error",
+          message: `${en ? "Could not refresh channels" : "刷新渠道列表失败"}：${msg}`,
+        });
       }
     }
   };
@@ -160,10 +178,14 @@ export function ChannelsPage({
     if (!previous) return;
     try {
       await llmApi.setOrder(next, fastlane);
+      if (mountedRef.current) feedbackStore.clearBanner("channels");
     } catch (err) {
       if (!mountedRef.current || !ticket.isCurrent()) return;
       if (previous) setState(previous);
-      toast(`${en ? "Could not save the order" : "顺序没有保存"}：${resolveError(err, lang).message}`, "error");
+      feedbackStore.setBanner("channels", {
+        tone: "error",
+        message: `${en ? "Could not save the order" : "顺序没有保存"}：${resolveError(err, lang).message}`,
+      });
     }
   };
 
@@ -223,7 +245,14 @@ export function ChannelsPage({
         params: ch.params,
       });
       if (!row.inRoute && on) await commitOrder([...orderIds(), ch.id]);
-      if (mountedRef.current) await load();
+      if (mountedRef.current) {
+        setRowFeedback((m) => {
+          const next = { ...m };
+          delete next[ch.id];
+          return next;
+        });
+        await load();
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       if (ticket.isCurrent()) {
@@ -231,11 +260,45 @@ export function ChannelsPage({
           s ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? { ...c, enabled: !on } : c)) } : s,
         );
       }
-      toast(`${ch.label}：${resolveError(err, lang).message}`, "error");
+      const msg = resolveError(err, lang).message;
+      setRowFeedback((m) => ({
+        ...m,
+        [ch.id]: {
+          tone: "error",
+          text: `${formatChannelModelLabel(ch.label, ch.model, en, ch.kind)}：${msg}`,
+          at: Date.now(),
+        },
+      }));
+    }
+  };
+
+  const syncTestFeedback = (ch: Pick<ChannelView, "id" | "label" | "model" | "kind">, outcome: TestOutcome) => {
+    const target = formatChannelModelLabel(ch.label, outcome.model ?? ch.model, en, ch.kind);
+    if (outcome.ok) {
+      setRowFeedback((m) => ({
+        ...m,
+        [ch.id]: {
+          tone: "ok",
+          text: `${target}：${en ? "Works" : "可用"} · ${outcome.latency_ms} ms${outcome.sample ? ` ·「${outcome.sample}」` : ""}`,
+          at: outcome.at,
+        },
+      }));
+    } else {
+      const msg = probeErrorMessage(outcome.error, lang, outcome.detail);
+      setRowFeedback((m) => ({
+        ...m,
+        [ch.id]: {
+          tone: classifyChannelErrorTone(outcome.error),
+          text: `${target}：${msg}`,
+          detail: normalizeErrorDetail(outcome.detail) || msg,
+          at: outcome.at,
+        },
+      }));
     }
   };
 
   const runTest = async (ch: ChannelView) => {
+    const target = formatChannelModelLabel(ch.label, ch.model, en, ch.kind);
     setTestingIds((m) => ({ ...m, [ch.id]: true }));
     const started = Date.now();
     try {
@@ -243,6 +306,7 @@ export function ChannelsPage({
       if (!mountedRef.current) return;
       const outcome: TestOutcome = { ...res, at: Date.now(), model: ch.model };
       setTests((t) => ({ ...t, [ch.id]: outcome }));
+      syncTestFeedback(ch, outcome);
       if (res.channel) {
         setState((s) =>
           s ? { ...s, channels: s.channels.map((c) => (c.id === ch.id ? res.channel! : c)) } : s,
@@ -250,22 +314,26 @@ export function ChannelsPage({
       }
       if (res.ok) {
         toast(
-          `${ch.label}：${en ? "Works" : "可用"} · ${res.latency_ms} ms${res.sample ? ` ·「${res.sample}」` : ""}`,
+          `${target}：${en ? "Works" : "可用"} · ${res.latency_ms} ms${res.sample ? ` ·「${res.sample}」` : ""}`,
           "success",
+          { dedupeKey: `channel:test:${ch.id}` },
         );
-      } else {
-        toast(`${ch.label}：${probeErrorMessage(res.error, lang, res.detail)}`, "error");
       }
       await load();
     } catch (err) {
       if (!mountedRef.current) return;
       const code = err instanceof ApiError ? err.message : "operation_failed";
       const detail = err instanceof ApiError ? err.raw : undefined;
-      setTests((t) => ({
-        ...t,
-        [ch.id]: { ok: false, latency_ms: Date.now() - started, at: Date.now(), model: ch.model, error: code, detail },
-      }));
-      toast(`${ch.label}：${probeErrorMessage(code, lang, detail)}`, "error");
+      const outcome: TestOutcome = {
+        ok: false,
+        latency_ms: Date.now() - started,
+        at: Date.now(),
+        model: ch.model,
+        error: code,
+        detail,
+      };
+      setTests((t) => ({ ...t, [ch.id]: outcome }));
+      syncTestFeedback(ch, outcome);
     } finally {
       if (mountedRef.current) {
         setTestingIds((m) => {
@@ -278,18 +346,35 @@ export function ChannelsPage({
   };
 
   const fetchModels = async (ch: ChannelView) => {
+    const target = formatChannelModelLabel(ch.label, ch.model, en, ch.kind);
     setFetchingIds((m) => ({ ...m, [ch.id]: true }));
     try {
       const res = await llmApi.fetchModels(ch.id);
       if (!mountedRef.current) return;
       const n = (res.channel?.models?.items || res.models?.items || []).length;
-      toast(`${ch.label}：${en ? `${n} models fetched` : `拉取到 ${n} 个模型`}`, "success");
+      setRowFeedback((m) => {
+        const next = { ...m };
+        delete next[ch.id];
+        return next;
+      });
+      toast(`${ch.label}：${en ? `${n} models fetched` : `拉取到 ${n} 个模型`}`, "success", {
+        dedupeKey: `channel:models:${ch.id}`,
+      });
       await load();
     } catch (err) {
       if (!mountedRef.current) return;
       const code = err instanceof ApiError ? err.message : undefined;
       const detail = err instanceof ApiError ? err.raw : undefined;
-      toast(`${ch.label}：${probeErrorMessage(code, lang, detail)}`, "error");
+      const msg = probeErrorMessage(code, lang, detail);
+      setRowFeedback((m) => ({
+        ...m,
+        [ch.id]: {
+          tone: classifyChannelErrorTone(code),
+          text: `${target}：${msg}`,
+          detail: normalizeErrorDetail(detail) || msg,
+          at: Date.now(),
+        },
+      }));
     } finally {
       if (mountedRef.current) {
         setFetchingIds((m) => {
@@ -320,22 +405,34 @@ export function ChannelsPage({
         delete next[ch.id];
         return next;
       });
+      setRowFeedback((m) => {
+        const next = { ...m };
+        delete next[ch.id];
+        return next;
+      });
       await load();
-      toast(en ? `${ch.label} deleted.` : `已删除「${ch.label}」。`, "success");
+      toast(en ? `${ch.label} deleted.` : `已删除「${ch.label}」。`, "success", {
+        dedupeKey: `channel:delete:${ch.id}`,
+      });
     } catch (err) {
       if (!mountedRef.current) return;
-      toast(resolveError(err, lang).message, "error");
+      feedbackStore.setBanner("channels", {
+        tone: "error",
+        message: `${ch.label}：${resolveError(err, lang).message}`,
+      });
     }
   };
 
   const channelCount = state?.channels.length || 0;
 
-  // 最近一次测试降为灰色辅助信息，不再用红色喊「失败」。
-  const renderLastTest = (t: LastTestSummary | null) => {
+  // 最近一次测试降为灰色辅助信息，悬停显示「渠道 · 模型」和完整人话原因。
+  const renderLastTest = (ch: ChannelView, t: LastTestSummary | null) => {
     if (!t) return <span class="rt-latency">{en ? "No test yet" : "未测试"}</span>;
     const when = Number.isFinite(t.at) ? relativeTime(new Date(t.at).toISOString(), en, now) : "";
     const latency = t.ok && typeof t.latency === "number" && t.latency > 0 ? `${Math.round(t.latency)} ms` : "";
+    const target = formatChannelModelLabel(ch.label, t.model ?? ch.model, en, ch.kind);
     const title = [
+      target,
       t.ok ? (en ? "Last test passed" : "最近一次测试通过") : en ? "Last test did not pass" : "最近一次测试未通过",
       Number.isFinite(t.at) ? new Date(t.at).toLocaleString(en ? "en-US" : "zh-CN") : "",
       !t.ok && t.error ? probeErrorMessage(t.error, lang, t.detail) : "",
@@ -395,13 +492,25 @@ export function ChannelsPage({
     const proto = ch ? effectiveProtocol(ch) : undefined;
     const name = isLocal ? (en ? "Local model" : "本地模型") : ch!.label || hostOf(ch!.base_url);
     const enabled = isLocal ? row.inRoute : Boolean(ch!.enabled && row.inRoute);
+    const isEditingRow = Boolean(!isLocal && editing?.channel?.id === row.id);
+    const fb = !isLocal ? rowFeedback[row.id] : undefined;
     const subError =
       !isLocal && (h?.state === "failed" || h?.state === "cooldown" || h?.state === "half_open") && h.last_error
         ? probeErrorMessage(h.last_error, lang, h.last_error_detail)
         : "";
-    const sub = local ? local.sub : subError || hostOf(ch!.base_url);
-    const subTitle = [sub, local?.detail || h?.last_error_detail].filter(Boolean).join(" · ");
-    const subTone = !isLocal && h?.state === "failed" && h.last_error ? "error" : undefined;
+    const fbError = fb && fb.tone !== "ok" ? fb.text : "";
+    const sub = local ? local.sub : fbError || subError || hostOf(ch!.base_url);
+    const humanHealthDetail = normalizeErrorDetail(h?.last_error_detail);
+    const subTitle = [sub, local?.detail || fb?.detail || humanHealthDetail].filter(Boolean).join(" · ");
+    const subTone: "error" | "warn" | undefined = isLocal
+      ? undefined
+      : fbError
+        ? (fb!.tone as "error" | "warn")
+        : h?.state === "failed" && h.last_error
+          ? "error"
+          : (h?.state === "cooldown" || h?.state === "half_open") && h.last_error
+            ? "warn"
+            : undefined;
 
     return (
       <li
@@ -491,7 +600,7 @@ export function ChannelsPage({
               ) : null}
             </span>
           </div>
-          <StatusDot tone={status.tone} title={status.detail}>
+          <StatusDot tone={status.tone} title={fb?.detail || status.detail}>
             {status.text}
           </StatusDot>
         </div>
@@ -502,7 +611,13 @@ export function ChannelsPage({
           <span
             class="rt-sub"
             title={subTitle}
-            style={subTone === "error" ? { color: "var(--color-danger)" } : undefined}
+            style={
+              subTone === "error"
+                ? { color: "var(--color-danger)" }
+                : subTone === "warn"
+                  ? { color: "var(--color-warning)" }
+                  : undefined
+            }
           >
             {sub}
           </span>
@@ -512,7 +627,7 @@ export function ChannelsPage({
         ) : testingIds[row.id] ? (
           <span class="rt-latency">{en ? "Testing…" : "测试中…"}</span>
         ) : (
-          renderLastTest(lastTest)
+          renderLastTest(ch!, lastTest)
         )}
         <span class="rt-switch">
           {row.inRoute ? (
@@ -575,9 +690,15 @@ export function ChannelsPage({
               { key: "edit", label: en ? "Edit" : "编辑", icon: <IconEdit size={14} />, onSelect: () => setEditing({ channel: ch }) },
               {
                 key: "test",
-                label: en ? "Test" : "测试",
+                label: isEditingRow
+                  ? en
+                    ? "Test (editing)"
+                    : "测试（正在编辑）"
+                  : en
+                    ? "Test"
+                    : "测试",
                 icon: <IconFlask size={14} />,
-                disabled: Boolean(testingIds[row.id]),
+                disabled: Boolean(testingIds[row.id]) || isEditingRow,
                 onSelect: () => void runTest(ch!),
               },
               ...(ch!.kind === "llm"
@@ -645,6 +766,8 @@ export function ChannelsPage({
         }
       />
 
+      <FeedbackBanner scope="channels" lang={lang} />
+
       {loadError && !state ? (
         <StateBlock
           kind="failed"
@@ -692,22 +815,22 @@ export function ChannelsPage({
                     </label>
                     {!metrics.fastlaneEffective ? <Tag>{en ? "Inactive" : "未生效"}</Tag> : null}
                   </div>
-                  <div class="rt-foot-desc">
+                  <div class="rt-foot-desc" id="rt-fastlane-desc">
                     {metrics.fastlaneEffective
                       ? en
                         ? "While the local model is starting, paragraphs on screen go to the next available channel first, so you are not left waiting."
                         : "本地模型还在启动时，屏幕上看得到的段落先交给下一个可用渠道，不用干等。"
-                      : !metrics.localFirst
-                        ? en
-                          ? "Active only when the local model is the first enabled route and an enabled cloud channel has a key."
-                          : "仅在本地模型为首个已启用路由且有可用云端渠道时生效。"
-                        : en
-                          ? "Add and enable a cloud channel with an API key for this to take effect."
-                          : "还需要至少一个已启用且填了 Key 的云端渠道才会生效。"}
+                      : coldStartBlockReason({
+                          localDeployed,
+                          localFirst: metrics.localFirst,
+                          hasAvailableCloud: metrics.hasAvailableCloud,
+                          en,
+                        })}
                   </div>
                 </div>
                 <Switch
                   id="rt-fastlane"
+                  aria-describedby="rt-fastlane-desc"
                   checked={Boolean(state.cold_start_fastlane)}
                   disabled={!metrics.fastlaneEffective}
                   onChange={(v) => void commitOrder(orderIds(), v)}
@@ -722,9 +845,11 @@ export function ChannelsPage({
         <div class="rt-legend">
           <StatusDot tone="ok">{en ? "Ready" : "正常"}</StatusDot>
           <StatusDot tone="warn">
-            {en ? "Cooling down, waiting to retry, or last test failed" : "冷却中、等待重试或上次测试未通过"}
+            {en ? "Cooling down, waiting to retry, or temporary issue" : "冷却中、等待重试或临时故障"}
           </StatusDot>
-          <StatusDot tone="error">{en ? "Key or setup problem, fix and test again" : "Key 或配置有问题，改好后重新测试"}</StatusDot>
+          <StatusDot tone="error">
+            {en ? "Key, access, quota or setup problem — fix and test again" : "Key、权限、额度或配置有问题，改好后重新测试"}
+          </StatusDot>
           <StatusDot tone="off">{en ? "Skipped" : "跳过"}</StatusDot>
         </div>
       ) : null}
@@ -741,7 +866,11 @@ export function ChannelsPage({
           );
           void load();
         }}
-        onTested={(id, outcome) => setTests((t) => ({ ...t, [id]: outcome }))}
+        onTested={(id, outcome) => {
+          setTests((t) => ({ ...t, [id]: outcome }));
+          const ch = state?.channels.find((c) => c.id === id);
+          if (ch) syncTestFeedback(ch, outcome);
+        }}
       />
     </section>
   );

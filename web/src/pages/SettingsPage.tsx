@@ -290,9 +290,47 @@ export function SettingsPage({
 
   const savedMirrors = (cfg.mirrors || []).join("\n");
   const savedAllowedExt = (cfg.allowed_extensions || []).join("\n");
+  const handleSelectTheme = async (next: "system" | "light" | "dark") => {
+    const prev = displayedTheme;
+    setTheme(next);
+    onThemePreview(next);
+    applyTheme(next);
+    await runTracked({ key: "updates:theme", scope: "updates-prefs", lang: uiLang }, async () => {
+      try {
+        await api("/api/v1/settings", { theme: next });
+        await onRefresh();
+        toast(en ? "Theme updated." : "主题已保存。", "success", { dedupeKey: "settings:theme" });
+      } catch (err) {
+        setTheme(prev);
+        onThemePreview(prev);
+        applyTheme(prev);
+        throw err;
+      }
+    });
+  };
+
+  const handleSelectLanguage = async (next: ManagerLocale) => {
+    const prev = langChoice;
+    if (next === prev) return;
+    setLangChoice(next);
+    await runTracked({ key: "updates:language", scope: "updates-prefs", lang: toUiLang(next) }, async () => {
+      try {
+        await api("/api/v1/settings", { language: next });
+        onLocaleSaved(next);
+        await onRefresh();
+        toast(
+          next === "en-US" ? "Language updated." : "界面语言已保存。",
+          "success",
+          { dedupeKey: "settings:language" },
+        );
+      } catch (err) {
+        setLangChoice(prev);
+        throw err;
+      }
+    });
+  };
+
   const prefsDirty =
-    theme !== (cfg.theme || "system") ||
-    langChoice !== locale ||
     autoStart !== cfg.auto_start ||
     (Number(idleMinutes) || 0) !== (cfg.idle_minutes ?? 30) ||
     (Number(maxRunning) || 0) !== (cfg.max_running_deployments ?? 0) ||
@@ -425,11 +463,7 @@ export function SettingsPage({
           <SegmentedControl
             value={displayedTheme}
             ariaLabel={en ? "Theme" : "主题"}
-            onChange={(next) => {
-              setTheme(next);
-              onThemePreview(next);
-              applyTheme(next);
-            }}
+            onChange={(next) => void handleSelectTheme(next)}
             options={[
               { value: "system", label: en ? "System" : "跟随系统" },
               { value: "light", label: en ? "Light" : "浅色" },
@@ -441,7 +475,7 @@ export function SettingsPage({
           <SegmentedControl
             value={langChoice}
             ariaLabel={en ? "Language" : "界面语言"}
-            onChange={setLangChoice}
+            onChange={(next) => void handleSelectLanguage(next)}
             options={[
               { value: "zh-CN", label: "简体中文" },
               { value: "en-US", label: "English" },

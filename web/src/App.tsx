@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Badge,
   Button,
   ConfirmHost,
   IconBox,
+  IconChevronDown,
+  IconClose,
   IconDatabase,
   IconCpu,
   IconLayoutGrid,
@@ -49,7 +51,9 @@ import { TranslatePage } from "./pages/TranslatePage";
 import { ChannelsPage } from "./pages/ChannelsPage";
 import { CachePage } from "./pages/CachePage";
 import { PairingDialog } from "./components/PairingDialog";
+import { computeNavBadges, type NavBadgeTone } from "./nav-badges";
 import { IconRoute } from "./ui/icons";
+import { Menu } from "./ui/overlays";
 import { StatusDot } from "./ui/primitives";
 import type {
   CatalogAsset,
@@ -126,6 +130,17 @@ export function App() {
   const [pendingScreenshot, setPendingScreenshot] = useState<{ src: string; trace?: string } | null>(
     null,
   );
+  const [pairingNotice, setPairingNotice] = useState<{
+    requestId: string;
+    name: string;
+    code: string;
+    mode: "deferred" | "dismissed";
+  } | null>(null);
+  const [isTopNav, setIsTopNav] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 900px)").matches : false,
+  );
+  const [visibleNavCount, setVisibleNavCount] = useState<number>(99);
+  const measureNavRef = useRef<HTMLDivElement | null>(null);
 
   // M-39: Keep user's optimistic theme preview in App state until settings reload confirms it
   const [themePreview, setThemePreview] = useState<"system" | "light" | "dark" | null>(null);
@@ -333,11 +348,8 @@ export function App() {
               setPendingScreenshot({ src: payload.image_base64, trace: payload.trace });
               navigateHash("#translate");
             } else if (payload.error) {
-              toast(
-                resolveError(payload.error, toUiLang(st.settings.language))
-                  .message,
-                "error",
-              );
+              feedbackStore.reportError("translate", payload.error, toUiLang(st.settings.language));
+              navigateHash("#translate");
             }
           },
         });
@@ -362,11 +374,15 @@ export function App() {
 
     const onHash = () => setRouteState(parseHashRoute(window.location.hash));
     window.addEventListener("hashchange", onHash);
+    const mq = window.matchMedia("(max-width: 900px)");
+    const onMq = () => setIsTopNav(mq.matches);
+    mq.addEventListener?.("change", onMq);
     void initializeSession();
 
     return () => {
       stopListeningForAuth();
       window.removeEventListener("hashchange", onHash);
+      mq.removeEventListener?.("change", onMq);
       sseRef.current?.close();
     };
   }, []);
@@ -418,6 +434,73 @@ export function App() {
   const runningOps = (data?.operations || []).filter(
     (o) => o.state === "running",
   ).length;
+  const runningDeployments = data?.deployments.filter((d) => d.status.state === "running").length || 0;
+  const badges = useMemo(
+    () =>
+      computeNavBadges({
+        routeHealth: data?.route_health,
+        pendingPairings: data?.extension?.pending_pairings,
+        runningOps,
+        runningDeployments,
+      }),
+    [data?.route_health, data?.extension?.pending_pairings, runningOps, runningDeployments],
+  );
+
+  // 窄屏顶栏：精确测量可容纳的导航项数，溢出项收进「更多」下拉菜单，绝不无提示裁切。
+  const navMeasureKey = [
+    locale,
+    badges.instances ?? 0,
+    badges.channels?.count ?? 0,
+    badges.channels?.tone ?? "",
+    badges.connection?.count ?? 0,
+    badges.connection?.tone ?? "",
+    badges.activity ?? 0,
+  ].join("|");
+
+  useLayoutEffect(() => {
+    if (!isTopNav) {
+      setVisibleNavCount(99);
+      return;
+    }
+    const navEl = navRef.current;
+    const measureEl = measureNavRef.current;
+    if (!navEl || !measureEl) return;
+    const recalc = () => {
+      const avail = navEl.clientWidth;
+      if (avail <= 0) return;
+      const items = [...measureEl.querySelectorAll<HTMLElement>("[data-measure-item]")];
+      const moreEl = measureEl.querySelector<HTMLElement>("[data-measure-more]");
+      const gap = 2;
+      const moreWidth = (moreEl?.offsetWidth || 72) + gap;
+      const widths = items.map((el) => el.offsetWidth);
+      const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, widths.length - 1) * gap;
+      if (total <= avail) {
+        setVisibleNavCount(widths.length);
+        return;
+      }
+      let used = 0;
+      let count = 0;
+      const budget = Math.max(0, avail - moreWidth);
+      for (let i = 0; i < widths.length; i += 1) {
+        const next = used + (i > 0 ? gap : 0) + widths[i];
+        if (next <= budget) {
+          used = next;
+          count = i + 1;
+        } else {
+          break;
+        }
+      }
+      setVisibleNavCount(Math.max(1, count));
+    };
+    recalc();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(recalc) : null;
+    ro?.observe(navEl);
+    window.addEventListener("resize", recalc);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", recalc);
+    };
+  }, [isTopNav, navMeasureKey]);
 
   const navIcon = (id: RouteId) => {
     switch (id) {
@@ -444,15 +527,10 @@ export function App() {
     }
   };
 
-  const failedRoutes = Object.values(data?.route_health || {}).filter(
-    (h) => h.state === "failed",
-  ).length;
-  const pendingPairings = (data?.extension?.pending_pairings || []).filter(
-    (p) => p.status === "pending",
-  ).length;
+  type NavItem = { id: RouteId; label: string; badge?: number; tone?: NavBadgeTone };
   const navGroups: {
     label?: string;
-    items: { id: RouteId; label: string; badge?: number; tone?: "warn" }[];
+    items: NavItem[];
   }[] = [
     {
       items: [
@@ -466,10 +544,15 @@ export function App() {
         {
           id: "instances",
           label: t(locale, "navInstances"),
-          badge: data?.deployments.filter((d) => d.status.state === "running").length,
+          badge: badges.instances,
         },
         { id: "models", label: t(locale, "navModels") },
-        { id: "channels", label: t(locale, "navChannels"), badge: failedRoutes, tone: "warn" },
+        {
+          id: "channels",
+          label: t(locale, "navChannels"),
+          badge: badges.channels?.count,
+          tone: badges.channels?.tone,
+        },
         { id: "cache", label: t(locale, "navCache") },
       ],
     },
@@ -477,12 +560,43 @@ export function App() {
       label: en ? "System" : "系统",
       items: [
         { id: "device", label: t(locale, "navDevice") },
-        { id: "connection", label: t(locale, "navConnection"), badge: pendingPairings, tone: "warn" },
-        { id: "activity", label: t(locale, "navActivity"), badge: runningOps },
+        {
+          id: "connection",
+          label: t(locale, "navConnection"),
+          badge: badges.connection?.count,
+          tone: badges.connection?.tone,
+        },
+        { id: "activity", label: t(locale, "navActivity"), badge: badges.activity },
         { id: "updates", label: t(locale, "navUpdates") },
       ],
     },
   ];
+  const flatNavItems: NavItem[] = navGroups.flatMap((g) => g.items);
+  const topVisibleItems = isTopNav ? flatNavItems.slice(0, visibleNavCount) : [];
+  const topOverflowItems = isTopNav ? flatNavItems.slice(visibleNavCount) : [];
+  const overflowHasActive = topOverflowItems.some((item) => item.id === routeState.route);
+  const overflowErrorCount = topOverflowItems
+    .filter((item) => item.tone === "error" && (item.badge ?? 0) > 0)
+    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
+  const overflowWarnCount = topOverflowItems
+    .filter((item) => item.tone === "warn" && (item.badge ?? 0) > 0)
+    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
+  const overflowOtherCount = topOverflowItems
+    .filter((item) => !item.tone && (item.badge ?? 0) > 0)
+    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
+  const overflowBadge =
+    overflowErrorCount > 0
+      ? { count: overflowErrorCount, tone: "error" as const }
+      : overflowWarnCount > 0
+        ? { count: overflowWarnCount, tone: "warn" as const }
+        : overflowOtherCount > 0
+          ? { count: overflowOtherCount, tone: undefined }
+          : null;
+
+  const activePendingCount = (data?.extension?.pending_pairings || []).filter(
+    (p) => p.status === "pending",
+  ).length;
+  const showPairingNotice = Boolean(pairingNotice && activePendingCount > 0);
 
 
   return (
@@ -505,10 +619,9 @@ export function App() {
           </div>
 
           <nav ref={navRef} class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
-            {navGroups.map((group, gi) => (
-              <div key={gi} role="group" aria-label={group.label}>
-                {group.label ? <div class="mg-nav-group">{group.label}</div> : null}
-                {group.items.map((item) => (
+            {isTopNav ? (
+              <>
+                {topVisibleItems.map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -527,8 +640,88 @@ export function App() {
                     ) : null}
                   </button>
                 ))}
-              </div>
-            ))}
+                {topOverflowItems.length > 0 ? (
+                  <Menu
+                    label={en ? "More pages" : "更多页面"}
+                    trigger={
+                      <span class="mg-nav-btn mg-nav-more" aria-current={overflowHasActive ? "page" : undefined}>
+                        <span class="mg-nav-btn-label">
+                          <span>{en ? "More" : "更多"}</span>
+                          <IconChevronDown size={14} />
+                        </span>
+                        {overflowBadge ? (
+                          <span class="mg-nav-count" data-tone={overflowBadge.tone}>
+                            {overflowBadge.count}
+                          </span>
+                        ) : null}
+                      </span>
+                    }
+                    items={topOverflowItems.map((item) => ({
+                      key: item.id,
+                      label: (
+                        <span class="mg-nav-overflow-label">
+                          <span>{item.label}</span>
+                          {item.badge && item.badge > 0 ? (
+                            <span class="mg-nav-count" data-tone={item.tone}>
+                              {item.badge}
+                            </span>
+                          ) : null}
+                        </span>
+                      ),
+                      icon: navIcon(item.id),
+                      onSelect: () => navigateRoute(item.id),
+                    }))}
+                  />
+                ) : null}
+                <div ref={measureNavRef} class="mg-nav-measure" aria-hidden="true">
+                  {flatNavItems.map((item) => (
+                    <span key={item.id} class="mg-nav-btn" data-measure-item="">
+                      <span class="mg-nav-btn-label">
+                        {navIcon(item.id)}
+                        <span>{item.label}</span>
+                      </span>
+                      {item.badge && item.badge > 0 ? (
+                        <span class="mg-nav-count" data-tone={item.tone}>
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </span>
+                  ))}
+                  <span class="mg-nav-btn mg-nav-more" data-measure-more="">
+                    <span class="mg-nav-btn-label">
+                      <span>{en ? "More" : "更多"}</span>
+                      <IconChevronDown size={14} />
+                    </span>
+                    <span class="mg-nav-count">9</span>
+                  </span>
+                </div>
+              </>
+            ) : (
+              navGroups.map((group, gi) => (
+                <div key={gi} role="group" aria-label={group.label}>
+                  {group.label ? <div class="mg-nav-group">{group.label}</div> : null}
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      class="mg-nav-btn"
+                      aria-current={routeState.route === item.id ? "page" : undefined}
+                      onClick={() => navigateRoute(item.id)}
+                    >
+                      <span class="mg-nav-btn-label">
+                        {navIcon(item.id)}
+                        <span>{item.label}</span>
+                      </span>
+                      {item.badge && item.badge > 0 ? (
+                        <span class="mg-nav-count" data-tone={item.tone}>
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              ))
+            )}
           </nav>
 
           <div class="mg-sidebar-foot">
@@ -543,6 +736,52 @@ export function App() {
               routeState.route === "translate" ? "mg-main wide" : "mg-main"
             }
           >
+            {showPairingNotice && pairingNotice ? (
+              <div class="feedback-banner mg-pairing-notice" data-tone="info" role="status">
+                <div class="feedback-banner-row">
+                  <div class="feedback-banner-content">
+                    {pairingNotice.mode === "deferred"
+                      ? en
+                        ? `Pairing request from ${pairingNotice.name} (code ${pairingNotice.code}) is waiting.`
+                        : `收到来自「${pairingNotice.name}」的配对请求（核对码 ${pairingNotice.code}），输入完成后再弹窗。`
+                      : en
+                        ? `You can continue approving pairing requests in Clients & API.`
+                        : `可在「客户端与 API」继续审批。`}
+                  </div>
+                  <div class="mg-pairing-notice-actions">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        if (pairingNotice.mode === "deferred") {
+                          window.dispatchEvent(
+                            new CustomEvent("mistral:review-pairing", { detail: pairingNotice.requestId }),
+                          );
+                        } else {
+                          navigateRoute("connection");
+                        }
+                      }}
+                    >
+                      {pairingNotice.mode === "deferred"
+                        ? en
+                          ? "Review"
+                          : "查看"
+                        : en
+                          ? "Open"
+                          : "去审批"}
+                    </Button>
+                    <button
+                      type="button"
+                      class="ui-icon-btn ghost sm"
+                      aria-label={en ? "Dismiss notice" : "关闭提示"}
+                      onClick={() => setPairingNotice(null)}
+                    >
+                      <IconClose size={14} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
             {initialLoading && !data ? (
               <StateBlock
                 kind="loading"
@@ -771,6 +1010,7 @@ export function App() {
           onDecided={async () => {
             await loadStatus();
           }}
+          onNotice={setPairingNotice}
         />
       ) : null}
 

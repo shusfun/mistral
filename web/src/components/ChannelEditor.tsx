@@ -18,9 +18,14 @@ import { ApiError } from "../api";
 import {
   buildTestSnapshot,
   clampMaxTokens,
+  clampTemperature,
+  classifyChannelErrorTone,
+  formatAdaptationNote,
+  formatChannelModelLabel,
   getConnectionOverrides,
   isChannelDraftDirty,
   isTestSnapshotEqual,
+  mergeAdaptations,
   probeErrorMessage,
   type SessionTestOutcome,
   type TestSnapshot,
@@ -50,9 +55,26 @@ function draftFrom(ch?: ChannelView): ChannelDraft {
     base_url: ch?.base_url || "",
     model: ch?.model || "",
     enabled: ch?.enabled ?? true,
-    params: ch?.params ? { ...ch.params } : { temperature: 0, max_tokens: 0, disable_thinking: true },
+    params: ch?.params
+      ? {
+          temperature: ch.params.temperature ?? 0,
+          temperature_set: Boolean(ch.params.temperature_set),
+          max_tokens: ch.params.max_tokens ?? 0,
+          disable_thinking: ch.params.disable_thinking ?? true,
+        }
+      : { temperature: 0, temperature_set: false, max_tokens: 0, disable_thinking: true },
   };
 }
+
+function hostLabelOf(url: string): string {
+  try {
+    return new URL(url.trim()).host;
+  } catch {
+    return url.trim();
+  }
+}
+
+const AUTO_TEST_DELAY_MS = 500;
 
 type FieldErrors = { base_url?: string; model?: string; key?: string; form?: string };
 
@@ -71,24 +93,28 @@ function fetchErrorField(code: string): keyof FieldErrors {
   return "model";
 }
 
-/** 测试结果写回本地模型列表，保留已测状态。 */
+/** 测试结果写回本地模型列表，保留已测状态与自动适配策略。 */
 function markModelResult(
   models: ChannelModels | undefined,
   id: string,
   ok: boolean,
   error: string | undefined,
   latency: number,
+  adaptations?: string[],
 ): ChannelModels {
   const items = [...(models?.items || [])];
   const at = new Date().toISOString();
+  const i = items.findIndex((m) => m.id === id);
+  const existingAdapt = i >= 0 ? items[i].adaptations : undefined;
+  const mergedAdapt = ok ? mergeAdaptations(existingAdapt, adaptations) : existingAdapt;
   const next = {
     id,
     status: ok ? ("ok" as const) : ("failed" as const),
     error: ok ? undefined : error,
     tested_at: at,
     latency_ms: ok ? latency : undefined,
+    ...(mergedAdapt?.length ? { adaptations: mergedAdapt } : {}),
   };
-  const i = items.findIndex((m) => m.id === id);
   if (i >= 0) items[i] = { ...items[i], ...next };
   else items.push(next);
   return { fetched_at: models?.fetched_at, items };
@@ -129,6 +155,9 @@ export function ChannelEditor({
   const [draftDetected, setDraftDetected] = useState<Record<string, string>>({});
   const fetchScheduler = useRef(createModelFetchScheduler());
   const testGate = useRef(createRequestGate());
+  const autoTestTimer = useRef<number | undefined>(undefined);
+  const autoTestLastSig = useRef<string>("");
+  const [testingCancelled, setTestingCancelled] = useState(false);
   const ids = {
     url: useId(),
     key: useId(),
@@ -138,14 +167,24 @@ export function ChannelEditor({
     proto: useId(),
   };
 
+  const clearAutoTestTimer = () => {
+    if (autoTestTimer.current !== undefined) {
+      window.clearTimeout(autoTestTimer.current);
+      autoTestTimer.current = undefined;
+    }
+  };
+
   useEffect(() => {
+    clearAutoTestTimer();
     testGate.current.abort();
     setSaving(false);
     setTesting(false);
+    setTestingCancelled(false);
     setFetching(false);
 
     if (!open) {
       fetchScheduler.current.reset();
+      autoTestLastSig.current = "";
       setErrors({});
       setDraftModels(undefined);
       setOverrideModels(undefined);
@@ -163,6 +202,10 @@ export function ChannelEditor({
     });
     // 已有渠道打开时不主动请求上游；改了地址、协议或 Key 后再自动拉取。
     fetchScheduler.current.reset({ initialSig: channel?.id ? initialSig : undefined });
+    // 打开已有渠道时不自动测当前模型；仅在用户切换或选好新模型后自动测一次。
+    autoTestLastSig.current = channel?.id
+      ? `${nextDraft.base_url.trim()}|${nextDraft.protocol}||${nextDraft.model.trim()}`
+      : "";
     setDraft(nextDraft);
     setCurrent(channel);
     setKeyInput("");
@@ -178,6 +221,7 @@ export function ChannelEditor({
 
   useEffect(
     () => () => {
+      clearAutoTestTimer();
       fetchScheduler.current.dispose();
       testGate.current.abort();
     },
@@ -293,10 +337,13 @@ export function ChannelEditor({
 
   const handleKindChange = (kind: ChannelKind) => {
     if (kind === draft.kind) return;
+    clearAutoTestTimer();
     fetchScheduler.current.reset();
     testGate.current.abort();
+    autoTestLastSig.current = "";
     setFetching(false);
     setTesting(false);
+    setTestingCancelled(false);
     setDraft((d) => ({ ...d, kind, model: kind === "llm" ? d.model : "" }));
     setErrors({});
     setDraftModels(undefined);
@@ -308,10 +355,13 @@ export function ChannelEditor({
 
   const save = async (): Promise<ChannelView | null> => {
     if (fetching || !validate()) return null;
+    clearAutoTestTimer();
     setSaving(true);
     try {
+      const tempSet = Boolean(draft.params?.temperature_set);
       const nextParams = {
-        temperature: draft.params?.temperature ?? 0,
+        temperature: tempSet ? clampTemperature(draft.params?.temperature ?? 0) : 0,
+        temperature_set: tempSet,
         max_tokens: clampMaxTokens(draft.params?.max_tokens ?? 0),
         disable_thinking: draft.params?.disable_thinking ?? true,
       };
@@ -346,13 +396,22 @@ export function ChannelEditor({
     }
   };
 
-  const runDraftTest = async () => {
-    if (!validate(true)) return;
+  const cancelTest = () => {
+    clearAutoTestTimer();
+    testGate.current.abort();
+    setTesting(false);
+    setTestingCancelled(true);
+  };
+
+  const runDraftTest = async (opts?: { auto?: boolean }) => {
+    if (!opts?.auto && !validate(true)) return;
     const model = draft.kind === "llm" ? draft.model.trim() : "";
     const sig = probeSig;
     const hadFetchedList = Boolean(draftModels?.fetched_at);
     const snap = buildTestSnapshot(draft, keyInput, model);
+    autoTestLastSig.current = `${draft.base_url.trim()}|${draft.protocol}|${keyInput.trim()}|${model}`;
     const ticket = testGate.current.next();
+    setTestingCancelled(false);
     setTesting(true);
     const started = Date.now();
     let outcome: TestOutcome;
@@ -375,7 +434,7 @@ export function ChannelEditor({
       const code = err instanceof ApiError ? err.message : "";
       const detail = err instanceof ApiError ? err.raw : undefined;
       const field = code ? fetchErrorField(code) : "form";
-      if (field !== "model" && field !== "form") {
+      if (!opts?.auto && field !== "model" && field !== "form" && classifyChannelErrorTone(code) === "error") {
         setErrors((e) => ({ ...e, [field]: probeErrorMessage(code, lang, detail) }));
       }
       outcome = {
@@ -393,7 +452,7 @@ export function ChannelEditor({
     setTest(outcome);
     setTestSnap(snap);
     if (draft.kind === "llm" && model) {
-      setDraftModels((m) => markModelResult(m, model, outcome.ok, outcome.error, outcome.latency_ms));
+      setDraftModels((m) => markModelResult(m, model, outcome.ok, outcome.error, outcome.latency_ms, outcome.adaptations));
       if (outcome.ok && outcome.protocol) {
         setDraftDetected((d) => ({ ...d, [model]: outcome.protocol! }));
       }
@@ -406,12 +465,16 @@ export function ChannelEditor({
     }
   };
 
-  const runTest = async () => {
-    if (isNew) return runDraftTest();
-    if (!current?.id || !validate()) return;
+  const runTest = async (opts?: { auto?: boolean }) => {
+    clearAutoTestTimer();
+    if (isNew) return runDraftTest(opts);
+    if (!current?.id) return;
+    if (!opts?.auto && !validate()) return;
     const model = draft.kind === "llm" ? draft.model.trim() : "";
     const snap = buildTestSnapshot(draft, keyInput, model);
+    autoTestLastSig.current = `${draft.base_url.trim()}|${draft.protocol}|${keyInput.trim()}|${model}`;
     const ticket = testGate.current.next();
+    setTestingCancelled(false);
     setTesting(true);
     const started = Date.now();
     try {
@@ -432,7 +495,7 @@ export function ChannelEditor({
             if (!prev || prev.id !== current.id) return prev;
             const nextModels =
               draft.kind === "llm" && model
-                ? markModelResult(prev.models, model, outcome.ok, outcome.error, outcome.latency_ms)
+                ? markModelResult(prev.models, model, outcome.ok, outcome.error, outcome.latency_ms, outcome.adaptations)
                 : prev.models;
             const nextDetected =
               outcome.ok && outcome.protocol && model
@@ -444,7 +507,7 @@ export function ChannelEditor({
         onTested(current.id, outcome);
       } else if (draft.kind === "llm" && model) {
         setOverrideModels((prev) =>
-          markModelResult(prev ?? current.models, model, outcome.ok, outcome.error, outcome.latency_ms),
+          markModelResult(prev ?? current.models, model, outcome.ok, outcome.error, outcome.latency_ms, outcome.adaptations),
         );
       }
     } catch (err) {
@@ -452,7 +515,7 @@ export function ChannelEditor({
       const code = err instanceof ApiError ? err.message : "";
       const detail = err instanceof ApiError ? err.raw : undefined;
       const field = code ? fetchErrorField(code) : "form";
-      if (field !== "model" && field !== "form") {
+      if (!opts?.auto && field !== "model" && field !== "form" && classifyChannelErrorTone(code) === "error") {
         setErrors((e) => ({ ...e, [field]: probeErrorMessage(code, lang, detail) }));
       }
       const outcome: TestOutcome = {
@@ -470,6 +533,31 @@ export function ChannelEditor({
       if (ticket.isCurrent()) setTesting(false);
     }
   };
+
+  // 选好模型后防抖自动测一次（短样例、可取消、不保存）。
+  const trimmedModel = draft.model.trim();
+  const autoTestSig = `${draft.base_url.trim()}|${draft.protocol}|${keyInput.trim()}|${trimmedModel}`;
+  const canAutoTest =
+    open &&
+    draft.kind === "llm" &&
+    trimmedModel.length > 0 &&
+    validChannelBaseUrl(draft.base_url) &&
+    (isNew ? keyInput.trim().length > 0 : hasSavedKey || keyInput.trim().length > 0);
+
+  useEffect(() => {
+    clearAutoTestTimer();
+    if (!canAutoTest || fetching || autoTestLastSig.current === autoTestSig) {
+      return;
+    }
+    autoTestTimer.current = window.setTimeout(() => {
+      autoTestTimer.current = undefined;
+      if (autoTestLastSig.current === autoTestSig) return;
+      void runTest({ auto: true });
+    }, AUTO_TEST_DELAY_MS);
+    return () => {
+      clearAutoTestTimer();
+    };
+  }, [canAutoTest, autoTestSig, fetching]);
 
   const fetchModels = async (opts?: { manual?: boolean }) => {
     if (!canFetch) return;
@@ -565,6 +653,7 @@ export function ChannelEditor({
       : "";
   const testErrorField = visibleTest && !visibleTest.ok && visibleTest.error ? fetchErrorField(visibleTest.error) : "model";
   // 同一条错误不要在 Key/地址字段下面和模型字段下面各报一次。
+  const urlTestErrorTone = testError && testErrorField === "base_url" ? classifyChannelErrorTone(visibleTest?.error) : "error";
   const urlTestError =
     draft.kind === "llm" && testError && testErrorField === "base_url" && !errors.base_url
       ? testError
@@ -580,13 +669,43 @@ export function ChannelEditor({
     draft.kind === "llm" && testError && !errorShownElsewhere
       ? testError
       : "";
-  const testLine = visibleTest ? (
-    <span class="ui-inline-result" data-tone={visibleTest.ok ? "ok" : "error"} role="status" title={testError || undefined}>
-      {visibleTest.ok
-        ? `${en ? "Works" : "可用"} · ${visibleTest.latency_ms} ms${visibleTest.protocol ? ` · ${protocolLabel(visibleTest.protocol)}` : ""}`
-        : en
-          ? "Test failed"
-          : "测试未通过"}
+  const testErrorTone =
+    visibleTest && !visibleTest.ok ? classifyChannelErrorTone(visibleTest.error) : "error";
+  const channelDisplayName =
+    draft.label.trim() || hostLabelOf(draft.base_url) || (en ? "New channel" : "新渠道");
+  const targetLabel = formatChannelModelLabel(channelDisplayName, draft.model.trim(), en, draft.kind);
+  const currentModelItem = draft.model.trim()
+    ? models?.items.find((m) => m.id === draft.model.trim())
+    : undefined;
+  const currentAdaptations = mergeAdaptations(
+    currentModelItem?.adaptations,
+    visibleTest?.ok ? visibleTest.adaptations : undefined,
+  );
+  const adaptationNote = formatAdaptationNote(currentAdaptations, en);
+  const testSuccessSummary = visibleTest?.ok
+    ? `${targetLabel}：${en ? "Works" : "可用"} · ${visibleTest.latency_ms} ms${visibleTest.protocol ? ` · ${protocolLabel(visibleTest.protocol)}` : ""}`
+    : "";
+  const testLine = testing ? (
+    <span class="ui-inline-result" data-tone="info" role="status">
+      <span class="ui-truncate">{en ? `Testing ${targetLabel}…` : `正在测试 ${targetLabel}…`}</span>
+      <Button size="sm" variant="ghost" onClick={cancelTest}>
+        {en ? "Cancel" : "取消"}
+      </Button>
+    </span>
+  ) : testingCancelled ? (
+    <span class="ui-inline-result" role="status">
+      {en ? "Test cancelled" : "已取消测试"}
+    </span>
+  ) : visibleTest ? (
+    <span
+      class="ui-inline-result"
+      data-tone={visibleTest.ok ? "ok" : testErrorTone}
+      role="status"
+      title={visibleTest.ok ? testSuccessSummary : `${targetLabel}：${testError || (en ? "Test failed" : "测试未通过")}`}
+    >
+      <span class="ui-truncate">
+        {visibleTest.ok ? testSuccessSummary : `${targetLabel}：${en ? "Test failed" : "测试未通过"}`}
+      </span>
     </span>
   ) : null;
 
@@ -621,7 +740,7 @@ export function ChannelEditor({
             size="sm"
             variant="primary"
             busy={saving && !testing}
-            disabled={!dirty || testing || fetching}
+            disabled={!dirty || fetching}
             onClick={async () => {
               if (await save()) onClose();
             }}
@@ -659,27 +778,34 @@ export function ChannelEditor({
           </div>
         </div>
 
-        <TextInput
-          id={ids.url}
-          label={en ? "Service address" : "服务地址"}
-          type="url"
-          placeholder={draft.kind === "deepl" ? "https://api-free.deepl.com" : "https://api.example.com"}
-          value={draft.base_url}
-          error={errors.base_url || urlTestError || undefined}
-          hint={
-            draft.kind === "deepl"
-              ? en
-                ? "Leave blank to pick Free or Pro from the key."
-                : "留空会按 Key 自动选择 Free 或 Pro 地址。"
-              : en
-                ? "The /v1 and endpoint suffixes are optional."
-                : "末尾的 /v1 和具体端点可以省略。"
-          }
-          onValueInput={(v) => {
-            patch({ base_url: v });
-            clearError("base_url");
-          }}
-        />
+        <div class="field">
+          <TextInput
+            id={ids.url}
+            label={en ? "Service address" : "服务地址"}
+            type="url"
+            placeholder={draft.kind === "deepl" ? "https://api-free.deepl.com" : "https://api.example.com"}
+            value={draft.base_url}
+            error={errors.base_url || (urlTestError && urlTestErrorTone === "error" ? urlTestError : undefined)}
+            hint={
+              draft.kind === "deepl"
+                ? en
+                  ? "Leave blank to pick Free or Pro from the key."
+                  : "留空会按 Key 自动选择 Free 或 Pro 地址。"
+                : en
+                  ? "The /v1 and endpoint suffixes are optional."
+                  : "末尾的 /v1 和具体端点可以省略。"
+            }
+            onValueInput={(v) => {
+              patch({ base_url: v });
+              clearError("base_url");
+            }}
+          />
+          {urlTestError && urlTestErrorTone === "warn" ? (
+            <span class="ui-field-note" data-tone="warn" role="status">
+              {`${targetLabel}：${urlTestError}`}
+            </span>
+          ) : null}
+        </div>
 
         <div class="field">
           {showKeyInput ? (
@@ -734,8 +860,13 @@ export function ChannelEditor({
             />
           )}
           {errors.key || keyTestError ? (
-            <span id={ids.keyNote} class="ui-field-note" data-tone="error" role="alert">
-              {errors.key || `${en ? "Test failed" : "测试未通过"}：${keyTestError}`}
+            <span
+              id={ids.keyNote}
+              class="ui-field-note"
+              data-tone={errors.key ? "error" : testErrorTone}
+              role="alert"
+            >
+              {errors.key || `${targetLabel}：${keyTestError}`}
             </span>
           ) : clearKey ? (
             <span id={ids.keyNote} class="ui-field-note" data-tone="error">
@@ -834,11 +965,11 @@ export function ChannelEditor({
               <span
                 id={ids.modelNote}
                 class="ui-field-note"
-                data-tone={errors.model || modelTestError ? "error" : undefined}
+                data-tone={errors.model ? "error" : modelTestError ? testErrorTone : undefined}
                 role={errors.model || modelTestError ? "alert" : undefined}
               >
                 {errors.model ||
-                  (modelTestError ? `${en ? "Test failed" : "测试未通过"}：${modelTestError}` : null) ||
+                  (modelTestError ? `${targetLabel}：${modelTestError}` : null) ||
                   (fetching
                     ? en
                       ? "Fetching the model list…"
@@ -859,10 +990,58 @@ export function ChannelEditor({
                             ? "Any model ID works; fetching the list just makes picking easier."
                             : "可以直接输入任意模型 ID；拉取列表只是方便挑选。")}
               </span>
+              {adaptationNote ? (
+                <span class="ui-field-note" data-tone="muted">
+                  {adaptationNote}
+                </span>
+              ) : null}
             </div>
 
             <Disclosure summary={en ? "Advanced" : "高级"}>
               <div class="ui-form">
+                <Switch
+                  checked={Boolean(draft.params?.temperature_set)}
+                  label={en ? "Custom temperature" : "温度"}
+                  hint={
+                    draft.params?.temperature_set
+                      ? en
+                        ? "Sent with every request (0–2). Ignored automatically if the model rejects it."
+                        : "每次请求显式发送温度（0–2）；若模型不支持会自动省略。"
+                      : en
+                        ? "Not set (let the model decide)."
+                        : "不设置（由模型决定）"
+                  }
+                  onChange={(v) =>
+                    patch({
+                      params: {
+                        ...draft.params!,
+                        temperature_set: v,
+                        temperature: v ? clampTemperature(draft.params?.temperature ?? 0) : 0,
+                      },
+                    })
+                  }
+                />
+                {draft.params?.temperature_set ? (
+                  <div class="field">
+                    <NumberStepper
+                      en={en}
+                      name={en ? "Temperature" : "温度"}
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      value={draft.params?.temperature ?? 0}
+                      onValueInput={(v) =>
+                        patch({
+                          params: {
+                            ...draft.params!,
+                            temperature_set: true,
+                            temperature: clampTemperature(v),
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
                 <Switch
                   checked={draft.params?.disable_thinking ?? true}
                   label={en ? "Turn off thinking" : "关闭思考"}

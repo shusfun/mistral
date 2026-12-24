@@ -1,9 +1,10 @@
-// 渠道页与编辑抽屉共用的纯逻辑：状态推导、错误翻译、脏检查、C2 覆盖字段、推送签名、测试快照。
+// 渠道页与编辑抽屉共用的纯逻辑：状态推导、错误翻译与分级、参数自适应文案、脏检查、C2 覆盖字段、推送签名、测试快照。
 import { resolveError } from "@shared/design-system/errors";
 import "./manager-errors";
 import {
   LOCAL_ROUTE_ID,
   type ChannelDraft,
+  type ChannelKind,
   type ChannelProbeOverrides,
   type ChannelTestResult,
   type ChannelView,
@@ -29,6 +30,7 @@ export interface LastTestSummary {
   latency?: number;
   error?: string;
   detail?: string;
+  model?: string;
 }
 
 export interface SessionTestOutcome extends ChannelTestResult {
@@ -48,17 +50,102 @@ export interface TestSnapshot {
   baseUrl: string;
   key: string;
   model: string;
+  temperatureSet?: boolean;
+  temperature?: number;
 }
 
-/** 清理上游错误摘要：压平空白并截断前 200 个 Unicode 字符。 */
+const TRANSIENT_ERROR_CODES = new Set([
+  "cloud_rate_limited",
+  "cloud_connection_failed",
+  "rate_limited",
+  "networkError",
+  "operation_failed",
+  "runtime_cooldown",
+]);
+
+/**
+ * 约定 E1 严重度分级：
+ * - "error"（红）：需要用户动手（拒绝访问、额度不足、Key 无效、参数不支持、配置/地址错误、非 408/429 的 4xx）。
+ * - "warn"（黄）：会自愈（限流、临时网络/上游 5xx、408、429、529）。
+ */
+export function classifyChannelErrorTone(code?: string): "error" | "warn" {
+  const c = (code || "").trim();
+  if (!c) return "error";
+  if (TRANSIENT_ERROR_CODES.has(c)) return "warn";
+  const httpMatch = /^(?:http_|HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(c);
+  if (httpMatch) {
+    const status = Number(httpMatch[1]);
+    if (status === 408 || status === 429 || status >= 500) return "warn";
+    return "error";
+  }
+  return "error";
+}
+
+function extractTextFromJsonObject(obj: unknown): string {
+  if (!obj || typeof obj !== "object") return "";
+  const rec = obj as Record<string, unknown>;
+  const nestedErr = rec.error;
+  if (nestedErr && typeof nestedErr === "object") {
+    const msg = (nestedErr as Record<string, unknown>).message;
+    if (typeof msg === "string" && msg.trim()) return msg.trim();
+  }
+  if (typeof rec.message === "string" && rec.message.trim()) return rec.message.trim();
+  if (typeof nestedErr === "string" && nestedErr.trim()) return nestedErr.trim();
+  if (typeof rec.detail === "string" && rec.detail.trim()) return rec.detail.trim();
+  if (typeof rec.error_description === "string" && rec.error_description.trim()) {
+    return rec.error_description.trim();
+  }
+  return "";
+}
+
+function unescapeJsonStringFragment(raw: string): string {
+  return raw
+    .replace(/\\n/g, " ")
+    .replace(/\\r/g, " ")
+    .replace(/\\t/g, " ")
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, "\\");
+}
+
+/** 清理上游错误摘要：如果上游仍透出原始 JSON/HTML，则先提取人话文本，最后压平空白并截断前 200 个 Unicode 字符。 */
 export function normalizeErrorDetail(detail?: string | null): string {
-  const clean = (detail || "").replace(/\s+/g, " ").trim();
+  let clean = (detail || "").trim();
+  if (!clean) return "";
+
+  if (/^<!doctype\b|^<html\b/i.test(clean)) {
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(clean);
+    if (titleMatch?.[1]) {
+      clean = titleMatch[1];
+    } else {
+      clean = clean
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ");
+    }
+  } else if (clean.startsWith("{") || clean.startsWith("[")) {
+    let extracted = "";
+    try {
+      extracted = extractTextFromJsonObject(JSON.parse(clean));
+    } catch {
+      const msgMatch =
+        /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(clean) ||
+        /"detail"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(clean) ||
+        /"error_description"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(clean) ||
+        /"error"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(clean);
+      if (msgMatch?.[1]) {
+        extracted = unescapeJsonStringFragment(msgMatch[1]);
+      }
+    }
+    clean = extracted;
+  }
+
+  clean = clean.replace(/\s+/g, " ").trim();
   if (!clean) return "";
   const chars = Array.from(clean);
   return chars.length > 200 ? chars.slice(0, 200).join("") : clean;
 }
 
-/** 抽屉和列表页共用的探测/路由错误翻译：全部走 resolveError，并按需附加 C1 的 detail。 */
+/** 抽屉和列表页共用的探测/路由错误翻译：全部走 resolveError，并按需附加 E2 提取后的人话 detail。 */
 export function probeErrorMessage(
   code: string | undefined,
   lang: "en" | "zh-CN",
@@ -73,6 +160,88 @@ export function probeErrorMessage(
   return lang === "en" ? `${resolved.message} (${cleanDetail})` : `${resolved.message}（${cleanDetail}）`;
 }
 
+/** 统一输出「渠道 · 模型」标签（DeepL 显示「渠道 · DeepL」）。 */
+export function formatChannelModelLabel(
+  channelLabel: string | undefined,
+  model: string | undefined,
+  en: boolean,
+  kind?: ChannelKind,
+): string {
+  const ch = (channelLabel || "").trim() || (en ? "Channel" : "渠道");
+  if (kind === "deepl") return `${ch} · DeepL`;
+  const m = (model || "").trim();
+  return m ? `${ch} · ${m}` : ch;
+}
+
+const ADAPTATION_LABELS: Record<string, { zh: string; en: string }> = {
+  omit_temperature: {
+    zh: "该模型不支持自定义温度，已自动省略",
+    en: "Custom temperature is unsupported and omitted automatically",
+  },
+  max_completion_tokens: {
+    zh: "已自动改用 max_completion_tokens",
+    en: "Switched to max_completion_tokens automatically",
+  },
+  omit_thinking: {
+    zh: "该模型不支持思考开关参数，已自动省略",
+    en: "Thinking toggle parameter is unsupported and omitted automatically",
+  },
+  thinking_level: {
+    zh: "已自动改用 thinkingLevel 参数",
+    en: "Switched to thinkingLevel automatically",
+  },
+};
+
+/** 模型条目 adaptations 字段的一行灰字说明。 */
+export function formatAdaptationNote(adaptations: string[] | undefined, en: boolean): string {
+  if (!adaptations || adaptations.length === 0) return "";
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of adaptations) {
+    const key = raw.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const meta = ADAPTATION_LABELS[key];
+    parts.push(meta ? (en ? meta.en : meta.zh) : key);
+  }
+  if (!parts.length) return "";
+  return en ? `Auto-adapted: ${parts.join("; ")}` : `已自动适配：${parts.join("；")}`;
+}
+
+/** 冷启动快通道禁用时的直接阻塞原因。 */
+export function coldStartBlockReason(input: {
+  localDeployed: boolean;
+  localFirst: boolean;
+  hasAvailableCloud: boolean;
+  en: boolean;
+}): string {
+  const { localDeployed, localFirst, hasAvailableCloud, en } = input;
+  if (!localDeployed) {
+    return en ? "Download and enable the local model first" : "先下载并启用本地模型";
+  }
+  if (!localFirst) {
+    return en ? "Move the local model to the first enabled route" : "先将本地模型设为首个已启用路由";
+  }
+  if (!hasAvailableCloud) {
+    return en ? "Add and enable a cloud channel with an API key" : "先添加并启用一个已填 Key 的云端渠道";
+  }
+  return "";
+}
+
+/** 合并并去重两个 adaptations 列表。 */
+export function mergeAdaptations(existing?: string[], added?: string[]): string[] | undefined {
+  if (!existing?.length && !added?.length) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...(existing || []), ...(added || [])]) {
+    const v = raw.trim();
+    if (!v || seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+  }
+  return out.length ? out : undefined;
+}
+
 /** 从渠道模型列表与当前会话测试结果中选出当前模型最新的一次测试。 */
 export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): LastTestSummary | null {
   const item = ch.model ? ch.models?.items.find((m) => m.id === ch.model) : undefined;
@@ -83,6 +252,7 @@ export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): Las
           at: item.tested_at ? Date.parse(item.tested_at) : NaN,
           latency: item.latency_ms,
           error: item.error,
+          model: item.id,
         }
       : null;
   const fromSession: LastTestSummary | null =
@@ -93,6 +263,7 @@ export function pickLastTest(ch: ChannelView, session?: SessionTestOutcome): Las
           latency: session.latency_ms,
           error: session.error,
           detail: session.detail,
+          model: session.model,
         }
       : null;
   if (!fromItem) return fromSession;
@@ -115,7 +286,7 @@ export function deriveChannelStatus(input: {
     return { tone: "off", text: en ? "Disabled" : "已停用" };
   }
   if (!channel.has_key) {
-    return { tone: "warn", text: en ? "No key" : "缺少 Key" };
+    return { tone: "error", text: en ? "No key" : "缺少 Key" };
   }
   if (health?.state === "cooldown") {
     const cd = formatCountdown(health.until, now);
@@ -132,8 +303,9 @@ export function deriveChannelStatus(input: {
     return { tone: "error", text: en ? "Failed" : "失败", detail };
   }
   if (lastTest && !lastTest.ok) {
+    const tone = lastTest.error ? classifyChannelErrorTone(lastTest.error) : "warn";
     return {
-      tone: "warn",
+      tone,
       text: en ? "Last test failed" : "上次测试未通过",
       detail: normalizeErrorDetail(lastTest.detail) || undefined,
     };
@@ -318,9 +490,12 @@ export function isChannelDraftDirty(
   if (base.base_url !== draft.base_url) return true;
   if (base.model !== draft.model) return true;
   if (base.enabled !== draft.enabled) return true;
-  const bp = base.params || { temperature: 0, max_tokens: 0, disable_thinking: true };
-  const dp = draft.params || { temperature: 0, max_tokens: 0, disable_thinking: true };
-  if (bp.temperature !== dp.temperature) return true;
+  const bp = base.params || { temperature: 0, temperature_set: false, max_tokens: 0, disable_thinking: true };
+  const dp = draft.params || { temperature: 0, temperature_set: false, max_tokens: 0, disable_thinking: true };
+  const baseTempSet = Boolean(bp.temperature_set);
+  const draftTempSet = Boolean(dp.temperature_set);
+  if (baseTempSet !== draftTempSet) return true;
+  if (draftTempSet && bp.temperature !== dp.temperature) return true;
   if (bp.max_tokens !== dp.max_tokens) return true;
   if (bp.disable_thinking !== dp.disable_thinking) return true;
   return false;
@@ -357,12 +532,15 @@ export function buildTestSnapshot(
   keyInput: string,
   model?: string,
 ): TestSnapshot {
+  const tempSet = Boolean(draft.params?.temperature_set);
   return {
     kind: draft.kind,
     protocol: draft.kind === "llm" ? draft.protocol : "",
     baseUrl: draft.base_url.trim(),
     key: keyInput.trim(),
     model: draft.kind === "llm" ? (model ?? draft.model).trim() : "",
+    temperatureSet: tempSet,
+    temperature: tempSet ? clampTemperature(draft.params?.temperature ?? 0) : 0,
   };
 }
 
@@ -373,7 +551,9 @@ export function isTestSnapshotEqual(a: TestSnapshot | undefined, b: TestSnapshot
     a.protocol === b.protocol &&
     a.baseUrl === b.baseUrl &&
     a.key === b.key &&
-    a.model === b.model
+    a.model === b.model &&
+    Boolean(a.temperatureSet) === Boolean(b.temperatureSet) &&
+    (!a.temperatureSet || a.temperature === b.temperature)
   );
 }
 
@@ -382,4 +562,11 @@ export function clampMaxTokens(raw: string | number): number {
   const n = Number(raw);
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(65536, Math.round(n)));
+}
+
+/** 温度限制在 0 到 2 之间，保留两位小数。 */
+export function clampTemperature(raw: string | number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(Math.max(0, Math.min(2, n)) * 100) / 100;
 }

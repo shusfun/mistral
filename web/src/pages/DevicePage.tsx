@@ -274,7 +274,7 @@ export function DevicePage({
       ) : null}
 
       <SettingGroup
-        title={en ? "Graphics Adapters" : "图形显卡适配器（DXGI / 驱动）"}
+        title={en ? "Graphics" : "显卡"}
         padded
       >
         <DataList
@@ -283,7 +283,7 @@ export function DevicePage({
           emptyMessage={
             en
               ? "No dedicated graphics adapters reported."
-              : "未枚举到独立或硬件加速显卡适配器。"
+              : "未检测到独立显卡。"
           }
           lang={uiLang}
           renderItem={(g) => (
