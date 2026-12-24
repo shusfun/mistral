@@ -15,17 +15,22 @@ import {
   sortClientStats,
   summarizeStatsWindow,
 } from "../stats-view";
+import { formatLiveSyncLabel } from "../overview-view";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "../types";
-import { DataTable, EmptyState, Section, Skeleton, Tag, type Column } from "../ui/primitives";
+import { DataTable, EmptyState, Section, Skeleton, StatusDot, Tag, type Column } from "../ui/primitives";
 
 export function StatsCard({
   locale,
   active = true,
   statsVersion,
+  sseConnected,
+  onTodayStats,
 }: {
   locale: ManagerLocale;
   active?: boolean;
   statsVersion?: number;
+  sseConnected?: boolean;
+  onTodayStats?: (stats: StatsResponse | null) => void;
 }) {
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -44,6 +49,7 @@ export function StatsCard({
   const mountedRef = useRef(true);
   const windowRef = useRef<StatsWindow>(windowKey);
   const uiLangRef = useRef(uiLang);
+  const onTodayStatsRef = useRef(onTodayStats);
   const fetchCtrlRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
   const refreshCtrlRef = useRef<StatsRefreshController | null>(null);
@@ -51,6 +57,7 @@ export function StatsCard({
 
   windowRef.current = windowKey;
   uiLangRef.current = uiLang;
+  onTodayStatsRef.current = onTodayStats;
 
   const runFetch = (showLoading: boolean, silent: boolean) => {
     fetchCtrlRef.current?.abort();
@@ -70,6 +77,9 @@ export function StatsCard({
       .then((res) => {
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         setStats(res);
+        if (targetWindow === "today") {
+          onTodayStatsRef.current?.(res);
+        }
         setErrorText("");
         setLoading(false);
       })
@@ -257,15 +267,13 @@ export function StatsCard({
     },
     {
       key: "latency",
-      header: en ? "Avg latency (p50)" : "平均耗时 (p50)",
+      header: en ? "Latency (p50)" : "耗时 (p50)",
       align: "end",
       render: (c) => (
         <span
           title={
             c.p50_ms > 0
-              ? en
-                ? `p50 ${formatStatsDuration(c.p50_ms)} · p95 ${formatStatsDuration(c.p95_ms)}`
-                : `p50 ${formatStatsDuration(c.p50_ms)} · p95 ${formatStatsDuration(c.p95_ms)}`
+              ? `p50 ${formatStatsDuration(c.p50_ms)} · p95 ${formatStatsDuration(c.p95_ms)}`
               : undefined
           }
         >
@@ -308,7 +316,12 @@ export function StatsCard({
           ) : null}
           {c.term_kept > 0 ? (
             <span>
-              {en ? "Term kept" : "术语原样"}：{formatCount(c.term_kept, en)}
+              {en ? "Kept original" : "保留原文"}：{formatCount(c.term_kept, en)}
+            </span>
+          ) : null}
+          {typeof c.term_missed === "number" && c.term_missed > 0 ? (
+            <span>
+              {en ? "Term missed" : "术语未命中"}：{formatCount(c.term_missed, en)}
             </span>
           ) : null}
         </div>
@@ -336,21 +349,32 @@ export function StatsCard({
     );
   };
 
+  const syncLabel = sseConnected !== undefined ? formatLiveSyncLabel(sseConnected, en) : null;
+
   return (
     <Section
-      title={en ? "Translation stats" : "翻译统计"}
+      title={
+        <span class="ov-section-title-row">
+          <span>{en ? "Translation stats" : "翻译统计"}</span>
+          {syncLabel ? <StatusDot tone={syncLabel.tone}>{syncLabel.text}</StatusDot> : null}
+        </span>
+      }
       description={
         summary.hasData
           ? en
-            ? `${
-                summary.totalRequests !== null ? `${formatCount(summary.totalRequests, en)} requests · ` : ""
-              }${formatCount(summary.totalSegments, en)} segments · ${formatCount(summary.totalChars, en)} chars${
+            ? `${formatCount(summary.totalSegments, en)} segments${
+                summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} requests` : ""
+              } · ${formatCount(summary.totalChars, en)} chars${
                 summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, en)} fallbacks` : ""
+              }${
+                summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, en)} term missed` : ""
               }`
-            : `${
-                summary.totalRequests !== null ? `共 ${formatCount(summary.totalRequests, en)} 次请求 · ` : "共 "
-              }${formatCount(summary.totalSegments, en)} 段 · ${formatCount(summary.totalChars, en)} 字符${
+            : `共 ${formatCount(summary.totalSegments, en)} 段${
+                summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} 次请求` : ""
+              } · ${formatCount(summary.totalChars, en)} 字符${
                 summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, en)} 次` : ""
+              }${
+                summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, en)}` : ""
               }`
           : en
             ? "Grouped by client and channel. Kept for the last 48 hours."

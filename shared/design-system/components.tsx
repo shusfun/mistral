@@ -954,14 +954,27 @@ function MetricCardValue({ value }: { value: ComponentChildren }) {
 export function MetricGrid({
   items,
 }: {
-  items: { label: string; value: ComponentChildren }[];
+  items: {
+    label: string;
+    value: ComponentChildren;
+    sub?: ComponentChildren;
+    headerExtra?: ComponentChildren;
+  }[];
 }) {
   return (
     <div class="metric-grid">
       {items.map((item, idx) => (
         <div key={idx} class="metric-card">
-          <span class="metric-card-label">{item.label}</span>
+          {item.headerExtra ? (
+            <div class="metric-card-head">
+              <span class="metric-card-label">{item.label}</span>
+              <span class="metric-card-extra">{item.headerExtra}</span>
+            </div>
+          ) : (
+            <span class="metric-card-label">{item.label}</span>
+          )}
           <MetricCardValue value={item.value} />
+          {item.sub ? <span class="metric-card-sub">{item.sub}</span> : null}
         </div>
       ))}
     </div>

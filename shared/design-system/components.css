@@ -814,6 +814,19 @@ label.field,
   min-width: 0;
 }
 
+.metric-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.metric-card-extra {
+  flex: none;
+  min-width: 56px;
+}
+
 .metric-card-label {
   font-size: var(--font-xs);
   color: var(--color-muted);
@@ -823,6 +836,15 @@ label.field,
   font-size: var(--font-lg);
   font-weight: var(--weight-bold);
   color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metric-card-sub {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;

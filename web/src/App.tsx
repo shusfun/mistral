@@ -120,6 +120,7 @@ export function App() {
   );
   const [data, setData] = useState<StatusResponse | null>(null);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
   const [installedModels, setInstalledModels] = useState<CatalogAsset[]>([]);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResponse | null>(null);
   const [locale, setLocale] = useState<ManagerLocale>(() =>
@@ -199,6 +200,7 @@ export function App() {
     sseRef.current?.close();
     sseRef.current = null;
     setLive(null);
+    setSseConnected(false);
     syncSchedulerRef.current?.stop();
     setAuthPrompt((current) => (current === "dismissed" ? current : "open"));
   };
@@ -349,9 +351,11 @@ export function App() {
     const es = new EventSource("/api/v1/events");
     sseRef.current = es;
     es.addEventListener("open", () => {
+      setSseConnected(true);
       syncSchedulerRef.current?.onSseOpen();
     });
     es.addEventListener("error", () => {
+      setSseConnected(false);
       syncSchedulerRef.current?.onSseError();
     });
     es.addEventListener("status", (ev: MessageEvent) => {
@@ -939,6 +943,7 @@ export function App() {
                         <OverviewPage
                           data={data}
                           live={live}
+                          sseConnected={sseConnected}
                           locale={locale}
                           onRefresh={async () => {
                             await loadStatus();
@@ -1075,6 +1080,7 @@ export function App() {
                             sseRef.current?.close();
                             sseRef.current = null;
                             setLive(null);
+                            setSseConnected(false);
                             syncSchedulerRef.current?.stop();
                             setManagerStopped(true);
                           }}
