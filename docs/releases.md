@@ -10,6 +10,8 @@
 3. 校验 `web/package.json` 与 `extension/package.json` 版本与 tag 一致，运行 `go test ./...` 与 `go vet ./...`；
 4. 构建 Windows x64（`mistral-windows-x64-setup.exe`）、macOS Intel（`mistral-macos-x64.dmg`）和 Apple Silicon（`mistral-macos-arm64.dmg`）安装包，以及签名的 Wails 更新包（`.wails.update.zip` / `.update.tar.gz`）、`release-manifest.json` 与 `SHA256SUMS`。
 
+> **macOS 构建临时停用（2026-12-24 起）**：`release.yml` 的构建矩阵只保留 Windows，发布清单由 `RELEASE_PLATFORMS` 环境变量限定为 `windows/amd64`，`cmd/release -platforms` 只为列出的平台生成清单，列出的平台缺文件会直接报错。恢复时把矩阵里两个 darwin 条目取消注释，并把 `RELEASE_PLATFORMS` 改回 `windows/amd64,darwin/amd64,darwin/arm64`。停用期间已安装的 macOS 版检查更新会看不到新版本的 macOS 包。
+
 ## 更新签名与安全
 
 - 仓库变量 `UPDATE_PUBLIC_KEY` 保存 Base64 Ed25519 公钥，Actions secret `UPDATE_SIGNING_KEY` 保存对应的 Base64 64 字节私钥。私钥仅由维护者离线安全保管，绝不进入代码库、日志或聊天。
@@ -23,7 +25,7 @@
 
 ### v0.2.6（2026-12-24）
 
-本版本让本地模型只在真正用得到时才占用显卡，并新增按客户端与渠道的翻译统计。
+本版本让本地模型只在真正用得到时才占用显卡，并新增按客户端与渠道的翻译统计。本版本只发布 Windows 安装包与更新包，macOS 构建暂停。
 
 - **本地模型用到才启动**：只有本地是第一个可用的路由时才预热，例如本地排第 1，或排在前面的云端渠道都在冷却、熔断或没配 Key。云端排在前面且正常时，查缓存和翻译都不再顺手启动本地模型；某一段在云端失败、真正落到本地时才拉起它，同一请求里后续落到本地的段落共用这一次启动。渠道页与概览页对这种状态显示「备用 · 用到时才启动」。本地排第 1、显式本地优先以及冷启动快通道的行为不变。
 - **启动不联网**：HY-MT 改用本地分词器并以离线模式启动，不再每次去 Hugging Face 解析分词器。下载模型时一并下载并校验 `tokenizer.json`，已装的旧模型在首次启动前补下一次；补不下来时退回原方式，并在部署实例页给出黄字提示。实测在 RTX 3070 上，无缓存的首次冷启动从约 73 秒降到约 2 秒，有缓存时从 2.6–4.3 秒降到 1.9–2.3 秒。启动日志按拉起进程、首次探测、就绪三段记录耗时。

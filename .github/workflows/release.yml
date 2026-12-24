@@ -17,6 +17,8 @@ env:
   VERSION: ${{ inputs.version || github.ref_name }}
   UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
   SUPPLEMENT_REPOSITORY: ${{ github.repository }}
+  # 临时停用 macOS 构建（2026-12-24 主人：先不打 mac）。恢复时把下方 matrix 里两个 darwin 条目取消注释，并把这里改回三个平台。
+  RELEASE_PLATFORMS: windows/amd64
 jobs:
   manager:
     strategy:
@@ -26,12 +28,12 @@ jobs:
           - runner: windows-latest
             goos: windows
             goarch: amd64
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
+          # - runner: macos-15-intel
+          #   goos: darwin
+          #   goarch: amd64
+          # - runner: macos-15
+          #   goos: darwin
+          #   goarch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -188,7 +190,7 @@ jobs:
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY
+        run: go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY -platforms $env:RELEASE_PLATFORMS
       - name: Publish release
         if: github.event_name == 'push' || inputs.publish
         shell: pwsh

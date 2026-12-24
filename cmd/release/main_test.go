@@ -65,6 +65,41 @@ func TestGeneratedReleaseIsAcceptedByUpdater(t *testing.T) {
 		t.Fatal("mismatched key accepted")
 	}
 }
+func TestWindowsOnlyReleaseManifest(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"mistral-windows-x64-setup.exe", "mistral-windows-x64.update.zip", "mistral-windows-x64.wails.update.zip"} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte("fixture "+name), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("UPDATE_SIGNING_KEY", base64.StdEncoding.EncodeToString(key))
+	t.Setenv("UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(pub))
+	if e = manifestFor(dir, "v1.2.3", "owner/manager", []string{"windows/amd64"}); e != nil {
+		t.Fatal(e)
+	}
+	s := httptest.NewTLSServer(http.FileServer(http.Dir(dir)))
+	defer s.Close()
+	m, e := update.FetchSigned(context.Background(), s.Client(), s.URL+"/release-manifest.json", base64.StdEncoding.EncodeToString(pub))
+	if e != nil || len(m.Assets) != 2 {
+		t.Fatalf("%+v %v", m, e)
+	}
+	for _, a := range m.Assets {
+		if a.OS != "windows" || a.Arch != "amd64" {
+			t.Fatalf("unexpected asset %+v", a)
+		}
+	}
+	// 显式列出的平台缺文件必须报错，不能静默跳过。
+	if e = manifestFor(dir, "v1.2.3", "owner/manager", []string{"windows/amd64", "darwin/arm64"}); e == nil {
+		t.Fatal("missing darwin artifacts accepted")
+	}
+	if e = manifestFor(dir, "v1.2.3", "owner/manager", []string{"linux/amd64"}); e == nil {
+		t.Fatal("unknown platform accepted")
+	}
+}
 func TestWindowsUpdateArchiveLayout(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"mistral.exe", "mistral-updater.exe"} {
