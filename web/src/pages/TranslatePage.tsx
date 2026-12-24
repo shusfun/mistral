@@ -328,7 +328,9 @@ export function TranslatePage({
     (ocrOp?.state === "failed" ||
       ocrOp?.state === "interrupted" ||
       ocrOp?.state === "cancelled");
+  // 面板出现时降为次按钮，避免与面板里的主按钮抢视线；只有未安装或正在安装时才禁用。
   const ocrReady = !showOcrPanel;
+  const ocrUsable = data.ocr.installed && !ocrInstalling;
 
   const historyPos = useFloatingPosition(
     historyOpen,
@@ -2256,9 +2258,9 @@ export function TranslatePage({
                 <Button
                   size="sm"
                   variant={ocrReady ? "primary" : "secondary"}
-                  disabled={!ocrReady}
+                  disabled={!ocrUsable}
                   title={
-                    ocrReady
+                    ocrUsable
                       ? undefined
                       : en
                         ? "Install the local OCR engine first"
