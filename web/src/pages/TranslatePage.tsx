@@ -328,6 +328,7 @@ export function TranslatePage({
     (ocrOp?.state === "failed" ||
       ocrOp?.state === "interrupted" ||
       ocrOp?.state === "cancelled");
+  const ocrReady = !showOcrPanel;
 
   const historyPos = useFloatingPosition(
     historyOpen,
@@ -2133,6 +2134,7 @@ export function TranslatePage({
               </span>
               <Button
                 size="sm"
+                variant="primary"
                 icon={<IconDownload size={14} />}
                 busy={store.isBusy("translate:ocr-install")}
                 disabled={ocrInstalling}
@@ -2225,12 +2227,6 @@ export function TranslatePage({
                 ) : null}
               </div>
               <div class="actions mg-image-actions">
-                <CopyButton
-                  text={fullTranslatedText}
-                  label={en ? "Copy all" : "复制全部译文"}
-                  size="sm"
-                  lang={uiLang}
-                />
                 <Button
                   size="sm"
                   icon={<IconDownload size={14} />}
@@ -2245,20 +2241,29 @@ export function TranslatePage({
                     {previewLabel}
                   </Button>
                 )}
+                {cropBox ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      cancelTranslation(false);
+                      setCropBox(null);
+                    }}
+                  >
+                    {en ? "Clear crop" : "取消框选"}
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
-                  variant="ghost"
-                  disabled={!cropBox}
-                  onClick={() => {
-                    cancelTranslation(false);
-                    setCropBox(null);
-                  }}
-                >
-                  {en ? "Clear crop" : "取消框选"}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
+                  variant={ocrReady ? "primary" : "secondary"}
+                  disabled={!ocrReady}
+                  title={
+                    ocrReady
+                      ? undefined
+                      : en
+                        ? "Install the local OCR engine first"
+                        : "先安装本地 OCR 引擎"
+                  }
                   icon={<IconTranslate size={14} />}
                   busy={translating}
                   onClick={() => void executeImageTranslate()}

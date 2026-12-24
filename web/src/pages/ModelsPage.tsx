@@ -33,6 +33,7 @@ import {
 import {
   extractLatestInstallOp,
   formatBackendResolution,
+  formatEngineAssetSummary,
   resolveTaskTriggerError,
   type BackendResolutionView,
 } from "../long-task";
@@ -277,6 +278,11 @@ export function ModelsPage({
 
   const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
   const engineDownloading = engineInstallOp?.state === "running";
+  const engineOpShowsError =
+    engineInstallOp?.state === "failed" ||
+    engineInstallOp?.state === "interrupted";
+  const engineOpHasRetry =
+    engineOpShowsError || engineInstallOp?.state === "cancelled";
   const importOp = pickOperation(data.operations, { kind: "import" });
   const importRunning = importOp?.state === "running";
 
@@ -441,6 +447,9 @@ export function ModelsPage({
     );
 
   const resolutionText = formatBackendResolution(backendResolution, locale);
+  const engineAssetText = formatEngineAssetSummary(engineAsset, locale, (s) =>
+    formatAssetSource(locale, s),
+  );
   const primaryCatalogModelId =
     catalogModels.find((m) => {
       const already = installedModels.some(
@@ -487,18 +496,7 @@ export function ModelsPage({
 
       <SettingGroup
         title={en ? "mistral.rs Inference Runtime" : "mistral.rs 推理运行时"}
-        description={
-          [
-            resolutionText,
-            engineAsset
-              ? en
-                ? `Matched package: ${engineAsset.id} (${engineAsset.version}, ${formatBytes(engineAsset.size, uiLang)}, ${formatAssetSource(locale, engineAsset.source)})`
-                : `匹配发行包：${engineAsset.id}（${engineAsset.version} · ${formatBytes(engineAsset.size, uiLang)} · ${formatAssetSource(locale, engineAsset.source)}）`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" · ") || undefined
-        }
+        description={[resolutionText, engineAssetText].filter(Boolean).join(" · ") || undefined}
       >
         <SettingRow
           title={en ? "Target Acceleration Backend" : "硬件加速后端"}
@@ -524,21 +522,25 @@ export function ModelsPage({
           <SettingRow
             title={en ? "Runtime Package Actions" : "运行时安装与切换"}
             description={
-              assetErrors.engine
+              !engineOpShowsError && assetErrors.engine
                 ? resolveError(assetErrors.engine, uiLang).message
                 : data.settings.previous_engine
                   ? en
                     ? "Verified by SHA-256 digest with instant previous-version rollback"
-                    : "自动校验 SHA-256 摘要，支持一键切回上一版本"
+                    : "下载后自动校验 SHA-256 摘要，支持一键切回上一版本"
                   : en
                     ? "Verified by SHA-256 digest"
-                    : "自动校验 SHA-256 摘要"
+                    : "下载后自动校验 SHA-256 摘要"
             }
           >
             <div class="actions" style={{ margin: 0 }}>
               <Button
                 size="sm"
-                variant={data.settings.engine ? "secondary" : "primary"}
+                variant={
+                  data.settings.engine || engineOpHasRetry
+                    ? "secondary"
+                    : "primary"
+                }
                 icon={<IconDownload size={13} />}
                 disabled={engineDownloading}
                 busy={store.isBusy("models:install-engine")}

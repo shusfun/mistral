@@ -26,6 +26,7 @@ export const SCENARIOS = {
   ops_failed: "长任务失败：更新/OCR/模型/部署失败与折叠详情",
   ops_pending_restart: "更新待重启：pending_restart 与更新说明",
   ops_uninstalled: "未装运行时与模型：首次引导与按钮禁用",
+  ops_v4_repro: "V4 收尾复现：无匹配发行包、运行时/OCR 安装失败、任务无对象名",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -222,7 +223,8 @@ export function createState(scenario: ScenarioName): MockState {
     case "ops_running":
     case "ops_failed":
     case "ops_pending_restart":
-    case "ops_uninstalled": {
+    case "ops_uninstalled":
+    case "ops_v4_repro": {
       const defModel = "HY-MT1.5-1.8B-Q4_K_M.gguf";
       state.backend = "auto";
       state.updateAvailable = {
@@ -292,7 +294,48 @@ export function createState(scenario: ScenarioName): MockState {
         },
       };
 
-      if (scenario === "ops_uninstalled") {
+      if (scenario === "ops_v4_repro") {
+        state.engineInstalled = false;
+        state.installedModels = [];
+        state.deployments = [{ ...baseDep, model: "", model_version: "" }];
+        state.ocrOverride = {
+          installed: false,
+          running: false,
+          state: "missing",
+          download_bytes: 148 * MB,
+          disk_bytes: 0,
+          engine: "RapidOCR PP-OCRv4",
+          license: "Apache-2.0",
+          platform_capture: true,
+        };
+        state.operations = [
+          {
+            id: "op_eng_v4_fail",
+            kind: "install",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "checking",
+            asset_kind: "engine",
+            asset_id: "",
+            error: "supplement_repository_required",
+            trace_id: "t-eng-v4-fail",
+            updated_at: iso(-10_000),
+          },
+          {
+            id: "op_ocr_v4_fail",
+            kind: "ocr_install",
+            state: "failed",
+            progress: 0,
+            total: 0,
+            step: "checking",
+            source: "translate",
+            error: "supplement_repository_required",
+            trace_id: "t-ocr-v4-fail",
+            updated_at: iso(-20_000),
+          },
+        ];
+      } else if (scenario === "ops_uninstalled") {
         state.engineInstalled = false;
         state.installedModels = [];
         state.deployments = [{ ...baseDep, model: "", model_version: "" }];

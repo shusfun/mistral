@@ -1,7 +1,7 @@
-import { normalizeUiLang, resolveError, type UiLang } from "@shared/design-system/errors";
+import { formatBytes, normalizeUiLang, resolveError, type UiLang } from "@shared/design-system/errors";
 import type { ManagerLocale } from "./i18n";
 import { formatOperationKind } from "./operation-labels";
-import type { DeploymentView, OperationItem, RouteId } from "./types";
+import type { CatalogAsset, DeploymentView, OperationItem, RouteId } from "./types";
 
 export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
   "overview",
@@ -308,6 +308,37 @@ export function formatBackendResolution(
       return en ? `Auto-matched: ${upper}` : `自动匹配：${upper}`;
     }
   }
+}
+
+/**
+ * 格式化匹配的推理运行时发行包摘要。
+ * 只有 id 非空才返回文案；size 非正数时不显示体积；version / source 为空时不留空分隔符。
+ */
+export function formatEngineAssetSummary(
+  asset: Pick<CatalogAsset, "id" | "version" | "size" | "source"> | null | undefined,
+  locale: ManagerLocale,
+  formatSource: (source: string) => string = (s) => s,
+): string | null {
+  const id = (asset?.id || "").trim();
+  if (!id) return null;
+  const uiLang = normalizeUiLang(locale);
+  const en = uiLang === "en";
+  const version = (asset?.version || "").trim();
+  const size =
+    typeof asset?.size === "number" && Number.isFinite(asset.size) && asset.size > 0
+      ? formatBytes(asset.size, uiLang)
+      : "";
+  const rawSource = (asset?.source || "").trim();
+  const source = rawSource ? formatSource(rawSource).trim() : "";
+  const meta = [version, size, source].filter(Boolean);
+  if (en) {
+    return meta.length
+      ? `Matched package: ${id} (${meta.join(", ")})`
+      : `Matched package: ${id}`;
+  }
+  return meta.length
+    ? `匹配发行包：${id}（${meta.join(" · ")}）`
+    : `匹配发行包：${id}`;
 }
 
 export function extractLatestInstallOp(

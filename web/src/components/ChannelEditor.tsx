@@ -22,6 +22,7 @@ import {
   classifyChannelErrorTone,
   formatAdaptationNote,
   formatChannelModelLabel,
+  formatDrawerTestResult,
   getConnectionOverrides,
   isChannelDraftDirty,
   isTestSnapshotEqual,
@@ -134,7 +135,7 @@ export function ChannelEditor({
   en: boolean;
   lastTest?: TestOutcome;
   onClose: () => void;
-  onSaved: (ch: ChannelView) => void;
+  onSaved: (ch: ChannelView, savedTest?: TestOutcome) => void;
   onTested: (id: string, result: TestOutcome) => void;
 }) {
   const lang = en ? "en" : "zh-CN";
@@ -374,13 +375,17 @@ export function ChannelEditor({
         ...(isNew && draft.kind === "llm" && draftModels ? { models: draftModels } : {}),
         ...(isNew && draft.kind === "llm" && Object.keys(draftDetected).length ? { detected: draftDetected } : {}),
       });
+      const matchingTest =
+        test && isTestSnapshotEqual(testSnap, buildTestSnapshot(draft, keyInput))
+          ? test
+          : undefined;
       setCurrent(res.channel);
       setDraft(draftFrom(res.channel));
       setKeyInput("");
       setReplacingKey(false);
       setClearKey(false);
       setOverrideModels(undefined);
-      onSaved(res.channel);
+      onSaved(res.channel, matchingTest);
       return res.channel;
     } catch (err) {
       const code = err instanceof ApiError ? err.message : "";
@@ -682,30 +687,33 @@ export function ChannelEditor({
     visibleTest?.ok ? visibleTest.adaptations : undefined,
   );
   const adaptationNote = formatAdaptationNote(currentAdaptations, en);
-  const testSuccessSummary = visibleTest?.ok
-    ? `${targetLabel}：${en ? "Works" : "可用"} · ${visibleTest.latency_ms} ms${visibleTest.protocol ? ` · ${protocolLabel(visibleTest.protocol)}` : ""}`
-    : "";
+  const drawerTestText = formatDrawerTestResult({
+    testing,
+    cancelled: testingCancelled,
+    result: visibleTest,
+    targetLabel,
+    protocolName: visibleTest?.protocol ? protocolLabel(visibleTest.protocol) : undefined,
+    lang,
+  });
   const testLine = testing ? (
-    <span class="ui-inline-result" data-tone="info" role="status">
-      <span class="ui-truncate">{en ? `Testing ${targetLabel}…` : `正在测试 ${targetLabel}…`}</span>
+    <span class="ui-inline-result" data-tone="info" role="status" title={drawerTestText?.title}>
+      <span class="ui-truncate">{drawerTestText?.text}</span>
       <Button size="sm" variant="ghost" onClick={cancelTest}>
         {en ? "Cancel" : "取消"}
       </Button>
     </span>
   ) : testingCancelled ? (
-    <span class="ui-inline-result" role="status">
-      {en ? "Test cancelled" : "已取消测试"}
+    <span class="ui-inline-result" role="status" title={drawerTestText?.title}>
+      {drawerTestText?.text}
     </span>
-  ) : visibleTest ? (
+  ) : visibleTest && drawerTestText ? (
     <span
       class="ui-inline-result"
       data-tone={visibleTest.ok ? "ok" : testErrorTone}
       role="status"
-      title={visibleTest.ok ? testSuccessSummary : `${targetLabel}：${testError || (en ? "Test failed" : "测试未通过")}`}
+      title={drawerTestText.title}
     >
-      <span class="ui-truncate">
-        {visibleTest.ok ? testSuccessSummary : `${targetLabel}：${en ? "Test failed" : "测试未通过"}`}
-      </span>
+      <span class="ui-truncate">{drawerTestText.text}</span>
     </span>
   ) : null;
 

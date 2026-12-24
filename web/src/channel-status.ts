@@ -173,6 +173,113 @@ export function formatChannelModelLabel(
   return m ? `${ch} · ${m}` : ch;
 }
 
+export interface DrawerTestResultText {
+  text: string;
+  title: string;
+}
+
+/** 生成渠道抽屉底栏的紧凑测试结果文案（省略「渠道 · 模型」前缀）与完整 tooltip。 */
+export function formatDrawerTestResult(input: {
+  testing?: boolean;
+  cancelled?: boolean;
+  result?: { ok: boolean; latency_ms: number; protocol?: string; error?: string; detail?: string };
+  targetLabel: string;
+  protocolName?: string;
+  lang: "en" | "zh-CN";
+}): DrawerTestResultText | null {
+  const { testing, cancelled, result, targetLabel, protocolName, lang } = input;
+  const en = lang === "en";
+  if (testing) {
+    return {
+      text: en ? "Testing…" : "正在测试…",
+      title: en ? `Testing ${targetLabel}…` : `正在测试 ${targetLabel}…`,
+    };
+  }
+  if (cancelled) {
+    return {
+      text: en ? "Test cancelled" : "已取消测试",
+      title: en ? "Test cancelled" : "已取消测试",
+    };
+  }
+  if (!result) return null;
+  if (result.ok) {
+    const compact = `${en ? "Works" : "可用"} · ${result.latency_ms} ms${protocolName ? ` · ${protocolName}` : ""}`;
+    return {
+      text: compact,
+      title: `${targetLabel}：${compact}`,
+    };
+  }
+  const fullError = probeErrorMessage(result.error, lang, result.detail);
+  const shortReason = (result.error ? resolveError(result.error, lang).message : "").trim();
+  const compactReason = shortReason ? shortReason.split(/[，。,；;]|\.\s+|\.$/)[0].trim() : "";
+  const text = compactReason
+    ? `${en ? "Test failed" : "测试未通过"}${en ? `: ${compactReason}` : `：${compactReason}`}`
+    : en
+      ? "Test failed"
+      : "测试未通过";
+  return {
+    text,
+    title: `${targetLabel}：${fullError || (en ? "Test failed" : "测试未通过")}`,
+  };
+}
+
+export interface ChannelRowFeedback {
+  tone: "ok" | "warn" | "error";
+  text: string;
+  detail?: string;
+  at: number;
+}
+
+/** 根据测试结果生成与列表行内「测试」一致的反馈对象。 */
+export function buildTestRowFeedback(
+  ch: Pick<ChannelView, "label" | "model" | "kind">,
+  outcome: SessionTestOutcome,
+  lang: "en" | "zh-CN",
+): ChannelRowFeedback {
+  const en = lang === "en";
+  const target = formatChannelModelLabel(ch.label, outcome.model ?? ch.model, en, ch.kind);
+  if (outcome.ok) {
+    return {
+      tone: "ok",
+      text: `${target}：${en ? "Works" : "可用"} · ${outcome.latency_ms} ms${outcome.sample ? ` ·「${outcome.sample}」` : ""}`,
+      at: outcome.at,
+    };
+  }
+  const msg = probeErrorMessage(outcome.error, lang, outcome.detail);
+  return {
+    tone: classifyChannelErrorTone(outcome.error),
+    text: `${target}：${msg}`,
+    detail: normalizeErrorDetail(outcome.detail) || msg,
+    at: outcome.at,
+  };
+}
+
+/** 将抽屉保存时携带的最近一次测试结果回写到列表行 tests 与 rowFeedback 状态。 */
+export function applySavedChannelTest(
+  prev: {
+    tests: Record<string, SessionTestOutcome>;
+    rowFeedback: Record<string, ChannelRowFeedback>;
+  },
+  saved: ChannelView,
+  outcome: SessionTestOutcome | undefined,
+  lang: "en" | "zh-CN",
+): {
+  tests: Record<string, SessionTestOutcome>;
+  rowFeedback: Record<string, ChannelRowFeedback>;
+} {
+  if (!outcome) return prev;
+  const savedModel = saved.kind === "deepl" ? "" : (saved.model || "").trim();
+  const testedModel = saved.kind === "deepl" ? "" : (outcome.model ?? saved.model ?? "").trim();
+  if (savedModel !== testedModel) return prev;
+  return {
+    tests: { ...prev.tests, [saved.id]: outcome },
+    rowFeedback: {
+      ...prev.rowFeedback,
+      [saved.id]: buildTestRowFeedback(saved, outcome, lang),
+    },
+  };
+}
+
 const ADAPTATION_LABELS: Record<string, { zh: string; en: string }> = {
   omit_temperature: {
     zh: "该模型不支持自定义温度，已自动省略",
