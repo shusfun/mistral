@@ -99,7 +99,6 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
   let mockOcrTimer: ReturnType<typeof setInterval> | null = null;
   const mockSseClients = new Set<ServerResponse>();
   let mockOcrCalls: { confirm_cloud_image?: boolean; routing?: string; sample?: string }[] = [];
-  const mockSseClients = new Set<ServerResponse>();
   const closeMockSse = () => {
     for (const client of mockSseClients) {
       try {
