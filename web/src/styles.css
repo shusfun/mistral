@@ -1802,6 +1802,10 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   font-size: var(--font-xs);
 }
 
+.rt-concurrency {
+  font-variant-numeric: tabular-nums;
+}
+
 .rt-latency {
   justify-self: end;
   max-width: 100%;

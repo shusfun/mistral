@@ -15,10 +15,12 @@ const (
 )
 
 type RouteHealth struct {
-	State           string     `json:"state"` // "ok" | "cooldown" | "half_open" | "failed" | "disabled"
-	Until           *time.Time `json:"until,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
-	LastErrorDetail string     `json:"last_error_detail,omitempty"`
+	State            string     `json:"state"` // "ok" | "cooldown" | "half_open" | "failed" | "disabled"
+	Until            *time.Time `json:"until,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+	LastErrorDetail  string     `json:"last_error_detail,omitempty"`
+	ConcurrencyLimit int        `json:"concurrency_limit,omitempty"`
+	Waiting          int        `json:"waiting,omitempty"`
 }
 
 type routeBreaker struct {
@@ -180,6 +182,17 @@ func (r *breakerRegistry) releaseProbe(routeID string) {
 		b.probeUntil = time.Time{}
 	}
 	r.mu.Unlock()
+}
+
+func (r *breakerRegistry) cooldownUntil(routeID string) time.Time {
+	now := r.nowTime()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.breakers[routeID]
+	if b == nil || b.state != "cooldown" || !now.Before(b.until) {
+		return time.Time{}
+	}
+	return b.until
 }
 
 func (r *breakerRegistry) snapshot(routeID string, enabled bool) RouteHealth {

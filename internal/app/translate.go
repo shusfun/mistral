@@ -305,27 +305,34 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return "", "", errors.New("route_unavailable")
 		}
-		chSem := root.ensureChannelSemaphore(rt.id)
-		waiter := chSem.reserve(cloudChannelConcurrency, 0)
-		if err := chSem.wait(r.Context(), waiter, cloudChannelConcurrency); err != nil {
+		chLim := root.ensureChannelLimiter(rt.id)
+		chSem := chLim.sem
+		waiter := chSem.reserve(0)
+		if err := chSem.wait(r.Context(), waiter); err != nil {
 			if isProbe {
 				br.releaseProbe(rt.id)
 			}
 			return "", "", errors.New("cancelled")
 		}
-		defer chSem.release(cloudChannelConcurrency)
+		defer chSem.release()
 		tr, _, detectedLang, err := root.translateViaChannelWithMeta(r.Context(), rt.channel, "", source, targetLang, trace)
 		if err != nil {
 			if isPermanentRouteError(err) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
 			} else if isTransientRouteError(err) {
 				br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
+				if isAdaptiveBackoffError(err) && chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+					root.notifyEventSubscribers()
+				}
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
 			return "", "", err
 		}
 		br.recordSuccess(rt.id)
+		if chLim.recordSuccess() {
+			root.notifyEventSubscribers()
+		}
 		return tr, detectedLang, nil
 	}
 

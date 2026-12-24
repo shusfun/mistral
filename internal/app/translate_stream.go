@@ -57,20 +57,62 @@ func (pq *priorityQueue) Pop() any {
 
 type prioritySemaphore struct {
 	mu      sync.Mutex
+	limit   int
 	active  int
 	seq     int64
 	waiters priorityQueue
 }
 
 func newPrioritySemaphore() *prioritySemaphore {
-	return &prioritySemaphore{}
+	return &prioritySemaphore{limit: 1}
 }
 
-// reserve takes a place in line immediately, so places reserved in order are served in that order within a priority.
-func (s *prioritySemaphore) reserve(limit, priority int) *priorityWaiter {
+func newPrioritySemaphoreWithLimit(limit int) *prioritySemaphore {
 	if limit < 1 {
 		limit = 1
 	}
+	return &prioritySemaphore{limit: limit}
+}
+
+func (s *prioritySemaphore) effectiveLimitLocked() int {
+	if s.limit < 1 {
+		return 1
+	}
+	return s.limit
+}
+
+func (s *prioritySemaphore) wakeLocked() {
+	limit := s.effectiveLimitLocked()
+	for s.active < limit && len(s.waiters) > 0 {
+		next := heap.Pop(&s.waiters).(*priorityWaiter)
+		s.active++
+		close(next.ready)
+	}
+}
+
+// setLimit updates the semaphore concurrency limit dynamically.
+// Lowering the limit never interrupts active holders; raising it wakes queued waiters immediately.
+func (s *prioritySemaphore) setLimit(limit int) {
+	if limit < 1 {
+		limit = 1
+	}
+	s.mu.Lock()
+	s.limit = limit
+	s.wakeLocked()
+	s.mu.Unlock()
+}
+
+func (s *prioritySemaphore) snapshot() (limit, active, waiting int) {
+	s.mu.Lock()
+	limit = s.effectiveLimitLocked()
+	active = s.active
+	waiting = len(s.waiters)
+	s.mu.Unlock()
+	return limit, active, waiting
+}
+
+// reserve takes a place in line immediately, so places reserved in order are served in that order within a priority.
+func (s *prioritySemaphore) reserve(priority int) *priorityWaiter {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
@@ -80,7 +122,7 @@ func (s *prioritySemaphore) reserve(limit, priority int) *priorityWaiter {
 		ready:    make(chan struct{}),
 		index:    -1,
 	}
-	if s.active < limit && len(s.waiters) == 0 {
+	if s.active < s.effectiveLimitLocked() && len(s.waiters) == 0 {
 		s.active++
 		close(w.ready)
 		return w
@@ -90,7 +132,7 @@ func (s *prioritySemaphore) reserve(limit, priority int) *priorityWaiter {
 }
 
 // cancel gives back a reserved place that will not be used.
-func (s *prioritySemaphore) cancel(w *priorityWaiter, limit int) {
+func (s *prioritySemaphore) cancel(w *priorityWaiter) {
 	s.mu.Lock()
 	if w.index >= 0 {
 		heap.Remove(&s.waiters, w.index)
@@ -98,7 +140,7 @@ func (s *prioritySemaphore) cancel(w *priorityWaiter, limit int) {
 		return
 	}
 	s.mu.Unlock()
-	s.release(limit)
+	s.release()
 }
 
 // reprioritize moves a place that is still waiting to a new priority, e.g. after the reader scrolls it into view.
@@ -113,7 +155,7 @@ func (s *prioritySemaphore) reprioritize(w *priorityWaiter, priority int) bool {
 	return true
 }
 
-func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter, limit int) error {
+func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter) error {
 	select {
 	case <-w.ready:
 		return nil
@@ -127,22 +169,15 @@ func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter, limit i
 		s.mu.Unlock()
 		// Already granted concurrently right as ctx cancelled — release immediately.
 		<-w.ready
-		s.release(limit)
+		s.release()
 		return ctx.Err()
 	}
 }
 
-func (s *prioritySemaphore) release(limit int) {
-	if limit < 1 {
-		limit = 1
-	}
+func (s *prioritySemaphore) release() {
 	s.mu.Lock()
 	s.active--
-	for s.active < limit && len(s.waiters) > 0 {
-		next := heap.Pop(&s.waiters).(*priorityWaiter)
-		s.active++
-		close(next.ready)
-	}
+	s.wakeLocked()
 	s.mu.Unlock()
 }
 
@@ -946,12 +981,13 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return "", "", errors.New("route_unavailable")
 		}
-		chSem := root.ensureChannelSemaphore(rt.id)
-		w := chSem.reserve(cloudChannelConcurrency, seg.Priority)
+		chLim := root.ensureChannelLimiter(rt.id)
+		chSem := chLim.sem
+		w := chSem.reserve(seg.Priority)
 		if rw != nil {
 			rw.set(chSem, w)
 		}
-		if err := chSem.wait(ctx, w, cloudChannelConcurrency); err != nil {
+		if err := chSem.wait(ctx, w); err != nil {
 			if isProbe {
 				br.releaseProbe(rt.id)
 			}
@@ -964,7 +1000,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
-			chSem.release(cloudChannelConcurrency)
+			chSem.release()
 		}()
 		tr, _, detectedLang, err := root.translateViaChannelWithMeta(ctx, rt.channel, "", seg.Source, tgtLang, trace)
 		if err != nil {
@@ -972,12 +1008,18 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
 			} else if isTransientRouteError(err) {
 				br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
+				if isAdaptiveBackoffError(err) && chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+					root.notifyEventSubscribers()
+				}
 			} else if isProbe {
 				br.releaseProbe(rt.id)
 			}
 			return "", "", err
 		}
 		br.recordSuccess(rt.id)
+		if chLim.recordSuccess() {
+			root.notifyEventSubscribers()
+		}
 		return tr, detectedLang, nil
 	}
 
@@ -1036,12 +1078,11 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		streamEntry.mu.Unlock()
 	}
 
-	// Initialize localSem and localLimit BEFORE launching any goroutines (fixes item 1 data race).
+	// Initialize localSem and its limit BEFORE launching any goroutines (fixes item 1 data race).
 	var localSem *prioritySemaphore
-	var localLimit int
 	if target != nil && hasLocalRoute {
 		localSem = target.ensureLocalSemaphore()
-		localLimit = target.effectiveSequences()
+		localSem.setLimit(target.effectiveSequences())
 	}
 
 	// Line up for the local model by priority, then request order, before the workers start racing.
@@ -1059,7 +1100,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if coldViewportCloud && groups[i].leader.Priority == 0 {
 				continue
 			}
-			places[i] = localSem.reserve(localLimit, groups[i].leader.Priority)
+			places[i] = localSem.reserve(groups[i].leader.Priority)
 			routeWaiters[i].set(localSem, places[i])
 		}
 	}
@@ -1089,12 +1130,12 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 		w := *place
 		*place = nil
 		if w == nil {
-			w = localSem.reserve(localLimit, seg.Priority)
+			w = localSem.reserve(seg.Priority)
 		}
 		if rw != nil {
 			rw.set(localSem, w)
 		}
-		if err := localSem.wait(ctx, w, localLimit); err != nil {
+		if err := localSem.wait(ctx, w); err != nil {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
@@ -1104,7 +1145,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			if rw != nil {
 				rw.set(nil, nil)
 			}
-			localSem.release(localLimit)
+			localSem.release()
 		}()
 
 		target.mu.Lock()
@@ -1266,7 +1307,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			defer func() {
 				if place != nil && localSem != nil {
-					localSem.cancel(place, localLimit)
+					localSem.cancel(place)
 				}
 			}()
 			if streamCtx.Err() != nil {
@@ -1287,7 +1328,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 				inflightTbl.mu.Unlock()
 				// Release our unused pre-reserved local slot while waiting on the in-flight leader.
 				if place != nil && localSem != nil {
-					localSem.cancel(place, localLimit)
+					localSem.cancel(place)
 					place = nil
 				}
 			} else {
@@ -1306,7 +1347,7 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 					defer flightCancel()
 					res := executeGroup(flightCtx, g, &leaderPlace, rw)
 					if leaderPlace != nil && localSem != nil {
-						localSem.cancel(leaderPlace, localLimit)
+						localSem.cancel(leaderPlace)
 					}
 					call.result = res
 					inflightTbl.mu.Lock()
