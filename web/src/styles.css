@@ -2024,6 +2024,16 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   border-top: 1px solid var(--mg-line-soft);
 }
 
+.cl-hint {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  font-size: var(--font-sm);
+  line-height: 1.5;
+}
+
+.cl-group + .ui-empty {
+  border-top: 1px solid var(--color-border);
+}
+
 .cl-name {
   display: flex;
   flex-direction: column;

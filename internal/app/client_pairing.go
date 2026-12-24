@@ -226,6 +226,21 @@ func (a *App) prunePairingsLocked() {
 	}
 }
 
+func (a *App) PendingPairing(requestID string) (PairingTicket, bool) {
+	if requestID == "" {
+		return PairingTicket{}, false
+	}
+	root := a.root()
+	root.pairingMu.Lock()
+	defer root.pairingMu.Unlock()
+	root.prunePairingsLocked()
+	t, ok := root.pendingPairings[requestID]
+	if !ok || t.Status != "pending" {
+		return PairingTicket{}, false
+	}
+	return *t, true
+}
+
 func safeGrantLabel(clientType, clientID, clientLabel string) string {
 	if l := strings.TrimSpace(clientLabel); l != "" {
 		return l
@@ -369,6 +384,7 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	created := false
 	shouldNotify := false
 	if ticket == nil {
 		if pendingCount >= maxPendingPairings {
@@ -391,12 +407,14 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 			ticket.ExtensionID = clientID
 		}
 		root.pendingPairings[ticket.RequestID] = ticket
+		created = true
 		shouldNotify = true
 		rate.lastNotified[clientKey] = now
 	} else if last, ok := rate.lastNotified[clientKey]; !ok || now.Sub(last) >= pairPopupCooldown {
 		shouldNotify = true
 		rate.lastNotified[clientKey] = now
 	}
+	requestID := ticket.RequestID
 	resp := map[string]any{
 		"request_id": ticket.RequestID,
 		"code":       ticket.Code,
@@ -405,12 +423,21 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	root.pairingMu.Unlock()
 
-	if shouldNotify {
+	if created {
+		root.notifyEventSubscribers()
+	}
+	if created || shouldNotify {
 		root.mu.Lock()
 		d := root.desktop
 		root.mu.Unlock()
 		if d != nil {
-			d.Show()
+			if _, ok := d.(interface{ PairingRequested(string) }); ok {
+				if created {
+					root.notifyPairingRequested(requestID)
+				}
+			} else if shouldNotify {
+				d.Show()
+			}
 		}
 	}
 	writeJSON(w, 200, resp)

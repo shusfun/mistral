@@ -32,6 +32,13 @@ type updateClient interface {
 	Restart(context.Context) error
 }
 
+type notificationSender interface {
+	CheckNotificationAuthorization() (bool, error)
+	SendNotification(notifications.NotificationOptions) error
+}
+
+const pairingNotificationPrefix = "pairing:"
+
 type Service struct {
 	manager            *app.App
 	host               *application.App
@@ -43,6 +50,9 @@ type Service struct {
 	version            string
 	refreshMenus       func()
 	notifier           *notifications.NotificationService
+	pairingNotifier    notificationSender
+	showRouteFn        func(string)
+	windowStateFn      func() (visible, minimised, focused bool)
 	notified           map[string]bool
 	notificationRoutes map[string]string
 	notificationOrder  []string
@@ -509,11 +519,123 @@ func routeForOperation(op app.Operation) string {
 
 func (s *Service) routeForNotification(id string) string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if route := s.notificationRoutes[id]; route != "" {
+	route := s.notificationRoutes[id]
+	s.mu.Unlock()
+	if route != "" {
 		return route
 	}
+	if strings.HasPrefix(id, pairingNotificationPrefix) {
+		return "connection"
+	}
 	return "activity"
+}
+
+func pairingNotificationID(requestID string) string {
+	return pairingNotificationPrefix + requestID
+}
+
+func clientDisplayName(clientType string, en bool) string {
+	if clientType == "t3_powertools" {
+		return "T3 PowerTools"
+	}
+	if en {
+		return "Browser extension"
+	}
+	return "浏览器扩展"
+}
+
+func formatPairingNotificationBody(clientType, code string, en bool) string {
+	name := clientDisplayName(clientType, en)
+	if en {
+		return name + " requested to connect. Code " + code
+	}
+	return name + " 请求接入，核对码 " + code
+}
+
+func (s *Service) activeNotifier() notificationSender {
+	if s.pairingNotifier != nil {
+		return s.pairingNotifier
+	}
+	if s.notifier != nil {
+		return s.notifier
+	}
+	return nil
+}
+
+func (s *Service) pairingWindowState() (visible, minimised, focused bool) {
+	if s.windowStateFn != nil {
+		return s.windowStateFn()
+	}
+	if s.window == nil {
+		return false, false, false
+	}
+	return s.window.IsVisible(), s.window.IsMinimised(), s.window.IsFocused()
+}
+
+func (s *Service) triggerShowRoute(route string) {
+	if s.showRouteFn != nil {
+		s.showRouteFn(route)
+		return
+	}
+	if s.window != nil && s.host != nil {
+		s.ShowRoute(route)
+	}
+}
+
+func (s *Service) PairingRequested(requestID string) {
+	if requestID == "" || s.manager == nil {
+		return
+	}
+	ticket, ok := s.manager.PendingPairing(requestID)
+	if !ok {
+		return
+	}
+	notifID := pairingNotificationID(requestID)
+
+	s.mu.Lock()
+	if s.notified == nil {
+		s.notified = map[string]bool{}
+	}
+	if s.notificationRoutes == nil {
+		s.notificationRoutes = map[string]string{}
+	}
+	if _, found := s.notified[notifID]; found {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.notificationOrder) >= 200 {
+		evict := s.notificationOrder[0]
+		delete(s.notified, evict)
+		delete(s.notificationRoutes, evict)
+		s.notificationOrder = s.notificationOrder[1:]
+	}
+	s.notificationOrder = append(s.notificationOrder, notifID)
+	s.notificationRoutes[notifID] = "connection"
+	s.notified[notifID] = true
+	inConfirm := len(s.confirmations) > 0
+	s.mu.Unlock()
+
+	visible, minimised, focused := s.pairingWindowState()
+	// 主人正在确认框中时不抢焦点，只发通知；窗口不可见、最小化或未聚焦时唤起并切到 connection。
+	if !inConfirm && (!visible || minimised || !focused) {
+		s.triggerShowRoute("connection")
+	}
+
+	n := s.activeNotifier()
+	if n == nil {
+		return
+	}
+	allowed, err := n.CheckNotificationAuthorization()
+	if err != nil || !allowed {
+		return
+	}
+	en := s.manager.Language() == "en-US"
+	body := formatPairingNotificationBody(ticket.ClientType, ticket.Code, en)
+	if err := n.SendNotification(notifications.NotificationOptions{ID: notifID, Title: "mistral", Body: body}); err != nil {
+		slog.Warn("notification.failed", "reason", "NATIVE_NOTIFICATION_UNAVAILABLE")
+	} else {
+		s.manager.NativeTrace("notification.pairing", "")
+	}
 }
 
 func (s *Service) notifyTask(id string) (bool, error) {
