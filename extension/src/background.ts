@@ -291,6 +291,8 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
   const start = performance.now();
   record(t, "cache.start", { outcome: "started", items: m.sources.length });
   try {
+    const tabId = s.tab?.id ?? 0;
+    const frameId = s.frameId || 0;
     const res = await lookupManagerBatch(
       c.localUrl,
       token,
@@ -306,6 +308,20 @@ async function handleLookup(m: any, s: chrome.runtime.MessageSender) {
         warmup: m.warmup !== false,
       },
       t,
+      fetch,
+      {
+        onWaking: () => {
+          if (tabId > 0) {
+            void chrome.tabs
+              .sendMessage(
+                tabId,
+                { type: "CONTROL", command: "notify-waking" },
+                { frameId },
+              )
+              .catch(() => {});
+          }
+        },
+      },
     );
     void observeManagerBundleVersion(res.extension_version);
     record(t, "cache.end", {
@@ -455,6 +471,28 @@ async function handleTranslateStream(m: any, s: chrome.runtime.MessageSender) {
             .catch(() => {});
         }
       },
+      fetch,
+      {
+        onWaking: () => {
+          if (tabId > 0) {
+            void chrome.tabs
+              .sendMessage(
+                tabId,
+                {
+                  type: "STREAM_EVENT",
+                  streamId,
+                  event: {
+                    type: "stage",
+                    state: "waking",
+                    stage: "berth_waking",
+                  },
+                },
+                { frameId },
+              )
+              .catch(() => {});
+          }
+        },
+      },
     );
     record(childTrace(t), "batch.complete", {
       outcome: "success",
@@ -569,6 +607,22 @@ async function handleTranslateBatch(m: any, s: chrome.runtime.MessageSender) {
             errors[ev.index] = ev.error || "TRANSLATION_FAILED";
           }
         }
+      },
+      fetch,
+      {
+        onWaking: () => {
+          const uiTabId = s.tab?.id ?? 0;
+          const uiFrameId = s.frameId || 0;
+          if (uiTabId > 0) {
+            void chrome.tabs
+              .sendMessage(
+                uiTabId,
+                { type: "CONTROL", command: "notify-waking" },
+                { frameId: uiFrameId },
+              )
+              .catch(() => {});
+          }
+        },
       },
     );
     if (!translations.some((v) => v !== null)) {
@@ -809,14 +863,13 @@ async function handle(m: any, s: chrome.runtime.MessageSender): Promise<any> {
             cloudConfigured: hb.cloud_configured,
           };
         } catch (err) {
-          if (err instanceof Error && err.message === "MANAGER_UNPAIRED") {
-            await clearManagerToken();
-          }
+          // Heartbeat failure must not clear stored pairing.
           result = {
             reachable: true,
             updating: false,
-            paired: false,
+            paired: Boolean(token),
             managerVersion: health.version,
+            heartbeatError: err instanceof Error ? err.message : "MANAGER_OFFLINE",
           };
         }
         break;
@@ -1186,19 +1239,9 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   void menus();
   void refreshActiveTabs();
-  void Promise.all([config(), readManagerToken()]).then(async ([c, tok]) => {
-    const health = await probeManagerHealth(c.localUrl);
-    if (health.extensionVersion) {
-      await observeManagerBundleVersion(health.extensionVersion);
-    }
-    if (health.ok && tok) {
-      await sendManagerHeartbeat(
-        c.localUrl,
-        tok,
-        chrome.runtime.getManifest().version,
-      ).catch(() => {});
-    }
-  });
+  // Do NOT actively probe mistral on browser startup (ADR 0112 §8.4):
+  // probing would wake a sleeping service unnecessarily. Version check & reload
+  // run on the first translation or when opening the options page.
   void chrome.storage.local.get(["sites", "site.rules"]).then((d) => {
     const rules = normalizeSiteRules(d.sites, d["site.rules"]);
     return Promise.all(

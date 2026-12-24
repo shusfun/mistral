@@ -19,6 +19,7 @@ func TestIsPluginModeArg(t *testing.T) {
 		{"equals false", []string{"--plugin-mode=false"}, false},
 		{"equals 0", []string{"--plugin-mode=0"}, false},
 		{"value of data-dir", []string{"--data-dir", "--plugin-mode"}, false},
+		{"value of extension-dir", []string{"--extension-dir", "--plugin-mode"}, false},
 		{"after separator", []string{"--", "--plugin-mode"}, false},
 	}
 	for _, tc := range cases {
@@ -38,8 +39,25 @@ func TestParseCLIDefaultStandalone(t *testing.T) {
 	if cfg.addr != defaultListenAddr {
 		t.Fatalf("addr = %q, want %q", cfg.addr, defaultListenAddr)
 	}
-	if cfg.noOpen || cfg.pluginMode || cfg.quit || cfg.dataDir != "" {
+	if cfg.noOpen || cfg.tray || cfg.pluginMode || cfg.quit || cfg.dataDir != "" || cfg.extensionDir != "" {
 		t.Fatalf("unexpected standalone defaults: %+v", cfg)
+	}
+}
+
+func TestParseCLITrayAndExtensionDir(t *testing.T) {
+	cfg, err := parseCLI([]string{"--tray"}, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error for --tray: %v", err)
+	}
+	if !cfg.tray || cfg.pluginMode {
+		t.Fatalf("expected tray=true pluginMode=false, got %+v", cfg)
+	}
+	cfg2, err := parseCLI([]string{"--plugin-mode", "--data-dir", "/tmp/d", "--extension-dir", "/tmp/ext"}, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error for --extension-dir: %v", err)
+	}
+	if cfg2.extensionDir != "/tmp/ext" {
+		t.Fatalf("extensionDir = %q, want /tmp/ext", cfg2.extensionDir)
 	}
 }
 

@@ -26,6 +26,9 @@ const (
 )
 
 func OpenRegistryKeyWrite(k registry.Key, path string, access uint32) (registry.Key, error) {
+	if IsPluginMode() && isWindowsRunKeyPath(path) {
+		return 0, ErrPluginModeAutostartBlocked
+	}
 	if err := ValidateRegistryWrite(); err != nil {
 		return 0, err
 	}
@@ -51,6 +54,9 @@ func DeleteRegistryValue(k registry.Key, name string) error {
 }
 
 func SetWindowsRunValue(subKey, valueName, value string, enabled bool) error {
+	if IsPluginMode() {
+		return ErrPluginModeAutostartBlocked
+	}
 	if err := ValidateRegistryWrite(); err != nil {
 		return err
 	}

@@ -72,6 +72,7 @@ type StoreStatus struct {
 	TotalBlockBytes   int64          `json:"total_block_bytes"`
 	PendingEntries    int            `json:"pending_entries"`
 	PendingBytes      int64          `json:"pending_bytes"`
+	DroppedPending    int64          `json:"dropped_pending,omitempty"`
 	BudgetBytes       int64          `json:"budget_bytes"`
 	WriteError        string         `json:"write_error,omitempty"`
 	Lookups           int64          `json:"lookups"`
@@ -91,11 +92,12 @@ type Store struct {
 	path      string
 	validator ValidatorFunc
 
-	mu           sync.Mutex
-	budgetBytes  int64
-	pending      map[string]pendingModelItem
-	pendingBytes int64
-	flushTimer   *time.Timer
+	mu             sync.Mutex
+	budgetBytes    int64
+	pending        map[string]pendingModelItem
+	pendingBytes   int64
+	droppedPending int64
+	flushTimer     *time.Timer
 	writeError   string
 	closed       bool
 	lookups      int64
@@ -674,6 +676,8 @@ func (s *Store) ClearRevisions() error {
 	return tx.Commit()
 }
 
+const MaxPendingBytes = 8 * MiB
+
 func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 	needFlush := false
 	for _, raw := range entries {
@@ -703,11 +707,21 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 		s.hot.Set(compoundKey, tr, int64(len(src)+len(tr))+128)
 
 		s.mu.Lock()
-		if prev, ok := s.pending[compoundKey]; ok {
-			if prev.entry.Translation == tr {
-				s.mu.Unlock()
-				continue
-			}
+		prev, hasPrev := s.pending[compoundKey]
+		if hasPrev && prev.entry.Translation == tr {
+			s.mu.Unlock()
+			continue
+		}
+		projected := s.pendingBytes + itemBytes
+		if hasPrev {
+			projected -= prev.bytes
+		}
+		if s.writeError != "" || projected > MaxPendingBytes {
+			s.droppedPending++
+			s.mu.Unlock()
+			continue
+		}
+		if hasPrev {
 			s.pendingBytes -= prev.bytes
 		}
 		s.pending[compoundKey] = pendingModelItem{
@@ -1014,6 +1028,7 @@ func (s *Store) Status() StoreStatus {
 	s.mu.Lock()
 	pendingCount := len(s.pending)
 	pendingBytes := s.pendingBytes
+	droppedPending := s.droppedPending
 	budget := s.budgetBytes
 	writeErr := s.writeError
 	lookups := s.lookups
@@ -1031,6 +1046,7 @@ func (s *Store) Status() StoreStatus {
 		TotalBlockBytes:   totalBlockBytes,
 		PendingEntries:    pendingCount,
 		PendingBytes:      pendingBytes,
+		DroppedPending:    droppedPending,
 		BudgetBytes:       budget,
 		WriteError:        writeErr,
 		Lookups:           lookups,

@@ -48,9 +48,11 @@ Function Launch
 FunctionEnd
 Section "mistral"
   SetShellVarContext current
-  IfFileExists "$INSTDIR\mistral.exe" 0 +4
+  IfFileExists "$INSTDIR\mistral.exe" 0 +6
   ExecWait '"$INSTDIR\mistral.exe" --data-dir "$APPDATA\mistral" --quit'
-  nsExec::ExecToStack 'taskkill /F /IM mistral.exe'
+  System::Call 'kernel32::SetEnvironmentVariable(t "MISTRAL_KILL_PATH", t "$INSTDIR\mistral.exe")'
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name mistral -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and ([string]::Equals($$_.Path, $$env:MISTRAL_KILL_PATH, [System.StringComparison]::OrdinalIgnoreCase)) } | Stop-Process -Force"'
+  System::Call 'kernel32::SetEnvironmentVariable(t "MISTRAL_KILL_PATH", i 0)'
   Sleep 1000
   ; Replace the program files of a legacy mistral-gui installation; its data directory is kept.
   ReadRegStr $1 HKCU "Software\mistral-gui" "InstallDir"
@@ -84,10 +86,12 @@ Function un.onInit
 FunctionEnd
 Section "Uninstall"
   SetShellVarContext current
-  ; Stop running instance across default or custom port recorded in instance.json, plus fallback taskkill (M-S28)
+  ; Stop running instance across default or custom port recorded in instance.json, then stop only processes matching this install path
   IfFileExists "$INSTDIR\mistral.exe" 0 +2
   ExecWait '"$INSTDIR\mistral.exe" --data-dir "$APPDATA\mistral" --quit'
-  nsExec::ExecToStack 'taskkill /F /IM mistral.exe'
+  System::Call 'kernel32::SetEnvironmentVariable(t "MISTRAL_KILL_PATH", t "$INSTDIR\mistral.exe")'
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name mistral -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and ([string]::Equals($$_.Path, $$env:MISTRAL_KILL_PATH, [System.StringComparison]::OrdinalIgnoreCase)) } | Stop-Process -Force"'
+  System::Call 'kernel32::SetEnvironmentVariable(t "MISTRAL_KILL_PATH", i 0)'
   Sleep 1000
   Delete "$INSTDIR\mistral.exe"
   Delete "$INSTDIR\mistral.exe.previous"

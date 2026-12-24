@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/shusfun/mistral/internal/app"
 	"github.com/shusfun/mistral/internal/branding"
 	"github.com/shusfun/mistral/internal/desktop"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
@@ -23,12 +25,14 @@ import (
 const defaultListenAddr = "127.0.0.1:19820"
 
 type cliConfig struct {
-	addr       string
-	dataDir    string
-	noOpen     bool
-	pluginMode bool
-	language   string
-	quit       bool
+	addr         string
+	dataDir      string
+	extensionDir string
+	noOpen       bool
+	tray         bool
+	pluginMode   bool
+	language     string
+	quit         bool
 }
 
 func isPluginModeArg(args []string) bool {
@@ -40,6 +44,7 @@ func isPluginModeArg(args []string) bool {
 		}
 		if arg == "-addr" || arg == "--addr" ||
 			arg == "-data-dir" || arg == "--data-dir" ||
+			arg == "-extension-dir" || arg == "--extension-dir" ||
 			arg == "-language" || arg == "--language" {
 			i++
 			continue
@@ -70,8 +75,10 @@ func parseCLI(args []string, getenv func(string) string, stderr io.Writer) (cliC
 	}
 	addr := fs.String("addr", defaultListenAddr, "管理器监听地址")
 	dataDir := fs.String("data-dir", "", "数据目录")
+	extensionDir := fs.String("extension-dir", "", "扩展目录（插件模式下用于同步内置浏览器扩展）")
 	noOpen := fs.Bool("no-open", false, "不打开管理页面")
-	pluginMode := fs.Bool("plugin-mode", false, "插件托管模式（跳过扩展同步、品牌迁移、托盘/GUI 与自更新）")
+	tray := fs.Bool("tray", false, "启动后隐藏到系统托盘")
+	pluginMode := fs.Bool("plugin-mode", false, "插件托管模式（跳过品牌迁移、托盘/GUI 与自更新）")
 	language := fs.String("language", "", "zh-CN / en-US")
 	quit := fs.Bool("quit", false, "Quit the running manager")
 	if err := fs.Parse(args); err != nil {
@@ -100,12 +107,14 @@ func parseCLI(args []string, getenv func(string) string, stderr io.Writer) (cliC
 	}
 
 	cfg := cliConfig{
-		addr:       finalAddr,
-		dataDir:    strings.TrimSpace(*dataDir),
-		noOpen:     *noOpen,
-		pluginMode: *pluginMode,
-		language:   *language,
-		quit:       *quit,
+		addr:         finalAddr,
+		dataDir:      strings.TrimSpace(*dataDir),
+		extensionDir: strings.TrimSpace(*extensionDir),
+		noOpen:       *noOpen,
+		tray:         *tray,
+		pluginMode:   *pluginMode,
+		language:     *language,
+		quit:         *quit,
 	}
 	if cfg.pluginMode {
 		if cfg.dataDir == "" {
@@ -161,15 +170,20 @@ func main() {
 		slog.Error("invalid_args", "error", err)
 		os.Exit(2)
 	}
+	safefs.SetPluginMode(cfg.pluginMode)
+	hidden = hidden || cfg.tray
 	if cfg.quit {
-		_ = app.ConnectExisting(cfg.addr, cfg.dataDir, true)
+		if err := app.QuitExisting(cfg.addr, cfg.dataDir, cfg.pluginMode, 10*time.Second); err != nil {
+			slog.Error("quit_failed", "error", err)
+			os.Exit(1)
+		}
 		return
 	}
 
 	// Acquire data-directory exclusive lock before touching state.json or listener (M-S10).
 	dataLock, lockErr := app.AcquireDataDirLock(cfg.dataDir)
 	if lockErr != nil {
-		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false) == nil {
+		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
 			return
 		}
 		slog.Error("data_dir_locked", "error", lockErr)
@@ -179,7 +193,7 @@ func main() {
 
 	listener, err := net.Listen("tcp", cfg.addr)
 	if err != nil {
-		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false) == nil {
+		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
 			return
 		}
 		slog.Error("listen_failed", "error", err)
@@ -200,8 +214,12 @@ func main() {
 	a.AttachLock(dataLock)
 	logFile := a.EnableLogging()
 	defer logFile.Close()
-	if !cfg.pluginMode {
-		a.SyncBundledExtension("")
+	if cfg.pluginMode {
+		if cfg.extensionDir != "" {
+			a.SyncBundledExtension(cfg.extensionDir)
+		}
+	} else {
+		a.SyncBundledExtension(cfg.extensionDir)
 		if err := branding.Migrate(app.Version); err != nil {
 			slog.Warn("branding.migration", "error", err)
 		}

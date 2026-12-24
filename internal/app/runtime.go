@@ -732,8 +732,10 @@ func (a *App) stop(onlyIdle bool) {
 	a.mu.Unlock()
 }
 
+var idleLoopInterval = 15 * time.Second
+
 func (a *App) idleLoop() {
-	t := time.NewTicker(15 * time.Second)
+	t := time.NewTicker(idleLoopInterval)
 	defer t.Stop()
 	for {
 		select {

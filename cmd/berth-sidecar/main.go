@@ -53,10 +53,13 @@ type rpcResponse struct {
 }
 
 type statusResult struct {
-	Running bool   `json:"running"`
-	URL     string `json:"url,omitempty"`
-	Health  any    `json:"health,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Running        bool   `json:"running"`
+	URL            string `json:"url,omitempty"`
+	ExtensionDir   string `json:"extension_dir,omitempty"`
+	ReauthRequired bool   `json:"reauth_required,omitempty"`
+	ReauthReason   string `json:"reauth_reason,omitempty"`
+	Health         any    `json:"health,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type openManageResult struct {
@@ -236,30 +239,44 @@ func (s *sidecar) openManage(ctx context.Context) (openManageResult, error) {
 	return openManageResult{OK: true, Path: payload.Path}, nil
 }
 
+func (s *sidecar) resolvedExtensionDir() string {
+	if strings.TrimSpace(s.dataDir) == "" {
+		return ""
+	}
+	cand := filepath.Join(filepath.Dir(s.dataDir), "extension")
+	if _, err := os.Stat(filepath.Join(cand, "manifest.json")); err == nil {
+		return cand
+	}
+	return ""
+}
+
 func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
+	extDir := s.resolvedExtensionDir()
 	rawURL := strings.TrimSpace(s.getenv(envServiceInferURL))
 	if rawURL == "" {
-		return statusResult{Running: false}, nil
+		return statusResult{Running: false, ExtensionDir: extDir}, nil
 	}
 	baseURL, err := validateLoopbackServiceURL(rawURL)
 	if err != nil {
-		return statusResult{Running: false, URL: rawURL, Error: "invalid_service_url"}, nil
+		return statusResult{Running: false, URL: rawURL, ExtensionDir: extDir, Error: "invalid_service_url"}, nil
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/healthz", nil)
 	if err != nil {
-		return statusResult{Running: false, URL: baseURL, Error: err.Error()}, nil
+		return statusResult{Running: false, URL: baseURL, ExtensionDir: extDir, Error: err.Error()}, nil
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return statusResult{Running: false, URL: baseURL, Error: err.Error()}, nil
+		return statusResult{Running: false, URL: baseURL, ExtensionDir: extDir, Error: err.Error()}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHealthBodyBytes))
 	var health any
+	var reauthReq bool
+	var reauthReason string
 	if readErr == nil && len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &health); err != nil {
 			snippet := strings.TrimSpace(string(body))
@@ -267,21 +284,34 @@ func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
 				snippet = snippet[:256]
 			}
 			health = map[string]any{"raw": snippet}
+		} else if hm, ok := health.(map[string]any); ok {
+			if v, ok := hm["reauth_required"].(bool); ok {
+				reauthReq = v
+			}
+			if v, ok := hm["reauth_reason"].(string); ok {
+				reauthReason = v
+			}
 		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		return statusResult{
-			Running: false,
-			URL:     baseURL,
-			Health:  health,
-			Error:   fmt.Sprintf("healthz_status_%d", resp.StatusCode),
+			Running:        false,
+			URL:            baseURL,
+			ExtensionDir:   extDir,
+			ReauthRequired: reauthReq,
+			ReauthReason:   reauthReason,
+			Health:         health,
+			Error:          fmt.Sprintf("healthz_status_%d", resp.StatusCode),
 		}, nil
 	}
 	return statusResult{
-		Running: true,
-		URL:     baseURL,
-		Health:  health,
+		Running:        true,
+		URL:            baseURL,
+		ExtensionDir:   extDir,
+		ReauthRequired: reauthReq,
+		ReauthReason:   reauthReason,
+		Health:         health,
 	}, nil
 }
 

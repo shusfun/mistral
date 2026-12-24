@@ -201,7 +201,7 @@ test("manager-client handles pairing, batch lookup, NDJSON streaming, and offlin
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
-  // 6. Offline manager maps to MANAGER_OFFLINE
+  // 6. Offline manager maps to MANAGER_OFFLINE (maxWaitMs: 0 skips 90s wake backoff in unit test)
   await assert.rejects(
     lookupManagerBatch(
       baseUrl,
@@ -217,6 +217,8 @@ test("manager-client handles pairing, batch lookup, NDJSON streaming, and offlin
         ],
       },
       newTrace(),
+      fetch,
+      { maxWaitMs: 0 },
     ),
     /MANAGER_OFFLINE/,
   );

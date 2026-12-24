@@ -152,7 +152,7 @@ export function ManagerSection({
       <FeedbackBanner scope="manager" lang={lang} />
 
       <SettingGroup
-        title={en ? "mistral Desktop Manager" : "mistral 桌面管理器连接"}
+        title={en ? "mistral Local Service (Berth)" : "mistral 本地服务连接（Berth 托管）"}
         actions={
           <div class="actions" style={{ margin: 0 }}>
             <Button
@@ -201,17 +201,17 @@ export function ManagerSection({
                 : "正在检查本机回环连接…"
               : !status.reachable
                 ? en
-                  ? "mistral is not running. Launch the desktop app first."
-                  : "未检测到 mistral 运行，请先启动桌面管理器。"
+                  ? "mistral is unavailable. Confirm Berth is running."
+                  : "未检测到 mistral 服务，请确认 Berth 正在运行。"
                 : status.updating
                   ? en
                     ? "mistral is applying an update and restarting."
-                    : "管理器正在安装更新并重启。"
+                    : "服务正在安装更新并重启。"
                   : status.paired
                     ? `${en ? "Active routing" : "当前路由"}：${routingLabel(status.routing)}`
                     : en
-                      ? "Click 'Pair with mistral' and approve in the desktop window."
-                      : "点击「与管理器配对」，在自动唤起的桌面窗口中点「允许连接」即可。"
+                      ? "Click 'Pair with mistral' and approve in the mistral console."
+                      : "点击「与管理器配对」，在打开的 mistral 管理页中点「允许连接」即可。"
           }
         >
           {!status ? (
@@ -240,8 +240,8 @@ export function ManagerSection({
             }
             description={
               en
-                ? "Approve the connection request with this code in the mistral window."
-                : "请在 mistral 桌面窗口核对该 6 位数字并点击「允许连接」，配对完成后将自动生效。"
+                ? "Approve the connection request with this code in the mistral console."
+                : "请在 mistral 管理页核对该 6 位数字并点击「允许连接」，配对完成后将自动生效。"
             }
           >
             <Badge tone="info">{pairing.code}</Badge>

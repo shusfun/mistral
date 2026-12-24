@@ -11,9 +11,9 @@ func protectSecretForMode(plain string, _ bool) (string, error) {
 	return "", errors.New("credential_store_unsupported")
 }
 
-func unprotectSecretForMode(stored string, _ bool) (string, error) {
+func unprotectSecretForMode(stored string, _ bool) (string, bool, error) {
 	if stored == "" {
-		return "", nil
+		return "", false, nil
 	}
-	return "", errors.New("credential_store_unsupported")
+	return "", false, errors.New("credential_store_unsupported")
 }

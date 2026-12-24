@@ -96,6 +96,9 @@ func computeBundledExtensionVersion() (string, bool) {
 
 func (a *App) SyncBundledExtension(targetDir string) {
 	if targetDir == "" {
+		if a.isPluginMode() {
+			return
+		}
 		targetDir = resolveExtensionInstallDir(a.dataDir)
 	}
 	a.mu.Lock()
@@ -183,11 +186,11 @@ func (a *App) ExtensionDirectory() string {
 	root := a.root()
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	if root.pluginMode {
-		return ""
-	}
 	if root.extensionInstallDir != "" {
 		return root.extensionInstallDir
+	}
+	if root.pluginMode {
+		return ""
 	}
 	return resolveExtensionInstallDir(root.dataDir)
 }
@@ -326,6 +329,20 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	if ticket == nil {
+		const maxPendingPairings = 32
+		if len(root.pendingPairings) >= maxPendingPairings {
+			var oldestID string
+			var oldestAt time.Time
+			for id, item := range root.pendingPairings {
+				if oldestID == "" || item.CreatedAt.Before(oldestAt) {
+					oldestID = id
+					oldestAt = item.CreatedAt
+				}
+			}
+			if oldestID != "" {
+				delete(root.pendingPairings, oldestID)
+			}
+		}
 		ticket = &PairingTicket{
 			RequestID:   randomToken()[:24],
 			Code:        randomSixDigitCode(),
@@ -547,10 +564,12 @@ func (a *App) extensionStatusSnapshot() map[string]any {
 	pluginMode := root.pluginMode
 	bundleVer := root.extensionBundleVer
 	root.mu.Unlock()
-	if pluginMode {
-		dir = ""
-	} else if dir == "" {
-		dir = resolveExtensionInstallDir(root.dataDir)
+	if dir == "" {
+		if pluginMode {
+			dir = ""
+		} else {
+			dir = resolveExtensionInstallDir(root.dataDir)
+		}
 	}
 	if bundleVer == "" {
 		bundleVer = strings.TrimPrefix(Version, "v")

@@ -81,6 +81,111 @@ const LEGACY_STORAGE_KEYS = [
   "pack.source",
 ];
 
+export interface WakeRetryOptions {
+  maxWaitMs?: number;
+  wakingNoticeMs?: number;
+  onWaking?: (attempt: number, elapsedMs: number) => void;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now?: () => number;
+  signal?: AbortSignal;
+}
+
+export const WAKE_RETRY_MAX_MS = 90_000;
+export const WAKE_NOTICE_DELAY_MS = 800;
+const WAKE_RETRY_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("CANCELLED"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("CANCELLED"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchWithWakeRetry(
+  url: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch,
+  retry?: WakeRetryOptions,
+): Promise<Response> {
+  const maxWaitMs = retry?.maxWaitMs ?? WAKE_RETRY_MAX_MS;
+  const wakingNoticeMs = retry?.wakingNoticeMs ?? WAKE_NOTICE_DELAY_MS;
+  const now = retry?.now ?? (() => Date.now());
+  const sleep = retry?.sleep ?? defaultSleep;
+  const signal = retry?.signal ?? (init.signal ?? undefined);
+  const startedAt = now();
+  const deadline = startedAt + Math.max(0, maxWaitMs);
+  let attempt = 0;
+  let notifiedSlow = false;
+
+  while (true) {
+    if (signal?.aborted) {
+      throw new Error("CANCELLED");
+    }
+    let resp: Response | undefined;
+    let slowTimer: ReturnType<typeof setTimeout> | undefined;
+    if (!notifiedSlow && retry?.onWaking && wakingNoticeMs >= 0) {
+      slowTimer = setTimeout(() => {
+        if (!notifiedSlow && !signal?.aborted) {
+          notifiedSlow = true;
+          retry.onWaking?.(attempt + 1, now() - startedAt);
+        }
+      }, wakingNoticeMs);
+    }
+    try {
+      resp = await fetchImpl(url, init);
+    } catch {
+      if (signal?.aborted) {
+        throw new Error("CANCELLED");
+      }
+    } finally {
+      if (slowTimer !== undefined) {
+        clearTimeout(slowTimer);
+      }
+    }
+
+    if (resp && resp.status !== 503) {
+      return resp;
+    }
+
+    const elapsed = now() - startedAt;
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      if (resp && resp.status === 503) {
+        const data = await resp.json().catch(() => ({}));
+        if (data?.error?.code === "manager_updating") {
+          throw new Error("MANAGER_UPDATING");
+        }
+      }
+      throw new Error("MANAGER_OFFLINE");
+    }
+
+    if (resp) {
+      await resp.body?.cancel?.().catch(() => {});
+    }
+    attempt++;
+    notifiedSlow = true;
+    retry?.onWaking?.(attempt, elapsed);
+    const rawDelay =
+      WAKE_RETRY_DELAYS_MS[
+        Math.min(attempt - 1, WAKE_RETRY_DELAYS_MS.length - 1)
+      ];
+    const delay = Math.min(rawDelay, remaining);
+    await sleep(delay, signal);
+  }
+}
+
 function mapManagerErrorCode(status: number, bodyCode?: string): string {
   if (status === 401 || status === 403 || bodyCode === "invalid_token") {
     return "MANAGER_UNPAIRED";
@@ -103,9 +208,10 @@ function mapManagerErrorCode(status: number, bodyCode?: string): string {
 export async function probeManagerHealth(
   localUrl: string,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = 2500,
 ): Promise<ManagerHealth> {
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 2500);
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const resp = await fetchImpl(`${localUrl}/healthz`, {
       method: "GET",
@@ -135,17 +241,18 @@ export async function requestManagerPairing(
   extensionId: string,
   version: string,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<PairingStartResult> {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/extension/pair/request`, {
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/extension/pair/request`,
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ extension_id: extensionId, version }),
-    });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
-  }
+    },
+    fetchImpl,
+    retry,
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -162,16 +269,14 @@ export async function pollManagerPairing(
   localUrl: string,
   requestId: string,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<PairingPollResult> {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(
-      `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
-      { method: "GET", cache: "no-store" },
-    );
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
-  }
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
+    { method: "GET", cache: "no-store" },
+    fetchImpl,
+    retry,
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -189,20 +294,21 @@ export async function sendManagerHeartbeat(
   token: string,
   version: string,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ) {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/extension/heartbeat`, {
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/extension/heartbeat`,
+    {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ version }),
-    });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
-  }
+    },
+    fetchImpl,
+    retry,
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -228,11 +334,12 @@ export async function lookupManagerBatch(
   },
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<ManagerLookupResponse> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/translate/lookup`,
+    {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -240,12 +347,10 @@ export async function lookupManagerBatch(
         traceparent: traceparent(trace),
       },
       body: JSON.stringify(params),
-    });
-  } catch {
-    const health = await probeManagerHealth(localUrl, fetchImpl);
-    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
-    throw new Error("MANAGER_OFFLINE");
-  }
+    },
+    fetchImpl,
+    retry,
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -271,11 +376,12 @@ export async function streamManagerTranslate(
   signal: AbortSignal,
   onEvent: (ev: StreamEvent) => void,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/translate/stream`,
+    {
       method: "POST",
       signal,
       headers: {
@@ -284,15 +390,10 @@ export async function streamManagerTranslate(
         traceparent: traceparent(trace),
       },
       body: JSON.stringify(params),
-    });
-  } catch (err) {
-    if (signal.aborted) throw new Error("CANCELLED");
-    const health = await probeManagerHealth(localUrl, fetchImpl);
-    if (health.reachable && !health.ok) throw new Error("MANAGER_UPDATING");
-    throw err instanceof Error && err.message.startsWith("MANAGER_")
-      ? err
-      : new Error("MANAGER_OFFLINE");
-  }
+    },
+    fetchImpl,
+    { ...retry, signal },
+  );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -339,17 +440,23 @@ export async function updateManagerStreamPriority(
   updates: { index: number; priority: number }[],
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  const resp = await fetchImpl(`${localUrl}/api/v1/translate/priority`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      traceparent: traceparent(trace),
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/translate/priority`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        traceparent: traceparent(trace),
+      },
+      body: JSON.stringify({ stream_id: streamId, updates }),
     },
-    body: JSON.stringify({ stream_id: streamId, updates }),
-  });
+    fetchImpl,
+    retry,
+  );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -368,11 +475,12 @@ export async function saveRevisionToManager(
   },
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<{ revision: number; unchanged: boolean }> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/revisions`, {
+  const resp = await fetchWithWakeRetry(
+    `${localUrl}/api/v1/revisions`,
+    {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -380,10 +488,10 @@ export async function saveRevisionToManager(
         traceparent: traceparent(trace),
       },
       body: JSON.stringify(entry),
-    });
-  } catch {
-    throw new Error("MANAGER_OFFLINE");
-  }
+    },
+    fetchImpl,
+    retry,
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
@@ -407,7 +515,16 @@ export async function showManagerDesktopOrWeb(
       if (r.ok) {
         return { opened: "desktop", reachable: true };
       }
-    } catch {
+      if (r.status === 409) {
+        const body = await r.json().catch(() => ({}));
+        if (body?.error?.code === "plugin_managed_ui") {
+          throw new Error("PLUGIN_MANAGED_UI");
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "PLUGIN_MANAGED_UI") {
+        throw err;
+      }
       // fall through to browser tab
     }
   }

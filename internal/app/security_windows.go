@@ -34,17 +34,17 @@ func protectSecretForMode(plain string, _ bool) (string, error) {
 	return "dpapi:" + base64.StdEncoding.EncodeToString(copied), nil
 }
 
-func unprotectSecretForMode(stored string, _ bool) (string, error) {
+func unprotectSecretForMode(stored string, _ bool) (string, bool, error) {
 	if stored == "" {
-		return "", nil
+		return "", false, nil
 	}
 	if !strings.HasPrefix(stored, "dpapi:") {
 		// Transparently accept legacy plaintext secrets and re-encrypt on next save.
-		return stored, nil
+		return stored, false, nil
 	}
 	enc, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, "dpapi:"))
 	if err != nil || len(enc) == 0 {
-		return "", errors.New("credential_decrypt_failed")
+		return "", false, errors.New("credential_decrypt_failed")
 	}
 	in := windows.DataBlob{
 		Size: uint32(len(enc)),
@@ -52,11 +52,11 @@ func unprotectSecretForMode(stored string, _ bool) (string, error) {
 	}
 	var out windows.DataBlob
 	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return "", errors.New("credential_decrypt_failed")
+		return "", false, errors.New("credential_decrypt_failed")
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	dec := unsafe.Slice(out.Data, out.Size)
-	return string(dec), nil
+	return string(dec), false, nil
 }
 
 func diskFreeBytes(dir string) (uint64, error) {

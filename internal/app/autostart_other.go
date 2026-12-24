@@ -13,6 +13,9 @@ import (
 )
 
 func setLaunchAtLogin(enabled bool) error {
+	if safefs.IsPluginMode() {
+		return safefs.ErrPluginModeAutostartBlocked
+	}
 	if runtime.GOOS != "darwin" {
 		if !enabled {
 			return nil
@@ -27,9 +30,15 @@ func setLaunchAtLogin(enabled bool) error {
 	plistPath := filepath.Join(dir, "com.shusfun.mistral.plist")
 	if !enabled {
 		if err := safefs.Remove(plistPath); err != nil && !os.IsNotExist(err) {
+			if safefs.IsGuardError(err) {
+				return err
+			}
 			return errors.New("autostart_failed")
 		}
 		return nil
+	}
+	if err := safefs.ValidateLaunchAgentsWrite(plistPath); err != nil {
+		return err
 	}
 	exePath, err := os.Executable()
 	if err != nil || exePath == "" {
@@ -54,7 +63,10 @@ func setLaunchAtLogin(enabled bool) error {
 </dict>
 </plist>
 `, exePath)
-	if err := os.WriteFile(plistPath, []byte(plist), 0644); err != nil {
+	if err := safefs.WriteFile(plistPath, []byte(plist), 0644); err != nil {
+		if safefs.IsGuardError(err) {
+			return err
+		}
 		return errors.New("autostart_failed")
 	}
 	return nil

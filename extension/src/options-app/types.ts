@@ -26,6 +26,7 @@ export interface ManagerConnectionStatus {
   routing?: string;
   defaultTargetLang?: string;
   cloudConfigured?: boolean;
+  heartbeatError?: string;
 }
 
 export interface LegacyBrowserCacheView {

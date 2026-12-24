@@ -275,3 +275,50 @@ func TestQuotaGateEnforcesDailyCloudLimits(t *testing.T) {
 		t.Fatalf("expected token limit to reject, got %v", err)
 	}
 }
+
+func TestEnqueueModelCacheBoundedPendingAndWriteError(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "translation.sqlite3"), testValidator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. When writeError is non-empty, EnqueueModelCache stops accumulating pending entries and counts drops.
+	st.mu.Lock()
+	st.writeError = "disk_full"
+	st.mu.Unlock()
+	if err := st.EnqueueModelCache([]ModelCacheEntry{{
+		Source:      "Hello",
+		Translation: "你好",
+		SourceLang:  "en",
+		TargetLang:  "zh-CN",
+		Channel:     "local",
+		Scope:       "local:m1",
+	}}); err != nil {
+		t.Fatalf("unexpected error with writeError set: %v", err)
+	}
+	stat := st.Status()
+	if stat.PendingEntries != 0 || stat.DroppedPending != 1 {
+		t.Fatalf("expected pending=0 dropped=1 under writeError, got pending=%d dropped=%d", stat.PendingEntries, stat.DroppedPending)
+	}
+
+	// 2. When pending bytes exceed MaxPendingBytes (8 MiB), new entries are dropped and counted.
+	st.mu.Lock()
+	st.writeError = ""
+	st.pendingBytes = MaxPendingBytes
+	st.mu.Unlock()
+	if err := st.EnqueueModelCache([]ModelCacheEntry{{
+		Source:      "World",
+		Translation: "世界",
+		SourceLang:  "en",
+		TargetLang:  "zh-CN",
+		Channel:     "local",
+		Scope:       "local:m1",
+	}}); err != nil {
+		t.Fatalf("unexpected error at cap: %v", err)
+	}
+	stat = st.Status()
+	if stat.DroppedPending != 2 {
+		t.Fatalf("expected dropped=2 at MaxPendingBytes cap, got %d", stat.DroppedPending)
+	}
+}

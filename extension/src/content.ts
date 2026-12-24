@@ -990,6 +990,16 @@ async function launch() {
     streamHandlers.set(streamId, (ev: StreamEvent) => {
       if (token !== generation) return;
       if (ev.type === "stage") {
+        if (ev.stage === "berth_waking" || ev.state === "waking") {
+          updateProgress(
+            isEn ? "Berth is waking mistral…" : "Berth 正在唤醒 mistral…",
+            isEn
+              ? "Auto-retrying for up to 90 seconds"
+              : "正在退避重试，最长等待 90 秒",
+            "neutral",
+          );
+          return;
+        }
         updateProgress(
           isEn ? "Loading local model…" : "本地模型加载权重中…",
           ev.stage === "loading_weights"
@@ -1199,10 +1209,10 @@ async function launch() {
     if (kind === "error" && errorCode) {
       if (errorCode === "MANAGER_OFFLINE") {
         updateProgress(
-          isEn ? "mistral Manager Not Running" : "mistral 管理器未运行",
+          isEn ? "mistral Service Unavailable" : "mistral 服务未响应",
           isEn
-            ? "Launch mistral desktop app to enable translation"
-            : "请先打开桌面上的 mistral 管理器后再翻译网页",
+            ? "Confirm Berth is running"
+            : "请确认 Berth 正在运行",
           "warning",
           true,
           isEn ? "Open Connection Guide" : "打开连接说明",
@@ -1615,6 +1625,17 @@ async function launch() {
           pause("config-updated");
         }
         return;
+      case "notify-waking": {
+        const isEn = overlay.getLang() === "en";
+        updateProgress(
+          isEn ? "Berth is waking mistral…" : "Berth 正在唤醒 mistral…",
+          isEn
+            ? "Auto-retrying for up to 90 seconds"
+            : "正在退避重试，最长等待 90 秒",
+          "neutral",
+        );
+        return;
+      }
       case "notify-error":
         if (isTopFrame && m.code) {
           pause("error", m.code);

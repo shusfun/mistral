@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -18,21 +19,48 @@ const (
 )
 
 var (
-	ErrTestSandboxMissing   = errors.New("safefs: 测试未经沙箱入口启动（缺少 MISTRAL_TEST_SANDBOX_ROOT）")
-	ErrOutsideSandbox       = errors.New("safefs: 测试模式下拒绝操作临时根之外的路径")
-	ErrTrashBlocked         = errors.New("safefs: 测试模式下拒绝回收站操作")
-	ErrRegistryWriteBlocked = errors.New("safefs: 测试模式下拒绝写入注册表")
-	ErrUnsafePath           = errors.New("safefs: 测试模式下拒绝不安全路径")
+	ErrTestSandboxMissing         = errors.New("safefs: 测试未经沙箱入口启动（缺少 MISTRAL_TEST_SANDBOX_ROOT）")
+	ErrOutsideSandbox             = errors.New("safefs: 测试模式下拒绝操作临时根之外的路径")
+	ErrTrashBlocked               = errors.New("safefs: 测试模式下拒绝回收站操作")
+	ErrRegistryWriteBlocked       = errors.New("safefs: 测试模式下拒绝写入注册表")
+	ErrUnsafePath                 = errors.New("safefs: 测试模式下拒绝不安全路径")
+	ErrPluginModeAutostartBlocked = errors.New("safefs: 插件模式下禁止写入开机自启")
+	pluginMode                    atomic.Bool
 )
 
-func IsTestMode() bool { return testing.Testing() }
+func IsTestMode() bool { return testing.Testing() || buildTagSandbox }
+
+func SetPluginMode(v bool) { pluginMode.Store(v) }
+func IsPluginMode() bool   { return pluginMode.Load() }
 
 func IsGuardError(err error) bool {
 	return errors.Is(err, ErrTestSandboxMissing) ||
 		errors.Is(err, ErrOutsideSandbox) ||
 		errors.Is(err, ErrTrashBlocked) ||
 		errors.Is(err, ErrRegistryWriteBlocked) ||
-		errors.Is(err, ErrUnsafePath)
+		errors.Is(err, ErrUnsafePath) ||
+		errors.Is(err, ErrPluginModeAutostartBlocked)
+}
+
+func isWindowsRunKeyPath(subKey string) bool {
+	norm := strings.ToLower(strings.Trim(strings.ReplaceAll(subKey, "/", `\`), `\`))
+	return norm == `software\microsoft\windows\currentversion\run` ||
+		strings.HasPrefix(norm, `software\microsoft\windows\currentversion\run\`) ||
+		norm == `software\microsoft\windows\currentversion\runonce` ||
+		strings.HasPrefix(norm, `software\microsoft\windows\currentversion\runonce\`)
+}
+
+func isLaunchAgentsPath(p string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	return strings.Contains(norm, "/library/launchagents/") ||
+		strings.HasSuffix(norm, "/library/launchagents")
+}
+
+func ValidateLaunchAgentsWrite(target string) error {
+	if IsPluginMode() && isLaunchAgentsPath(target) {
+		return ErrPluginModeAutostartBlocked
+	}
+	return nil
 }
 
 func hasUnsafePrefix(raw string) bool {
@@ -338,6 +366,9 @@ func ValidateRegistryWrite() error {
 }
 
 func Remove(path string) error {
+	if err := ValidateLaunchAgentsWrite(path); err != nil {
+		return err
+	}
 	if err := ValidatePath(path); err != nil {
 		return err
 	}
@@ -345,6 +376,9 @@ func Remove(path string) error {
 }
 
 func RemoveAll(path string) error {
+	if err := ValidateLaunchAgentsWrite(path); err != nil {
+		return err
+	}
 	if err := ValidatePath(path); err != nil {
 		return err
 	}
@@ -352,6 +386,9 @@ func RemoveAll(path string) error {
 }
 
 func Rename(oldpath, newpath string) error {
+	if err := ValidateLaunchAgentsWrite(newpath); err != nil {
+		return err
+	}
 	if err := ValidatePath(oldpath); err != nil {
 		return err
 	}
@@ -359,6 +396,16 @@ func Rename(oldpath, newpath string) error {
 		return err
 	}
 	return os.Rename(oldpath, newpath)
+}
+
+func WriteFile(name string, data []byte, perm os.FileMode) error {
+	if err := ValidateLaunchAgentsWrite(name); err != nil {
+		return err
+	}
+	if err := ValidatePath(name); err != nil {
+		return err
+	}
+	return os.WriteFile(name, data, perm)
 }
 
 func Trash(path string) error {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -161,6 +162,10 @@ type App struct {
 	updating                 bool
 	pluginMode               bool
 	pluginBootstrapKey       string
+	reauthRequired           bool
+	reauthReason             string
+	lastSavedHash            [32]byte
+	hasSavedHash             bool
 	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
@@ -191,41 +196,66 @@ func loadPersistedFile(path string) (persistedState, error) {
 	return loadPersistedFileForMode(path, false)
 }
 
+type credentialRecovery struct {
+	reset  bool
+	reason string
+}
+
 func loadPersistedFileForMode(path string, pluginMode bool) (persistedState, error) {
+	out, _, _, err := loadPersistedFileDetailed(path, pluginMode)
+	return out, err
+}
+
+func loadPersistedFileDetailed(path string, pluginMode bool) (persistedState, []byte, credentialRecovery, error) {
 	var out persistedState
+	var rec credentialRecovery
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return out, err
+		return out, nil, rec, err
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
-		return out, errors.New("state_file_empty")
+		return out, nil, rec, errors.New("state_file_empty")
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
-		return out, err
+		return out, nil, rec, err
 	}
-	tok, err := unprotectSecretForMode(out.Config.Token, pluginMode)
+	noteReset := func(field string, cause error) {
+		rec.reset = true
+		if rec.reason == "" {
+			rec.reason = cause.Error()
+		}
+		slog.Warn("credentials.unreadable_reset", "field", field, "reason", cause.Error(), "plugin_mode", pluginMode)
+	}
+	tok, _, err := unprotectSecretForMode(out.Config.Token, pluginMode)
 	if err != nil {
-		return out, err
+		noteReset("token", err)
+		tok = ""
 	}
-	cloudKey, err := unprotectSecretForMode(out.Config.CloudAPIKey, pluginMode)
+	cloudKey, _, err := unprotectSecretForMode(out.Config.CloudAPIKey, pluginMode)
 	if err != nil {
-		return out, err
+		noteReset("cloud_api_key", err)
+		cloudKey = ""
 	}
-	deeplKey, err := unprotectSecretForMode(out.Config.DeepLKey, pluginMode)
+	deeplKey, _, err := unprotectSecretForMode(out.Config.DeepLKey, pluginMode)
 	if err != nil {
-		return out, err
+		noteReset("deepl_key", err)
+		deeplKey = ""
 	}
+	keptTokens := make([]ExtensionGrant, 0, len(out.Config.ExtensionTokens))
 	for i := range out.Config.ExtensionTokens {
-		et, err := unprotectSecretForMode(out.Config.ExtensionTokens[i].Token, pluginMode)
+		et, _, err := unprotectSecretForMode(out.Config.ExtensionTokens[i].Token, pluginMode)
 		if err != nil {
-			return out, err
+			noteReset("extension_token", err)
+			continue
 		}
 		out.Config.ExtensionTokens[i].Token = et
+		keptTokens = append(keptTokens, out.Config.ExtensionTokens[i])
 	}
+	out.Config.ExtensionTokens = keptTokens
 	out.Config.Token = tok
 	out.Config.CloudAPIKey = cloudKey
 	out.Config.DeepLKey = deeplKey
-	return out, nil
+	return out, b, rec, nil
 }
 
 func New(addr, dir string) (*App, error) {
@@ -271,8 +301,13 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	a.resourceQueue = make(chan struct{}, 1)
 	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: defaultIdle, TranslateRouting: "local-first"}
 
-	d, err := loadPersistedFileForMode(a.statePath, pluginMode)
+	var credRec credentialRecovery
+	d, _, rec, err := loadPersistedFileDetailed(a.statePath, pluginMode)
 	if err == nil {
+		credRec = rec
+		if resolvePersistedPaths(&d, dir) {
+			slog.Info("state.paths_remapped", "data_dir", dir)
+		}
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
@@ -280,15 +315,23 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		a.freshState = true
 	} else {
 		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
-		bak, bakErr := loadPersistedFileForMode(a.statePath+".bak", pluginMode)
+		bak, _, bakRec, bakErr := loadPersistedFileDetailed(a.statePath+".bak", pluginMode)
 		if bakErr != nil {
 			return nil, fmt.Errorf("state_corrupt: %w", err)
+		}
+		credRec = bakRec
+		if resolvePersistedPaths(&bak, dir) {
+			slog.Info("state.paths_remapped", "data_dir", dir)
 		}
 		slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", err)
 		a.config = bak.Config
 		a.installed = bak.Installed
 		a.operations = bak.Operations
 		a.recoveredFromBackup = true
+	}
+	if credRec.reset {
+		a.reauthRequired = true
+		a.reauthReason = credRec.reason
 	}
 
 	if a.config.Token == "" {
@@ -350,6 +393,24 @@ func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
 	return f.Close()
 }
 
+func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation) ([32]byte, error) {
+	cfgCopy := cfg
+	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), cfg.ExtensionTokens...)
+	installedCopy := append([]Installed(nil), installed...)
+	opsCopy := append([]Operation(nil), ops...)
+	payload := persistedState{
+		Config:     cfgCopy,
+		Installed:  installedCopy,
+		Operations: opsCopy,
+	}
+	relativizePersistedPaths(&payload, a.dataDir)
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(b), nil
+}
+
 func (a *App) save() error {
 	if a.parent != nil {
 		return nil
@@ -362,7 +423,19 @@ func (a *App) save() error {
 	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), a.config.ExtensionTokens...)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
+	prevHash := a.lastSavedHash
+	hasPrevHash := a.hasSavedHash
 	a.mu.Unlock()
+
+	plainSum, err := a.stateDigest(cfgCopy, installedCopy, opsCopy)
+	if err != nil {
+		return err
+	}
+	if hasPrevHash && prevHash == plainSum {
+		if _, statErr := os.Stat(a.statePath); statErr == nil {
+			return nil
+		}
+	}
 
 	protTok, err := protectSecretForMode(cfgCopy.Token, pluginMode)
 	if err != nil {
@@ -387,11 +460,13 @@ func (a *App) save() error {
 	cfgCopy.CloudAPIKey = protCloud
 	cfgCopy.DeepLKey = protDeepL
 
-	b, err := json.MarshalIndent(persistedState{
+	payload := persistedState{
 		Config:     cfgCopy,
 		Installed:  installedCopy,
 		Operations: opsCopy,
-	}, "", "  ")
+	}
+	relativizePersistedPaths(&payload, a.dataDir)
+	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -412,7 +487,14 @@ func (a *App) save() error {
 			_ = safefs.Remove(bakTmp)
 		}
 	}
-	return safefs.Rename(tmp, a.statePath)
+	if err = safefs.Rename(tmp, a.statePath); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.lastSavedHash = plainSum
+	a.hasSavedHash = true
+	a.mu.Unlock()
+	return nil
 }
 
 func (a *App) root() *App {
@@ -486,6 +568,17 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		"active_requests":   activeReqs,
 		"active_sse":        activeSSE,
 	}
+	root := a.root()
+	root.mu.Lock()
+	reauthReq := root.reauthRequired
+	reauthReason := root.reauthReason
+	root.mu.Unlock()
+	if reauthReq {
+		resp["reauth_required"] = true
+		if reauthReason != "" {
+			resp["reauth_reason"] = reauthReason
+		}
+	}
 	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
 	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {
 		resp["pid"] = os.Getpid()
@@ -517,7 +610,9 @@ func (a *App) ServeListener(l net.Listener) error {
 		a.AttachLock(lock)
 	}
 	a.addr = l.Addr().String()
-	_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
+	if !a.isPluginMode() {
+		_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
+	}
 
 	srv := &http.Server{
 		Handler:           a.Handler(),

@@ -37,6 +37,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ui-events", a.auth(a.uiEvents))
 	mux.HandleFunc("GET /api/v1/status", a.auth(a.status))
 	mux.HandleFunc("POST /api/v1/manager/show", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		if a.root().isPluginMode() {
+			fail(w, http.StatusConflict, "plugin_managed_ui")
+			return
+		}
 		a.mu.Lock()
 		d := a.desktop
 		a.mu.Unlock()
@@ -81,11 +85,12 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/extension/pair/revoke", a.auth(a.extensionPairRevoke))
 	mux.HandleFunc("POST /api/v1/extension/heartbeat", a.auth(a.extensionHeartbeat))
 	mux.HandleFunc("POST /api/v1/extension/open-dir", a.auth(func(w http.ResponseWriter, _ *http.Request) {
-		if a.root().isPluginMode() {
+		extDir := a.ExtensionDirectory()
+		if extDir == "" && a.root().isPluginMode() {
 			fail(w, http.StatusConflict, "plugin_managed_extension")
 			return
 		}
-		if err := OpenFolderInFileManager(a.ExtensionDirectory()); err != nil {
+		if err := OpenFolderInFileManager(extDir); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
@@ -254,6 +259,11 @@ func (a *App) Handler() http.Handler {
 		w = rw
 		started := time.Now()
 		defer func() {
+			// R-5: idle health probes and extension heartbeats must not write to manager.log in plugin mode.
+			if a.root().isPluginMode() && (r.URL.Path == "/healthz" && (rw.status == 200 || rw.status == 503) ||
+				r.URL.Path == "/api/v1/extension/heartbeat" && rw.status == 200) {
+				return
+			}
 			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", time.Since(started).Milliseconds())
 		}()
 		host, _, err := net.SplitHostPort(r.Host)
@@ -457,11 +467,17 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			endpoint = "http://" + r.Host
 		}
 	}
+	a.root().mu.Lock()
+	reauthReq := a.root().reauthRequired
+	reauthReason := a.root().reauthReason
+	a.root().mu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"status":                s,
 		"settings":              c,
 		"has_cloud_key":         hasCloudKey,
 		"has_deepl_key":         hasDeepLKey,
+		"reauth_required":       reauthReq,
+		"reauth_reason":         reauthReason,
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
 		"temp_storage":          scanTempStorage(a.dataDir),
@@ -619,10 +635,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.IdleMinutes != nil {
 		a.config.IdleMinutes = *v.IdleMinutes
-	}
-	if v.LaunchAtLogin != nil && a.root().isPluginMode() {
-		fail(w, http.StatusConflict, "plugin_managed_lifecycle")
-		return
 	}
 	if v.Mirrors != nil {
 		a.config.Mirrors = *v.Mirrors

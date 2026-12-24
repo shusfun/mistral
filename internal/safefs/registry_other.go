@@ -5,6 +5,9 @@ package safefs
 import "errors"
 
 func SetWindowsRunValue(subKey, valueName, value string, enabled bool) error {
+	if IsPluginMode() {
+		return ErrPluginModeAutostartBlocked
+	}
 	if err := ValidateRegistryWrite(); err != nil {
 		return err
 	}

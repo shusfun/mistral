@@ -114,6 +114,9 @@ func copyTree(source, dest string) error {
 	})
 }
 func prepareGuard(a *app.App, version, trace string, hidden bool) (string, error) {
+	if safefs.IsPluginMode() {
+		return "", errors.New("plugin_managed_lifecycle")
+	}
 	exe, e := os.Executable()
 	if e != nil {
 		return "", e
@@ -174,6 +177,9 @@ func cancelGuard(path string) {
 
 // RestoreLaunch runs before flags and before creating a WebView.
 func RestoreLaunch() (bool, error) {
+	if safefs.IsPluginMode() {
+		return false, errors.New("plugin_managed_lifecycle")
+	}
 	path := os.Getenv(transactionEnv)
 	if path == "" {
 		if b, e := os.ReadFile(launchPointer()); e == nil {
@@ -214,6 +220,9 @@ func RestoreLaunch() (bool, error) {
 	return t.Hidden, nil
 }
 func RunGuard(path string) error {
+	if safefs.IsPluginMode() {
+		return errors.New("plugin_managed_lifecycle")
+	}
 	t, e := readTransaction(path)
 	if e != nil {
 		return e

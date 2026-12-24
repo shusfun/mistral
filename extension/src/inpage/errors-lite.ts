@@ -7,8 +7,8 @@ export function normalizePageLang(lang?: string | null): PageUiLang {
 const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
   CANCELLED: ["操作已取消。", "Operation cancelled."],
   MANAGER_OFFLINE: [
-    "本地管理器 mistral 未运行。",
-    "Local mistral manager is not running.",
+    "无法连接本地服务 mistral，请确认 Berth 正在运行。",
+    "Cannot reach local mistral service. Confirm Berth is running.",
   ],
   MANAGER_UPDATING: [
     "本地管理器正在更新并重启，请稍候数秒后再试。",
@@ -17,6 +17,10 @@ const PAGE_ERRORS: Record<string, [zh: string, en: string]> = {
   MANAGER_UNPAIRED: [
     "轻译尚未与本地管理器 mistral 配对。",
     "Qingyi is not paired with local mistral manager yet.",
+  ],
+  PLUGIN_MANAGED_UI: [
+    "请在 Berth 的 mistral 插件页打开管理页。",
+    "Open the management console from the mistral plugin page in Berth.",
   ],
   KEY_REQUIRED: [
     "尚未配置云端 API Key，请前往 mistral 管理器设置。",
