@@ -13,6 +13,8 @@ import {
   formatOperationCompletedText,
   formatOperationProgress,
   formatOperationState,
+  formatOperationStep,
+  isGlossaryCurateSkippedStep,
 } from "../operation-labels";
 import type { OperationItem } from "../types";
 
@@ -148,6 +150,22 @@ export function OperationProgress({
   }
 
   if (op.state === "success") {
+    const isSkipped =
+      op.kind === "glossary_curate" && isGlossaryCurateSkippedStep(op.step);
+    if (isSkipped) {
+      const line =
+        successDetail || op.detail || formatOperationStep(op.step, uiLang);
+      return (
+        <div class={rootClass} data-state="skipped" role="status">
+          <div class="op-progress-head">
+            <div class="op-progress-skip-line">
+              <span class="op-progress-skip-dot" aria-hidden="true" />
+              <span>{line}</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
     const line =
       successDetail ||
       op.detail ||

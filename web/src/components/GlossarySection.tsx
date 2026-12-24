@@ -37,7 +37,6 @@ import {
   paginateItems,
   parseCurateModelValue,
   resolveKeepOriginalToggleOff,
-  selectGlossaryPrimaryAction,
   validateGlossaryCurateConfig,
   type CurateSaveStatus,
   type GlossaryCurateConfigView,
@@ -60,7 +59,7 @@ const DEFAULT_CURATE_CFG: GlossaryCurateConfigView = {
   window_start: "02:00",
   window_end: "06:00",
   daily_call_limit: 20,
-  auto_adopt_mode: "high_confidence",
+  auto_adopt_mode: "auto",
 };
 
 export function GlossarySection({
@@ -250,12 +249,18 @@ export function GlossarySection({
 
   const curateOp = pickOperation(operations, { kind: "glossary_curate" });
   const curateRunning = curateOp?.state === "running";
+  const prevCurateRunningRef = useRef(false);
 
   useEffect(() => {
-    if (curateOp && (curateOp.state === "success" || curateOp.state === "failed")) {
+    const wasRunning = prevCurateRunningRef.current;
+    prevCurateRunningRef.current = curateRunning;
+    if (
+      (wasRunning && !curateRunning) ||
+      (curateOp && (curateOp.state === "success" || curateOp.state === "failed"))
+    ) {
       void loadGlossary({ silent: true });
     }
-  }, [curateOp?.id, curateOp?.state]);
+  }, [curateOp?.id, curateOp?.state, curateRunning]);
 
   const filteredEntries = useMemo(
     () => filterGlossaryEntries(resp?.entries || [], { source: sourceFilter, query }),
@@ -273,7 +278,6 @@ export function GlossarySection({
 
   const pendingCount = resp?.counts?.pending ?? 0;
   const keepCount = resp?.counts?.keep_original ?? 0;
-  const primaryAction = selectGlossaryPrimaryAction(pendingCount);
   const curateDirty = !isCurateConfigEqual(curateCfg, curateSaved);
   const saveStatusText = formatCurateSaveStatus(curateSaveStatus, en);
 
@@ -475,6 +479,13 @@ export function GlossarySection({
     void saveCurateNow(curateCfgRef.current);
   };
 
+  const handleReviewPending = () =>
+    runTracked({ key: "glossary:review-pending", scope: "glossary", lang: uiLang }, async () => {
+      feedbackStore.clearBanner("glossary");
+      await api("/api/v1/glossary/curate/run", { mode: "review_pending" });
+      await onRefreshStatus();
+    });
+
   const handleRunCurate = () =>
     runTracked({ key: "glossary:run-curate", scope: "glossary-curate", lang: uiLang }, async () => {
       feedbackStore.clearBanner("glossary-curate");
@@ -572,7 +583,16 @@ export function GlossarySection({
               <>
                 <Button
                   size="sm"
-                  variant={primaryAction === "adopt_all" ? "primary" : "secondary"}
+                  variant="primary"
+                  disabled={curateRunning}
+                  busy={store.isBusy("glossary:review-pending")}
+                  onClick={() => void handleReviewPending()}
+                >
+                  {en ? `AI review (${pendingCount})` : `AI 审核待确认（${pendingCount}）`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
                   icon={<IconCheck size={14} />}
                   busy={store.isBusy("glossary:adopt-all")}
                   onClick={() => void handleAdoptAll()}
@@ -625,6 +645,19 @@ export function GlossarySection({
             />
           </div>
         </div>
+
+        {curateOp && curateRunning ? (
+          <div style={{ marginBottom: "12px" }}>
+            <OperationProgress
+              op={curateOp}
+              kindLabel={formatOperationKind("glossary_curate", uiLang)}
+              compact
+              lang={uiLang}
+              busyCancel={store.isBusy(`op:cancel:${curateOp.id}`)}
+              onCancel={() => void handleCancelCurateOp(curateOp)}
+            />
+          </div>
+        ) : null}
 
         {(resp?.protected_terms?.length ?? 0) > 0 ? (
           <div class="gl-protected-terms">
@@ -1024,16 +1057,16 @@ export function GlossarySection({
         ) : null}
         <SettingRow
           title={en ? "Daily API call limit" : "每日调用上限"}
-          description={
-            resp?.curate_state
-              ? (() => {
-                  const now = new Date();
-                  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-                  const used = resp.curate_state.daily_day === todayLocal ? resp.curate_state.daily_calls : 0;
-                  return en ? `Used today: ${used}` : `今日已用 ${used} 次`;
-                })()
-              : undefined
-          }
+          description={(() => {
+            const note = en
+              ? "Applies to scheduled runs only"
+              : "仅限制后台定时整理，手动点击不受影响";
+            if (!resp?.curate_state) return note;
+            const now = new Date();
+            const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+            const used = resp.curate_state.daily_day === todayLocal ? resp.curate_state.daily_calls : 0;
+            return en ? `Used today: ${used} · ${note}` : `今日已用 ${used} 次 · ${note}`;
+          })()}
           controlWidth="narrow"
         >
           <NumberStepper
@@ -1055,12 +1088,19 @@ export function GlossarySection({
               updateCurateConfig(
                 (prev) => ({
                   ...prev,
-                  auto_adopt_mode: val === "all_pending" ? "all_pending" : "high_confidence",
+                  auto_adopt_mode:
+                    val === "all_pending" || val === "high_confidence" ? val : "auto",
                 }),
                 0,
               )
             }
             options={[
+              {
+                value: "auto",
+                label: en
+                  ? "AI auto-adopt terms, drop noise (Recommended)"
+                  : "AI 自动确认采纳，杂词直接忽略（推荐）",
+              },
               {
                 value: "high_confidence",
                 label: en

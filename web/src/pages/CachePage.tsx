@@ -110,7 +110,7 @@ export function CachePage({
   }, [rows]);
 
   const clearRow = async (row: AggregatedCacheRow) => {
-    const what = row.model ? `${row.routeName} · ${row.model}` : row.routeName;
+    const what = row.model ? `${row.routeName} · ${row.modelLabel}` : row.routeName;
     const ok = await confirmAction({
       title: en ? "Clear this cache?" : "清理这部分缓存？",
       message: en
@@ -218,11 +218,11 @@ export function CachePage({
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%" }}>
             <span class="ui-truncate ui-mono ui-muted" title={r.scopes.join("\n")}>
-              {r.model || (r.route_id ? "—" : r.scope)}
+              {r.modelLabel}
             </span>
             {r.scopeCount > 1 ? (
               <Tag title={r.scopes.join("\n")}>
-                {en ? `${r.scopeCount} variants` : `含 ${r.scopeCount} 个术语变体`}
+                {en ? `${r.scopeCount} versions` : `含 ${r.scopeCount} 个缓存版本`}
               </Tag>
             ) : null}
           </span>
@@ -254,10 +254,10 @@ export function CachePage({
       key: "actions",
       header: <span class="ui-sr-only">{en ? "Actions" : "操作"}</span>,
       align: "end",
-      width: "48px",
+      width: "64px",
       render: (r) => (
         <IconButton
-          label={en ? `Clear ${r.routeName}${r.model ? ` · ${r.model}` : ""}` : `清理${r.routeName}${r.model ? ` · ${r.model}` : ""}`}
+          label={en ? `Clear ${r.routeName}${r.model ? ` · ${r.modelLabel}` : ""}` : `清理${r.routeName}${r.model ? ` · ${r.modelLabel}` : ""}`}
           icon={<IconTrash size={15} />}
           tone="danger"
           busy={clearing === r.key}
@@ -375,6 +375,7 @@ export function CachePage({
                 label={en ? "Cache by route" : "按路由的缓存"}
                 fixedLayout
                 maxHeight="420px"
+                wrapClassName="ch-table-wrap"
               />
             ) : (
               <EmptyState

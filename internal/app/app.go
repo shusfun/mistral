@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-var Version = "0.2.10"
+var Version = "0.2.11"
 var UpdateRepository = ""
 var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"

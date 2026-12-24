@@ -40,10 +40,26 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   ready: { zh: "已就绪", en: "Ready" },
   curating: { zh: "正在整理术语", en: "Curating glossary" },
   no_new_cache: { zh: "无新缓存，无需整理", en: "No new cache entries" },
+  no_new_cloud_cache: { zh: "暂无新增云端译文", en: "No new cloud cache" },
   daily_limit_reached: { zh: "已达每日调用上限", en: "Daily call limit reached" },
   curate_model_unavailable: { zh: "整理模型不可用，已跳过", en: "Curate model unavailable" },
   no_candidates: { zh: "未发现新候选词", en: "No new candidates" },
+  no_pending: { zh: "没有待确认术语", en: "No pending terms" },
 };
+
+export const GLOSSARY_CURATE_SKIPPED_STEPS = new Set([
+  "no_new_cache",
+  "no_new_cloud_cache",
+  "daily_limit_reached",
+  "curate_model_unavailable",
+  "no_candidates",
+  "no_pending",
+]);
+
+export function isGlossaryCurateSkippedStep(step?: string | null): boolean {
+  if (!step) return false;
+  return GLOSSARY_CURATE_SKIPPED_STEPS.has(step.trim());
+}
 
 export const OPERATION_STATE_LABELS: Record<string, OperationLabelPair> = {
   running: { zh: "进行中", en: "Running" },

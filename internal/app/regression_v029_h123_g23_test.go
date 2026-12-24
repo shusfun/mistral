@@ -322,8 +322,8 @@ func TestRegressionV029_H3BatchFallbackRouteAndSyncDedup(t *testing.T) {
 func TestRegressionV029_G2CurateDefaultsStopwordsTokenizeConflictStatsAndWake(t *testing.T) {
 	// Defaults & zero-value guard.
 	def := defaultGlossaryCurateConfig()
-	if def.AutoAdoptMode != "all_pending" {
-		t.Fatalf("expected default AutoAdoptMode=all_pending, got %q", def.AutoAdoptMode)
+	if def.AutoAdoptMode != "auto" {
+		t.Fatalf("expected default AutoAdoptMode=auto, got %q", def.AutoAdoptMode)
 	}
 	normOmitted := normalizeGlossaryCurateConfig(&GlossaryCurateConfig{Enabled: true})
 	if normOmitted.DailyCallLimit != curateMaxCallsDefault {

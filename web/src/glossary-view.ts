@@ -36,7 +36,7 @@ export interface GlossaryCurateConfigView {
   window_start: string;
   window_end: string;
   daily_call_limit: number;
-  auto_adopt_mode: "high_confidence" | "all_pending";
+  auto_adopt_mode: "auto" | "high_confidence" | "all_pending";
   confidence_min?: number;
 }
 
@@ -297,6 +297,7 @@ export function formatCurateSkipReason(reason: string | undefined, en: boolean):
     daily_limit_reached: ["已达今日调用上限", "Daily call limit reached"],
     curate_model_unavailable: ["整理模型不可用", "Curation model unavailable"],
     no_candidates: ["未发现新的高频候选术语", "No new candidate terms"],
+    no_pending: ["没有待确认术语", "No pending terms"],
     outside_window: ["不在指定运行时段", "Outside scheduled window"],
     disabled: ["定时整理已关闭", "Scheduled curation disabled"],
     manual_only: ["设为仅手动整理", "Manual only"],
@@ -328,6 +329,19 @@ export function formatCurateBatchSummary(
     return {
       tone: "muted",
       text: en ? "Undone" : "已撤销",
+    };
+  }
+  if (
+    batch.status === "done" &&
+    batch.rejected_count > 0 &&
+    (batch.added_count > 0 || batch.updated_count > 0)
+  ) {
+    const adopted = batch.added_count + batch.updated_count;
+    return {
+      tone: "ok",
+      text: en
+        ? `AI adopted ${adopted}, rejected ${batch.rejected_count}, ${batch.calls_used} call(s)`
+        : `AI 自动采纳 ${adopted} 条、驳回杂词 ${batch.rejected_count} 条、用掉 ${batch.calls_used} 次调用`,
     };
   }
   if (

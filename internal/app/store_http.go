@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,6 +15,64 @@ import (
 
 	"github.com/shusfun/mistral/internal/store"
 )
+
+var (
+	localPolicyPrefixRe   = regexp.MustCompile(`^qingyi-paragraph-v\d+-`)
+	localPolicyBareRe     = regexp.MustCompile(`^qingyi-paragraph-v\d+$`)
+	localPolicyTVSuffixRe = regexp.MustCompile(`-tv\d+$`)
+)
+
+func isHexHashSegment(seg string) bool {
+	if len(seg) < 16 {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexHashModel(model string) bool {
+	parts := strings.Split(strings.TrimSpace(model), ":")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if !isHexHashSegment(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatCacheModelLabel(routeID, model, scope, currentLocalModel string) string {
+	model = strings.TrimSpace(model)
+	if routeID != "local" {
+		return model
+	}
+	if model != "" && !isHexHashModel(model) {
+		return model
+	}
+	if cur := strings.TrimSpace(currentLocalModel); cur != "" {
+		return cur
+	}
+	base := store.BaseScopeWithoutGlossary(strings.TrimSpace(scope))
+	if idx := strings.LastIndexByte(base, ':'); idx >= 0 && idx+1 < len(base) {
+		policy := base[idx+1:]
+		if !localPolicyBareRe.MatchString(policy) {
+			cleaned := localPolicyPrefixRe.ReplaceAllString(policy, "")
+			cleaned = localPolicyTVSuffixRe.ReplaceAllString(cleaned, "")
+			cleaned = strings.TrimSpace(cleaned)
+			if cleaned != "" && !isHexHashModel(cleaned) {
+				return cleaned
+			}
+		}
+	}
+	return "local"
+}
 
 const (
 	storeBadCloudCachePurgeMetaKey = "cloud_bad_cache_purge_version"
@@ -115,6 +174,9 @@ func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	root.mu.Lock()
+	currentLocalModel := root.config.Model
+	root.mu.Unlock()
 	scopes := make([]map[string]any, 0, len(raw.Scopes))
 	for _, sc := range raw.Scopes {
 		rid, model := store.ParseScopeRouteAndModel(sc.Scope)
@@ -130,6 +192,9 @@ func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
 		}
 		if model != "" {
 			item["model"] = model
+		}
+		if label := formatCacheModelLabel(rid, model, sc.Scope, currentLocalModel); label != "" {
+			item["model_label"] = label
 		}
 		scopes = append(scopes, item)
 	}

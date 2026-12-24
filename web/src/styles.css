@@ -755,6 +755,33 @@ section.panel.mg-section {
   background: transparent;
 }
 
+.op-progress[data-state="skipped"] {
+  border-inline-start: 3px solid var(--color-muted);
+  background: var(--color-sunken);
+}
+
+.op-progress.compact[data-state="skipped"] {
+  padding: 4px 0 0;
+  border: 0;
+  background: transparent;
+}
+
+.op-progress-skip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+}
+
+.op-progress-skip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-warning);
+  flex: none;
+}
+
 .op-progress-head {
   display: flex;
   align-items: center;
@@ -1287,6 +1314,13 @@ button.ui-icon-btn.ghost,
 
 .gl-table-wrap .ui-table th:last-child,
 .gl-table-wrap .ui-table td:last-child {
+  padding-inline: 8px;
+}
+
+.ch-table-wrap .ui-table th:last-child,
+.ch-table-wrap .ui-table td:last-child {
+  overflow: visible;
+  text-overflow: clip;
   padding-inline: 8px;
 }
 

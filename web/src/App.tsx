@@ -52,7 +52,12 @@ import {
   mergeLiveIntoStatus,
   type StatusSyncScheduler,
 } from "./live-data";
-import { formatOperationCompletedText, formatOperationKind } from "./operation-labels";
+import { formatCurateSkipReason } from "./glossary-view";
+import {
+  formatOperationCompletedText,
+  formatOperationKind,
+  isGlossaryCurateSkippedStep,
+} from "./operation-labels";
 import { shouldReloadForServerIdentity, type ServerIdentity } from "./update-check";
 import { ActivityPage } from "./pages/ActivityPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
@@ -296,20 +301,27 @@ export function App() {
         if (op.kind === "update" && op.step === "already_current") {
           continue;
         }
+        const targetRoute = routeForOperation(op);
+        const toastOpts = {
+          dedupeKey: `op:${op.id}:${op.state}`,
+          actionLabel: loc === "en-US" ? "Open" : "查看",
+          onAction: () => navigateRoute(targetRoute),
+        };
+        if (op.kind === "glossary_curate" && isGlossaryCurateSkippedStep(op.step)) {
+          const skipMsg = op.detail || formatCurateSkipReason(op.step, loc === "en-US");
+          if (isDesktopMode || !document.hidden) {
+            toast(skipMsg, "info", toastOpts);
+          }
+          continue;
+        }
         const lang = toUiLang(loc);
         const kindLabel = formatOperationKind(op.kind, lang);
-        const targetRoute = routeForOperation(op);
         const completed = formatOperationCompletedText(kindLabel, lang);
         const msg = op.asset_id
           ? loc === "en-US"
             ? `${completed.slice(0, -1)}: ${op.asset_id}.`
             : `${completed.slice(0, -1)}：${op.asset_id}。`
           : completed;
-        const toastOpts = {
-          dedupeKey: `op:${op.id}:${op.state}`,
-          actionLabel: loc === "en-US" ? "Open" : "查看",
-          onAction: () => navigateRoute(targetRoute),
-        };
         if (isDesktopMode) {
           void nativeCommand("task-notification", op.id, op.trace_id)
             .then((sent) => {

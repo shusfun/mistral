@@ -7,6 +7,49 @@ export interface AggregatedCacheRow extends CacheScopeStat {
   scopeCount: number;
   routeName: string;
   routeKnown: boolean;
+  modelLabel: string;
+}
+
+const HEX_HASH_SEG_RE = /^[0-9a-f]{16,}$/i;
+const POLICY_PREFIX_RE = /^qingyi-paragraph-v\d+-/i;
+const POLICY_SUFFIX_RE = /-tv\d+(?:-g[0-9a-f]+)?$/i;
+
+function isHexHashValue(value: string): boolean {
+  const parts = value
+    .trim()
+    .split(":")
+    .filter((p) => p.length > 0);
+  return parts.length > 0 && parts.every((p) => HEX_HASH_SEG_RE.test(p));
+}
+
+function extractLocalPolicyLabel(scope: string): string {
+  const trimmed = (scope || "").trim();
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon < 0) return "";
+  const rawTail = trimmed.slice(lastColon + 1).trim();
+  if (!rawTail || isHexHashValue(rawTail)) return "";
+  const withoutSuffix = rawTail.replace(POLICY_SUFFIX_RE, "");
+  if (!POLICY_PREFIX_RE.test(withoutSuffix)) return "";
+  const label = withoutSuffix.replace(POLICY_PREFIX_RE, "").trim();
+  return label && !isHexHashValue(label) ? label : "";
+}
+
+/** 构造缓存页可读模型名；保留原始 model 供清理请求精确匹配。 */
+export function formatCacheModelDisplay(
+  scope: Pick<CacheScopeStat, "route_id" | "model" | "model_label" | "scope">,
+  en: boolean,
+): string {
+  const explicit = (scope.model_label || "").trim();
+  if (explicit && !isHexHashValue(explicit)) {
+    return explicit;
+  }
+  const rawModel = (scope.model || "").trim();
+  if (scope.route_id === LOCAL_ROUTE_ID && rawModel && isHexHashValue(rawModel)) {
+    const derived = extractLocalPolicyLabel(scope.scope);
+    if (derived) return derived;
+    return en ? "Built-in local model" : "内置本地模型";
+  }
+  return scope.model || (scope.route_id ? "—" : scope.scope);
 }
 
 /**
@@ -37,6 +80,16 @@ export function aggregateCacheScopes(
         existing.scopes.push(s.scope);
         existing.scopeCount = existing.scopes.length;
       }
+      const nextExplicit = (s.model_label || "").trim();
+      const existingExplicit = (existing.model_label || "").trim();
+      if (
+        nextExplicit &&
+        !isHexHashValue(nextExplicit) &&
+        (!existingExplicit || isHexHashValue(existingExplicit))
+      ) {
+        existing.model_label = s.model_label;
+        existing.modelLabel = formatCacheModelDisplay(s, en);
+      }
       continue;
     }
 
@@ -64,6 +117,7 @@ export function aggregateCacheScopes(
       scope: s.scope,
       route_id: s.route_id,
       model: s.model,
+      model_label: s.model_label,
       entries: s.entries,
       bytes: s.bytes,
       hits: s.hits,
@@ -72,6 +126,7 @@ export function aggregateCacheScopes(
       scopeCount: 1,
       routeName,
       routeKnown,
+      modelLabel: formatCacheModelDisplay(s, en),
     });
   }
 

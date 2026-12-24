@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -493,8 +494,43 @@ func (a *App) glossaryCurateRunHandler(w http.ResponseWriter, r *http.Request) {
 	if !a.requireGlossaryAdmin(w, r) {
 		return
 	}
+	var req struct {
+		Mode string `json:"mode"` // "" | "curate" | "review_pending"
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				fail(w, 413, "payload_too_large")
+				return
+			}
+			fail(w, 400, "invalid_json")
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			d := json.NewDecoder(bytes.NewReader(raw))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&req); err != nil {
+				fail(w, 400, "invalid_json")
+				return
+			}
+			if err := d.Decode(&struct{}{}); err != io.EOF {
+				fail(w, 400, "invalid_json")
+				return
+			}
+		}
+	}
+	req.Mode = strings.TrimSpace(req.Mode)
+	if req.Mode != "" && req.Mode != "curate" && req.Mode != "review_pending" {
+		fail(w, 400, "invalid_json")
+		return
+	}
 	root := a.root()
-	op, started := root.triggerGlossaryCurateOperation(r.Header.Get("traceparent"))
+	op, started := root.triggerGlossaryCurateOperationOpts(r.Header.Get("traceparent"), CurateRunOptions{
+		Manual:        true,
+		ReviewPending: req.Mode == "review_pending",
+	})
 	if !started {
 		fail(w, 409, "glossary_curate_running")
 		return

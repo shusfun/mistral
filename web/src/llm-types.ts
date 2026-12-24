@@ -134,6 +134,7 @@ export interface CacheScopeStat {
   scope: string;
   route_id?: string;
   model?: string;
+  model_label?: string;
   entries: number;
   bytes: number;
   hits: number;

@@ -16,14 +16,21 @@ import (
 )
 
 const (
-	curateSemaphorePriority = 10 // strictly lower priority than translation segments (0..3)
-	curateBatchSize         = 40
-	curateMaxCallsDefault   = 20
-	curateMaxCallsLimit     = 500
-	curateMaxSamplesPerRun  = 600
-	curateLoopInterval      = 5 * time.Minute
-	curateDefaultConfMin    = 0.85
+	curateSemaphorePriority       = 10 // strictly lower priority than translation segments (0..3)
+	curateBatchSize               = 40
+	curatePendingReviewBatchSize  = 30
+	curateManualMaxBatches        = 25
+	curateMaxCallsDefault         = 20
+	curateMaxCallsLimit           = 500
+	curateMaxSamplesPerRun        = 600
+	curateLoopInterval            = 5 * time.Minute
+	curateDefaultConfMin          = 0.85
 )
+
+type CurateRunOptions struct {
+	Manual        bool
+	ReviewPending bool
+}
 
 type GlossaryCurateConfig struct {
 	Enabled           bool    `json:"enabled"`
@@ -36,7 +43,7 @@ type GlossaryCurateConfig struct {
 	WindowEnd         string  `json:"window_end"`     // "HH:MM"
 	DailyCallLimit    int     `json:"daily_call_limit"`
 	DailyCallLimitSet bool    `json:"daily_call_limit_set,omitempty"`
-	AutoAdoptMode     string  `json:"auto_adopt_mode"` // "high_confidence" | "all_pending"
+	AutoAdoptMode     string  `json:"auto_adopt_mode"` // "auto" | "high_confidence" | "all_pending"
 	ConfidenceMin     float64 `json:"confidence_min"`
 }
 
@@ -53,6 +60,7 @@ type CurateRunResult struct {
 	AddedCount    int    `json:"added_count"`
 	UpdatedCount  int    `json:"updated_count"`
 	PendingCount  int    `json:"pending_count"`
+	RejectedCount int    `json:"rejected_count,omitempty"`
 	CallsUsed     int    `json:"calls_used"`
 	Candidates    int    `json:"candidates"`
 	SkippedReason string `json:"skipped_reason,omitempty"`
@@ -139,7 +147,7 @@ func defaultGlossaryCurateConfig() GlossaryCurateConfig {
 		WindowStart:    "02:00",
 		WindowEnd:      "06:00",
 		DailyCallLimit: curateMaxCallsDefault,
-		AutoAdoptMode:  "all_pending",
+		AutoAdoptMode:  "auto",
 		ConfidenceMin:  curateDefaultConfMin,
 	}
 }
@@ -206,7 +214,7 @@ func validateGlossaryCurateConfig(cfg GlossaryCurateConfig) error {
 		return errors.New("glossary_invalid_curate_config")
 	}
 	switch cfg.AutoAdoptMode {
-	case "high_confidence", "all_pending":
+	case "auto", "high_confidence", "all_pending":
 	default:
 		return errors.New("glossary_invalid_curate_config")
 	}
@@ -498,10 +506,95 @@ func buildCuratePrompt(targetLang string, batch []curateCandidate) string {
 	}
 	encoded, _ := json.Marshal(items)
 	return fmt.Sprintf(
-		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」仅筛选软件工程、架构、产品或专业领域术语，给出准确、简洁、一致的术语译名或判断是否保留原文。\n严格禁止收录：日常通用英语词或短语（如 told、hide、fresh bread、apple trees、concert hall）、时间表达（如 hour ago）、测试例句短语、普通人名或地名。对日常词请直接跳过不要输出，或标记 \"reject\":true。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"reject\":false,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个专业术语应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
+		"你是软件工程术语整理助手。请从下面的英文候选词及例句中，为目标语言「%s」仅筛选真正具有固定译名或原样保留价值的软件工程、架构、产品或专业领域术语，给出准确、简洁、一致的术语译名或判断是否保留原文。\n严格标准：非专有术语一律不输出或标记 \"reject\":true；严禁收录日常通用英语词或短语（如 writing、subject、nothing、reached、passive、sharing、restart、timings、told、hide、fresh bread、apple trees、concert hall）、时间表达（如 hour ago）、测试例句短语、普通人名或地名。\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。每项格式：\n{\"en\":\"原词\",\"translation\":\"中文译名\",\"keep_original\":false,\"confidence\":0.0到1.0,\"reject\":false,\"inconsistent_translations\":[\"若观察到不一致译法可列出\"]}\n若某个专业术语应当保留英文原文，设 keep_original=true 且 translation=\"\"。\n候选词：\n%s",
 		lang.PromptName,
 		string(encoded),
 	)
+}
+
+func buildPendingReviewPrompt(targetLang string, batch []store.GlossaryEntry) string {
+	lang := ResolveTargetLanguageRule(targetLang)
+	type reviewItem struct {
+		ID           int64    `json:"id"`
+		EN           string   `json:"en"`
+		Translation  string   `json:"translation"`
+		KeepOriginal bool     `json:"keep_original"`
+		Examples     []string `json:"examples,omitempty"`
+	}
+	items := make([]reviewItem, len(batch))
+	for i, e := range batch {
+		items[i] = reviewItem{
+			ID:           e.ID,
+			EN:           e.EN,
+			Translation:  e.Translation,
+			KeepOriginal: e.KeepOriginal,
+			Examples:     e.Examples,
+		}
+	}
+	encoded, _ := json.Marshal(items)
+	return fmt.Sprintf(
+		"你是软件工程术语审核助手。请严格审核以下待确认词条（目标语言「%s」）：\n1. 只对真正有固定译名或原样保留价值的软件工程、产品或专业领域术语返回：\n{\"id\":词条id,\"action\":\"adopt\",\"translation\":\"准确简洁的译名\",\"keep_original\":false,\"confidence\":0.9}\n（若专业术语应保留英文原文，设 \"keep_original\":true 且 \"translation\":\"\"）。\n2. 对日常通用英文词或非专有术语（如 writing、subject、nothing、reached、passive、sharing、restart、timings 等）一律返回：\n{\"id\":词条id,\"action\":\"reject\"}\n只返回严格的 JSON 数组，不要输出任何额外说明或代码块标记。\n待确认词条：\n%s",
+		lang.PromptName,
+		string(encoded),
+	)
+}
+
+func parsePendingReviewJSON(raw string, validIDs map[int64]bool) ([]store.PendingReviewAdoptItem, []int64, error) {
+	cleaned := stripCodeFences(strings.TrimSpace(raw))
+	if cleaned == "" {
+		return nil, nil, errors.New("glossary_curate_invalid_json")
+	}
+	if !strings.HasPrefix(cleaned, "[") {
+		extracted, ok := extractSingleTopLevelJSONArray(cleaned)
+		if !ok {
+			return nil, nil, errors.New("glossary_curate_invalid_json")
+		}
+		cleaned = extracted
+	}
+	var parsed []struct {
+		ID           int64    `json:"id"`
+		Action       string   `json:"action"`
+		Translation  string   `json:"translation"`
+		KeepOriginal bool     `json:"keep_original"`
+		Confidence   *float64 `json:"confidence"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		return nil, nil, errors.New("glossary_curate_invalid_json")
+	}
+	var adopt []store.PendingReviewAdoptItem
+	var rejectIDs []int64
+	seen := make(map[int64]bool, len(parsed))
+	for _, it := range parsed {
+		if !validIDs[it.ID] || seen[it.ID] {
+			continue
+		}
+		action := strings.ToLower(strings.TrimSpace(it.Action))
+		switch action {
+		case "adopt":
+			conf := 0.9
+			if it.Confidence != nil {
+				conf = *it.Confidence
+			}
+			if conf < 0 || conf > 1 {
+				return nil, nil, errors.New("glossary_curate_invalid_json")
+			}
+			trans := strings.TrimSpace(it.Translation)
+			if it.KeepOriginal {
+				trans = ""
+			}
+			seen[it.ID] = true
+			adopt = append(adopt, store.PendingReviewAdoptItem{
+				ID:           it.ID,
+				Translation:  trans,
+				KeepOriginal: it.KeepOriginal,
+				Confidence:   conf,
+			})
+		case "reject":
+			seen[it.ID] = true
+			rejectIDs = append(rejectIDs, it.ID)
+		}
+	}
+	return adopt, rejectIDs, nil
 }
 
 func parseCurateJSON(raw string) ([]store.CurateItemDecision, error) {
@@ -551,6 +644,10 @@ func parseCurateJSON(raw string) ([]store.CurateItemDecision, error) {
 }
 
 func (a *App) triggerGlossaryCurateOperation(trace string) (Operation, bool) {
+	return a.triggerGlossaryCurateOperationOpts(trace, CurateRunOptions{})
+}
+
+func (a *App) triggerGlossaryCurateOperationOpts(trace string, opts CurateRunOptions) (Operation, bool) {
 	root := a.root()
 	root.curateMu.Lock()
 	if root.curateRunning {
@@ -568,7 +665,7 @@ func (a *App) triggerGlossaryCurateOperation(trace string) (Operation, bool) {
 			root.curateMu.Unlock()
 			root.markLiveDirtyUrgent()
 		}()
-		res := root.runGlossaryCurateSync(ctx, opID)
+		res := root.runGlossaryCurateSyncOpts(ctx, opID, opts)
 		summary := formatCurateSummary(res)
 		root.changeOp(opID, func(o *Operation) {
 			o.Detail = summary
@@ -598,11 +695,23 @@ func formatCurateSummary(res CurateRunResult) string {
 		return "整理模型不可用，已跳过"
 	case "no_candidates":
 		return "未发现新的高频候选术语"
+	case "no_pending":
+		return "没有待确认术语，无需审核"
+	}
+	if res.RejectedCount > 0 {
+		return fmt.Sprintf("已自动采纳 %d 条、驳回杂词 %d 条、用掉 %d 次调用", res.AddedCount+res.UpdatedCount, res.RejectedCount, res.CallsUsed)
 	}
 	return fmt.Sprintf("新增 %d 条、待确认 %d 条、用掉 %d 次调用", res.AddedCount+res.UpdatedCount, res.PendingCount, res.CallsUsed)
 }
 
 func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunResult {
+	return a.runGlossaryCurateSyncOpts(ctx, opID, CurateRunOptions{})
+}
+
+func (a *App) runGlossaryCurateSyncOpts(ctx context.Context, opID string, opts CurateRunOptions) CurateRunResult {
+	if opts.ReviewPending {
+		return a.runPendingReviewSync(ctx, opID)
+	}
 	root := a.root()
 	st := root.ensureTranslationStore()
 	if st == nil {
@@ -633,18 +742,25 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		return CurateRunResult{Error: "storage_unavailable"}
 	}
 	if len(samples) == 0 {
+		if opts.Manual {
+			return root.runPendingReviewSync(ctx, opID)
+		}
 		return CurateRunResult{SkippedReason: "no_new_cache"}
 	}
 
-	// Check daily call limit.
-	usedToday := 0
-	if state.DailyDay == today {
-		usedToday = state.DailyCalls
-	}
-	remaining := cfg.DailyCallLimit - usedToday
-	if remaining <= 0 {
-		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "daily_limit_reached", 0, today, 0)
-		return CurateRunResult{SkippedReason: "daily_limit_reached"}
+	// Check daily call limit for scheduled background runs; manual runs bypass daily limit with a per-run batch cap.
+	maxBatches := curateManualMaxBatches
+	if !opts.Manual {
+		usedToday := 0
+		if state.DailyDay == today {
+			usedToday = state.DailyCalls
+		}
+		remaining := cfg.DailyCallLimit - usedToday
+		if remaining <= 0 {
+			_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "daily_limit_reached", 0, today, 0)
+			return CurateRunResult{SkippedReason: "daily_limit_reached"}
+		}
+		maxBatches = remaining
 	}
 
 	// Skip ALL existing glossary entries (manual, auto, seed, active, pending, rejected) to avoid re-mining and wasting calls.
@@ -664,6 +780,11 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 	if len(candidates) == 0 {
 		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "no_candidates", 0, today, nextCursor.CreatedAt)
 		_ = st.SetGlossaryCursor(nextCursor)
+		if opts.Manual {
+			if pending, _, pErr := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang, Source: "pending"}); pErr == nil && len(pending) > 0 {
+				return root.runPendingReviewSync(ctx, opID)
+			}
+		}
 		return CurateRunResult{SkippedReason: "no_candidates"}
 	}
 
@@ -675,8 +796,8 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 	}
 
 	totalBatches := (len(candidates) + curateBatchSize - 1) / curateBatchSize
-	if totalBatches > remaining {
-		totalBatches = remaining
+	if totalBatches > maxBatches {
+		totalBatches = maxBatches
 	}
 	root.changeOp(opID, func(o *Operation) {
 		o.Step = "curating"
@@ -825,6 +946,168 @@ func (a *App) runGlossaryCurateSync(ctx context.Context, opID string) CurateRunR
 		PendingCount: applied.PendingCount,
 		CallsUsed:    callsUsed,
 		Candidates:   len(candidates),
+	}
+}
+
+func (a *App) runPendingReviewSync(ctx context.Context, opID string) CurateRunResult {
+	root := a.root()
+	st := root.ensureTranslationStore()
+	if st == nil {
+		return CurateRunResult{Error: "storage_unavailable"}
+	}
+	cfg := root.effectiveGlossaryCurateConfig()
+	root.mu.Lock()
+	targetLang := root.config.DefaultTargetLang
+	root.mu.Unlock()
+	if strings.TrimSpace(targetLang) == "" {
+		targetLang = "zh-CN"
+	}
+	today := time.Now().Format("2006-01-02")
+
+	pending, _, err := st.ListGlossary(store.GlossaryFilter{TargetLang: targetLang, Source: "pending"})
+	if err != nil {
+		return CurateRunResult{Error: "storage_unavailable"}
+	}
+	if len(pending) == 0 {
+		return CurateRunResult{SkippedReason: "no_pending"}
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].ID < pending[j].ID })
+
+	ch, modelID, err := root.resolveCurateTarget(cfg)
+	if err != nil {
+		_, _ = st.RecordGlossaryBatchMeta(opID, targetLang, "skipped", "curate_model_unavailable", 0, today, 0)
+		return CurateRunResult{SkippedReason: "curate_model_unavailable"}
+	}
+
+	totalBatches := (len(pending) + curatePendingReviewBatchSize - 1) / curatePendingReviewBatchSize
+	if totalBatches > curateManualMaxBatches {
+		totalBatches = curateManualMaxBatches
+	}
+	root.changeOp(opID, func(o *Operation) {
+		o.Step = "curating"
+		o.Progress = 0
+		o.Total = int64(totalBatches)
+	})
+
+	curateClient := statsClient{Key: "glossary_curate", Type: "glossary_curate", ID: "glossary_curate"}
+	stats := root.ensureStats()
+	br := root.ensureBreakers()
+	chLim := root.ensureChannelLimiter(ch.ID)
+
+	var allAdopt []store.PendingReviewAdoptItem
+	var allRejectIDs []int64
+	callsUsed := 0
+	var lastErr string
+	for bIdx := 0; bIdx < totalBatches; bIdx++ {
+		if ctx.Err() != nil {
+			lastErr = "cancelled"
+			break
+		}
+		ok, isProbe := br.allow(ch.ID)
+		if !ok {
+			lastErr = "route_unavailable"
+			break
+		}
+		start := bIdx * curatePendingReviewBatchSize
+		end := start + curatePendingReviewBatchSize
+		if end > len(pending) {
+			end = len(pending)
+		}
+		batch := pending[start:end]
+		validIDs := make(map[int64]bool, len(batch))
+		for _, e := range batch {
+			validIDs[e.ID] = true
+		}
+		prompt := buildPendingReviewPrompt(targetLang, batch)
+
+		chSem := chLim.sem
+		waiter := chSem.reserve(curateSemaphorePriority)
+		if waitErr := chSem.wait(ctx, waiter); waitErr != nil {
+			if isProbe {
+				br.releaseProbe(ch.ID)
+			}
+			lastErr = "cancelled"
+			break
+		}
+		res, _, _, callErr := root.callLLMChannelWithPromptOpts(ctx, ch, modelID, TranslationPrompt{User: prompt}, prompt, targetLang, "", true, true)
+		if callErr != nil {
+			if isPermanentRouteError(callErr) {
+				br.recordPermanentDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey))
+			} else if isTransientRouteError(callErr) {
+				br.recordTransientDetail(ch.ID, callErr.Error(), routeErrorDetail(callErr, ch.APIKey), routeErrorRetryAfter(callErr))
+				if isAdaptiveBackoffError(callErr) && chLim.recordBackoff(br.cooldownUntil(ch.ID)) {
+					root.notifyEventSubscribers()
+				}
+			} else if isProbe {
+				br.releaseProbe(ch.ID)
+			}
+			chSem.release()
+			callsUsed++
+			stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
+			lastErr = callErr.Error()
+			slog.Warn("glossary.pending_review_call_failed", "channel", ch.ID, "model", modelID, "error", callErr)
+			break
+		}
+		br.recordSuccess(ch.ID)
+		chSem.release()
+		callsUsed++
+
+		stats.recordRequest(time.Now(), curateClient, ch.ID, modelID, 1)
+		_ = st.RecordUsage(store.UsageAttempt{
+			Channel:          "cloud",
+			ModelKey:         modelID,
+			PromptTokens:     res.promptTokens,
+			CompletionTokens: res.completionTokens,
+			Chars:            0,
+			Estimated:        res.estimated,
+		})
+
+		adopt, rejectIDs, pErr := parsePendingReviewJSON(res.text, validIDs)
+		if pErr != nil {
+			lastErr = pErr.Error()
+			slog.Warn("glossary.pending_review_json_invalid", "channel", ch.ID, "model", modelID)
+			continue
+		}
+		allAdopt = append(allAdopt, adopt...)
+		allRejectIDs = append(allRejectIDs, rejectIDs...)
+		root.changeOp(opID, func(o *Operation) {
+			o.Progress = int64(bIdx + 1)
+			o.Total = int64(totalBatches)
+		})
+	}
+
+	if len(allAdopt) == 0 && len(allRejectIDs) == 0 {
+		status := "failed"
+		if lastErr == "" {
+			status = "done"
+		}
+		batchID, _ := st.RecordGlossaryBatchMeta(opID, targetLang, status, lastErr, callsUsed, today, 0)
+		return CurateRunResult{
+			BatchID:    batchID,
+			CallsUsed:  callsUsed,
+			Candidates: len(pending),
+			Error:      lastErr,
+		}
+	}
+
+	applied, err := st.ApplyPendingReviewBatch(ctx, store.PendingReviewBatchInput{
+		OperationID: opID,
+		TargetLang:  targetLang,
+		Adopt:       allAdopt,
+		RejectIDs:   allRejectIDs,
+		CallsUsed:   callsUsed,
+		Day:         today,
+	})
+	if err != nil {
+		return CurateRunResult{CallsUsed: callsUsed, Error: "storage_unavailable"}
+	}
+	root.invalidateGlossaryCache()
+	return CurateRunResult{
+		BatchID:       applied.BatchID,
+		AddedCount:    applied.AdoptedCount,
+		RejectedCount: applied.RejectedCount,
+		CallsUsed:     callsUsed,
+		Candidates:    len(pending),
 	}
 }
 
