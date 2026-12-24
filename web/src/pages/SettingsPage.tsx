@@ -23,8 +23,13 @@ import {
 } from "@shared/design-system";
 import sharedRules from "@shared/translation-rules.json";
 import { ApiError, api, isDesktopMode, nativeCommand, traceUiSave } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
-import type { StatusResponse } from "../types";
+import {
+  resolveTaskTriggerError,
+} from "../long-task";
+import { formatOperationKind, pickOperation } from "../operation-labels";
+import type { OperationItem, StatusResponse } from "../types";
 import { parseUpdateCheck, type UpdateCheckView } from "../update-check";
 import { PageHeader, StatusDot, Tag } from "../ui/primitives";
 import { formatCount } from "../llm-api";
@@ -87,16 +92,16 @@ export function SettingsPage({
 
   const announceCheck = (res: UpdateCheckView) => {
     setFreshCheck(res);
-    feedbackStore.setBanner("updates-check", {
-      tone: res.available ? "info" : "success",
-      message: res.available
-        ? en
-          ? `Version ${versionOf(res.manifest?.version)} is available. You are on ${data.version}.`
-          : `有新版本 ${versionOf(res.manifest?.version)}，当前是 ${data.version}。`
-        : en
+    if (res.available) {
+      feedbackStore.clearBanner("updates-check");
+    } else {
+      feedbackStore.setBanner("updates-check", {
+        tone: "success",
+        message: en
           ? `You are on the latest version (${data.version}).`
           : `已是最新版本（${data.version}）。`,
-    });
+      });
+    }
   };
 
   useEffect(() => {
@@ -130,26 +135,38 @@ export function SettingsPage({
       .map((s) => s.trim())
       .filter(Boolean);
 
+  const updateOp = pickOperation(data.operations, { kind: "update" });
+  const ocrOp = pickOperation(data.operations, { kind: "ocr_install" });
+  const updateRunning = updateOp?.state === "running";
+  const updatePendingRestart = updateOp?.state === "pending_restart";
+  const updateHasAction =
+    updateOp?.state === "failed" ||
+    updateOp?.state === "interrupted" ||
+    updateOp?.state === "cancelled";
+  const ocrRunning = ocrOp?.state === "running";
+
+  const handleCancelOperation = (op: OperationItem, scope: string) =>
+    runTracked({ key: `op:cancel:${op.id}`, scope, lang: uiLang }, async () => {
+      await api("/api/v1/tasks/cancel", { id: op.id });
+      await onRefresh();
+    });
+
   const handleCheckUpdate = () =>
     runTracked({ key: "updates:check", scope: "updates-check", lang: uiLang }, async () => {
       announceCheck(parseUpdateCheck(await api<unknown>("/api/v1/update/check", {})));
     });
 
   const handleInstallUpdate = async (force = false) => {
+    if (updateRunning && !force) return;
     await runTracked({ key: "updates:install", scope: "updates-check", lang: uiLang }, async () => {
       try {
-        if (isDesktopMode && !force) {
-          await nativeCommand("update");
+        feedbackStore.clearBanner("updates-check");
+        if (isDesktopMode) {
+          await nativeCommand("update", JSON.stringify({ force }));
         } else {
           await api("/api/v1/update/install", { force });
         }
         await onRefresh();
-        feedbackStore.setBanner("updates-check", {
-          tone: "info",
-          message: en
-            ? "Downloading and verifying the update. You will be asked before restarting."
-            : "正在下载并校验更新包，准备好后会先问你再重启。",
-        });
       } catch (err) {
         if (err instanceof ApiError && err.message === "active_requests_running") {
           const ok = await confirmAction({
@@ -162,10 +179,66 @@ export function SettingsPage({
           if (ok) await handleInstallUpdate(true);
           return;
         }
-        throw err;
+        const resolved = resolveTaskTriggerError(err, uiLang);
+        if (!resolved.cancelled) {
+          feedbackStore.setBanner("updates-check", {
+            tone: "error",
+            message: resolved.message,
+            detail: resolved.detail,
+          });
+        }
       }
     });
   };
+
+  const handleRestartUpdate = async (force = false) => {
+    await runTracked({ key: "updates:restart", scope: "updates-check", lang: uiLang }, async () => {
+      try {
+        feedbackStore.clearBanner("updates-check");
+        await api("/api/v1/update/restart", force ? { force: true } : {});
+        await onRefresh();
+      } catch (err) {
+        if (err instanceof ApiError && err.message === "active_requests_running") {
+          const ok = await confirmAction({
+            message: en
+              ? "Translations are still running. Interrupt them and restart to finish updating?"
+              : "还有翻译请求正在进行，确定中断它们并立即重启完成更新吗？",
+            danger: true,
+            confirmLabel: en ? "Restart now" : "立即重启",
+            lang: uiLang,
+          });
+          if (ok) await handleRestartUpdate(true);
+          return;
+        }
+        const resolved = resolveTaskTriggerError(err, uiLang);
+        if (!resolved.cancelled) {
+          feedbackStore.setBanner("updates-check", {
+            tone: "error",
+            message: resolved.message,
+            detail: resolved.detail,
+          });
+        }
+      }
+    });
+  };
+
+  const handleInstallOcr = () =>
+    runTracked({ key: "updates:ocr-dl", scope: "updates-storage", lang: uiLang }, async () => {
+      try {
+        feedbackStore.clearBanner("updates-storage");
+        await api("/api/v1/ocr/install", { source: "settings" });
+        await onRefresh();
+      } catch (err) {
+        const resolved = resolveTaskTriggerError(err, uiLang);
+        if (!resolved.cancelled) {
+          feedbackStore.setBanner("updates-storage", {
+            tone: "error",
+            message: resolved.message,
+            detail: resolved.detail,
+          });
+        }
+      }
+    });
 
   const handleSaveTranslation = () =>
     runTracked({ key: "updates:save-translate", scope: "updates-translate", lang: uiLang }, async () => {
@@ -282,6 +355,8 @@ export function SettingsPage({
   }));
   const usage = data.translation_store?.usage;
   const available = freshCheck?.available ? versionOf(freshCheck.manifest?.version) : "";
+  const updateNotes = (freshCheck?.manifest?.notes || freshCheck?.notes || "").trim();
+  const readyVersion = updatePendingRestart ? versionOf(updateOp?.asset_id || available) : "";
 
   const savedProtectedTerms = (cfg.protected_terms ?? []).join("\n");
   const translateDirty =
@@ -347,36 +422,133 @@ export function SettingsPage({
           <>
             <Tag>v{versionOf(data.version)}</Tag>
             <span>{data.platform}</span>
-            {available ? <StatusDot tone="info">{en ? `${available} available` : `可更新到 ${available}`}</StatusDot> : null}
-          </>
-        }
-        actions={
-          <>
-            <Button
-              size="sm"
-              variant={available ? "secondary" : "primary"}
-              icon={<IconRefresh size={14} />}
-              busy={store.isBusy("updates:check")}
-              onClick={handleCheckUpdate}
-            >
-              {en ? "Check for updates" : "检查更新"}
-            </Button>
-            {available ? (
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<IconDownload size={14} />}
-                busy={store.isBusy("updates:install")}
-                onClick={() => void handleInstallUpdate(false)}
-              >
-                {en ? `Install ${available}` : `安装 ${available}`}
-              </Button>
+            {updatePendingRestart ? (
+              <StatusDot tone="warn">
+                {en
+                  ? `${readyVersion || "Update"} ready to restart`
+                  : `${readyVersion ? `v${readyVersion} ` : ""}更新已就绪`}
+              </StatusDot>
+            ) : available ? (
+              <StatusDot tone="info">
+                {en ? `${available} available` : `可更新到 ${available}`}
+              </StatusDot>
             ) : null}
           </>
         }
       />
 
       <FeedbackBanner scope="updates-check" lang={uiLang} />
+
+      <SettingGroup
+        title={en ? "Software update" : "软件更新"}
+        description={
+          updatePendingRestart
+            ? en
+              ? `Version ${readyVersion || "new"} is downloaded and verified. Restart to finish updating.`
+              : `新版本${readyVersion ? ` v${readyVersion}` : ""} 已下载并校验完毕，重启后完成更新。`
+            : available
+              ? en
+                ? `Current v${versionOf(data.version)} · New version v${available} available`
+                : `当前版本 v${versionOf(data.version)} · 发现新版本 v${available}`
+              : en
+                ? `Current version v${versionOf(data.version)}`
+                : `当前版本 v${versionOf(data.version)}`
+        }
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant={
+                available || updatePendingRestart || updateHasAction || updateRunning
+                  ? "secondary"
+                  : "primary"
+              }
+              icon={<IconRefresh size={14} />}
+              disabled={updateRunning}
+              busy={store.isBusy("updates:check")}
+              onClick={handleCheckUpdate}
+            >
+              {en ? "Check for updates" : "检查更新"}
+            </Button>
+            {available && !updatePendingRestart ? (
+              <Button
+                size="sm"
+                variant={updateRunning ? "secondary" : "primary"}
+                icon={<IconDownload size={14} />}
+                disabled={updateRunning}
+                busy={store.isBusy("updates:install")}
+                onClick={() => void handleInstallUpdate(false)}
+              >
+                {updateRunning
+                  ? en
+                    ? "Updating…"
+                    : "正在更新…"
+                  : en
+                    ? `Update to ${available}`
+                    : `立即更新到 ${available}`}
+              </Button>
+            ) : null}
+          </>
+        }
+        padded={Boolean(updateNotes || updateOp)}
+      >
+        {updateNotes ? (
+          <div class="mg-update-notes">
+            <div class="mg-update-notes-title">
+              {en ? "Release notes" : "更新说明"}
+            </div>
+            <pre class="mg-update-notes-body">{updateNotes}</pre>
+          </div>
+        ) : null}
+        {updateOp && updateOp.state !== "success" ? (
+          <div style={{ marginTop: updateNotes ? "12px" : 0 }}>
+            <OperationProgress
+              op={updateOp}
+              kindLabel={formatOperationKind("update", uiLang)}
+              hideHeader={updateOp.state === "running"}
+              lang={uiLang}
+              busyCancel={store.isBusy(`op:cancel:${updateOp.id}`)}
+              busyRetry={
+                store.isBusy("updates:install") ||
+                store.isBusy("updates:restart")
+              }
+              onCancel={
+                updateOp.state === "running"
+                  ? () => void handleCancelOperation(updateOp, "updates-check")
+                  : undefined
+              }
+              onRetry={
+                updateOp.state === "failed" ||
+                updateOp.state === "interrupted" ||
+                updateOp.state === "cancelled"
+                  ? () => void handleInstallUpdate(false)
+                  : undefined
+              }
+              onRestart={
+                updateOp.state === "pending_restart"
+                  ? () => void handleRestartUpdate(false)
+                  : undefined
+              }
+              restartLabel={
+                en ? "Restart to finish update" : "立即重启以完成更新"
+              }
+            />
+          </div>
+        ) : updateOp?.state === "success" &&
+          !available &&
+          !updatePendingRestart ? (
+          <OperationProgress
+            op={updateOp}
+            kindLabel={formatOperationKind("update", uiLang)}
+            compact
+            hideHeader
+            lang={uiLang}
+            successDetail={
+              en ? "Update completed." : "更新已完成。"
+            }
+          />
+        ) : null}
+      </SettingGroup>
 
       <FeedbackBanner scope="updates-translate" lang={uiLang} />
       <SettingGroup
@@ -546,60 +718,102 @@ export function SettingsPage({
         title={en ? "Storage & components" : "存储与组件"}
         description={en ? "Translation cache is managed on the Cache page." : "翻译缓存在「缓存」页管理。"}
       >
-        <SettingRow
-          title={en ? "Local OCR engine" : "本地 OCR 引擎"}
-          description={
-            data.ocr.installed
-              ? en
-                ? `${data.ocr.engine} · ${formatBytes(data.ocr.disk_bytes, uiLang)}`
-                : `${data.ocr.engine} · 占用 ${formatBytes(data.ocr.disk_bytes, uiLang)}`
-              : en
-                ? `Needed for image and screenshot translation. About ${formatBytes(data.ocr.download_bytes, uiLang)}.`
-                : `图片和截图翻译需要它，约 ${formatBytes(data.ocr.download_bytes, uiLang)}。`
-          }
-        >
-          {data.ocr.installed ? (
-            <>
-              <StatusDot tone={data.ocr.running ? "ok" : "off"}>
-                {data.ocr.running ? (en ? "Warm" : "已就绪") : en ? "Idle" : "空闲"}
-              </StatusDot>
+        <div class="mg-setting-row-block">
+          <SettingRow
+            title={en ? "Local OCR engine" : "本地 OCR 引擎"}
+            description={
+              data.ocr.installed
+                ? en
+                  ? `${data.ocr.engine} · ${formatBytes(data.ocr.disk_bytes, uiLang)}`
+                  : `${data.ocr.engine} · 占用 ${formatBytes(data.ocr.disk_bytes, uiLang)}`
+                : en
+                  ? `Needed for image and screenshot translation. About ${formatBytes(data.ocr.download_bytes, uiLang)}.`
+                  : `图片和截图翻译需要它，约 ${formatBytes(data.ocr.download_bytes, uiLang)}。`
+            }
+          >
+            {data.ocr.installed ? (
+              <>
+                <StatusDot tone={data.ocr.running ? "ok" : "off"}>
+                  {data.ocr.running
+                    ? en
+                      ? "Installed · Warm"
+                      : "已安装 · 已就绪"
+                    : en
+                      ? "Installed · Idle"
+                      : "已安装 · 空闲"}
+                </StatusDot>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<IconTrash size={14} />}
+                  disabled={ocrRunning}
+                  busy={store.isBusy("updates:ocr-del")}
+                  onClick={async () => {
+                    const ok = await confirmAction({
+                      message: en ? "Remove the local OCR engine?" : "移除本地 OCR 引擎？",
+                      danger: true,
+                      lang: uiLang,
+                    });
+                    if (!ok) return;
+                    await runTracked({ key: "updates:ocr-del", scope: "updates-storage", lang: uiLang }, async () => {
+                      await api("/api/v1/ocr/delete", {});
+                      await onRefresh();
+                    });
+                  }}
+                >
+                  {en ? "Remove" : "移除"}
+                </Button>
+              </>
+            ) : (
               <Button
                 size="sm"
-                variant="ghost"
-                icon={<IconTrash size={14} />}
-                busy={store.isBusy("updates:ocr-del")}
-                onClick={async () => {
-                  const ok = await confirmAction({
-                    message: en ? "Remove the local OCR engine?" : "移除本地 OCR 引擎？",
-                    danger: true,
-                    lang: uiLang,
-                  });
-                  if (!ok) return;
-                  await runTracked({ key: "updates:ocr-del", scope: "updates-storage", lang: uiLang }, async () => {
-                    await api("/api/v1/ocr/delete", {});
-                    await onRefresh();
-                  });
-                }}
+                icon={<IconDownload size={14} />}
+                disabled={ocrRunning}
+                busy={store.isBusy("updates:ocr-dl")}
+                onClick={() => void handleInstallOcr()}
               >
-                {en ? "Remove" : "移除"}
+                {ocrRunning
+                  ? en
+                    ? "Installing…"
+                    : "安装中…"
+                  : en
+                    ? "Install"
+                    : "安装"}
               </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              icon={<IconDownload size={14} />}
-              busy={store.isBusy("updates:ocr-dl")}
-              onClick={() =>
-                void runTracked({ key: "updates:ocr-dl", scope: "updates-storage", lang: uiLang }, async () => {
-                  await api("/api/v1/ocr/install", {});
-                  await onRefresh();
-                })
-              }
-            >
-              {en ? "Install" : "安装"}
-            </Button>
-          )}
-        </SettingRow>
+            )}
+          </SettingRow>
+          {ocrOp &&
+          (ocrOp.state === "running" ||
+            (!data.ocr.installed &&
+              (ocrOp.state === "failed" ||
+                ocrOp.state === "interrupted" ||
+                ocrOp.state === "cancelled"))) ? (
+            <div class="mg-setting-row-progress">
+              <OperationProgress
+                op={ocrOp}
+                kindLabel={formatOperationKind("ocr_install", uiLang)}
+                compact
+                hideHeader
+                lang={uiLang}
+                busyCancel={store.isBusy(`op:cancel:${ocrOp.id}`)}
+                busyRetry={store.isBusy("updates:ocr-dl")}
+                onCancel={
+                  ocrOp.state === "running"
+                    ? () => void handleCancelOperation(ocrOp, "updates-storage")
+                    : undefined
+                }
+                onRetry={
+                  !data.ocr.installed &&
+                  (ocrOp.state === "failed" ||
+                    ocrOp.state === "interrupted" ||
+                    ocrOp.state === "cancelled")
+                    ? () => void handleInstallOcr()
+                    : undefined
+                }
+              />
+            </div>
+          ) : null}
+        </div>
         <SettingRow
           title={en ? "Unfinished downloads" : "未完成的下载"}
           description={

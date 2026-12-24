@@ -15,10 +15,10 @@ import {
   formatBytes,
   resolveError,
   runTracked,
-  toast,
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
 import {
   computeRouteMetrics,
   deriveChannelStatus,
@@ -28,9 +28,14 @@ import {
   type RouteRowLike,
 } from "../channel-status";
 import { formatBackend, formatRuntimeState, formatStage, t, toUiLang, type ManagerLocale } from "../i18n";
+import {
+  pickDeploymentFallbackOp,
+  resolveTaskTriggerError,
+} from "../long-task";
+import { formatOperationKind } from "../operation-labels";
 import { LOCAL_ROUTE_ID } from "../llm-types";
 import { countdown, formatCount, relativeTime } from "../llm-api";
-import type { RouteId, StatusResponse } from "../types";
+import type { OperationItem, RouteId, StatusResponse } from "../types";
 import { PageHeader, Section, StatusDot, Tag, type Tone } from "../ui/primitives";
 
 export function OverviewPage({
@@ -78,15 +83,36 @@ export function OverviewPage({
       ? formatStage(locale, st.stage) || formatRuntimeState(locale, st.state)
       : formatRuntimeState(locale, st.state);
 
+  const defaultDep = data.deployments.find((d) => d.default) || null;
+  const fallbackOp = pickDeploymentFallbackOp(data.operations, defaultDep);
+  const fallbackRunning = fallbackOp?.state === "running";
+
+  const handleCancelOp = (op: OperationItem) =>
+    runTracked({ key: `op:cancel:${op.id}`, scope: "overview", lang: uiLang }, async () => {
+      await api("/api/v1/tasks/cancel", { id: op.id });
+      await onRefresh();
+    });
+
   const handleRuntimeAction = (action: "start" | "stop" | "restart" | "fallback-cpu") =>
     runTracked({ key: `overview:${action}`, scope: "overview", lang: uiLang }, async () => {
-      if (action === "fallback-cpu") {
-        await api("/api/v1/runtime/fallback-cpu", {});
-        toast(en ? "Switching to CPU." : "正在切换到 CPU。", "info");
-      } else {
-        await api(`/api/v1/runtime/${action}`, {});
+      try {
+        feedbackStore.clearBanner("overview");
+        if (action === "fallback-cpu") {
+          await api("/api/v1/runtime/fallback-cpu", { id: "" });
+        } else {
+          await api(`/api/v1/runtime/${action}`, {});
+        }
+        await onRefresh();
+      } catch (err) {
+        const resolved = resolveTaskTriggerError(err, uiLang);
+        if (!resolved.cancelled) {
+          feedbackStore.setBanner("overview", {
+            tone: "error",
+            message: resolved.message,
+            detail: resolved.detail,
+          });
+        }
       }
-      await onRefresh();
     });
 
   const handleQuickTest = () =>
@@ -260,6 +286,28 @@ export function OverviewPage({
 
       <FeedbackBanner scope="overview" lang={uiLang} />
 
+      {fallbackOp && fallbackOp.state !== "success" ? (
+        <OperationProgress
+          op={fallbackOp}
+          kindLabel={formatOperationKind("fallback_cpu", uiLang)}
+          lang={uiLang}
+          busyCancel={store.isBusy(`op:cancel:${fallbackOp.id}`)}
+          busyRetry={store.isBusy("overview:fallback-cpu")}
+          onCancel={
+            fallbackOp.state === "running"
+              ? () => void handleCancelOp(fallbackOp)
+              : undefined
+          }
+          onRetry={
+            fallbackOp.state === "failed" ||
+            fallbackOp.state === "interrupted" ||
+            fallbackOp.state === "cancelled"
+              ? () => void handleRuntimeAction("fallback-cpu")
+              : undefined
+          }
+        />
+      ) : null}
+
       {st.error && ready ? (
         <div class="feedback-banner" data-tone="error" role="alert">
           <div class="feedback-banner-row">
@@ -279,10 +327,17 @@ export function OverviewPage({
                   <Button
                     size="sm"
                     variant="ghost"
+                    disabled={fallbackRunning}
                     busy={store.isBusy("overview:fallback-cpu")}
                     onClick={() => void handleRuntimeAction("fallback-cpu")}
                   >
-                    {en ? "Use CPU instead" : "改用 CPU"}
+                    {fallbackRunning
+                      ? en
+                        ? "Switching to CPU…"
+                        : "正在切换至 CPU…"
+                      : en
+                        ? "Use CPU instead"
+                        : "改用 CPU"}
                   </Button>
                 </>
               ) : null}

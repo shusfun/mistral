@@ -34,12 +34,13 @@ import { Brand } from "./components/Brand";
 import { LanguageModal, LoginModal } from "./components/Modals";
 import { Titlebar } from "./components/Titlebar";
 import {
-  formatOpKind,
   normalizeManagerLocale,
   t,
   toUiLang,
   type ManagerLocale,
 } from "./i18n";
+import { VALID_ROUTE_IDS, routeForOperation } from "./long-task";
+import { formatOperationKind } from "./operation-labels";
 import { ActivityPage } from "./pages/ActivityPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { DeploymentsPage } from "./pages/DeploymentsPage";
@@ -63,18 +64,7 @@ import type {
   StatusResponse,
 } from "./types";
 
-const VALID_ROUTES = new Set<RouteId>([
-  "overview",
-  "translate",
-  "instances",
-  "models",
-  "channels",
-  "cache",
-  "device",
-  "connection",
-  "activity",
-  "updates",
-]);
+const VALID_ROUTES = VALID_ROUTE_IDS;
 
 const GLOBAL_BANNER_SCOPES = ["lang-modal", "login-modal", "pairing-dialog"] as const;
 const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
@@ -87,7 +77,14 @@ const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
   device: ["device"],
   connection: ["connection"],
   activity: ["activity"],
-  updates: ["updates"],
+  updates: [
+    "updates",
+    "updates-check",
+    "updates-translate",
+    "updates-prefs",
+    "updates-storage",
+    "updates-danger",
+  ],
 };
 
 function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
@@ -236,18 +233,26 @@ export function App() {
       seenCompletedOpsRef.current.add(key);
 
       if (op.state === "success") {
+        const lang = toUiLang(loc);
+        const kindLabel = formatOperationKind(op.kind, lang);
+        const targetRoute = routeForOperation(op);
         const msg =
           loc === "en-US"
-            ? `${formatOpKind(loc, op.kind)} completed${op.asset_id ? `: ${op.asset_id}` : ""}.`
-            : `${formatOpKind(loc, op.kind)}已完成${op.asset_id ? `：${op.asset_id}` : ""}。`;
+            ? `${kindLabel} completed${op.asset_id ? `: ${op.asset_id}` : ""}.`
+            : `${kindLabel}已完成${op.asset_id ? `：${op.asset_id}` : ""}。`;
+        const toastOpts = {
+          dedupeKey: `op:${op.id}:${op.state}`,
+          actionLabel: loc === "en-US" ? "Open" : "查看",
+          onAction: () => navigateRoute(targetRoute),
+        };
         if (isDesktopMode) {
           void nativeCommand("task-notification", op.id, op.trace_id)
             .then((sent) => {
-              if (!sent) toast(msg, "success");
+              if (!sent) toast(msg, "success", toastOpts);
             })
-            .catch(() => toast(msg, "success"));
+            .catch(() => toast(msg, "success", toastOpts));
         } else if (!document.hidden) {
-          toast(msg, "success");
+          toast(msg, "success", toastOpts);
         }
         void loadModelsList();
       }
@@ -294,6 +299,7 @@ export function App() {
           route_health?: StatusResponse["route_health"];
           cold_start_fastlane?: boolean;
           cache_fallback_any?: boolean;
+          ocr?: StatusResponse["ocr"];
         };
         setData((prev) => {
           if (!prev) return prev;
@@ -306,6 +312,7 @@ export function App() {
             status: payload.status,
             operations: payload.operations || [],
             deployments: payload.deployments || prev.deployments,
+            ...(payload.ocr ? { ocr: payload.ocr } : {}),
             ...(payload.extension ? { extension: payload.extension } : {}),
             ...(payload.channels ? { channels: payload.channels } : {}),
             ...(payload.route_order ? { route_order: payload.route_order } : {}),
@@ -871,6 +878,7 @@ export function App() {
                           installedModels={installedModels}
                           deviceInfo={deviceInfo}
                           locale={locale}
+                          onNavigate={navigateRoute}
                           onRefresh={async () => {
                             await loadStatus();
                             await loadModelsList();

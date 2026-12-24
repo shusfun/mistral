@@ -22,6 +22,7 @@ import {
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
 import {
   formatAssetSource,
   formatBackend,
@@ -29,13 +30,22 @@ import {
   toUiLang,
   type ManagerLocale,
 } from "../i18n";
+import {
+  extractLatestInstallOp,
+  formatBackendResolution,
+  resolveTaskTriggerError,
+  type BackendResolutionView,
+} from "../long-task";
+import { formatOperationKind, pickOperation } from "../operation-labels";
 import type {
   CatalogAsset,
   DeviceInfoResponse,
+  OperationItem,
   RecommendationResponse,
+  RouteId,
   StatusResponse,
 } from "../types";
-import { PageHeader } from "../ui/primitives";
+import { PageHeader, StatusDot } from "../ui/primitives";
 
 type CatalogRepo = {
   id: string;
@@ -49,6 +59,7 @@ interface ModelsSessionCache {
   selectedRepo: string;
   customRepo: string;
   backend: string;
+  backendResolution: BackendResolutionView | null;
   engineAsset: CatalogAsset | null;
   catalogModels: CatalogAsset[];
   assetErrors: Record<string, string>;
@@ -60,6 +71,7 @@ const modelsSessionCache: ModelsSessionCache = {
   selectedRepo: "",
   customRepo: "",
   backend: "",
+  backendResolution: null,
   engineAsset: null,
   catalogModels: [],
   assetErrors: {},
@@ -94,6 +106,7 @@ export function ModelsPage({
   locale,
   active = true,
   onRefresh,
+  onNavigate,
 }: {
   data: StatusResponse;
   installedModels: CatalogAsset[];
@@ -101,6 +114,7 @@ export function ModelsPage({
   locale: ManagerLocale;
   active?: boolean;
   onRefresh: () => Promise<void>;
+  onNavigate?: (route: RouteId) => void;
 }) {
   void active;
   const store = useFeedbackStore();
@@ -123,6 +137,8 @@ export function ModelsPage({
   const [engineAsset, setEngineAsset] = useState<CatalogAsset | null>(
     modelsSessionCache.engineAsset,
   );
+  const [backendResolution, setBackendResolution] =
+    useState<BackendResolutionView | null>(modelsSessionCache.backendResolution);
   const [catalogModels, setCatalogModels] = useState<CatalogAsset[]>(
     modelsSessionCache.catalogModels,
   );
@@ -154,17 +170,29 @@ export function ModelsPage({
         engine?: CatalogAsset;
         models?: CatalogAsset[];
         errors?: Record<string, string>;
+        backend_requested?: string;
+        backend_resolved?: string;
+        backend_reason?: string;
+        backend_gpu?: string;
       }>(`/api/v1/assets?${params.toString()}`);
 
       const nextEngine = res.engine || null;
       const nextModels = res.models || [];
       const nextErrors = res.errors || {};
+      const nextResolution: BackendResolutionView = {
+        backend_requested: res.backend_requested || backendArg || "auto",
+        backend_resolved: res.backend_resolved,
+        backend_reason: res.backend_reason,
+        backend_gpu: res.backend_gpu,
+      };
       setEngineAsset(nextEngine);
+      setBackendResolution(nextResolution);
       setCatalogModels(nextModels);
       setAssetErrors(nextErrors);
 
       modelsSessionCache.loaded = true;
       modelsSessionCache.backend = backendArg;
+      modelsSessionCache.backendResolution = nextResolution;
       modelsSessionCache.selectedRepo = repoArg === customRepo.trim() && customRepo.trim()
         ? selectedRepo
         : repoArg;
@@ -247,56 +275,97 @@ export function ModelsPage({
     };
   };
 
+  const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
+  const engineDownloading = engineInstallOp?.state === "running";
+  const importOp = pickOperation(data.operations, { kind: "import" });
+  const importRunning = importOp?.state === "running";
+
+  const goToInstances = () => {
+    if (onNavigate) onNavigate("instances");
+    else window.location.hash = "#instances";
+  };
+
+  const handleCancelOp = (op: OperationItem) =>
+    runTracked(
+      { key: `op:cancel:${op.id}`, scope: "models", lang: uiLang },
+      async () => {
+        await api("/api/v1/tasks/cancel", { id: op.id });
+        await onRefresh();
+      },
+    );
+
+  const reportTaskError = (err: unknown) => {
+    const resolved = resolveTaskTriggerError(err, uiLang);
+    if (!resolved.cancelled) {
+      feedbackStore.setBanner("models", {
+        tone: "error",
+        message: resolved.message,
+        detail: resolved.detail,
+      });
+    }
+  };
+
   const handleInstallEngine = () =>
     runTracked(
       { key: "models:install-engine", scope: "models", lang: uiLang },
       async () => {
-        await api("/api/v1/assets/install", {
-          kind: "engine",
-          id: engineAsset?.id || "",
-          backend: selectedBackend,
-        });
-        await onRefresh();
-        feedbackStore.setBanner("models", {
-          tone: "info",
-          message: en
-            ? `Downloading ${selectedBackend.toUpperCase()} runtime in background…`
-            : `已开始下载 ${selectedBackend.toUpperCase()} 推理运行时（可在「任务记录」查看实时进度）…`,
-        });
+        try {
+          feedbackStore.clearBanner("models");
+          await api("/api/v1/assets/install", {
+            kind: "engine",
+            id: engineAsset?.id || "",
+            backend: selectedBackend,
+          });
+          await onRefresh();
+        } catch (err) {
+          reportTaskError(err);
+        }
       },
     );
 
-  const handleSaveBackend = () =>
-    runTracked(
+  const handleChangeBackend = (nextBackend: string) => {
+    const prevBackend = selectedBackend;
+    setSelectedBackend(nextBackend);
+    modelsSessionCache.backend = nextBackend;
+    void fetchAssets(false, nextBackend, activeRepo);
+    void runTracked(
       { key: "models:save-backend", scope: "models", lang: uiLang },
       async () => {
-        await api("/api/v1/settings", { backend: selectedBackend });
-        await onRefresh();
-        toast(
-          en
-            ? `Saved default backend: ${selectedBackend.toUpperCase()}.`
-            : `已保存默认加速后端：${formatBackend(locale, selectedBackend)}。`,
-          "success",
-        );
+        try {
+          await api("/api/v1/settings", { backend: nextBackend });
+          await onRefresh();
+          toast(
+            en
+              ? `Default backend set to ${formatBackend(locale, nextBackend)}.`
+              : `已切换并保存默认后端：${formatBackend(locale, nextBackend)}。`,
+            "success",
+            { dedupeKey: "models:backend" },
+          );
+        } catch (err) {
+          setSelectedBackend(prevBackend);
+          modelsSessionCache.backend = prevBackend;
+          void fetchAssets(false, prevBackend, activeRepo);
+          throw err;
+        }
       },
     );
+  };
 
   const handleInstallModel = (m: CatalogAsset) =>
     runTracked(
       { key: `models:dl:${m.id}`, scope: "models", lang: uiLang },
       async () => {
-        await api("/api/v1/assets/install", {
-          kind: "model",
-          id: m.id,
-          repository: activeRepo,
-        });
-        await onRefresh();
-        feedbackStore.setBanner("models", {
-          tone: "info",
-          message: en
-            ? `Queued download for ${m.id} (resumable, verified by SHA-256).`
-            : `已加入下载任务：${m.id}（支持断点续传与 SHA-256 校验）。`,
-        });
+        try {
+          feedbackStore.clearBanner("models");
+          await api("/api/v1/assets/install", {
+            kind: "model",
+            id: m.id,
+            repository: activeRepo,
+          });
+          await onRefresh();
+        } catch (err) {
+          reportTaskError(err);
+        }
       },
     );
 
@@ -361,16 +430,32 @@ export function ModelsPage({
     runTracked(
       { key: `models:${kind}`, scope: "models", lang: uiLang },
       async () => {
-        await nativeCommand(kind);
-        await onRefresh();
-        toast(
-          en
-            ? "Started local model verification & import."
-            : "已启动本地模型校验与导入任务。",
-          "success",
-        );
+        try {
+          feedbackStore.clearBanner("models");
+          await nativeCommand(kind);
+          await onRefresh();
+        } catch (err) {
+          reportTaskError(err);
+        }
       },
     );
+
+  const resolutionText = formatBackendResolution(backendResolution, locale);
+  const primaryCatalogModelId =
+    catalogModels.find((m) => {
+      const already = installedModels.some(
+        (inM) => inM.id === m.id && inM.version === m.version,
+      );
+      return Boolean(m.recommended && !already);
+    })?.id ||
+    (!installedModels.length
+      ? catalogModels.find(
+          (m) =>
+            !installedModels.some(
+              (inM) => inM.id === m.id && inM.version === m.version,
+            ),
+        )?.id
+      : undefined);
 
   return (
     <section class="panel mg-section">
@@ -403,86 +488,122 @@ export function ModelsPage({
       <SettingGroup
         title={en ? "mistral.rs Inference Runtime" : "mistral.rs 推理运行时"}
         description={
-          engineAsset
-            ? en
-              ? `Matched package: ${engineAsset.id} (${engineAsset.version}, ${formatBytes(engineAsset.size, uiLang)}, ${formatAssetSource(locale, engineAsset.source)})`
-              : `匹配发行包：${engineAsset.id}（${engineAsset.version} · ${formatBytes(engineAsset.size, uiLang)} · ${formatAssetSource(locale, engineAsset.source)}）`
-            : undefined
+          [
+            resolutionText,
+            engineAsset
+              ? en
+                ? `Matched package: ${engineAsset.id} (${engineAsset.version}, ${formatBytes(engineAsset.size, uiLang)}, ${formatAssetSource(locale, engineAsset.source)})`
+                : `匹配发行包：${engineAsset.id}（${engineAsset.version} · ${formatBytes(engineAsset.size, uiLang)} · ${formatAssetSource(locale, engineAsset.source)}）`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · ") || undefined
         }
       >
         <SettingRow
           title={en ? "Target Acceleration Backend" : "硬件加速后端"}
+          description={
+            en
+              ? "Changing this saves immediately as the default backend."
+              : "选择后立即生效并保存为默认后端。"
+          }
           controlWidth="wide"
         >
           <Select
             value={selectedBackend}
             options={getBackendOptions(locale, osKey)}
-            onValueChange={(v) => {
-              setSelectedBackend(v);
-              void fetchAssets(false, v, activeRepo);
-            }}
+            disabled={store.isBusy("models:save-backend")}
+            onValueChange={handleChangeBackend}
           />
-          <Button
-            size="sm"
-            busy={store.isBusy("models:save-backend")}
-            onClick={handleSaveBackend}
-          >
-            {en ? "Set Default" : "设为默认后端"}
-          </Button>
+          {selectedBackend !== data.settings.backend ? (
+            <Badge tone="warning">{en ? "Unsaved" : "未保存"}</Badge>
+          ) : null}
         </SettingRow>
 
-        <SettingRow
-          title={en ? "Runtime Package Actions" : "运行时安装与切换"}
-          description={
-            assetErrors.engine
-              ? resolveError(assetErrors.engine, uiLang).message
-              : data.settings.previous_engine
-                ? en
-                  ? "Verified by SHA-256 digest with instant previous-version rollback"
-                  : "自动校验 SHA-256 摘要，支持一键切回上一版本"
-                : en
-                  ? "Verified by SHA-256 digest"
-                  : "自动校验 SHA-256 摘要"
-          }
-        >
-          <div class="actions" style={{ margin: 0 }}>
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<IconDownload size={13} />}
-              busy={store.isBusy("models:install-engine")}
-              onClick={handleInstallEngine}
-            >
-              {data.settings.engine
-                ? en
-                  ? "Update / Reinstall"
-                  : "更新或重装运行时"
-                : en
-                  ? "Download Runtime"
-                  : "下载并安装运行时"}
-            </Button>
-            {data.settings.previous_engine ? (
+        <div class="mg-setting-row-block">
+          <SettingRow
+            title={en ? "Runtime Package Actions" : "运行时安装与切换"}
+            description={
+              assetErrors.engine
+                ? resolveError(assetErrors.engine, uiLang).message
+                : data.settings.previous_engine
+                  ? en
+                    ? "Verified by SHA-256 digest with instant previous-version rollback"
+                    : "自动校验 SHA-256 摘要，支持一键切回上一版本"
+                  : en
+                    ? "Verified by SHA-256 digest"
+                    : "自动校验 SHA-256 摘要"
+            }
+          >
+            <div class="actions" style={{ margin: 0 }}>
               <Button
                 size="sm"
-                onClick={() =>
-                  void runTracked(
-                    { key: "models:rb-engine", scope: "models", lang: uiLang },
-                    async () => {
-                      await api("/api/v1/runtime/rollback", {});
-                      await onRefresh();
-                      toast(
-                        en ? "Rolled back runtime." : "已切回上一版运行时。",
-                        "success",
-                      );
-                    },
-                  )
-                }
+                variant={data.settings.engine ? "secondary" : "primary"}
+                icon={<IconDownload size={13} />}
+                disabled={engineDownloading}
+                busy={store.isBusy("models:install-engine")}
+                onClick={handleInstallEngine}
               >
-                {en ? "Roll Back" : "切回上一版"}
+                {engineDownloading
+                  ? en
+                    ? "Downloading…"
+                    : "正在下载…"
+                  : data.settings.engine
+                    ? en
+                      ? "Update / Reinstall"
+                      : "更新或重装运行时"
+                    : en
+                      ? "Download Runtime"
+                      : "下载并安装运行时"}
               </Button>
-            ) : null}
-          </div>
-        </SettingRow>
+              {data.settings.previous_engine ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void runTracked(
+                      { key: "models:rb-engine", scope: "models", lang: uiLang },
+                      async () => {
+                        await api("/api/v1/runtime/rollback", {});
+                        await onRefresh();
+                        toast(
+                          en ? "Rolled back runtime." : "已切回上一版运行时。",
+                          "success",
+                        );
+                      },
+                    )
+                  }
+                >
+                  {en ? "Roll Back" : "切回上一版"}
+                </Button>
+              ) : null}
+            </div>
+          </SettingRow>
+          {engineInstallOp && engineInstallOp.state !== "success" ? (
+            <div class="mg-setting-row-progress">
+              <OperationProgress
+                op={engineInstallOp}
+                kindLabel={formatOperationKind("install", uiLang)}
+                compact
+                hideHeader
+                lang={uiLang}
+                busyCancel={store.isBusy(`op:cancel:${engineInstallOp.id}`)}
+                busyRetry={store.isBusy("models:install-engine")}
+                onCancel={
+                  engineInstallOp.state === "running"
+                    ? () => void handleCancelOp(engineInstallOp)
+                    : undefined
+                }
+                onRetry={
+                  engineInstallOp.state === "failed" ||
+                  engineInstallOp.state === "interrupted" ||
+                  engineInstallOp.state === "cancelled"
+                    ? handleInstallEngine
+                    : undefined
+                }
+              />
+            </div>
+          ) : null}
+        </div>
       </SettingGroup>
 
       <SettingGroup
@@ -494,6 +615,7 @@ export function ModelsPage({
               <Button
                 size="sm"
                 icon={<IconUpload size={13} />}
+                disabled={importRunning}
                 busy={store.isBusy("models:import-gguf")}
                 onClick={() => void handleImportLocal("import-gguf")}
               >
@@ -502,6 +624,7 @@ export function ModelsPage({
               <Button
                 size="sm"
                 icon={<IconUpload size={13} />}
+                disabled={importRunning}
                 busy={store.isBusy("models:import-directory")}
                 onClick={() => void handleImportLocal("import-directory")}
               >
@@ -511,6 +634,21 @@ export function ModelsPage({
           ) : undefined
         }
       >
+        {importOp && importOp.state !== "success" ? (
+          <div style={{ marginBottom: "12px" }}>
+            <OperationProgress
+              op={importOp}
+              kindLabel={formatOperationKind("import", uiLang)}
+              lang={uiLang}
+              busyCancel={store.isBusy(`op:cancel:${importOp.id}`)}
+              onCancel={
+                importOp.state === "running"
+                  ? () => void handleCancelOp(importOp)
+                  : undefined
+              }
+            />
+          </div>
+        ) : null}
         <DataList
           items={installedModels}
           getKey={(m) => `${m.id}@${m.version}`}
@@ -560,7 +698,7 @@ export function ModelsPage({
                   {!isDefaultSelected ? (
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       busy={store.isBusy(`models:use:${m.id}:${m.version}`)}
                       onClick={() => void handleSelectDefaultModel(m)}
                     >
@@ -659,6 +797,18 @@ export function ModelsPage({
               const alreadyInstalled = installedModels.some(
                 (inM) => inM.id === m.id && inM.version === m.version,
               );
+              const isDefaultSelected =
+                data.settings.model === m.id &&
+                (!data.settings.model_version ||
+                  data.settings.model_version === m.version);
+              const modelOp = extractLatestInstallOp(
+                data.operations,
+                "model",
+                m.id,
+              );
+              const modelDownloading = modelOp?.state === "running";
+              const isPrimaryDownload =
+                !alreadyInstalled && m.id === primaryCatalogModelId;
               const fit = evaluateFit(m);
               const rec = recMap[m.id];
 
@@ -717,6 +867,7 @@ export function ModelsPage({
                     <div class="actions" style={{ margin: 0 }}>
                       <Button
                         size="sm"
+                        variant="ghost"
                         busy={store.isBusy(`models:rec:${m.id}`)}
                         onClick={() => void handlePreviewRecommend(m)}
                       >
@@ -724,21 +875,74 @@ export function ModelsPage({
                       </Button>
                       <Button
                         size="sm"
-                        variant={alreadyInstalled ? "secondary" : "primary"}
+                        variant={isPrimaryDownload && !modelDownloading ? "primary" : "secondary"}
                         icon={<IconDownload size={13} />}
+                        disabled={modelDownloading}
                         busy={store.isBusy(`models:dl:${m.id}`)}
                         onClick={() => void handleInstallModel(m)}
                       >
-                        {alreadyInstalled
+                        {modelDownloading
                           ? en
-                            ? "Verify / Repair"
-                            : "校验重下"
-                          : en
-                            ? "Download"
-                            : "下载"}
+                            ? "Downloading…"
+                            : "下载中…"
+                          : alreadyInstalled
+                            ? en
+                              ? "Verify / Repair"
+                              : "校验重下"
+                            : en
+                              ? "Download"
+                              : "下载"}
                       </Button>
                     </div>
                   </div>
+                  {modelOp && modelOp.state !== "success" ? (
+                    <OperationProgress
+                      op={modelOp}
+                      kindLabel={formatOperationKind("install", uiLang)}
+                      compact
+                      hideHeader
+                      lang={uiLang}
+                      busyCancel={store.isBusy(`op:cancel:${modelOp.id}`)}
+                      busyRetry={store.isBusy(`models:dl:${m.id}`)}
+                      onCancel={
+                        modelOp.state === "running"
+                          ? () => void handleCancelOp(modelOp)
+                          : undefined
+                      }
+                      onRetry={
+                        modelOp.state === "failed" ||
+                        modelOp.state === "interrupted" ||
+                        modelOp.state === "cancelled"
+                          ? () => void handleInstallModel(m)
+                          : undefined
+                      }
+                    />
+                  ) : null}
+                  {alreadyInstalled && modelOp?.state === "success" ? (
+                    <div class="mg-inline-guide">
+                      <StatusDot tone="ok">
+                        {en ? "Installed" : "已安装"}
+                      </StatusDot>
+                      <span>·</span>
+                      {!isDefaultSelected ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          busy={store.isBusy(`models:use:${m.id}:${m.version}`)}
+                          onClick={() => void handleSelectDefaultModel(m)}
+                        >
+                          {en ? "Set Default" : "设为默认"}
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={goToInstances}
+                      >
+                        {en ? "Go to Deployments" : "去部署"}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               );
             }}

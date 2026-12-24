@@ -206,12 +206,14 @@ export function OperationProgress({
       : en
         ? `${kindLabel} failed. Please retry.`
         : `${kindLabel}未成功，请重试。`;
+  // 后端把错误码放 op.error、脱敏后的原文放 op.detail；两者都可能单独出现。
   const rawDetail =
-    op.error && resolved && resolved.raw && resolved.raw !== resolved.message
+    op.detail?.trim() ||
+    (op.error && resolved && resolved.raw && resolved.raw !== resolved.message
       ? resolved.raw
       : op.error && op.error.includes(":")
         ? op.error
-        : undefined;
+        : undefined);
 
   return (
     <div

@@ -33,15 +33,25 @@ import {
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand, traceUiSave } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
 import {
   formatBackend,
   formatRuntimeState,
   formatStage,
-  formatStep,
   t,
   toUiLang,
   type ManagerLocale,
 } from "../i18n";
+import {
+  getDeploymentDisplayName,
+  pickDeploymentFallbackOp,
+  pickDeploymentPrepareOp,
+  resolveTaskTriggerError,
+} from "../long-task";
+import {
+  formatOperationKind,
+  formatOperationStep,
+} from "../operation-labels";
 import type {
   CapabilitiesResponse,
   CatalogAsset,
@@ -74,6 +84,8 @@ export function DeploymentsPage({
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const hasEngine = Boolean(data.settings.engine);
+  const hasModels = installedModels.length > 0;
   const runtimeReady = Boolean(data.settings.engine && data.model_revision);
   const defaultIdleMinutes = data.settings.idle_minutes ?? 30;
 
@@ -186,16 +198,11 @@ export function DeploymentsPage({
     }
   }, [subPath, editingDep?.id, installedModels.length]);
 
-  const activePrepareOpFor = (depId: string): OperationItem | undefined =>
-    (data.operations || []).find(
-      (op) =>
-        op.state === "running" &&
-        (op.deployment_id === depId ||
-          (depId === "default" && !op.deployment_id && op.kind === "prepare")),
-    );
-
   const effectiveStatusBadge = (d: DeploymentView) => {
-    const activeOp = activePrepareOpFor(d.id);
+    const activeOp = pickDeploymentPrepareOp(data.operations, d);
+    const isPrepRunning = activeOp?.state === "running";
+    const fallbackOp = pickDeploymentFallbackOp(data.operations, d);
+    const isFallbackRunning = fallbackOp?.state === "running";
     const st = d.status.state;
     if (st === "running") {
       return {
@@ -210,12 +217,18 @@ export function DeploymentsPage({
           formatStage(locale, d.status.stage) || formatRuntimeState(locale, st),
       };
     }
-    if (activeOp) {
+    if (isPrepRunning && activeOp) {
       return {
         tone: "info" as const,
         text:
-          formatStep(locale, activeOp.step) ||
+          formatOperationStep(activeOp.step, uiLang) ||
           formatRuntimeState(locale, "loading"),
+      };
+    }
+    if (isFallbackRunning) {
+      return {
+        tone: "info" as const,
+        text: formatOperationKind("fallback_cpu", uiLang),
       };
     }
     if (st === "failed" || st === "cooldown") {
@@ -230,6 +243,31 @@ export function DeploymentsPage({
     };
   };
 
+  const handleCancelOp = (op: OperationItem, scope = "deployments") =>
+    runTracked({ key: `op:cancel:${op.id}`, scope, lang: uiLang }, async () => {
+      await api("/api/v1/tasks/cancel", { id: op.id });
+      await onRefresh();
+    });
+
+  const handleRetryPrepare = (op: OperationItem, scope = "deployments") =>
+    runTracked({ key: `op:retry:${op.id}`, scope, lang: uiLang }, async () => {
+      if (!op.prepare) return;
+      try {
+        feedbackStore.clearBanner(scope);
+        await api("/api/v1/deployments/prepare", op.prepare);
+        await onRefresh();
+      } catch (err) {
+        const resolved = resolveTaskTriggerError(err, uiLang);
+        if (!resolved.cancelled) {
+          feedbackStore.setBanner(scope, {
+            tone: "error",
+            message: resolved.message,
+            detail: resolved.detail,
+          });
+        }
+      }
+    });
+
   const handleDeploymentRuntime = (
     d: DeploymentView,
     action: "start" | "stop" | "restart" | "fallback-cpu",
@@ -237,16 +275,34 @@ export function DeploymentsPage({
     runTracked(
       { key: `dep:${d.id}:${action}`, scope: "deployments", lang: uiLang },
       async () => {
-        const q = d.default ? "" : `?model=${encodeURIComponent(d.id)}`;
-        await api(`/api/v1/runtime/${action}${q}`, {});
-        if (action === "start" || action === "restart") {
-          setTestResults((prev) => {
-            const copy = { ...prev };
-            delete copy[d.id];
-            return copy;
-          });
+        try {
+          feedbackStore.clearBanner("deployments");
+          if (action === "fallback-cpu") {
+            await api("/api/v1/runtime/fallback-cpu", {
+              id: d.default ? "" : d.id,
+            });
+          } else {
+            const q = d.default ? "" : `?model=${encodeURIComponent(d.id)}`;
+            await api(`/api/v1/runtime/${action}${q}`, {});
+          }
+          if (action === "start" || action === "restart") {
+            setTestResults((prev) => {
+              const copy = { ...prev };
+              delete copy[d.id];
+              return copy;
+            });
+          }
+          await onRefresh();
+        } catch (err) {
+          const resolved = resolveTaskTriggerError(err, uiLang);
+          if (!resolved.cancelled) {
+            feedbackStore.setBanner("deployments", {
+              tone: "error",
+              message: resolved.message,
+              detail: resolved.detail,
+            });
+          }
         }
-        await onRefresh();
       },
     );
 
@@ -455,25 +511,36 @@ export function DeploymentsPage({
         );
 
         if (deployAndStart) {
-          await api("/api/v1/deployments/prepare", {
-            id: isDefault ? "" : cleanId,
-            model,
-            model_version: model_version || "",
-            repository: matchedAsset?.repository || "",
-            backend: formBackend,
-            recommend: formRecommend,
-            start: true,
-            restart: Boolean(existingRunning),
-            auto_start: formAutoStart,
-            idle_minutes: Number(formIdleMinutes) || 0,
-            tuning,
-          }, { trace });
-          toast(
-            en
-              ? `Deployment ${cleanId} preparation & startup queued.`
-              : `已提交实例 ${cleanId} 的准备与启动任务。`,
-            "success",
-          );
+          try {
+            await api("/api/v1/deployments/prepare", {
+              id: isDefault ? "" : cleanId,
+              model,
+              model_version: model_version || "",
+              repository: matchedAsset?.repository || "",
+              backend: formBackend,
+              recommend: formRecommend,
+              start: true,
+              restart: Boolean(existingRunning),
+              auto_start: formAutoStart,
+              idle_minutes: Number(formIdleMinutes) || 0,
+              tuning,
+            }, { trace });
+          } catch (err) {
+            const resolved = resolveTaskTriggerError(err, uiLang);
+            if (!resolved.cancelled) {
+              feedbackStore.setBanner("dep-editor", {
+                tone: "error",
+                message: resolved.message,
+                detail: resolved.detail,
+              });
+            }
+            return;
+          }
+          await onRefresh(trace);
+          if (isCreateMode) {
+            onNavigateHash("#instances");
+          }
+          return;
         } else if (isDefault) {
           await api("/api/v1/settings", {
             ...(model !== editingDep.model || (model_version || "") !== (editingDep.model_version || "")
@@ -515,6 +582,22 @@ export function DeploymentsPage({
         editingDep.status.state === "starting" ||
         editingDep.status.state === "loading");
     const cap = capabilities?.features || {};
+    const editingPrepOp = editingDep
+      ? pickDeploymentPrepareOp(data.operations, editingDep)
+      : undefined;
+    const editingPrepRunning = editingPrepOp?.state === "running";
+    const missingAssetsForStart = !hasEngine || !hasModels;
+    const missingReason = !hasEngine && !hasModels
+      ? en
+        ? "Download the inference runtime and a local model before deploying."
+        : "请先前往「模型与运行时」下载推理运行时和本地模型。"
+      : !hasEngine
+        ? en
+          ? "Download the inference runtime before deploying."
+          : "请先前往「模型与运行时」下载推理运行时。"
+        : en
+          ? "Download at least one local model before deploying."
+          : "请先前往「模型与运行时」下载至少一个本地模型。";
 
     return (
       <section class="panel mg-section">
@@ -523,9 +606,9 @@ export function DeploymentsPage({
                 ? en
                   ? "New Deployment"
                   : "新建部署实例"
-                : editingDep!.id}
-          meta={<>{isDefault ? (
-              <Badge tone="neutral">{en ? "Default" : "默认实例"}</Badge>
+                : getDeploymentDisplayName(editingDep!, en)}
+          meta={<>{isDefault && editingDep?.model ? (
+              <span class="hint">{editingDep.model}</span>
             ) : null}</>}
           actions={<><Button
             variant="ghost"
@@ -538,6 +621,44 @@ export function DeploymentsPage({
         />
 
         <FeedbackBanner scope="dep-editor" lang={uiLang} />
+
+        {missingAssetsForStart ? (
+          <div class="feedback-banner" data-tone="warning" role="status">
+            <div class="feedback-banner-row">
+              <div class="feedback-banner-content">{missingReason}</div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigateHash("#models")}
+              >
+                {en ? "Go to Models & Runtime" : "去模型与运行时下载"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {editingPrepOp && editingPrepOp.state !== "success" ? (
+          <OperationProgress
+            op={editingPrepOp}
+            kindLabel={formatOperationKind("prepare", uiLang)}
+            lang={uiLang}
+            busyCancel={store.isBusy(`op:cancel:${editingPrepOp.id}`)}
+            busyRetry={store.isBusy(`op:retry:${editingPrepOp.id}`)}
+            onCancel={
+              editingPrepOp.state === "running"
+                ? () => void handleCancelOp(editingPrepOp, "dep-editor")
+                : undefined
+            }
+            onRetry={
+              editingPrepOp.prepare &&
+              (editingPrepOp.state === "failed" ||
+                editingPrepOp.state === "interrupted" ||
+                editingPrepOp.state === "cancelled")
+                ? () => void handleRetryPrepare(editingPrepOp, "dep-editor")
+                : undefined
+            }
+          />
+        ) : null}
 
         {isRunningNow ? (
           <div class="feedback-banner" data-tone="info" role="status">
@@ -766,25 +887,41 @@ export function DeploymentsPage({
           <Button
             variant="primary"
             busy={store.isBusy("dep-form:prepare")}
+            disabled={missingAssetsForStart || editingPrepRunning}
+            title={
+              missingAssetsForStart
+                ? missingReason
+                : editingPrepRunning
+                  ? en
+                    ? "Preparation is already in progress"
+                    : "该实例正在准备中"
+                  : undefined
+            }
             onClick={() => void handleSaveDeployment(true)}
           >
-            {isRunningNow
+            {editingPrepRunning
               ? en
-                ? "Deploy & Restart"
-                : "部署并重启生效"
-              : en
-                ? "Deploy & Start"
-                : "保存并立即启动"}
+                ? "Preparing…"
+                : "正在准备…"
+              : isRunningNow
+                ? en
+                  ? "Deploy & Restart"
+                  : "部署并重启生效"
+                : en
+                  ? "Deploy & Start"
+                  : "保存并立即启动"}
           </Button>
           <Button
             busy={store.isBusy("dep-form:save")}
-            disabled={Boolean(isRunningNow)}
+            disabled={Boolean(isRunningNow) || editingPrepRunning || !formModelKey}
             title={
               isRunningNow
                 ? en
                   ? "This deployment is running. Use 'Deploy & Restart' to apply changes."
                   : "实例正在运行，请使用「部署并重启生效」应用修改"
-                : undefined
+                : !formModelKey
+                  ? missingReason
+                  : undefined
             }
             onClick={() => void handleSaveDeployment(false)}
           >
@@ -895,16 +1032,23 @@ export function DeploymentsPage({
           lang={uiLang}
           renderItem={(d) => {
             const badge = effectiveStatusBadge(d);
+            const prepOp = pickDeploymentPrepareOp(data.operations, d);
+            const fallbackOp = pickDeploymentFallbackOp(data.operations, d);
+            const isPrepRunning = prepOp?.state === "running";
+            const isFallbackRunning = fallbackOp?.state === "running";
             const st = d.status.state;
             const isRunning = st === "running";
             const isTransitioning = st === "starting" || st === "loading";
             const isBusyRow =
+              isPrepRunning ||
+              isFallbackRunning ||
               store.isBusy(`dep:${d.id}:start`) ||
               store.isBusy(`dep:${d.id}:stop`) ||
               store.isBusy(`dep:${d.id}:restart`) ||
               store.isBusy(`dep:${d.id}:delete`) ||
               store.isBusy(`dep:${d.id}:rollback`);
             const sample = testResults[d.id];
+            const displayName = getDeploymentDisplayName(d, en);
 
             return (
               <div style={{ width: "100%" }}>
@@ -918,15 +1062,16 @@ export function DeploymentsPage({
                         flexWrap: "wrap",
                       }}
                     >
-                      <strong>{d.id}</strong>
-                      {d.default ? (
-                        <Badge tone="neutral">{en ? "Default" : "默认"}</Badge>
-                      ) : null}
+                      <strong>{displayName}</strong>
                       <Badge tone={badge.tone}>{badge.text}</Badge>
                     </div>
                     <p class="hint" style={{ margin: "4px 0 0" }}>
                       {[
-                        d.model && d.model !== d.id ? d.model : "",
+                        d.default
+                          ? d.model || ""
+                          : d.model && d.model !== d.id
+                            ? d.model
+                            : "",
                         formatBackend(locale, d.status.backend || d.backend),
                         d.auto_start
                           ? en
@@ -952,7 +1097,7 @@ export function DeploymentsPage({
                   </div>
 
                   <div class="actions" style={{ margin: 0 }}>
-                    {!isRunning && !isTransitioning ? (
+                    {!isRunning && !isTransitioning && !isPrepRunning ? (
                       !runtimeReady ? (
                         <Button
                           size="sm"
@@ -1013,6 +1158,18 @@ export function DeploymentsPage({
                     <Button
                       size="sm"
                       busy={store.isBusy(`dep:${d.id}:test`)}
+                      disabled={!runtimeReady || isTransitioning || isPrepRunning}
+                      title={
+                        !runtimeReady
+                          ? en
+                            ? "Download runtime and model first"
+                            : "请先前往「模型与运行时」下载运行时和模型"
+                          : isTransitioning || isPrepRunning
+                            ? en
+                              ? "Wait until this instance finishes preparing"
+                              : "等待实例准备或启动完成后再测试"
+                            : undefined
+                      }
                       onClick={() => void handleTestDeployment(d)}
                     >
                       {en ? "Test" : "测试"}
@@ -1061,6 +1218,51 @@ export function DeploymentsPage({
                     ) : null}
                   </div>
                 </div>
+
+                {prepOp && prepOp.state !== "success" ? (
+                  <div style={{ marginTop: "6px", marginBottom: "10px" }}>
+                    <OperationProgress
+                      op={prepOp}
+                      kindLabel={formatOperationKind("prepare", uiLang)}
+                      compact
+                      hideHeader
+                      lang={uiLang}
+                      busyCancel={store.isBusy(`op:cancel:${prepOp.id}`)}
+                      busyRetry={store.isBusy(`op:retry:${prepOp.id}`)}
+                      onCancel={
+                        prepOp.state === "running"
+                          ? () => void handleCancelOp(prepOp, "deployments")
+                          : undefined
+                      }
+                      onRetry={
+                        prepOp.prepare &&
+                        (prepOp.state === "failed" ||
+                          prepOp.state === "interrupted" ||
+                          prepOp.state === "cancelled")
+                          ? () => void handleRetryPrepare(prepOp, "deployments")
+                          : undefined
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                {fallbackOp && fallbackOp.state !== "success" ? (
+                  <div style={{ marginTop: "6px", marginBottom: "10px" }}>
+                    <OperationProgress
+                      op={fallbackOp}
+                      kindLabel={formatOperationKind("fallback_cpu", uiLang)}
+                      compact
+                      hideHeader
+                      lang={uiLang}
+                      busyCancel={store.isBusy(`op:cancel:${fallbackOp.id}`)}
+                      onCancel={
+                        fallbackOp.state === "running"
+                          ? () => void handleCancelOp(fallbackOp, "deployments")
+                          : undefined
+                      }
+                    />
+                  </div>
+                ) : null}
 
                 {d.status.error && runtimeReady ? (
                   <div

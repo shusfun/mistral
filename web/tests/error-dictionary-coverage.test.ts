@@ -7,7 +7,10 @@ import "../src/manager-errors";
 import { resolvePageError } from "../../extension/src/inpage/errors-lite";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
-const SCAN_DIRS = [
+// 管理台：扫描全部后端包（下载、更新、归档、桌面等包的错误码会经 Operation.error 或接口错误到达管理台）。
+const WEB_SCAN_DIRS = [path.join(REPO_ROOT, "internal")];
+// 扩展：只能收到 HTTP 接口与路由错误，扫描 internal/app 与 internal/store。
+const EXTENSION_SCAN_DIRS = [
   path.join(REPO_ROOT, "internal/app"),
   path.join(REPO_ROOT, "internal/store"),
 ];
@@ -30,9 +33,9 @@ function walkGoFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function collectBackendErrorCodes(): string[] {
+function collectBackendErrorCodes(scanDirs: readonly string[]): string[] {
   const codes = new Set<string>();
-  for (const dir of SCAN_DIRS) {
+  for (const dir of scanDirs) {
     for (const file of walkGoFiles(dir)) {
       const content = fs.readFileSync(file, "utf8");
       for (const m of content.matchAll(/\bfail\s*\(\s*[^,]+,\s*[^,]+,\s*"([^"]+)"/g)) {
@@ -65,7 +68,7 @@ const E1_CODES = [
 ];
 
 test("后端错误码均在 Web 字典（ERROR_DICTIONARY + manager-errors）中有专属中英文文案", () => {
-  const codes = collectBackendErrorCodes();
+  const codes = collectBackendErrorCodes(WEB_SCAN_DIRS);
   assert.ok(codes.length > 0, "应扫描到后端错误码");
   const fallbackZh = resolveError("definitely_unknown_code_gate_check", "zh-CN").message;
   const fallbackEn = resolveError("definitely_unknown_code_gate_check", "en").message;
@@ -91,7 +94,7 @@ test("后端错误码均在 Web 字典（ERROR_DICTIONARY + manager-errors）中
 });
 
 test("后端错误码均在扩展字典（errors-lite）中有专属中英文文案", () => {
-  const codes = collectBackendErrorCodes();
+  const codes = collectBackendErrorCodes(EXTENSION_SCAN_DIRS);
   assert.ok(codes.length > 0, "应扫描到后端错误码");
   const missing: string[] = [];
 
