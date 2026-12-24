@@ -119,16 +119,20 @@ func (a *App) translateWithSplitOpts(ctx context.Context, channel, promptModel, 
 	if keepsOriginal(source, custom) {
 		return source, "", nil
 	}
-	if shielded, terms := shieldTerms(source, custom); terms != nil {
-		out, proto, err := a.translateWholeOpts(ctx, channel, promptModel, shielded, targetLang, trace, recordUsage, invoke)
-		if err == nil {
-			return unshieldTerms(out, terms), proto, nil
+	// Cloud channels do NOT replace code identifiers or protected terms with __QY9xxx__ placeholders;
+	// they preserve them via prompt instructions while keeping strict inline-placeholder validation.
+	if channel == "local" {
+		if shielded, terms := shieldTerms(source, custom); terms != nil {
+			out, proto, err := a.translateWholeOpts(ctx, channel, promptModel, shielded, targetLang, trace, recordUsage, invoke)
+			if err == nil {
+				return unshieldTerms(out, terms), proto, nil
+			}
+			if err.Error() != "invalid_response" || ctx.Err() != nil {
+				return "", proto, err
+			}
+			// The model lost a term placeholder: a coherent sentence matters more than the term, so translate it unshielded.
+			slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.term_fallback", "outcome", "success", "channel", channel, "terms", len(terms), "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateWithSplit")
 		}
-		if err.Error() != "invalid_response" || ctx.Err() != nil {
-			return "", proto, err
-		}
-		// The model lost a term placeholder: a coherent sentence matters more than the term, so translate it unshielded.
-		slog.Info("translation.stage", "traceId", traceRoot(trace), "phase", "translate.term_fallback", "outcome", "success", "channel", channel, "terms", len(terms), "code.file.path", "internal/app/cloud_provider.go", "code.function.name", "translateWithSplit")
 	}
 	return a.translateShieldedOpts(ctx, channel, promptModel, source, targetLang, trace, recordUsage, invoke)
 }
@@ -290,22 +294,27 @@ func localCacheScope(target *App) string {
 	return "local:" + weightRev + ":" + TranslationPolicyID(model)
 }
 
-func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
-	tr, proto, _, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
-	return tr, proto, err
+func (a *App) translateViaChannelWithMeta(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, string, error) {
+	tr, proto, detectedLang, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true, nil)
+	return tr, proto, detectedLang, err
 }
 
-func (a *App) translateViaChannelWithMeta(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, string, error) {
-	tr, proto, detectedLang, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true)
+func (a *App) translateViaChannelWithGlossary(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, matchedGlossary []store.GlossaryEntry) (string, string, string, error) {
+	tr, proto, detectedLang, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true, matchedGlossary)
 	return tr, proto, detectedLang, err
 }
 
 func (a *App) probeChannelTranslation(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, []string, error) {
-	tr, proto, _, adaptations, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false)
+	tr, proto, _, adaptations, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, false, false, nil)
 	return tr, proto, adaptations, err
 }
 
-func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool) (string, string, string, []string, error) {
+func (a *App) translateViaChannel(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string) (string, string, error) {
+	tr, proto, _, _, err := a.translateViaChannelOpts(ctx, ch, modelOverride, source, targetLang, trace, true, true, nil)
+	return tr, proto, err
+}
+
+func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOverride, source, targetLang, trace string, recordUsage, persistDetected bool, matchedGlossary []store.GlossaryEntry) (string, string, string, []string, error) {
 	root := a.root()
 	var st *store.Store
 	if recordUsage {
@@ -345,8 +354,14 @@ func (a *App) translateViaChannelOpts(ctx context.Context, ch Channel, modelOver
 		return "", "", "", nil, &protocolHTTPError{Code: "model_required", Permanent: true}
 	}
 	var allAdaptations []string
+	custom := root.customProtectedTerms()
 	tr, proto, err := root.translateWithSplitOpts(ctx, "cloud", modelID, source, targetLang, trace, recordUsage, func(callCtx context.Context, chunk string) (chatUsageResult, string, error) {
-		res, p, learned, cErr := root.callLLMChannelWithProbeOpts(callCtx, ch, modelID, chunk, targetLang, trace, persistDetected)
+		protected := matchedProtectedTerms(chunk, custom)
+		prompt, pErr := BuildCloudTranslationPrompt(modelID, chunk, targetLang, protected, matchedGlossary)
+		if pErr != nil {
+			return chatUsageResult{}, "", pErr
+		}
+		res, p, learned, cErr := root.callLLMChannelWithPromptOpts(callCtx, ch, modelID, prompt, chunk, trace, persistDetected, false)
 		if len(learned) > 0 {
 			allAdaptations, _ = mergeAdaptationLists(allAdaptations, learned)
 		}

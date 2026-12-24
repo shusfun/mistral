@@ -53,7 +53,7 @@ func callGeminiGenerate(ctx context.Context, endpoint, apiKey, prompt, source, t
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !ValidTranslatedSegment(source, out.text) {
+	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
 		return chatUsageResult{}, errors.New("invalid_response")
 	}
 	return out, nil

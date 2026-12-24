@@ -43,7 +43,7 @@ func callAnthropicMessages(ctx context.Context, endpoint, apiKey, modelID, promp
 	if err != nil {
 		return chatUsageResult{}, err
 	}
-	if !ValidTranslatedSegment(source, out.text) {
+	if !opts.skipSegmentValidation && !ValidTranslatedSegment(source, out.text) {
 		return chatUsageResult{}, errors.New("invalid_response")
 	}
 	return out, nil

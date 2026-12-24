@@ -33,6 +33,7 @@ export const SCENARIOS = {
   ops_v6_nonretryable: "V6 更新不可重试：需下载完整安装包",
   v7_no_source: "V7 工作台：无可用翻译来源 + 截图翻译（OCR 估算体积与下载态）",
   s2_stats: "S2 翻译统计：多客户端（T3 PowerTools、浏览器扩展、管理台工作台、API）+ 回退与失败原因",
+  g2_glossary: "G2 术语表：手动预置 4 条 + 自动生效 + 待确认（含例句与把握度）+ 整理模型与定时设置",
 } as const;
 
 export type ScenarioName = keyof typeof SCENARIOS;
@@ -251,6 +252,7 @@ export function createState(scenario: ScenarioName): MockState {
       ];
       break;
     case "s2_stats":
+    case "g2_glossary":
       for (const c of channels) {
         c.enabled = true;
         c.has_key = true;

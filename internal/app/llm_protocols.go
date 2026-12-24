@@ -343,13 +343,14 @@ func isParamUnsupportedMessage(match string) bool {
 }
 
 type llmCallOptions struct {
-	temp                float64
-	sendTemp            bool
-	maxTokens           int
-	useMaxCompletionTok bool
-	disableThinking     bool
-	useThinkingLevel    bool
-	isLocal             bool
+	temp                  float64
+	sendTemp              bool
+	maxTokens             int
+	useMaxCompletionTok   bool
+	disableThinking       bool
+	useThinkingLevel      bool
+	isLocal               bool
+	skipSegmentValidation bool
 }
 
 func buildLLMCallOptions(params ChannelParams, source string, adaptations []string) llmCallOptions {
@@ -898,7 +899,12 @@ func callLLMProtocolWithAdaptations(ctx context.Context, proto, baseURL, apiKey,
 	if err != nil {
 		return chatUsageResult{}, nil, err
 	}
+	return callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, trace, params, existingAdaptations, false)
+}
+
+func callLLMProtocolWithPromptAndAdaptations(ctx context.Context, proto, baseURL, apiKey, modelID, prompt, source, trace string, params ChannelParams, existingAdaptations []string, skipValidation bool) (chatUsageResult, []string, error) {
 	opts := buildLLMCallOptions(params, source, existingAdaptations)
+	opts.skipSegmentValidation = skipValidation
 	var learned []string
 	attemptedAdaptation := false
 
@@ -958,6 +964,14 @@ func (a *App) callLLMChannelWithProbe(ctx context.Context, ch Channel, modelID, 
 }
 
 func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, modelID, source, targetLang, trace string, persist bool) (chatUsageResult, string, []string, error) {
+	prompt, err := BuildCloudTranslationPrompt(modelID, source, targetLang, nil, nil)
+	if err != nil {
+		return chatUsageResult{}, "", nil, err
+	}
+	return a.callLLMChannelWithPromptOpts(ctx, ch, modelID, prompt, source, trace, persist, false)
+}
+
+func (a *App) callLLMChannelWithPromptOpts(ctx context.Context, ch Channel, modelID, prompt, source, trace string, persist, skipValidation bool) (chatUsageResult, string, []string, error) {
 	baseURL, _, err := NormalizeLLMBaseURL(ch.BaseURL)
 	if err != nil {
 		return chatUsageResult{}, "", nil, &protocolHTTPError{Code: "invalid_endpoint", Permanent: true}
@@ -978,7 +992,7 @@ func (a *App) callLLMChannelWithProbeOpts(ctx context.Context, ch Channel, model
 	var errs []error
 	var attempts []protocolAttempt
 	for idx, proto := range candidates {
-		res, learned, callErr := callLLMProtocolWithAdaptations(ctx, proto, baseURL, apiKey, modelID, source, targetLang, trace, ch.Params, existingAdaptations)
+		res, learned, callErr := callLLMProtocolWithPromptAndAdaptations(ctx, proto, baseURL, apiKey, modelID, prompt, source, trace, ch.Params, existingAdaptations, skipValidation)
 		if callErr == nil {
 			if persist {
 				detProto := ""

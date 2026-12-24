@@ -24,6 +24,7 @@ import {
 import sharedRules from "@shared/translation-rules.json";
 import { ApiError, api, isDesktopMode, nativeCommand, traceUiSave } from "../api";
 import { OperationProgress } from "../components/OperationProgress";
+import { GlossarySection } from "../components/GlossarySection";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import {
   resolveTaskTriggerError,
@@ -654,6 +655,13 @@ export function SettingsPage({
           </Button>
         </SettingRow>
       </SettingGroup>
+
+      <GlossarySection
+        targetLang={defaultTargetLang}
+        operations={data.operations}
+        uiLang={uiLang}
+        onRefreshStatus={onRefresh}
+      />
 
       <FeedbackBanner scope="updates-prefs" lang={uiLang} />
       <SettingGroup
