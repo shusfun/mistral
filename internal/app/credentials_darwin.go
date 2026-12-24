@@ -185,6 +185,19 @@ func writeKeychainItem(svc, account, plain string) error {
 	return nil
 }
 
+func mapKeychainReadStatus(status int32) error {
+	switch status {
+	case C.errSecSuccess:
+		return nil
+	case C.errSecItemNotFound:
+		return errCredentialNotFound
+	case C.errSecInteractionNotAllowed, C.errSecAuthFailed:
+		return errCredentialLocked
+	default:
+		return errCredentialDecryptFailed
+	}
+}
+
 func readKeychainItem(svc, account string) (string, error) {
 	if safefs.IsTestMode() {
 		testKeychainMu.Lock()
@@ -206,25 +219,19 @@ func readKeychainItem(svc, account string) (string, error) {
 	var outBuf *C.uchar
 	var outLen C.CFIndex
 	status := C.readCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), &outBuf, &outLen)
-	switch status {
-	case C.errSecSuccess:
-		if outBuf != nil {
-			defer C.free(unsafe.Pointer(outBuf))
-		}
-		if outLen < 0 || outLen > math.MaxInt32 {
-			return "", errCredentialDecryptFailed
-		}
-		if outLen == 0 {
-			return "", nil
-		}
-		return C.GoStringN((*C.char)(unsafe.Pointer(outBuf)), C.int(outLen)), nil
-	case C.errSecItemNotFound:
-		return "", errCredentialNotFound
-	case C.errSecInteractionNotAllowed:
-		return "", errCredentialLocked
-	default:
+	if err := mapKeychainReadStatus(int32(status)); err != nil {
+		return "", err
+	}
+	if outBuf != nil {
+		defer C.free(unsafe.Pointer(outBuf))
+	}
+	if outLen < 0 || outLen > math.MaxInt32 {
 		return "", errCredentialDecryptFailed
 	}
+	if outLen == 0 {
+		return "", nil
+	}
+	return C.GoStringN((*C.char)(unsafe.Pointer(outBuf)), C.int(outLen)), nil
 }
 
 func protectSecretForMode(plain string, pluginMode bool) (string, error) {

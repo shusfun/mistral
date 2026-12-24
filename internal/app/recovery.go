@@ -10,7 +10,7 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if r.ContentLength > 0 && decode(r, &req) != nil {
+	if r.ContentLength > 0 && decode(w, r, &req) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}

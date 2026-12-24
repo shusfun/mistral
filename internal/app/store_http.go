@@ -149,7 +149,7 @@ func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
 		Enabled  *bool  `json:"enabled"`
 		Priority *int   `json:"priority"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+	if decode(w, r, &body) != nil || strings.TrimSpace(body.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -170,7 +170,7 @@ func (a *App) packsActionHandler(action string) http.HandlerFunc {
 		var body struct {
 			ID string `json:"id"`
 		}
-		if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+		if decode(w, r, &body) != nil || strings.TrimSpace(body.ID) == "" {
 			fail(w, 400, "invalid_json")
 			return
 		}
@@ -215,7 +215,7 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		TargetLang  string `json:"target_lang"`
 		Domain      string `json:"domain"`
 	}
-	if decode(r, &body) != nil {
+	if decode(w, r, &body) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -259,7 +259,7 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		Key   string `json:"key"`
 		Clear bool   `json:"clear"`
 	}
-	if decode(r, &body) != nil {
+	if decode(w, r, &body) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -287,7 +287,7 @@ func (a *App) cloudTestHandler(w http.ResponseWriter, r *http.Request) {
 		DeepLKey         *string `json:"deepl_key"`
 		TargetLang       *string `json:"target_lang"`
 	}
-	if r.ContentLength > 0 && decode(r, &override) != nil {
+	if r.ContentLength > 0 && decode(w, r, &override) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -394,7 +394,7 @@ func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}
-	if decode(r, &body) != nil || !body.Confirm {
+	if decode(w, r, &body) != nil || !body.Confirm {
 		fail(w, 400, "confirmation_required")
 		return
 	}

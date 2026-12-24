@@ -153,7 +153,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
 		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 	}
-	if err := decode(r, &v); err != nil {
+	if err := decode(w, r, &v); err != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}

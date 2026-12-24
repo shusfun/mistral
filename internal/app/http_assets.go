@@ -45,7 +45,7 @@ func (a *App) modelsDelete(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Version string `json:"version"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -88,7 +88,7 @@ func (a *App) runtimeSelect(w http.ResponseWriter, r *http.Request) {
 		Version string `json:"version"`
 		Backend string `json:"backend"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -161,7 +161,7 @@ func (a *App) tasksCancel(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -208,7 +208,7 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		Repository string `json:"repository"`
 		Backend    string `json:"backend"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}

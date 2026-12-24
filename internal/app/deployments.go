@@ -149,7 +149,7 @@ func (a *App) putDeployment(w http.ResponseWriter, r *http.Request) {
 	a.taskStart.Lock()
 	defer a.taskStart.Unlock()
 	var d Deployment
-	if decode(r, &d) != nil {
+	if decode(w, r, &d) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -246,7 +246,7 @@ func (a *App) rollbackDeployment(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -276,7 +276,7 @@ func (a *App) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -320,7 +320,7 @@ func (a *App) runtimeAction(kind string) http.HandlerFunc {
 			ID    string `json:"id"`
 			Model string `json:"model"`
 		}
-		if r.ContentLength != 0 && decode(r, &v) != nil {
+		if r.ContentLength != 0 && decode(w, r, &v) != nil {
 			fail(w, 400, "invalid_json")
 			return
 		}

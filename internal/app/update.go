@@ -138,7 +138,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
 		Force bool `json:"force"`
 	}
-	if r.ContentLength > 0 && decode(r, &reqBody) != nil {
+	if r.ContentLength > 0 && decode(w, r, &reqBody) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}

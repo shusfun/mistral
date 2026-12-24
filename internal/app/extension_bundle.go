@@ -422,7 +422,7 @@ func (a *App) extensionPairApprove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RequestID string `json:"request_id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
+	if decode(w, r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -470,7 +470,7 @@ func (a *App) extensionPairReject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		RequestID string `json:"request_id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
+	if decode(w, r, &body) != nil || strings.TrimSpace(body.RequestID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -487,7 +487,7 @@ func (a *App) extensionPairRevoke(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+	if decode(w, r, &body) != nil || strings.TrimSpace(body.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}

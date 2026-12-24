@@ -227,7 +227,7 @@ func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IncludePartials *bool `json:"include_partials"`
 	}
-	if r.ContentLength > 0 && decode(r, &req) != nil {
+	if r.ContentLength > 0 && decode(w, r, &req) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -290,7 +290,7 @@ func (a *App) sessionExchange(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code string `json:"code"`
 	}
-	if decode(r, &body) != nil || !a.consumeExchangeCode(body.Code) {
+	if decode(w, r, &body) != nil || !a.consumeExchangeCode(body.Code) {
 		fail(w, 401, "invalid_exchange_code")
 		return
 	}

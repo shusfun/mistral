@@ -57,7 +57,7 @@ func (a *App) preparing(id string) bool {
 
 func (a *App) prepareDeployment(w http.ResponseWriter, r *http.Request) {
 	var v PrepareRequest
-	if decode(r, &v) != nil {
+	if decode(w, r, &v) != nil {
 		fail(w, 400, "invalid_json")
 		return
 	}

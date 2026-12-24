@@ -2,6 +2,7 @@ package app
 
 import (
 	"container/heap"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -102,10 +103,7 @@ func (s *prioritySemaphore) reprioritize(w *priorityWaiter, priority int) bool {
 	return true
 }
 
-func (s *prioritySemaphore) wait(ctx interface {
-	Done() <-chan struct{}
-	Err() error
-}, w *priorityWaiter, limit int) error {
+func (s *prioritySemaphore) wait(ctx context.Context, w *priorityWaiter, limit int) error {
 	select {
 	case <-w.ready:
 		return nil
