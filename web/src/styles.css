@@ -3455,3 +3455,318 @@ textarea.mg-image-source-text:focus-visible,
     transition: none;
   }
 }
+
+/* ---------- O4 概览页 ---------- */
+.ov-section-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ov-metric-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ov-metric-unit {
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-muted);
+}
+
+.ov-metric-sep {
+  color: var(--color-muted);
+  font-weight: var(--weight-medium);
+}
+
+.ov-text-ok {
+  color: var(--color-success);
+}
+
+.ov-text-warn {
+  color: var(--color-warning);
+}
+
+.ov-text-error {
+  color: var(--color-danger);
+}
+
+.ov-order {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: var(--font-xs);
+  font-weight: var(--weight-bold);
+  color: var(--color-muted);
+  background: var(--color-sunken);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-order.primary {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.ov-order.off {
+  background: transparent;
+}
+
+.ov-route-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ov-model-ellipsis {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-route-name {
+  font-weight: var(--weight-medium);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.ov-route-row-disabled td {
+  opacity: 0.72;
+}
+
+.ov-route-row-error td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-danger);
+}
+
+.ov-route-row-warn td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-warning);
+}
+
+.ov-inflight-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 120px;
+}
+
+.ov-inflight-bar {
+  width: 64px;
+  flex: none;
+}
+
+.ov-route-detail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  max-width: 228px;
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-route-detail-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ov-fix-btn {
+  flex: none;
+  color: var(--color-accent);
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+}
+
+.ov-recent-err {
+  display: inline-block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.ov-recent-scroll {
+  max-height: 264px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.ov-recent-scroll .ui-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.ov-recent-scroll .ui-table td {
+  height: 38px;
+}
+
+.ov-recent-client {
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.ov-src-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  background: var(--color-sunken);
+  color: var(--color-muted);
+}
+
+.ov-src-tag[data-tone="cloud"] {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.ov-src-tag[data-tone="local"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.ov-src-tag[data-tone="cache"] {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.ov-result-fallback {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+
+.ov-recent-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-xs);
+}
+
+.ov-recent-summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-sm);
+  cursor: pointer;
+  text-align: start;
+}
+
+.ov-recent-summary:hover {
+  background: var(--mg-hover);
+}
+
+.ov-recent-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ov-chevron {
+  color: var(--color-muted);
+  flex: none;
+}
+
+.ov-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+}
+
+.ov-local-disclosure {
+  background: var(--color-panel);
+  margin-bottom: var(--space-4);
+}
+
+.ov-local-disclosure > summary {
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-sm);
+  color: var(--color-text);
+}
+
+.ov-local-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ov-local-body {
+  padding: 0;
+}
+
+.ov-local-rows > .setting-row + .setting-row {
+  border-top: 1px solid var(--color-border);
+}
+
+.ov-cache-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  font-size: var(--font-xs);
+}
+
+.ov-page .ui-table th,
+.ov-page .ui-table td {
+  padding: 0 var(--space-2);
+}
+
+.ov-page .ui-table th:first-child,
+.ov-page .ui-table td:first-child {
+  padding-inline-start: var(--space-4);
+}
+
+.ov-page .ui-table th:last-child,
+.ov-page .ui-table td:last-child {
+  padding-inline-end: var(--space-4);
+}
+
+.ov-page .ui-page-actions .button,
+.ov-page .ui-section-actions .button {
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .ov-recent-foot,
+  .ov-cache-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

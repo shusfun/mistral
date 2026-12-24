@@ -138,11 +138,22 @@ export function ChannelsPage({
   }, []);
 
   useEffect(() => {
-    if (active && subPath === "new") {
+    if (!active || !subPath) return;
+    if (subPath === "new") {
       setEditing({});
       onConsumeSubPath?.();
+      return;
     }
-  }, [active, subPath]);
+    if (subPath.startsWith("edit:")) {
+      if (!state) return;
+      const targetId = subPath.slice("edit:".length);
+      const found = state.channels.find((c) => c.id === targetId);
+      if (found) {
+        setEditing({ channel: found });
+      }
+      onConsumeSubPath?.();
+    }
+  }, [active, subPath, state]);
 
   // 服务端推送渠道或路由变化时重新拉取（涵盖协议、探测结果、地址、类型与快通道开关）。
   const pushSignature = channelPushSignature({

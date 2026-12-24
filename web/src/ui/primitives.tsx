@@ -231,7 +231,7 @@ export function DataTable<T>({
 }: {
   columns: Column<T>[];
   rows: readonly T[];
-  rowKey: (row: T) => string;
+  rowKey: (row: T, index: number) => string;
   label: string;
   isExpanded?: (row: T) => boolean;
   renderExpanded?: (row: T) => ComponentChildren;
@@ -251,8 +251,8 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
-            const key = rowKey(row);
+          {rows.map((row, index) => {
+            const key = rowKey(row, index);
             const expanded = Boolean(isExpanded?.(row) && renderExpanded);
             return (
               <Fragment key={key}>

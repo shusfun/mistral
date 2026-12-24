@@ -43,8 +43,10 @@ export function formatStatsRouteName(
       return en ? "Local model" : "本地模型";
     case "cache":
       return en ? "Cache hit" : "缓存命中";
+    case "cache-template":
+      return en ? "Cache (template)" : "缓存（模板）";
     case "term":
-      return en ? "Term kept" : "术语原样";
+      return en ? "Kept original" : "保留原文";
     case "verbatim":
       return en ? "Code kept" : "代码块原样";
     case "other":
@@ -107,6 +109,7 @@ export interface StatsWindowSummary {
   totalFailure: number;
   totalCacheHits: number;
   totalFallbacks: number;
+  totalTermMissed: number;
   totalChars: number;
 }
 
@@ -120,6 +123,7 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
       totalFailure: 0,
       totalCacheHits: 0,
       totalFallbacks: 0,
+      totalTermMissed: 0,
       totalChars: 0,
     };
   }
@@ -127,6 +131,7 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
   let totalFailure = 0;
   let totalCacheHits = 0;
   let totalFallbacks = 0;
+  let totalTermMissed = 0;
   let totalChars = 0;
   let sumRequests = 0;
   let hasClientRequests = false;
@@ -135,6 +140,7 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
     totalFailure += c.failure_count || 0;
     totalCacheHits += c.cache_hits || 0;
     totalFallbacks += c.fallback_count || 0;
+    totalTermMissed += c.term_missed || 0;
     totalChars += c.chars || 0;
     if (typeof c.request_count === "number" && Number.isFinite(c.request_count)) {
       hasClientRequests = true;
@@ -155,6 +161,7 @@ export function summarizeStatsWindow(resp: StatsResponse | null | undefined): St
     totalFailure,
     totalCacheHits,
     totalFallbacks,
+    totalTermMissed,
     totalChars,
   };
 }

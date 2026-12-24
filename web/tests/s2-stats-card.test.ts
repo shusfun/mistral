@@ -25,7 +25,7 @@ test("s2 stats: client and route display names align with PairingDialog", () => 
   assert.equal(formatStatsRouteName("local", "", false), "本地模型");
   assert.equal(formatStatsRouteName("local", "", true), "Local model");
   assert.equal(formatStatsRouteName("cache", "", false), "缓存命中");
-  assert.equal(formatStatsRouteName("term", "", false), "术语原样");
+  assert.equal(formatStatsRouteName("term", "", false), "保留原文");
   assert.equal(formatStatsRouteName("verbatim", "", false), "代码块原样");
   assert.equal(formatStatsRouteName("ch_sub2api1", "Sub2API", false), "Sub2API");
 });
