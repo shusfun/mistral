@@ -22,10 +22,12 @@ import {
   routeForOperation,
 } from "../long-task";
 import {
+  formatOperationCompletedText,
   formatOperationKind,
   formatOperationState,
   formatOperationTitle,
 } from "../operation-labels";
+import { formatVersionLabel } from "../update-check";
 import type { OperationItem, RouteId } from "../types";
 import { EmptyState, PageHeader } from "../ui/primitives";
 
@@ -271,9 +273,11 @@ export function ActivityPage({
                   lang={uiLang}
                   successDetail={
                     op.state === "success"
-                      ? en
-                        ? `${opKindLabel} completed.`
-                        : `${opKindLabel}已完成。`
+                      ? op.kind === "update" && op.step === "already_current"
+                        ? en
+                          ? `You're on the latest version${formatVersionLabel(op.asset_id) ? ` (${formatVersionLabel(op.asset_id)})` : ""}`
+                          : `已是最新版本${formatVersionLabel(op.asset_id) ? ` ${formatVersionLabel(op.asset_id)}` : ""}`
+                        : formatOperationCompletedText(opKindLabel, uiLang)
                       : undefined
                   }
                 />

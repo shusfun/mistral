@@ -596,7 +596,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	if st := a.root().ensureTranslationStore(); st != nil {
 		storeStat = st.Status()
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"status":                s,
 		"settings":              c,
 		"channels":              channelViews,
@@ -614,13 +614,18 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"operations":            ops,
 		"platform":              runtime.GOOS + "/" + runtime.GOARCH,
 		"version":               Version,
+		"instance":              a.instance(),
 		"model_revision":        revision,
 		"deployment_revision":   fingerprint,
 		"deployments":           views,
 		"endpoint":              "http://" + a.addr,
 		"selected_backend":      selectedBackend,
 		"update_result":         updateResult,
-	})
+	}
+	if UpdateRepository != "" {
+		resp["update_release_url"] = "https://github.com/" + UpdateRepository + "/releases/latest"
+	}
+	writeJSON(w, 200, resp)
 }
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	var v struct {
@@ -820,6 +825,8 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 			"cold_start_fastlane": fastlane,
 			"cache_fallback_any":  fallbackAny,
 			"route_health":        a.root().routeHealthSnapshot(),
+			"instance":            a.instance(),
+			"version":             Version,
 		})
 		curPayload := string(b)
 		if curPayload != lastPayload {

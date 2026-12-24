@@ -1,5 +1,6 @@
 import { formatBytes, normalizeUiLang } from "@shared/design-system/errors";
 import type { OperationItem } from "./types";
+import { formatVersionLabel } from "./update-check";
 
 export interface OperationLabelPair {
   zh: string;
@@ -34,6 +35,7 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   starting: { zh: "正在启动", en: "Starting" },
   ready_to_restart: { zh: "已就绪，等待重启", en: "Ready to restart" },
   update_ready: { zh: "更新包已就绪，等待重启", en: "Update ready, awaiting restart" },
+  already_current: { zh: "已是最新版本", en: "Already up to date" },
   ready: { zh: "已就绪", en: "Ready" },
 };
 
@@ -58,6 +60,20 @@ export function formatOperationKind(
 }
 
 /**
+ * 拼接任务完成文案。中文里若任务名以 ASCII 字符结尾（如「更新 mistral」），与「已完成。」之间补空格。
+ */
+export function formatOperationCompletedText(
+  kindLabel: string,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  const label = kindLabel.trim();
+  if (en) return `${label} completed.`;
+  const needsSpace = /[A-Za-z0-9]$/.test(label);
+  return needsSpace ? `${label} 已完成。` : `${label}已完成。`;
+}
+
+/**
  * 为任务记录生成展示标题。
  * install 且 asset_kind === "engine" 而 asset_id 为空时，补齐「推理运行时」对象名。
  */
@@ -74,7 +90,10 @@ export function formatOperationTitle(
       : "下载与安装 · 推理运行时";
   }
   const kindLabel = formatOperationKind(op.kind, uiLang);
-  const target = assetId || (op.deployment_id || "").trim();
+  const target =
+    op.kind === "update" && assetId
+      ? formatVersionLabel(assetId)
+      : assetId || (op.deployment_id || "").trim();
   return target ? `${kindLabel} · ${target}` : kindLabel;
 }
 

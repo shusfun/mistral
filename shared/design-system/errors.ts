@@ -1092,6 +1092,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "当前为本地开发构建，未配置在线自更新仓库（正式发行版才启用自更新）。",
     en: "Self-update repository is not configured in this development build.",
   },
+  updater_unavailable: {
+    zh: "更新组件暂时不可用，请重启 mistral 后重试。",
+    en: "The updater is temporarily unavailable. Restart mistral and try again.",
+  },
   update_key_unconfigured: {
     zh: "当前构建未内置更新签名公钥，无法执行签名自更新。",
     en: "Update verification public key is not configured in this build.",

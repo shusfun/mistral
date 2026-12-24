@@ -287,7 +287,9 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       },
       operations: [...(state.operations || []), ...mockOperations],
       platform: "windows/amd64",
-      version: "0.2.3",
+      version: state.scenario.startsWith("ops_v6_") ? "v0.2.4" : "0.2.3",
+      instance: "mock-inst-1",
+      ...(state.updateReleaseUrl ? { update_release_url: state.updateReleaseUrl } : {}),
       model_revision: hasModel ? installed[0]?.version || "mock" : "",
       deployment_revision: "mock",
       deployments: state.deployments || [],
@@ -656,16 +658,17 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
     }
 
     if (path === "/api/v1/update/check" && method === "POST" && isOpsScenario()) {
+      const currentVer = state.scenario.startsWith("ops_v6_") ? "v0.2.4" : "0.2.3";
       const upd = state.updateAvailable;
       if (upd) {
         send(res, 200, {
-          current: "0.2.3",
+          current: currentVer,
           available: true,
           notes: upd.notes,
           manifest: { version: upd.version, notes: upd.notes },
         });
       } else {
-        send(res, 200, { current: "0.2.3", available: false, notes: "" });
+        send(res, 200, { current: currentVer, available: false, notes: "" });
       }
       return true;
     }

@@ -33,12 +33,21 @@ func (a *App) manifest(ctx context.Context) (update.Manifest, error) {
 	return a.UpdateManifest(ctx)
 }
 
+var (
+	updateManifestURL string
+	updateHTTPClient  *http.Client
+)
+
 // UpdateManifest is shared by native and HTTP update entry points.
 func (a *App) UpdateManifest(ctx context.Context) (update.Manifest, error) {
 	if UpdateRepository == "" {
 		return update.Manifest{}, fmt.Errorf("update_repository_unconfigured")
 	}
-	m, err := update.FetchSignedSources(ctx, nil, "https://github.com/"+UpdateRepository+"/releases/latest/download/release-manifest.json", UpdatePublicKey, a.Mirrors())
+	manifestURL := updateManifestURL
+	if manifestURL == "" {
+		manifestURL = "https://github.com/" + UpdateRepository + "/releases/latest/download/release-manifest.json"
+	}
+	m, err := update.FetchSignedSources(ctx, updateHTTPClient, manifestURL, UpdatePublicKey, a.Mirrors())
 	if err != nil {
 		return m, err
 	}
@@ -201,7 +210,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			return errors.New(code)
 		}
 		if !update.IsNewer(Version, m.Version) {
-			return fmt.Errorf("already_current")
+			return ErrAlreadyCurrent
 		}
 		var asset update.Asset
 		for _, as := range m.Assets {

@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import {
   Badge,
   Button,
@@ -9,6 +10,7 @@ import {
   resolveError,
 } from "@shared/design-system";
 import {
+  formatOperationCompletedText,
   formatOperationProgress,
   formatOperationState,
 } from "../operation-labels";
@@ -20,6 +22,7 @@ export interface OperationProgressProps {
   onCancel?: () => void;
   onRetry?: () => void;
   onRestart?: () => void;
+  action?: ComponentChildren;
   compact?: boolean;
   hideHeader?: boolean;
   lang?: string | null;
@@ -37,6 +40,7 @@ export function OperationProgress({
   onCancel,
   onRetry,
   onRestart,
+  action,
   compact = false,
   hideHeader = false,
   lang,
@@ -147,7 +151,7 @@ export function OperationProgress({
     const line =
       successDetail ||
       op.detail ||
-      (en ? `${kindLabel} completed.` : `${kindLabel}已完成。`);
+      formatOperationCompletedText(kindLabel, uiLang);
     return (
       <div class={rootClass} data-state="success" role="status">
         <div class="op-progress-head">
@@ -233,7 +237,9 @@ export function OperationProgress({
           ) : null}
           <div class="op-progress-error-text">{errorMessage}</div>
         </div>
-        {onRetry ? (
+        {action ? (
+          action
+        ) : onRetry ? (
           <Button
             size="sm"
             variant={isInterrupted ? "secondary" : "primary"}
