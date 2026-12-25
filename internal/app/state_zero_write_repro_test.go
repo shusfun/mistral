@@ -37,7 +37,6 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 	state := persistedState{
 		Config: Config{
 			Theme:             "system",
-			Token:             protTok,
 			Backend:           "cpu",
 			Model:             "fixture.gguf",
 			ModelVersion:      "rev",
@@ -64,8 +63,23 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 	if err := os.WriteFile(statePath, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	secretsRaw, err := json.MarshalIndent(persistedSecrets{
+		Schema:          secretsSchemaVersion,
+		Token:           protTok,
+		ExtensionTokens: []ExtensionGrant{},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(dir, secretsFileName)
+	if err := os.WriteFile(secretsPath, secretsRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	past := time.Now().Add(-5 * time.Second).Truncate(time.Second)
 	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(secretsPath, past, past); err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,15 +128,15 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Missing defaults (Theme, TranslateRouting, CloudServiceType, DefaultTargetLang,
-	// CacheBudgetBytes, ModelVersion) and absolute path inside dataDir.
-	state := persistedState{
-		Config: Config{
-			Token:       protTok,
-			Backend:     "cpu",
-			Model:       "legacy.gguf",
-			IdleMinutes: pluginDefaultIdleMinutes,
+	// CacheBudgetBytes, ModelVersion), legacy token in state.json, and absolute path inside dataDir.
+	state := map[string]any{
+		"config": map[string]any{
+			"token":        protTok,
+			"backend":      "cpu",
+			"model":        "legacy.gguf",
+			"idle_minutes": pluginDefaultIdleMinutes,
 		},
-		Installed: []Installed{
+		"installed": []Installed{
 			{Asset: catalog.Asset{Kind: "model", ID: "legacy.gguf", Version: "v1", Format: "gguf"}, Path: absModel},
 		},
 	}

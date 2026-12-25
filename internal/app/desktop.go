@@ -88,16 +88,9 @@ func ConnectExisting(addr, dir string, quit, pluginMode bool) error {
 	if err != nil {
 		return err
 	}
-	persisted, err := loadPersistedFileForMode(resolvedDir+"/state.json", pluginMode)
+	token, err := loadSecretsTokenForConnect(resolvedDir, pluginMode)
 	if err != nil {
-		// Fall back to .bak if primary state is mid-recovery
-		persisted, err = loadPersistedFileForMode(resolvedDir+"/state.json.bak", pluginMode)
-		if err != nil {
-			return err
-		}
-	}
-	if persisted.Config.Token == "" {
-		return errors.New("invalid_token")
+		return err
 	}
 
 	rec, recErr := readInstanceRecord(resolvedDir)
@@ -118,7 +111,7 @@ func ConnectExisting(addr, dir string, quit, pluginMode bool) error {
 	var lastErr error
 	for _, cand := range candidates {
 		// When falling back to user-supplied addr without matching rec.Addr, still require expectedInstance if known.
-		if e := verifyAndNotifyInstance(c, cand, expectedInstance, persisted.Config.Token, quit); e == nil {
+		if e := verifyAndNotifyInstance(c, cand, expectedInstance, token, quit); e == nil {
 			return nil
 		} else {
 			lastErr = e

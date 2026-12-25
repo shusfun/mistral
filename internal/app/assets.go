@@ -215,18 +215,7 @@ func (a *App) exportDiagnostics() any {
 		}
 		b := make([]byte, 64<<10)
 		n, _ := f.Read(b)
-		logs = strings.ReplaceAll(string(b[:n]), a.config.Token, "[redacted]")
-		if a.config.CloudAPIKey != "" {
-			logs = strings.ReplaceAll(logs, a.config.CloudAPIKey, "[redacted]")
-		}
-		if a.config.DeepLKey != "" {
-			logs = strings.ReplaceAll(logs, a.config.DeepLKey, "[redacted]")
-		}
-		for _, g := range a.config.ExtensionTokens {
-			if g.Token != "" {
-				logs = strings.ReplaceAll(logs, g.Token, "[redacted]")
-			}
-		}
+		logs = a.redactSecretsLocked(string(b[:n]))
 	}
 	return map[string]any{"version": Version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "status": a.state, "operations": a.operations, "logs": logs}
 }

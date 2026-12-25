@@ -379,8 +379,7 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) managerLogs(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
-	tok := a.config.Token
-	ck := a.config.CloudAPIKey
+	secrets := a.secretValuesLocked()
 	a.mu.Unlock()
 	logs := ""
 	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
@@ -390,13 +389,7 @@ func (a *App) managerLogs(w http.ResponseWriter, _ *http.Request) {
 			_, _ = f.Seek(-(64 << 10), io.SeekEnd)
 		}
 		b, _ := io.ReadAll(io.LimitReader(f, 64<<10))
-		logs = string(b)
-		if tok != "" {
-			logs = strings.ReplaceAll(logs, tok, "[redacted]")
-		}
-		if ck != "" {
-			logs = strings.ReplaceAll(logs, ck, "[redacted]")
-		}
+		logs = redactSecretValues(string(b), secrets)
 	}
 	writeJSON(w, 200, map[string]string{"logs": logs})
 }

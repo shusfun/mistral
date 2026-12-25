@@ -51,12 +51,12 @@ func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 	testKeychainMu.Unlock()
 
 	dir := t.TempDir()
-	state := persistedState{
-		Config: Config{
-			Token:       "keychain:" + tokenAcct,
-			CloudAPIKey: "keychain:" + cloudAcct,
-			Backend:     "cpu",
-			IdleMinutes: 10,
+	state := map[string]any{
+		"config": map[string]any{
+			"token":         "keychain:" + tokenAcct,
+			"cloud_api_key": "keychain:" + cloudAcct,
+			"backend":       "cpu",
+			"idle_minutes":  10,
 		},
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
@@ -139,17 +139,17 @@ func TestDarwinKeychainLockedVsNotFoundAndGracefulReset(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	state := persistedState{
-		Config: Config{
-			Token:       "keychain:" + tokenAcct,
-			CloudAPIKey: "keychain:" + cloudAcct,
-			ExtensionTokens: []ExtensionGrant{{
+	state := map[string]any{
+		"config": map[string]any{
+			"token":         "keychain:" + tokenAcct,
+			"cloud_api_key": "keychain:" + cloudAcct,
+			"extension_tokens": []ExtensionGrant{{
 				ID:          "g1",
 				ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
 				Token:       "keychain:" + extAcct,
 			}},
-			Backend:     "cpu",
-			IdleMinutes: 10,
+			"backend":      "cpu",
+			"idle_minutes": 10,
 		},
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")

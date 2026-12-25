@@ -15,7 +15,13 @@ test("berth-plugin.json matches O6-H design section 2", () => {
   assert.ok(Array.isArray(m.permissions));
   assert.ok(m.permissions.includes("services:run"));
   assert.ok(m.permissions.includes("legacy:adopt"));
-  assert.deepEqual(m.secrets, ["data/state.json", "data/state.json.bak"]);
+  assert.deepEqual(m.secrets, [
+    "data/secrets.json",
+    "data/secrets.json.bak",
+    "data/secrets.json.*.tmp",
+    "data/plugin-manage.key",
+    "data/plugin-manage.key.*.tmp",
+  ]);
 
   assert.ok(Array.isArray(m.services) && m.services.length === 1);
   const svc = m.services[0];

@@ -43,7 +43,7 @@ type Config struct {
 	Theme                 string           `json:"theme"`
 	Deployments           []Deployment     `json:"deployments,omitempty"`
 	Tuning                Tuning           `json:"tuning"`
-	Token                 string           `json:"token"`
+	Token                 string           `json:"-"`
 	Language              string           `json:"language"`
 	Backend               string           `json:"backend"`
 	Model                 string           `json:"model"`
@@ -61,16 +61,16 @@ type Config struct {
 	HighestSeenVersion    string           `json:"highest_seen_version,omitempty"`
 	UpdateReleaseEpoch    int              `json:"update_release_epoch,omitempty"`
 	CloudAPIURL           string           `json:"cloud_api_url,omitempty"`
-	CloudAPIKey           string           `json:"cloud_api_key,omitempty"`
+	CloudAPIKey           string           `json:"-"`
 	CloudModel            string           `json:"cloud_model,omitempty"`
 	CloudServiceType      string           `json:"cloud_service_type,omitempty"`
 	DeepLURL              string           `json:"deepl_url,omitempty"`
-	DeepLKey              string           `json:"deepl_key,omitempty"`
+	DeepLKey              string           `json:"-"`
 	DailyRequestLimit     int64            `json:"daily_request_limit,omitempty"`
 	DailyTokenLimit       int64            `json:"daily_token_limit,omitempty"`
 	DefaultTargetLang     string           `json:"default_target_lang,omitempty"`
 	CacheBudgetBytes      int64            `json:"cache_budget_bytes,omitempty"`
-	ExtensionTokens       []ExtensionGrant `json:"extension_tokens,omitempty"`
+	ExtensionTokens       []ExtensionGrant `json:"-"`
 	TranslateRouting      string           `json:"translate_routing,omitempty"`
 	ScreenshotHotkey      string           `json:"screenshot_hotkey,omitempty"`
 	LaunchAtLogin         bool             `json:"launch_at_login,omitempty"`
@@ -139,6 +139,7 @@ type App struct {
 	taskStart                sync.Mutex
 	resourceQueue            chan struct{}
 	addr, dataDir, statePath string
+	secretsPath              string
 	config                   Config
 	state                    State
 	installed                []Installed
@@ -163,8 +164,10 @@ type App struct {
 	pluginBootstrapKey       string
 	reauthRequired           bool
 	reauthReason             string
-	lastSavedHash            [32]byte
-	hasSavedHash             bool
+	lastStateHash            [32]byte
+	hasStateHash             bool
+	lastSecretsHash          [32]byte
+	hasSecretsHash           bool
 	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
@@ -220,6 +223,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		addr:          addr,
 		dataDir:       dir,
 		statePath:     filepath.Join(dir, "state.json"),
+		secretsPath:   filepath.Join(dir, secretsFileName),
 		cancels:       map[string]context.CancelFunc{},
 		deployments:   map[string]*App{},
 		exchangeCodes: map[string]exchangeTicket{},
@@ -234,13 +238,13 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	a.resourceQueue = make(chan struct{}, 1)
 	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: defaultIdle, TranslateRouting: "local-first"}
 
-	credRec, loadedHash, hasLoadedHash, pathsChanged, err := a.loadInitialState(dir, pluginMode)
+	loaded, err := a.loadInitialState(dir, pluginMode)
 	if err != nil {
 		return nil, err
 	}
-	if credRec.reset {
+	if loaded.credRec.reset {
 		a.reauthRequired = true
-		a.reauthReason = credRec.reason
+		a.reauthReason = loaded.credRec.reason
 	}
 	a.applyConfigDefaults()
 	a.restoreDeployments()
@@ -251,15 +255,40 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		}
 	}
 	cleanupStartupStaging(dir)
-	currentHash, hashErr := a.stateDigest(a.config, a.installed, a.operations)
-	needsSave := a.freshState || a.recoveredFromBackup || pathsChanged || credRec.reset || !hasLoadedHash || hashErr != nil || loadedHash != currentHash
-	if needsSave {
-		if err = a.save(); err != nil {
+
+	// Non-reversible 3-step startup persistence (O6-MS2):
+	// Step 1: Write secrets.json first (and .bak if valid previous exists).
+	currentSecHash, secHashErr := secretsDigest(secretsFromConfig(a.config))
+	secretsNeedsSave := !loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
+		loaded.secretsMigrated || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash
+	if secretsNeedsSave {
+		if err = a.saveSecretsLocked(); err != nil {
 			return nil, err
 		}
 	} else {
-		a.lastSavedHash = currentHash
-		a.hasSavedHash = true
+		a.lastSecretsHash = currentSecHash
+		a.hasSecretsHash = true
+	}
+
+	// Step 2: Atomically rewrite sanitized state.json (never carrying secret keys).
+	// If the previous state.json on disk still holds legacy secret keys, skip copying it to state.json.bak.
+	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations)
+	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged || loaded.legacyStateHadSecrets ||
+		!loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
+	if stateNeedsSave {
+		if err = a.saveStateLocked(!loaded.legacyStateHadSecrets); err != nil {
+			return nil, err
+		}
+	} else {
+		a.lastStateHash = currentStateHash
+		a.hasStateHash = true
+	}
+
+	// Step 3: If state.json.bak held legacy secret keys, overwrite it atomically with sanitized state.json.
+	if loaded.legacyBakHadSecrets {
+		if err = a.overwriteStateBackupWithSanitized(); err != nil {
+			return nil, err
+		}
 	}
 	if pluginMode {
 		if err = a.ensurePluginBootstrapKey(); err != nil {

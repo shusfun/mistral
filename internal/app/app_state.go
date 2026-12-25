@@ -18,104 +18,131 @@ type credentialRecovery struct {
 	reason string
 }
 
+type initialLoadResult struct {
+	credRec                    credentialRecovery
+	stateHash                  [32]byte
+	hasStateHash               bool
+	secretsHash                [32]byte
+	hasSecretsHash             bool
+	hasSecretsFile             bool
+	secretsRecoveredFromBackup bool
+	secretsFilledFromLegacy    bool
+	secretsMigrated            bool
+	legacyStateHadSecrets      bool
+	legacyBakHadSecrets        bool
+	pathsChanged               bool
+}
+
 func loadPersistedFile(path string) (persistedState, error) {
 	return loadPersistedFileForMode(path, false)
 }
 
-func loadPersistedFileForMode(path string, pluginMode bool) (persistedState, error) {
-	out, _, _, err := loadPersistedFileDetailed(path, pluginMode)
+func loadPersistedFileForMode(path string, _ bool) (persistedState, error) {
+	out, _, err := loadPersistedStateRaw(path)
 	return out, err
 }
 
-func loadPersistedFileDetailed(path string, pluginMode bool) (persistedState, []byte, credentialRecovery, error) {
+func loadPersistedStateRaw(path string) (persistedState, []byte, error) {
 	var out persistedState
-	var rec credentialRecovery
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return out, nil, rec, err
+		return out, nil, err
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
-		return out, nil, rec, errors.New("state_file_empty")
+		return out, nil, errors.New("state_file_empty")
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
-		return out, nil, rec, err
+		return out, nil, err
 	}
-	noteReset := func(field string, cause error) {
-		rec.reset = true
-		if rec.reason == "" {
-			rec.reason = cause.Error()
-		}
-		slog.Warn("credentials.unreadable_reset", "field", field, "reason", cause.Error(), "plugin_mode", pluginMode)
-	}
-	tok, _, err := unprotectSecretForMode(out.Config.Token, pluginMode)
-	if err != nil {
-		noteReset("token", err)
-		tok = ""
-	}
-	cloudKey, _, err := unprotectSecretForMode(out.Config.CloudAPIKey, pluginMode)
-	if err != nil {
-		noteReset("cloud_api_key", err)
-		cloudKey = ""
-	}
-	deeplKey, _, err := unprotectSecretForMode(out.Config.DeepLKey, pluginMode)
-	if err != nil {
-		noteReset("deepl_key", err)
-		deeplKey = ""
-	}
-	keptTokens := make([]ExtensionGrant, 0, len(out.Config.ExtensionTokens))
-	for i := range out.Config.ExtensionTokens {
-		et, _, err := unprotectSecretForMode(out.Config.ExtensionTokens[i].Token, pluginMode)
-		if err != nil {
-			noteReset("extension_token", err)
-			continue
-		}
-		out.Config.ExtensionTokens[i].Token = et
-		keptTokens = append(keptTokens, out.Config.ExtensionTokens[i])
-	}
-	out.Config.ExtensionTokens = keptTokens
-	out.Config.Token = tok
-	out.Config.CloudAPIKey = cloudKey
-	out.Config.DeepLKey = deeplKey
-	return out, b, rec, nil
+	return out, b, nil
 }
 
-func (a *App) loadInitialState(dir string, pluginMode bool) (credRec credentialRecovery, loadedHash [32]byte, hasLoadedHash, pathsChanged bool, err error) {
-	d, _, rec, loadErr := loadPersistedFileDetailed(a.statePath, pluginMode)
-	if loadErr == nil {
-		credRec = rec
+func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, error) {
+	var res initialLoadResult
+	var legacy rawLegacySecrets
+
+	// 1. Read state.json (fallback to state.json.bak if corrupt/empty), checking legacy secret key presence.
+	d, rawState, loadErr := loadPersistedStateRaw(a.statePath)
+	switch {
+	case loadErr == nil:
+		legacy = extractRawLegacySecrets(rawState)
+		res.legacyStateHadSecrets = legacy.presence.any()
 		if sum, sumErr := a.stateDigest(d.Config, d.Installed, d.Operations); sumErr == nil {
-			loadedHash = sum
-			hasLoadedHash = true
+			res.stateHash = sum
+			res.hasStateHash = true
 		}
 		if resolvePersistedPaths(&d, dir) {
-			pathsChanged = true
+			res.pathsChanged = true
 			slog.Info("state.paths_remapped", "data_dir", dir)
 		}
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
-		return credRec, loadedHash, hasLoadedHash, pathsChanged, nil
-	}
-	if os.IsNotExist(loadErr) {
+	case os.IsNotExist(loadErr):
 		a.freshState = true
-		return credRec, loadedHash, false, false, nil
+	default:
+		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
+		bak, rawBak, bakErr := loadPersistedStateRaw(a.statePath + ".bak")
+		if bakErr != nil {
+			return res, fmt.Errorf("state_corrupt: %w", loadErr)
+		}
+		legacy = extractRawLegacySecrets(rawBak)
+		if resolvePersistedPaths(&bak, dir) {
+			res.pathsChanged = true
+			slog.Info("state.paths_remapped", "data_dir", dir)
+		}
+		slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", loadErr)
+		a.config = bak.Config
+		a.installed = bak.Installed
+		a.operations = bak.Operations
+		a.recoveredFromBackup = true
 	}
-	// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
-	bak, _, bakRec, bakErr := loadPersistedFileDetailed(a.statePath+".bak", pluginMode)
-	if bakErr != nil {
-		return credRec, loadedHash, false, false, fmt.Errorf("state_corrupt: %w", loadErr)
+
+	// Separately inspect state.json.bak for any residual legacy secret keys.
+	res.legacyBakHadSecrets = fileConfigHasLegacySecrets(a.statePath + ".bak")
+
+	// 2. Read secrets.json (fallback to secrets.json.bak if corrupt/empty/unsupported schema).
+	var sec loadedSecrets
+	secLoaded, secErr := loadSecretsFileDetailed(a.secretsPath, pluginMode)
+	if secErr == nil {
+		sec = secLoaded
+		res.hasSecretsFile = true
+		if sum, sumErr := secretsDigest(sec.data); sumErr == nil {
+			res.secretsHash = sum
+			res.hasSecretsHash = true
+		}
+	} else if !os.IsNotExist(secErr) {
+		bakSec, bakSecErr := loadSecretsFileDetailed(a.secretsPath+".bak", pluginMode)
+		if bakSecErr == nil {
+			slog.Warn("secrets.recovered_from_backup", "path", a.secretsPath, "cause", secErr)
+			sec = bakSec
+			res.hasSecretsFile = true
+			res.secretsRecoveredFromBackup = true
+		} else {
+			slog.Warn("secrets.unreadable_reset", "path", a.secretsPath, "cause", secErr)
+			res.credRec.reset = true
+			res.credRec.reason = secErr.Error()
+		}
 	}
-	credRec = bakRec
-	if resolvePersistedPaths(&bak, dir) {
-		pathsChanged = true
-		slog.Info("state.paths_remapped", "data_dir", dir)
+
+	// 3. Merge secrets with strict precedence: secrets.json wins over stale legacy state.json.
+	merged, rec, migrated, filledFromLegacy := mergeSecretsWithLegacy(sec, res.hasSecretsFile, legacy, pluginMode)
+	if rec.reset {
+		res.credRec.reset = true
+		if res.credRec.reason == "" {
+			res.credRec.reason = rec.reason
+		}
 	}
-	slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", loadErr)
-	a.config = bak.Config
-	a.installed = bak.Installed
-	a.operations = bak.Operations
-	a.recoveredFromBackup = true
-	return credRec, loadedHash, false, pathsChanged, nil
+	res.secretsMigrated = migrated
+	res.secretsFilledFromLegacy = filledFromLegacy
+
+	if res.hasSecretsFile || filledFromLegacy {
+		a.config.Token = merged.Token
+		a.config.CloudAPIKey = merged.CloudAPIKey
+		a.config.DeepLKey = merged.DeepLKey
+		a.config.ExtensionTokens = merged.ExtensionTokens
+	}
+	return res, nil
 }
 
 func (a *App) applyConfigDefaults() {
@@ -162,12 +189,10 @@ func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
 }
 
 func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation) ([32]byte, error) {
-	cfgCopy := cfg
-	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), cfg.ExtensionTokens...)
 	installedCopy := append([]Installed(nil), installed...)
 	opsCopy := append([]Operation(nil), ops...)
 	payload := persistedState{
-		Config:     cfgCopy,
+		Config:     cfg,
 		Installed:  installedCopy,
 		Operations: opsCopy,
 	}
@@ -185,14 +210,19 @@ func (a *App) save() error {
 	}
 	a.persist.Lock()
 	defer a.persist.Unlock()
+	if err := a.saveSecretsLocked(); err != nil {
+		return err
+	}
+	return a.saveStateLocked(true)
+}
+
+func (a *App) saveStateLocked(backupPrev bool) error {
 	a.mu.Lock()
 	cfgCopy := a.config
-	pluginMode := a.pluginMode
-	cfgCopy.ExtensionTokens = append([]ExtensionGrant(nil), a.config.ExtensionTokens...)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
-	prevHash := a.lastSavedHash
-	hasPrevHash := a.hasSavedHash
+	prevHash := a.lastStateHash
+	hasPrevHash := a.hasStateHash
 	a.mu.Unlock()
 
 	plainSum, err := a.stateDigest(cfgCopy, installedCopy, opsCopy)
@@ -204,29 +234,6 @@ func (a *App) save() error {
 			return nil
 		}
 	}
-
-	protTok, err := protectSecretForMode(cfgCopy.Token, pluginMode)
-	if err != nil {
-		return err
-	}
-	protCloud, err := protectSecretForMode(cfgCopy.CloudAPIKey, pluginMode)
-	if err != nil {
-		return err
-	}
-	protDeepL, err := protectSecretForMode(cfgCopy.DeepLKey, pluginMode)
-	if err != nil {
-		return err
-	}
-	for i := range cfgCopy.ExtensionTokens {
-		pt, err := protectSecretForMode(cfgCopy.ExtensionTokens[i].Token, pluginMode)
-		if err != nil {
-			return err
-		}
-		cfgCopy.ExtensionTokens[i].Token = pt
-	}
-	cfgCopy.Token = protTok
-	cfgCopy.CloudAPIKey = protCloud
-	cfgCopy.DeepLKey = protDeepL
 
 	payload := persistedState{
 		Config:     cfgCopy,
@@ -244,23 +251,38 @@ func (a *App) save() error {
 	if err = writeSyncedFile(tmp, b, 0600); err != nil {
 		return err
 	}
-	// Preserve previous valid state.json as .bak before atomic replacement (M-S01).
-	if prev, readErr := os.ReadFile(a.statePath); readErr == nil && len(bytes.TrimSpace(prev)) > 0 {
-		var check map[string]any
-		if json.Unmarshal(prev, &check) == nil {
-			bakTmp := fmt.Sprintf("%s.%s.bak.tmp", a.statePath, randomToken()[:12])
-			if writeSyncedFile(bakTmp, prev, 0600) == nil {
-				_ = safefs.Rename(bakTmp, a.statePath+".bak")
+	// Preserve previous valid (non-legacy) state.json as .bak before atomic replacement (M-S01).
+	if backupPrev {
+		if prev, readErr := os.ReadFile(a.statePath); readErr == nil && len(bytes.TrimSpace(prev)) > 0 {
+			var check map[string]any
+			if json.Unmarshal(prev, &check) == nil {
+				bakTmp := fmt.Sprintf("%s.%s.bak.tmp", a.statePath, randomToken()[:12])
+				if writeSyncedFile(bakTmp, prev, 0600) == nil {
+					_ = safefs.Rename(bakTmp, a.statePath+".bak")
+				}
+				_ = safefs.Remove(bakTmp)
 			}
-			_ = safefs.Remove(bakTmp)
 		}
 	}
 	if err = safefs.Rename(tmp, a.statePath); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.lastSavedHash = plainSum
-	a.hasSavedHash = true
+	a.lastStateHash = plainSum
+	a.hasStateHash = true
 	a.mu.Unlock()
 	return nil
+}
+
+func (a *App) overwriteStateBackupWithSanitized() error {
+	b, err := os.ReadFile(a.statePath)
+	if err != nil {
+		return err
+	}
+	bakTmp := fmt.Sprintf("%s.%s.bak.tmp", a.statePath, randomToken()[:12])
+	defer func() { _ = safefs.Remove(bakTmp) }()
+	if err := writeSyncedFile(bakTmp, b, 0600); err != nil {
+		return err
+	}
+	return safefs.Rename(bakTmp, a.statePath+".bak")
 }

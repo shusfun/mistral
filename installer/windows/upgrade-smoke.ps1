@@ -45,8 +45,14 @@ function Stop-Manager($p, [string]$exe) {
   if (!$p.WaitForExit(10000)) { $p.Kill(); throw 'Manager did not stop' }
 }
 function Read-Token {
-  $state = Get-Content (Join-Path $dataRoot 'state.json') -Raw | ConvertFrom-Json
-  $token = $state.config.token
+  $secretsPath = Join-Path $dataRoot 'secrets.json'
+  if (Test-Path -LiteralPath $secretsPath) {
+    $secrets = Get-Content $secretsPath -Raw | ConvertFrom-Json
+    $token = $secrets.token
+  } else {
+    $state = Get-Content (Join-Path $dataRoot 'state.json') -Raw | ConvertFrom-Json
+    $token = $state.config.token
+  }
   if ($token.StartsWith('dpapi:')) {
     return [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($token.Substring(6)), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
   }

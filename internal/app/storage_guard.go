@@ -76,10 +76,16 @@ func writeInstanceRecord(dir, addr, instanceID string) error {
 		return err
 	}
 	target := filepath.Join(dir, "instance.json")
-	if err := os.WriteFile(target+".tmp", b, 0600); err != nil {
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		_ = safefs.Remove(tmp)
 		return err
 	}
-	return safefs.Rename(target+".tmp", target)
+	if err := safefs.Rename(tmp, target); err != nil {
+		_ = safefs.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func readInstanceRecord(dir string) (InstanceRecord, error) {
