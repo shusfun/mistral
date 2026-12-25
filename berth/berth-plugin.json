@@ -13,6 +13,7 @@
   "version": "0.2.0",
   "platforms": ["windows", "darwin"],
   "permissions": ["sidecar:invoke", "services:run", "legacy:adopt"],
+  "secrets": ["data/state.json", "data/state.json.bak"],
   "page": {
     "title": "mistral",
     "file": "page/index.html"
