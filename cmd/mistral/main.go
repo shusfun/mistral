@@ -141,6 +141,111 @@ func validateLoopbackAddr(addr string) error {
 	return nil
 }
 
+type serverDeps struct {
+	newApp          func(addr, dir string) (*app.App, error)
+	newPlugin       func(addr, dir string) (*app.App, error)
+	listen          func(network, address string) (net.Listener, error)
+	connectExisting func(addr, dir string, open bool, pluginMode bool) error
+	acquireLock     func(dir string) (*app.DataDirLock, error)
+}
+
+func defaultServerDeps() serverDeps {
+	return serverDeps{
+		newApp:          app.New,
+		newPlugin:       app.NewPlugin,
+		listen:          net.Listen,
+		connectExisting: app.ConnectExisting,
+		acquireLock:     app.AcquireDataDirLock,
+	}
+}
+
+func runServer(cfg cliConfig, deps serverDeps) error {
+	// Acquire data-directory exclusive lock before touching state.json or listener (M-S10).
+	dataLock, lockErr := deps.acquireLock(cfg.dataDir)
+	if lockErr != nil {
+		if !cfg.noOpen && deps.connectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
+			return nil
+		}
+		slog.Error("data_dir_locked", "error", lockErr)
+		return lockErr
+	}
+	defer dataLock.Release()
+
+	var a *app.App
+	var err error
+	if cfg.pluginMode {
+		a, err = deps.newPlugin(cfg.addr, cfg.dataDir)
+	} else {
+		a, err = deps.newApp(cfg.addr, cfg.dataDir)
+	}
+	if err != nil {
+		slog.Error("初始化 mistral 失败", "error", err)
+		return err
+	}
+	a.AttachLock(dataLock)
+	logFile := a.EnableLogging()
+	defer logFile.Close()
+	if cfg.pluginMode {
+		if cfg.extensionDir != "" {
+			a.SyncBundledExtension(cfg.extensionDir)
+		}
+	} else {
+		a.SyncBundledExtension(cfg.extensionDir)
+		if err := branding.Migrate(app.Version); err != nil {
+			slog.Warn("branding.migration", "error", err)
+		}
+	}
+	defer a.Close()
+	if cfg.language != "" {
+		_ = a.SetLanguage(cfg.language)
+	}
+
+	// Listen strictly after app construction and initialization are complete so
+	// TCP accepts never hang before /healthz is ready to serve.
+	listener, err := deps.listen("tcp", cfg.addr)
+	if err != nil {
+		if !cfg.noOpen && deps.connectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
+			return nil
+		}
+		slog.Error("listen_failed", "error", err)
+		return err
+	}
+	defer listener.Close()
+	// Handle both SIGINT and SIGTERM so engine child processes stop cleanly on logout/shutdown (M-S09).
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case <-signals:
+			a.Close()
+		case <-a.Done():
+		}
+	}()
+	if !cfg.noOpen {
+		if err = desktop.EnsureWebView(a.Language()); err != nil {
+			slog.Error("webview2.failed", "error", err)
+			return err
+		}
+		go func() {
+			if e := a.ServeListener(listener); e != nil {
+				slog.Error("server.failed", "error", e)
+				a.Close()
+			}
+		}()
+		if err = desktop.Run(a, cfg.tray); err != nil {
+			slog.Error("desktop.failed", "error", err)
+			return err
+		}
+		return nil
+	}
+	if err := a.ServeListener(listener); err != nil {
+		slog.Error("mistral 已退出", "error", err)
+		return err
+	}
+	return nil
+}
+
 func main() {
 	var hidden bool
 	if !isPluginModeArg(os.Args[1:]) {
@@ -171,7 +276,7 @@ func main() {
 		os.Exit(2)
 	}
 	safefs.SetPluginMode(cfg.pluginMode)
-	hidden = hidden || cfg.tray
+	cfg.tray = hidden || cfg.tray
 	if cfg.quit {
 		if err := app.QuitExisting(cfg.addr, cfg.dataDir, cfg.pluginMode, 10*time.Second); err != nil {
 			slog.Error("quit_failed", "error", err)
@@ -179,78 +284,7 @@ func main() {
 		}
 		return
 	}
-
-	// Acquire data-directory exclusive lock before touching state.json or listener (M-S10).
-	dataLock, lockErr := app.AcquireDataDirLock(cfg.dataDir)
-	if lockErr != nil {
-		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
-			return
-		}
-		slog.Error("data_dir_locked", "error", lockErr)
-		os.Exit(1)
-	}
-	defer dataLock.Release()
-
-	listener, err := net.Listen("tcp", cfg.addr)
-	if err != nil {
-		if !cfg.noOpen && app.ConnectExisting(cfg.addr, cfg.dataDir, false, cfg.pluginMode) == nil {
-			return
-		}
-		slog.Error("listen_failed", "error", err)
-		os.Exit(1)
-	}
-	defer listener.Close()
-
-	var a *app.App
-	if cfg.pluginMode {
-		a, err = app.NewPlugin(cfg.addr, cfg.dataDir)
-	} else {
-		a, err = app.New(cfg.addr, cfg.dataDir)
-	}
-	if err != nil {
-		slog.Error("初始化 mistral 失败", "error", err)
-		os.Exit(1)
-	}
-	a.AttachLock(dataLock)
-	logFile := a.EnableLogging()
-	defer logFile.Close()
-	if cfg.pluginMode {
-		if cfg.extensionDir != "" {
-			a.SyncBundledExtension(cfg.extensionDir)
-		}
-	} else {
-		a.SyncBundledExtension(cfg.extensionDir)
-		if err := branding.Migrate(app.Version); err != nil {
-			slog.Warn("branding.migration", "error", err)
-		}
-	}
-	defer a.Close()
-	if cfg.language != "" {
-		_ = a.SetLanguage(cfg.language)
-	}
-	// Handle both SIGINT and SIGTERM so engine child processes stop cleanly on logout/shutdown (M-S09).
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	go func() { <-signals; a.Close() }()
-	if !cfg.noOpen {
-		if err = desktop.EnsureWebView(a.Language()); err != nil {
-			slog.Error("webview2.failed", "error", err)
-			os.Exit(1)
-		}
-		go func() {
-			if e := a.ServeListener(listener); e != nil {
-				slog.Error("server.failed", "error", e)
-				a.Close()
-			}
-		}()
-		if err = desktop.Run(a, hidden); err != nil {
-			slog.Error("desktop.failed", "error", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if err := a.ServeListener(listener); err != nil {
-		slog.Error("mistral 已退出", "error", err)
+	if err := runServer(cfg, defaultServerDeps()); err != nil {
 		os.Exit(1)
 	}
 }

@@ -19,9 +19,11 @@ test("berth-plugin.json matches O6-H design section 2", () => {
     "data/secrets.json",
     "data/secrets.json.bak",
     "data/secrets.json.*.tmp",
+    "data/secrets.json.unreadable-*",
     "data/plugin-manage.key",
     "data/plugin-manage.key.*.tmp",
   ]);
+  assert.ok(!m.summary.includes("mistral.rs"), "summary must not expose internal engine jargon");
 
   assert.ok(Array.isArray(m.services) && m.services.length === 1);
   const svc = m.services[0];
@@ -48,7 +50,8 @@ test("berth-plugin.json matches O6-H design section 2", () => {
     value: "InstallDir",
     default: "{localappdata}/Programs/mistral",
   });
-  assert.equal(m.legacy.data.length, 3);
+  assert.equal(m.legacy.data.length, 2);
+  assert.ok(!m.legacy.data.some((d) => d.os === "linux"), "legacy.data must match platforms (windows, darwin)");
   for (const item of m.legacy.data) {
     assert.equal(item.into, "data");
     assert.equal(item.lock, "instance.lock");

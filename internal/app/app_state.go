@@ -14,8 +14,10 @@ import (
 )
 
 type credentialRecovery struct {
-	reset  bool
-	reason string
+	reset         bool
+	reason        string
+	transient     bool
+	pendingReason string
 }
 
 type initialLoadResult struct {
@@ -28,6 +30,12 @@ type initialLoadResult struct {
 	secretsRecoveredFromBackup bool
 	secretsFilledFromLegacy    bool
 	secretsMigrated            bool
+	secretsReadOnly            bool
+	secretsArchived            bool
+	hasPendingSecrets          bool
+	pendingSecrets             persistedSecrets
+	pendingSecretsMask         secretFieldPresence
+	oldKeychainRefs            []legacyKeychainRef
 	legacyStateHadSecrets      bool
 	legacyBakHadSecrets        bool
 	pathsChanged               bool
@@ -107,9 +115,12 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 	if secErr == nil {
 		sec = secLoaded
 		res.hasSecretsFile = true
-		if sum, sumErr := secretsDigest(sec.data); sumErr == nil {
-			res.secretsHash = sum
-			res.hasSecretsHash = true
+		targetSchema := secretsSchemaForMode(pluginMode)
+		if sec.schema == targetSchema && !sec.hasPendingLegacy && !sec.recovery.transient && !sec.recovery.reset {
+			if sum, sumErr := secretsDigestForSchema(sec.data, targetSchema); sumErr == nil {
+				res.secretsHash = sum
+				res.hasSecretsHash = true
+			}
 		}
 	} else if !os.IsNotExist(secErr) {
 		bakSec, bakSecErr := loadSecretsFileDetailed(a.secretsPath+".bak", pluginMode)
@@ -119,6 +130,10 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 			res.hasSecretsFile = true
 			res.secretsRecoveredFromBackup = true
 		} else {
+			if archived, archErr := archiveUnreadableSecrets(a.secretsPath); archErr == nil && archived != "" {
+				res.secretsArchived = true
+				slog.Warn("secrets.archived_unreadable", "path", a.secretsPath, "archive", archived, "cause", secErr)
+			}
 			slog.Warn("secrets.unreadable_reset", "path", a.secretsPath, "cause", secErr)
 			res.credRec.reset = true
 			res.credRec.reason = secErr.Error()
@@ -126,13 +141,26 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 	}
 
 	// 3. Merge secrets with strict precedence: secrets.json wins over stale legacy state.json.
-	merged, rec, migrated, filledFromLegacy := mergeSecretsWithLegacy(sec, res.hasSecretsFile, legacy, pluginMode)
-	if rec.reset {
+	merged, rec, migrated, filledFromLegacy, pending, pendingMask, hasPending, oldRefs := mergeSecretsWithLegacy(sec, res.hasSecretsFile, legacy, pluginMode)
+	if rec.transient {
+		res.credRec.transient = true
+		res.credRec.pendingReason = rec.pendingReason
+		res.secretsReadOnly = true
+	}
+	if rec.reset && !res.secretsReadOnly {
 		res.credRec.reset = true
 		if res.credRec.reason == "" {
 			res.credRec.reason = rec.reason
 		}
 	}
+	if hasPending && pluginMode {
+		res.hasPendingSecrets = true
+		res.pendingSecrets = pending
+		res.pendingSecretsMask = pendingMask
+		res.secretsReadOnly = true
+		res.credRec.pendingReason = credentialsPendingMigrating
+	}
+	res.oldKeychainRefs = oldRefs
 	res.secretsMigrated = migrated
 	res.secretsFilledFromLegacy = filledFromLegacy
 

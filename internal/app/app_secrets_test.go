@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -191,7 +190,7 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 	}
 	a.Close()
 
-	// Verify secrets.json exists, has schema 1 and all 4 keys, and contains no plaintext on Windows/macOS.
+	// Verify secrets.json exists, has schema 2 and all 4 keys as plaintext in plugin mode.
 	secRaw, err := os.ReadFile(secretsPath)
 	if err != nil {
 		t.Fatalf("expected secrets.json after migration: %v", err)
@@ -205,11 +204,21 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 			t.Errorf("secrets.json missing key %q", k)
 		}
 	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		for _, plain := range []string{tokPlain, cloudPlain, deeplPlain, extPlain} {
-			if strings.Contains(string(secRaw), plain) {
-				t.Errorf("secrets.json contains plaintext secret %q", plain)
-			}
+	var secObj persistedSecrets
+	if err := json.Unmarshal(secRaw, &secObj); err != nil {
+		t.Fatalf("unmarshal secrets.json struct: %v", err)
+	}
+	if secObj.Schema != secretsSchemaVersionPlugin {
+		t.Errorf("plugin mode secrets.json schema = %d, want %d", secObj.Schema, secretsSchemaVersionPlugin)
+	}
+	for _, plain := range []string{tokPlain, cloudPlain, deeplPlain, extPlain} {
+		if !strings.Contains(string(secRaw), plain) {
+			t.Errorf("plugin mode secrets.json missing plaintext secret %q", plain)
+		}
+	}
+	for _, prefix := range []string{"keychain:", "dpapi:"} {
+		if strings.Contains(string(secRaw), prefix) {
+			t.Errorf("plugin mode secrets.json unexpectedly kept OS-protected prefix %q", prefix)
 		}
 	}
 

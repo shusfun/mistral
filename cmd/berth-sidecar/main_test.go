@@ -118,8 +118,11 @@ func TestMistralStatusUnhealthyAndUnreachable(t *testing.T) {
 		if res.Running {
 			t.Fatalf("expected running=false on 503, got %+v", res)
 		}
-		if res.Error != "healthz_status_503" {
-			t.Fatalf("error = %q, want healthz_status_503", res.Error)
+		if res.ErrorCode != "healthz_non_ok" || res.Error != "healthz_non_ok" {
+			t.Fatalf("error_code/error = %q/%q, want healthz_non_ok", res.ErrorCode, res.Error)
+		}
+		if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 503 {
+			t.Fatalf("error_params.status = %v, want 503", res.ErrorParams["status"])
 		}
 		if res.Health == nil {
 			t.Fatalf("expected health body to be preserved on 503")
@@ -141,6 +144,54 @@ func TestMistralStatusUnhealthyAndUnreachable(t *testing.T) {
 		}
 		if res.Running || res.Error != "invalid_service_url" {
 			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+	t.Run("unreachable hides raw go error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		deadURL := srv.URL
+		srv.Close()
+
+		sc := newSidecar(func(k string) string {
+			if k == envServiceInferURL {
+				return deadURL
+			}
+			return ""
+		}, nil)
+		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r4","method":"mistral.status"}`+"\n")
+		raw, _ := json.Marshal(resp.Result)
+		var res statusResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("decode result: %v", err)
+		}
+		if res.Running || res.ErrorCode != "service_unreachable" || res.Error != "service_unreachable" {
+			t.Fatalf("unexpected unreachable result: %+v", res)
+		}
+		if strings.Contains(string(raw), "context deadline exceeded") || strings.Contains(string(raw), `Get "http://`) {
+			t.Fatalf("sidecar leaked raw Go HTTP error: %s", raw)
+		}
+	})
+
+	t.Run("passes credentials_pending from healthz", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral","credentials_pending":"keychain_locked"}`))
+		}))
+		defer srv.Close()
+
+		sc := newSidecar(func(k string) string {
+			if k == envServiceInferURL {
+				return srv.URL
+			}
+			return ""
+		}, srv.Client())
+		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r5","method":"mistral.status"}`+"\n")
+		raw, _ := json.Marshal(resp.Result)
+		var res statusResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("decode result: %v", err)
+		}
+		if !res.Running || res.CredentialsPending != "keychain_locked" {
+			t.Fatalf("expected running=true and credentials_pending=keychain_locked, got %+v", res)
 		}
 	})
 }

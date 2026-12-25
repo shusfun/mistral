@@ -3,7 +3,7 @@
   "id": "mistral",
   "name": "mistral",
   "publisher": "shusfun",
-  "summary": "本地模型推理与网页翻译工作台（mistral.rs），按需启动并在空闲时自动释放显存",
+  "summary": "本地模型推理与网页翻译工作台，按需启动并在空闲时自动释放显存",
   "category": "tools",
   "ui": "external",
   "slots": ["plugin_page"],
@@ -17,6 +17,7 @@
     "data/secrets.json",
     "data/secrets.json.bak",
     "data/secrets.json.*.tmp",
+    "data/secrets.json.unreadable-*",
     "data/plugin-manage.key",
     "data/plugin-manage.key.*.tmp"
   ],
@@ -79,8 +80,7 @@
     },
     "data": [
       { "os": "windows", "path": "{appdata}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] },
-      { "os": "darwin", "path": "{app_support}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] },
-      { "os": "linux", "path": "{xdg_config}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] }
+      { "os": "darwin", "path": "{app_support}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] }
     ],
     "links": [
       { "os": "windows", "path": "{localappdata}/mistral/extension", "into": "extension" },

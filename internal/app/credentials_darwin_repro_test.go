@@ -3,12 +3,14 @@
 package app
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func resetTestKeychain(t *testing.T) {
@@ -35,41 +37,45 @@ func sha256Hex(s string) string {
 func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 	resetTestKeychain(t)
 
-	const (
-		oldSvc = "com.shusfun.mistral.credentials"
-		newSvc = "com.shusfun.mistral.plugin.credentials"
-	)
+	const oldSvc = standaloneKeychainService
 	tokenPlain := "tok-legacy-standalone-secret"
 	cloudPlain := "sk-legacy-cloud-key"
 	tokenAcct := sha256Hex(tokenPlain)
 	cloudAcct := sha256Hex(cloudPlain)
 
-	// Seed ONLY the standalone service entry; plugin service is missing.
+	// Seed ONLY the standalone service entry; plugin mode must migrate it in background
+	// to plaintext schema: 2 secrets.json and delete the old keychain entry afterwards.
 	testKeychainMu.Lock()
 	testKeychain[oldSvc+"\x00"+tokenAcct] = tokenPlain
 	testKeychain[oldSvc+"\x00"+cloudAcct] = cloudPlain
 	testKeychainMu.Unlock()
 
 	dir := t.TempDir()
-	state := map[string]any{
-		"config": map[string]any{
-			"token":         "keychain:" + tokenAcct,
-			"cloud_api_key": "keychain:" + cloudAcct,
-			"backend":       "cpu",
-			"idle_minutes":  10,
-		},
+	sec := map[string]any{
+		"schema":           1,
+		"token":            "keychain:" + tokenAcct,
+		"cloud_api_key":    "keychain:" + cloudAcct,
+		"deepl_key":        "",
+		"extension_tokens": []any{},
 	}
-	raw, err := json.MarshalIndent(state, "", "  ")
+	raw, err := json.MarshalIndent(sec, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), raw, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, secretsFileName), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	a, err := NewPlugin("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed to fall back to standalone keychain: %v", err)
+		t.Fatalf("NewPlugin failed to start background migration: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.credentialsPendingReason() == "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 	if a.token() != tokenPlain {
 		a.Close()
@@ -81,22 +87,16 @@ func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 	}
 	a.Close()
 
-	// Verify secrets were re-saved into the plugin service.
+	// Verify old keychain entries were deleted after schema: 2 plaintext persisted.
 	testKeychainMu.Lock()
-	gotNewTok, okTok := testKeychain[newSvc+"\x00"+tokenAcct]
-	gotNewCloud, okCloud := testKeychain[newSvc+"\x00"+cloudAcct]
-	delete(testKeychain, oldSvc+"\x00"+tokenAcct)
-	delete(testKeychain, oldSvc+"\x00"+cloudAcct)
+	_, oldTokExists := testKeychain[oldSvc+"\x00"+tokenAcct]
+	_, oldCloudExists := testKeychain[oldSvc+"\x00"+cloudAcct]
 	testKeychainMu.Unlock()
-
-	if !okTok || gotNewTok != tokenPlain {
-		t.Fatalf("plugin keychain token missing or mismatch: ok=%v got=%q", okTok, gotNewTok)
-	}
-	if !okCloud || gotNewCloud != cloudPlain {
-		t.Fatalf("plugin keychain cloud key missing or mismatch: ok=%v got=%q", okCloud, gotNewCloud)
+	if oldTokExists || oldCloudExists {
+		t.Fatalf("legacy keychain entries still present: tok=%v cloud=%v", oldTokExists, oldCloudExists)
 	}
 
-	// Reloading after deleting legacy entries must still succeed from plugin service.
+	// Reloading after migration succeeds purely from schema: 2 file.
 	b, err := NewPlugin("127.0.0.1:0", dir)
 	if err != nil {
 		t.Fatalf("NewPlugin reload after migration failed: %v", err)
@@ -107,7 +107,7 @@ func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 	}
 }
 
-func TestDarwinKeychainLockedVsNotFoundAndGracefulReset(t *testing.T) {
+func TestDarwinKeychainLockedPreservesSecretsWithoutWipe(t *testing.T) {
 	resetTestKeychain(t)
 	prevErr := testKeychainErr
 	testKeychainErr = map[string]error{}
@@ -117,66 +117,72 @@ func TestDarwinKeychainLockedVsNotFoundAndGracefulReset(t *testing.T) {
 		testKeychainMu.Unlock()
 	})
 
-	const (
-		oldSvc = "com.shusfun.mistral.credentials"
-		newSvc = "com.shusfun.mistral.plugin.credentials"
-	)
 	tokenPlain := "tok-locked-case"
-	cloudPlain := "sk-missing-case"
-	extPlain := "ext-missing-token"
+	cloudPlain := "sk-locked-case"
+	extPlain := "ext-locked-token"
 	tokenAcct := sha256Hex(tokenPlain)
 	cloudAcct := sha256Hex(cloudPlain)
 	extAcct := sha256Hex(extPlain)
 
 	// Simulate errSecInteractionNotAllowed on plugin keychain even though standalone has an entry.
 	testKeychainMu.Lock()
-	testKeychain[oldSvc+"\x00"+tokenAcct] = tokenPlain
-	testKeychainErr[newSvc+"\x00"+tokenAcct] = errCredentialLocked
+	testKeychain[standaloneKeychainService+"\x00"+tokenAcct] = tokenPlain
+	testKeychainErr[pluginKeychainService+"\x00"+tokenAcct] = errCredentialLocked
+	testKeychainErr[pluginKeychainService+"\x00"+cloudAcct] = errCredentialLocked
+	testKeychainErr[pluginKeychainService+"\x00"+extAcct] = errCredentialLocked
 	testKeychainMu.Unlock()
 
-	if _, _, err := unprotectSecretForMode("keychain:"+tokenAcct, true); err != errCredentialLocked {
+	if _, _, _, err := resolveProtectedRef("keychain:"+tokenAcct, true, defaultCredentialHooks()); err != errCredentialLocked {
 		t.Fatalf("expected errCredentialLocked without fallback, got %v", err)
 	}
 
 	dir := t.TempDir()
-	state := map[string]any{
-		"config": map[string]any{
-			"token":         "keychain:" + tokenAcct,
-			"cloud_api_key": "keychain:" + cloudAcct,
-			"extension_tokens": []ExtensionGrant{{
-				ID:          "g1",
-				ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
-				Token:       "keychain:" + extAcct,
-			}},
-			"backend":      "cpu",
-			"idle_minutes": 10,
-		},
+	sec := map[string]any{
+		"schema":        1,
+		"token":         "keychain:" + tokenAcct,
+		"cloud_api_key": "keychain:" + cloudAcct,
+		"deepl_key":     "",
+		"extension_tokens": []ExtensionGrant{{
+			ID:          "g1",
+			ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
+			Token:       "keychain:" + extAcct,
+		}},
 	}
-	raw, err := json.MarshalIndent(state, "", "  ")
+	raw, err := json.MarshalIndent(sec, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), raw, 0600); err != nil {
+	secretsPath := filepath.Join(dir, secretsFileName)
+	if err := os.WriteFile(secretsPath, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Must NOT fail with state_corrupt: regenerates token, clears unreadable secrets, sets reauth_required.
 	a, err := NewPlugin("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed instead of resetting unreadable credentials: %v", err)
+		t.Fatalf("NewPlugin failed on locked keychain: %v", err)
 	}
-	defer a.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := a.credentialsPendingReason(); got != "" && got != credentialsPendingMigrating {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	gotPending := a.credentialsPendingReason()
+	gotReauth := a.reauthRequired
+	a.Close()
 
-	if a.token() == "" || a.token() == tokenPlain {
-		t.Fatalf("expected freshly regenerated token, got %q", a.token())
+	after, err := os.ReadFile(secretsPath)
+	if err != nil {
+		t.Fatalf("read secrets.json: %v", err)
 	}
-	if a.config.CloudAPIKey != "" {
-		t.Fatalf("expected unreadable CloudAPIKey cleared, got %q", a.config.CloudAPIKey)
+	if !bytes.Equal(raw, after) {
+		t.Fatalf("secrets.json modified on locked keychain:\norig=%s\nafter=%s", raw, after)
 	}
-	if len(a.config.ExtensionTokens) != 0 {
-		t.Fatalf("expected unreadable ExtensionTokens dropped, got %+v", a.config.ExtensionTokens)
+	if gotPending != credentialsPendingLocked {
+		t.Fatalf("credentials_pending = %q, want %q", gotPending, credentialsPendingLocked)
 	}
-	if !a.reauthRequired {
-		t.Fatal("expected reauthRequired=true after credential reset")
+	if gotReauth {
+		t.Fatal("reauthRequired must stay false on transient keychain lock")
 	}
 }

@@ -91,12 +91,13 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	a.root().mu.Lock()
 	reauthReq := a.root().reauthRequired
 	reauthReason := a.root().reauthReason
+	credPending := a.root().credentialsPending
 	a.root().mu.Unlock()
 	backendDec := a.getBackendDecision()
 	if backendDec != nil && backendDec.Backend != "" && c.Backend == "auto" {
 		selectedBackend = backendDec.Backend
 	}
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"status":                s,
 		"settings":              c,
 		"has_cloud_key":         hasCloudKey,
@@ -121,7 +122,11 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"backend_decision":      backendDec,
 		"update_result":         updateResult,
 		"plugin_mode":           pluginMode,
-	})
+	}
+	if credPending != "" {
+		out["credentials_pending"] = credPending
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {

@@ -164,6 +164,12 @@ type App struct {
 	pluginBootstrapKey       string
 	reauthRequired           bool
 	reauthReason             string
+	credentialsPending       string
+	secretsReadOnly          bool
+	hasPendingSecrets        bool
+	pendingSecrets           persistedSecrets
+	pendingSecretsMask       secretFieldPresence
+	credMigrateWG            sync.WaitGroup
 	lastStateHash            [32]byte
 	hasStateHash             bool
 	lastSecretsHash          [32]byte
@@ -242,7 +248,16 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if loaded.credRec.reset {
+	if loaded.secretsReadOnly {
+		a.secretsReadOnly = true
+		a.credentialsPending = loaded.credRec.pendingReason
+	}
+	if loaded.hasPendingSecrets {
+		a.hasPendingSecrets = true
+		a.pendingSecrets = loaded.pendingSecrets
+		a.pendingSecretsMask = loaded.pendingSecretsMask
+	}
+	if loaded.credRec.reset && !loaded.secretsReadOnly {
 		a.reauthRequired = true
 		a.reauthReason = loaded.credRec.reason
 	}
@@ -258,16 +273,34 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 
 	// Non-reversible 3-step startup persistence (O6-MS2):
 	// Step 1: Write secrets.json first (and .bak if valid previous exists).
-	currentSecHash, secHashErr := secretsDigest(secretsFromConfig(a.config))
-	secretsNeedsSave := !loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
-		loaded.secretsMigrated || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash
-	if secretsNeedsSave {
-		if err = a.saveSecretsLocked(); err != nil {
-			return nil, err
+	// On transient unreadable errors or pending plugin-mode migration, never overwrite secrets.json.
+	targetSecSchema := secretsSchemaForMode(pluginMode)
+	currentSecHash, secHashErr := secretsDigestForSchema(secretsFromConfig(a.config), targetSecSchema)
+	secretsNeedsSave := !a.secretsReadOnly && (!loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
+		loaded.secretsMigrated || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash)
+	if !a.secretsReadOnly {
+		if secretsNeedsSave {
+			if loaded.credRec.reset && !loaded.secretsArchived {
+				_, _ = archiveUnreadableSecrets(a.secretsPath)
+			}
+			if err = a.saveSecretsLocked(); err != nil {
+				return nil, err
+			}
+			if !pluginMode && len(loaded.oldKeychainRefs) > 0 {
+				hooks := getCredentialHooks()
+				seen := map[legacyKeychainRef]bool{}
+				for _, ref := range loaded.oldKeychainRefs {
+					if seen[ref] {
+						continue
+					}
+					seen[ref] = true
+					_ = hooks.deleteKeychain(ref.svc, ref.account)
+				}
+			}
+		} else {
+			a.lastSecretsHash = currentSecHash
+			a.hasSecretsHash = true
 		}
-	} else {
-		a.lastSecretsHash = currentSecHash
-		a.hasSecretsHash = true
 	}
 
 	// Step 2: Atomically rewrite sanitized state.json (never carrying secret keys).
@@ -294,6 +327,9 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		if err = a.ensurePluginBootstrapKey(); err != nil {
 			return nil, err
 		}
+		if a.hasPendingSecrets {
+			a.startPluginCredentialMigration()
+		}
 	}
 	return a, nil
 }
@@ -315,6 +351,7 @@ func (a *App) AttachLock(lock *DataDirLock) {
 }
 
 func (a *App) token() string        { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
+func (a *App) Done() <-chan struct{} { return a.closed }
 func (a *App) stateSnapshot() State { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
 // SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),

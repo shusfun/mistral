@@ -5,58 +5,86 @@ package app
 import (
 	"encoding/base64"
 	"errors"
-	"golang.org/x/sys/windows"
 	"path/filepath"
 	"strings"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-func protectSecretForMode(plain string, _ bool) (string, error) {
+func useKeychainStore() bool { return false }
+func useDPAPIStore() bool    { return true }
+
+func readKeychainItem(_, _ string) (string, error) {
+	return "", errCredentialNotFound
+}
+
+func writeKeychainItem(_, _, _ string) error {
+	return errors.New("credential_store_unsupported")
+}
+
+func deleteKeychainItem(_, _ string) error {
+	return nil
+}
+
+func protectDPAPIValue(plain string) (string, error) {
 	if plain == "" {
 		return "", nil
 	}
 	if strings.HasPrefix(plain, "dpapi:") {
 		return plain, nil
 	}
-	raw := []byte(plain)
-	in := windows.DataBlob{
-		Size: uint32(len(raw)),
-		Data: &raw[0],
-	}
-	var out windows.DataBlob
-	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return "", err
-	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	enc := unsafe.Slice(out.Data, out.Size)
-	copied := make([]byte, len(enc))
-	copy(copied, enc)
-	return "dpapi:" + base64.StdEncoding.EncodeToString(copied), nil
+	return runCredentialOpWithTimeout(credentialOpTimeout, func() (string, error) {
+		raw := []byte(plain)
+		in := windows.DataBlob{
+			Size: uint32(len(raw)),
+			Data: &raw[0],
+		}
+		var out windows.DataBlob
+		if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+			return "", err
+		}
+		defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+		enc := unsafe.Slice(out.Data, out.Size)
+		copied := make([]byte, len(enc))
+		copy(copied, enc)
+		return "dpapi:" + base64.StdEncoding.EncodeToString(copied), nil
+	})
 }
 
-func unprotectSecretForMode(stored string, _ bool) (string, bool, error) {
+func unprotectDPAPIValue(stored string) (string, error) {
 	if stored == "" {
-		return "", false, nil
-	}
-	if !strings.HasPrefix(stored, "dpapi:") {
-		// Transparently accept legacy plaintext secrets and re-encrypt on next save.
-		return stored, false, nil
+		return "", nil
 	}
 	enc, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, "dpapi:"))
 	if err != nil || len(enc) == 0 {
-		return "", false, errors.New("credential_decrypt_failed")
+		return "", errCredentialDecryptFailed
 	}
-	in := windows.DataBlob{
-		Size: uint32(len(enc)),
-		Data: &enc[0],
+	return runCredentialOpWithTimeout(credentialOpTimeout, func() (string, error) {
+		in := windows.DataBlob{
+			Size: uint32(len(enc)),
+			Data: &enc[0],
+		}
+		var out windows.DataBlob
+		if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+			return "", errCredentialDecryptFailed
+		}
+		defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
+		dec := unsafe.Slice(out.Data, out.Size)
+		return string(dec), nil
+	})
+}
+
+func protectSecretForMode(plain string, pluginMode bool) (string, error) {
+	return protectSecretForAccount(plain, fixedKeychainAccountToken, pluginMode, getCredentialHooks())
+}
+
+func unprotectSecretForMode(stored string, pluginMode bool) (string, bool, error) {
+	if pluginMode && isProtectedSecretRef(stored) {
+		return stored, false, nil
 	}
-	var out windows.DataBlob
-	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return "", false, errors.New("credential_decrypt_failed")
-	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	dec := unsafe.Slice(out.Data, out.Size)
-	return string(dec), false, nil
+	val, migrated, _, err := resolveProtectedRef(stored, pluginMode, getCredentialHooks())
+	return val, migrated, err
 }
 
 func diskFreeBytes(dir string) (uint64, error) {

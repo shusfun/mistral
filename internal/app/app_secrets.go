@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	secretsFileName      = "secrets.json"
-	secretsSchemaVersion = 1
+	secretsFileName                = "secrets.json"
+	secretsSchemaVersion           = 1
+	secretsSchemaVersionStandalone = 1
+	secretsSchemaVersionPlugin     = 2
 )
 
 type persistedSecrets struct {
@@ -39,15 +41,15 @@ func (p secretFieldPresence) any() bool {
 }
 
 type loadedSecrets struct {
-	data     persistedSecrets
-	presence secretFieldPresence
-	recovery credentialRecovery
-	migrated bool
-}
-
-type rawLegacySecrets struct {
-	data     persistedSecrets
-	presence secretFieldPresence
+	data             persistedSecrets
+	schema           int
+	presence         secretFieldPresence
+	recovery         credentialRecovery
+	migrated         bool
+	hasPendingLegacy bool
+	pendingLegacy    persistedSecrets
+	pendingMask      secretFieldPresence
+	oldKeychainRefs  []legacyKeychainRef
 }
 
 func parseSecretPresence(raw map[string]json.RawMessage) secretFieldPresence {
@@ -62,59 +64,13 @@ func parseSecretPresence(raw map[string]json.RawMessage) secretFieldPresence {
 	return p
 }
 
-func extractRawLegacySecrets(b []byte) rawLegacySecrets {
-	var out rawLegacySecrets
-	if len(bytes.TrimSpace(b)) == 0 {
-		return out
-	}
-	var root struct {
-		Config map[string]json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(b, &root); err != nil || root.Config == nil {
-		return out
-	}
-	out.presence = parseSecretPresence(root.Config)
-	if !out.presence.any() {
-		return out
-	}
-	if rawCfg, err := json.Marshal(root.Config); err == nil {
-		var legacyCfg struct {
-			Token           string           `json:"token"`
-			CloudAPIKey     string           `json:"cloud_api_key"`
-			DeepLKey        string           `json:"deepl_key"`
-			ExtensionTokens []ExtensionGrant `json:"extension_tokens"`
-		}
-		if json.Unmarshal(rawCfg, &legacyCfg) == nil {
-			out.data = persistedSecrets{
-				Schema:          secretsSchemaVersion,
-				Token:           legacyCfg.Token,
-				CloudAPIKey:     legacyCfg.CloudAPIKey,
-				DeepLKey:        legacyCfg.DeepLKey,
-				ExtensionTokens: legacyCfg.ExtensionTokens,
-			}
-		}
-	}
-	return out
-}
-
-func fileConfigHasLegacySecrets(path string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil || len(bytes.TrimSpace(b)) == 0 {
-		return false
-	}
-	var root struct {
-		Config map[string]json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(b, &root); err != nil {
-		return false
-	}
-	return parseSecretPresence(root.Config).any()
-}
-
-func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pluginMode bool) (persistedSecrets, credentialRecovery, bool) {
-	out := persistedSecrets{Schema: secretsSchemaVersion}
+func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pluginMode bool) (persistedSecrets, credentialRecovery, bool, []legacyKeychainRef) {
+	out := persistedSecrets{Schema: secretsSchemaForMode(pluginMode)}
 	var rec credentialRecovery
+	var oldRefs []legacyKeychainRef
 	migrated := false
+	hooks := getCredentialHooks()
+
 	noteReset := func(field string, cause error) {
 		rec.reset = true
 		if rec.reason == "" {
@@ -122,46 +78,50 @@ func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pl
 		}
 		slog.Warn("credentials.unreadable_reset", "field", field, "reason", cause.Error(), "plugin_mode", pluginMode)
 	}
-	if presence.token {
-		tok, mig, err := unprotectSecretForMode(in.Token, pluginMode)
+	noteTransient := func(field, ref string, cause error) {
+		rec.transient = true
+		if rec.pendingReason == "" {
+			rec.pendingReason = pendingReasonForCredentialError(cause, ref)
+		}
+		slog.Warn("credentials.transient_unreadable", "field", field, "reason", cause.Error(), "plugin_mode", pluginMode)
+	}
+	unprotectOne := func(field, rawVal string) (string, bool) {
+		if pluginMode && isProtectedSecretRef(rawVal) {
+			return "", false
+		}
+		val, mig, oldRef, err := resolveProtectedRef(rawVal, pluginMode, hooks)
 		if err != nil {
-			noteReset("token", err)
-			tok = ""
-		} else if mig {
+			if isTransientCredentialError(err) {
+				noteTransient(field, rawVal, err)
+				return rawVal, true
+			}
+			noteReset(field, err)
+			return "", false
+		}
+		if mig {
 			migrated = true
 		}
-		out.Token = tok
+		if oldRef != nil {
+			oldRefs = append(oldRefs, *oldRef)
+		}
+		return val, true
+	}
+
+	if presence.token {
+		out.Token, _ = unprotectOne("token", in.Token)
 	}
 	if presence.cloudAPIKey {
-		ck, mig, err := unprotectSecretForMode(in.CloudAPIKey, pluginMode)
-		if err != nil {
-			noteReset("cloud_api_key", err)
-			ck = ""
-		} else if mig {
-			migrated = true
-		}
-		out.CloudAPIKey = ck
+		out.CloudAPIKey, _ = unprotectOne("cloud_api_key", in.CloudAPIKey)
 	}
 	if presence.deeplKey {
-		dk, mig, err := unprotectSecretForMode(in.DeepLKey, pluginMode)
-		if err != nil {
-			noteReset("deepl_key", err)
-			dk = ""
-		} else if mig {
-			migrated = true
-		}
-		out.DeepLKey = dk
+		out.DeepLKey, _ = unprotectOne("deepl_key", in.DeepLKey)
 	}
 	if presence.extensionTokens {
 		kept := make([]ExtensionGrant, 0, len(in.ExtensionTokens))
 		for i := range in.ExtensionTokens {
-			et, mig, err := unprotectSecretForMode(in.ExtensionTokens[i].Token, pluginMode)
-			if err != nil {
-				noteReset("extension_token", err)
+			et, keep := unprotectOne("extension_token", in.ExtensionTokens[i].Token)
+			if !keep {
 				continue
-			}
-			if mig {
-				migrated = true
 			}
 			g := in.ExtensionTokens[i]
 			g.Token = et
@@ -169,7 +129,7 @@ func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pl
 		}
 		out.ExtensionTokens = kept
 	}
-	return out, rec, migrated
+	return out, rec, migrated, oldRefs
 }
 
 func loadSecretsFileDetailed(path string, pluginMode bool) (loadedSecrets, error) {
@@ -189,15 +149,49 @@ func loadSecretsFileDetailed(path string, pluginMode bool) (loadedSecrets, error
 	if err := json.Unmarshal(b, &parsed); err != nil {
 		return out, err
 	}
-	if parsed.Schema != secretsSchemaVersion {
+	if parsed.Schema != secretsSchemaVersionStandalone && parsed.Schema != secretsSchemaVersionPlugin {
 		return out, fmt.Errorf("secrets_schema_unsupported: %d", parsed.Schema)
 	}
 	presence := parseSecretPresence(raw)
-	unprot, rec, migrated := unprotectSecretFields(parsed, presence, pluginMode)
-	out.data = unprot
+	out.schema = parsed.Schema
 	out.presence = presence
+
+	if pluginMode {
+		pending, mask, hasPending := collectPendingRefs(parsed, presence)
+		out.pendingLegacy = pending
+		out.pendingMask = mask
+		out.hasPendingLegacy = hasPending
+		plain := persistedSecrets{Schema: secretsSchemaVersionPlugin}
+		if presence.token && !isProtectedSecretRef(parsed.Token) {
+			plain.Token = parsed.Token
+		}
+		if presence.cloudAPIKey && !isProtectedSecretRef(parsed.CloudAPIKey) {
+			plain.CloudAPIKey = parsed.CloudAPIKey
+		}
+		if presence.deeplKey && !isProtectedSecretRef(parsed.DeepLKey) {
+			plain.DeepLKey = parsed.DeepLKey
+		}
+		if presence.extensionTokens {
+			kept := make([]ExtensionGrant, 0, len(parsed.ExtensionTokens))
+			for _, g := range parsed.ExtensionTokens {
+				if !isProtectedSecretRef(g.Token) {
+					kept = append(kept, g)
+				}
+			}
+			plain.ExtensionTokens = kept
+		}
+		out.data = plain
+		if parsed.Schema != secretsSchemaVersionPlugin && !hasPending {
+			out.migrated = true
+		}
+		return out, nil
+	}
+
+	unprot, rec, migrated, oldRefs := unprotectSecretFields(parsed, presence, false)
+	out.data = unprot
 	out.recovery = rec
 	out.migrated = migrated
+	out.oldKeychainRefs = oldRefs
 	return out, nil
 }
 
@@ -216,12 +210,18 @@ func loadSecretsTokenForConnect(dir string, pluginMode bool) (string, error) {
 	return loaded.data.Token, nil
 }
 
-func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecrets, pluginMode bool) (merged persistedSecrets, rec credentialRecovery, migrated, filledFromLegacy bool) {
-	merged = persistedSecrets{Schema: secretsSchemaVersion}
+func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecrets, pluginMode bool) (merged persistedSecrets, rec credentialRecovery, migrated, filledFromLegacy bool, pending persistedSecrets, pendingMask secretFieldPresence, hasPending bool, oldRefs []legacyKeychainRef) {
+	targetSchema := secretsSchemaForMode(pluginMode)
+	merged = persistedSecrets{Schema: targetSchema}
 	if hasSec {
 		merged = sec.data
+		merged.Schema = targetSchema
 		rec = sec.recovery
 		migrated = sec.migrated
+		pending = sec.pendingLegacy
+		pendingMask = sec.pendingMask
+		hasPending = sec.hasPendingLegacy
+		oldRefs = append(oldRefs, sec.oldKeychainRefs...)
 	}
 
 	var fallbackIn persistedSecrets
@@ -243,11 +243,52 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 		fallbackMask.extensionTokens = true
 	}
 	if !fallbackMask.any() {
-		return merged, rec, migrated, false
+		return merged, rec, migrated, false, pending, pendingMask, hasPending, oldRefs
 	}
 
 	filledFromLegacy = true
-	fb, fbRec, fbMig := unprotectSecretFields(fallbackIn, fallbackMask, pluginMode)
+	if pluginMode {
+		fbPending, fbMask, fbHasPending := collectPendingRefs(fallbackIn, fallbackMask)
+		if fbHasPending {
+			hasPending = true
+			if fbMask.token {
+				pending.Token = fbPending.Token
+				pendingMask.token = true
+			}
+			if fbMask.cloudAPIKey {
+				pending.CloudAPIKey = fbPending.CloudAPIKey
+				pendingMask.cloudAPIKey = true
+			}
+			if fbMask.deeplKey {
+				pending.DeepLKey = fbPending.DeepLKey
+				pendingMask.deeplKey = true
+			}
+			if fbMask.extensionTokens {
+				pending.ExtensionTokens = append(pending.ExtensionTokens, fbPending.ExtensionTokens...)
+				pendingMask.extensionTokens = true
+			}
+		}
+		if fallbackMask.token && !isProtectedSecretRef(fallbackIn.Token) {
+			merged.Token = fallbackIn.Token
+		}
+		if fallbackMask.cloudAPIKey && !isProtectedSecretRef(fallbackIn.CloudAPIKey) {
+			merged.CloudAPIKey = fallbackIn.CloudAPIKey
+		}
+		if fallbackMask.deeplKey && !isProtectedSecretRef(fallbackIn.DeepLKey) {
+			merged.DeepLKey = fallbackIn.DeepLKey
+		}
+		if fallbackMask.extensionTokens {
+			for _, g := range fallbackIn.ExtensionTokens {
+				if !isProtectedSecretRef(g.Token) {
+					merged.ExtensionTokens = append(merged.ExtensionTokens, g)
+				}
+			}
+		}
+		return merged, rec, migrated, filledFromLegacy, pending, pendingMask, hasPending, oldRefs
+	}
+
+	fb, fbRec, fbMig, fbOld := unprotectSecretFields(fallbackIn, fallbackMask, false)
+	oldRefs = append(oldRefs, fbOld...)
 	if fallbackMask.token {
 		merged.Token = fb.Token
 	}
@@ -260,6 +301,12 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 	if fallbackMask.extensionTokens {
 		merged.ExtensionTokens = fb.ExtensionTokens
 	}
+	if fbRec.transient {
+		rec.transient = true
+		if rec.pendingReason == "" {
+			rec.pendingReason = fbRec.pendingReason
+		}
+	}
 	if fbRec.reset {
 		rec.reset = true
 		if rec.reason == "" {
@@ -269,7 +316,7 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 	if fbMig {
 		migrated = true
 	}
-	return merged, rec, migrated, filledFromLegacy
+	return merged, rec, migrated, filledFromLegacy, pending, pendingMask, hasPending, oldRefs
 }
 
 func secretsFromConfig(cfg Config) persistedSecrets {
@@ -285,10 +332,14 @@ func secretsFromConfig(cfg Config) persistedSecrets {
 }
 
 func secretsDigest(sec persistedSecrets) ([32]byte, error) {
+	return secretsDigestForSchema(sec, secretsSchemaVersionStandalone)
+}
+
+func secretsDigestForSchema(sec persistedSecrets, schema int) ([32]byte, error) {
 	if sec.ExtensionTokens == nil {
 		sec.ExtensionTokens = []ExtensionGrant{}
 	}
-	sec.Schema = secretsSchemaVersion
+	sec.Schema = schema
 	b, err := json.Marshal(sec)
 	if err != nil {
 		return [32]byte{}, err
@@ -322,13 +373,18 @@ func writeProtectedFileAtomic(target string, data []byte, backupValidJSON bool) 
 
 func (a *App) saveSecretsLocked() error {
 	a.mu.Lock()
+	if a.secretsReadOnly {
+		a.mu.Unlock()
+		return nil
+	}
 	sec := secretsFromConfig(a.config)
 	pluginMode := a.pluginMode
 	prevHash := a.lastSecretsHash
 	hasPrevHash := a.hasSecretsHash
 	a.mu.Unlock()
 
-	plainSum, err := secretsDigest(sec)
+	schema := secretsSchemaForMode(pluginMode)
+	plainSum, err := secretsDigestForSchema(sec, schema)
 	if err != nil {
 		return err
 	}
@@ -338,34 +394,53 @@ func (a *App) saveSecretsLocked() error {
 		}
 	}
 
-	protTok, err := protectSecretForMode(sec.Token, pluginMode)
-	if err != nil {
-		return err
-	}
-	protCloud, err := protectSecretForMode(sec.CloudAPIKey, pluginMode)
-	if err != nil {
-		return err
-	}
-	protDeepL, err := protectSecretForMode(sec.DeepLKey, pluginMode)
-	if err != nil {
-		return err
-	}
-	protGrants := make([]ExtensionGrant, len(sec.ExtensionTokens))
-	for i := range sec.ExtensionTokens {
-		pt, err := protectSecretForMode(sec.ExtensionTokens[i].Token, pluginMode)
+	var payload persistedSecrets
+	if pluginMode {
+		// Plugin mode persists plaintext fields protected by restrictive file permissions
+		// and Berth ADR 0115 declarative destruction — zero keychain or DPAPI calls.
+		grants := sec.ExtensionTokens
+		if grants == nil {
+			grants = []ExtensionGrant{}
+		}
+		payload = persistedSecrets{
+			Schema:          secretsSchemaVersionPlugin,
+			Token:           sec.Token,
+			CloudAPIKey:     sec.CloudAPIKey,
+			DeepLKey:        sec.DeepLKey,
+			ExtensionTokens: grants,
+		}
+	} else {
+		hooks := getCredentialHooks()
+		protTok, err := protectSecretForAccount(sec.Token, fixedKeychainAccountToken, false, hooks)
 		if err != nil {
 			return err
 		}
-		protGrants[i] = sec.ExtensionTokens[i]
-		protGrants[i].Token = pt
+		protCloud, err := protectSecretForAccount(sec.CloudAPIKey, fixedKeychainAccountCloudAPIKey, false, hooks)
+		if err != nil {
+			return err
+		}
+		protDeepL, err := protectSecretForAccount(sec.DeepLKey, fixedKeychainAccountDeepLKey, false, hooks)
+		if err != nil {
+			return err
+		}
+		protGrants := make([]ExtensionGrant, len(sec.ExtensionTokens))
+		for i := range sec.ExtensionTokens {
+			pt, err := protectSecretForAccount(sec.ExtensionTokens[i].Token, fixedKeychainAccountExt(sec.ExtensionTokens[i].ID), false, hooks)
+			if err != nil {
+				return err
+			}
+			protGrants[i] = sec.ExtensionTokens[i]
+			protGrants[i].Token = pt
+		}
+		payload = persistedSecrets{
+			Schema:          secretsSchemaVersionStandalone,
+			Token:           protTok,
+			CloudAPIKey:     protCloud,
+			DeepLKey:        protDeepL,
+			ExtensionTokens: protGrants,
+		}
 	}
-	payload := persistedSecrets{
-		Schema:          secretsSchemaVersion,
-		Token:           protTok,
-		CloudAPIKey:     protCloud,
-		DeepLKey:        protDeepL,
-		ExtensionTokens: protGrants,
-	}
+
 	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err

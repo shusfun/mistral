@@ -47,6 +47,7 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 	root.mu.Lock()
 	reauthReq := root.reauthRequired
 	reauthReason := root.reauthReason
+	credPending := root.credentialsPending
 	root.mu.Unlock()
 	a.mu.Lock()
 	stState := a.state.State
@@ -62,6 +63,9 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		if reauthReason != "" {
 			resp["reauth_reason"] = reauthReason
 		}
+	}
+	if credPending != "" {
+		resp["credentials_pending"] = credPending
 	}
 	if decCopy != nil {
 		resp["backend_decision"] = map[string]any{
@@ -136,6 +140,7 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.removePluginBootstrapKey()
 		close(a.closed)
+		a.credMigrateWG.Wait()
 		for _, child := range a.children() {
 			child.stopEngine()
 		}

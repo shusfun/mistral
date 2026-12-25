@@ -41,8 +41,9 @@ type rpcIncoming struct {
 }
 
 type rpcErrorBody struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data,omitempty"`
 }
 
 type rpcResponse struct {
@@ -53,19 +54,24 @@ type rpcResponse struct {
 }
 
 type statusResult struct {
-	Running        bool   `json:"running"`
-	URL            string `json:"url,omitempty"`
-	ExtensionDir   string `json:"extension_dir,omitempty"`
-	ReauthRequired bool   `json:"reauth_required,omitempty"`
-	ReauthReason   string `json:"reauth_reason,omitempty"`
-	Health         any    `json:"health,omitempty"`
-	Error          string `json:"error,omitempty"`
+	Running            bool           `json:"running"`
+	URL                string         `json:"url,omitempty"`
+	ExtensionDir       string         `json:"extension_dir,omitempty"`
+	ReauthRequired     bool           `json:"reauth_required,omitempty"`
+	ReauthReason       string         `json:"reauth_reason,omitempty"`
+	CredentialsPending string         `json:"credentials_pending,omitempty"`
+	Health             any            `json:"health,omitempty"`
+	ErrorCode          string         `json:"error_code,omitempty"`
+	ErrorParams        map[string]any `json:"error_params,omitempty"`
+	Error              string         `json:"error,omitempty"`
 }
 
 type openManageResult struct {
-	OK    bool   `json:"ok"`
-	Path  string `json:"path,omitempty"`
-	Error string `json:"error,omitempty"`
+	OK          bool           `json:"ok"`
+	Path        string         `json:"path,omitempty"`
+	ErrorCode   string         `json:"error_code,omitempty"`
+	ErrorParams map[string]any `json:"error_params,omitempty"`
+	Error       string         `json:"error,omitempty"`
 }
 
 type sidecar struct {
@@ -138,7 +144,7 @@ func (s *sidecar) serve(ctx context.Context, input io.Reader, output io.Writer) 
 func (s *sidecar) handleFrame(ctx context.Context, raw []byte, output io.Writer) bool {
 	var msg rpcIncoming
 	if err := json.Unmarshal(raw, &msg); err != nil {
-		s.writeError(output, json.RawMessage("null"), codeParseError, "invalid JSON-RPC frame: "+err.Error())
+		s.writeError(output, json.RawMessage("null"), codeParseError, "invalid_json_rpc_frame", map[string]any{"error_code": "invalid_json_rpc_frame"})
 		return false
 	}
 	method := strings.TrimSpace(msg.Method)
@@ -148,17 +154,17 @@ func (s *sidecar) handleFrame(ctx context.Context, raw []byte, output io.Writer)
 		return method == "shutdown"
 	}
 	if msg.JSONRPC != "" && msg.JSONRPC != "2.0" {
-		s.writeError(output, idTrim, codeInvalidRequest, "unsupported jsonrpc version")
+		s.writeError(output, idTrim, codeInvalidRequest, "unsupported_jsonrpc_version", map[string]any{"error_code": "unsupported_jsonrpc_version"})
 		return false
 	}
 	if method == "" {
-		s.writeError(output, idTrim, codeInvalidRequest, "missing method")
+		s.writeError(output, idTrim, codeInvalidRequest, "missing_method", map[string]any{"error_code": "missing_method"})
 		return false
 	}
 
 	result, rpcErr := s.dispatch(ctx, method)
 	if rpcErr != nil {
-		s.writeError(output, idTrim, rpcErr.Code, rpcErr.Message)
+		s.writeError(output, idTrim, rpcErr.Code, rpcErr.Message, rpcErr.Data)
 		return false
 	}
 	s.writeResult(output, idTrim, result)
@@ -170,71 +176,107 @@ func (s *sidecar) dispatch(ctx context.Context, method string) (any, *rpcErrorBo
 	case "mistral.status":
 		res, err := s.checkStatus(ctx)
 		if err != nil {
-			return nil, &rpcErrorBody{Code: codeInternalError, Message: err.Error()}
+			return nil, &rpcErrorBody{
+				Code:    codeInternalError,
+				Message: "status_check_failed",
+				Data:    map[string]any{"error_code": "status_check_failed"},
+			}
 		}
 		return res, nil
 	case "mistral.open_manage":
 		res, err := s.openManage(ctx)
 		if err != nil {
-			return nil, &rpcErrorBody{Code: codeInternalError, Message: err.Error()}
+			return nil, &rpcErrorBody{
+				Code:    codeInternalError,
+				Message: "open_manage_failed",
+				Data:    map[string]any{"error_code": "open_manage_failed"},
+			}
 		}
 		return res, nil
 	default:
-		return nil, &rpcErrorBody{Code: codeMethodNotFound, Message: fmt.Sprintf("method not found: %s", method)}
+		return nil, &rpcErrorBody{
+			Code:    codeMethodNotFound,
+			Message: "method_not_found",
+			Data:    map[string]any{"error_code": "method_not_found", "method": method},
+		}
+	}
+}
+
+func openManageFail(code string, params map[string]any) openManageResult {
+	return openManageResult{
+		OK:          false,
+		ErrorCode:   code,
+		ErrorParams: params,
+		Error:       code,
+	}
+}
+
+func statusFail(baseURL, extDir string, reauthReq bool, reauthReason, credPending string, health any, code string, params map[string]any) statusResult {
+	return statusResult{
+		Running:            false,
+		URL:                baseURL,
+		ExtensionDir:       extDir,
+		ReauthRequired:     reauthReq,
+		ReauthReason:       reauthReason,
+		CredentialsPending: credPending,
+		Health:             health,
+		ErrorCode:          code,
+		ErrorParams:        params,
+		Error:              code,
 	}
 }
 
 func (s *sidecar) openManage(ctx context.Context) (openManageResult, error) {
 	rawURL := strings.TrimSpace(s.getenv(envServiceInferURL))
 	if rawURL == "" {
-		return openManageResult{OK: false, Error: "service_not_running"}, nil
+		return openManageFail("service_not_running", nil), nil
 	}
 	baseURL, err := validateLoopbackServiceURL(rawURL)
 	if err != nil {
-		return openManageResult{OK: false, Error: "invalid_service_url"}, nil
+		return openManageFail("invalid_service_url", nil), nil
 	}
 	if strings.TrimSpace(s.dataDir) == "" {
-		return openManageResult{OK: false, Error: "data_dir_missing"}, nil
+		return openManageFail("data_dir_missing", nil), nil
 	}
 	keyPath := filepath.Join(s.dataDir, pluginBootstrapKeyFile)
 	keyFile, err := os.Open(keyPath)
 	if err != nil {
-		return openManageResult{OK: false, Error: "bootstrap_key_missing"}, nil
+		return openManageFail("bootstrap_key_missing", nil), nil
 	}
 	keyBytes, readErr := io.ReadAll(io.LimitReader(keyFile, maxBootstrapKeyBytes))
 	_ = keyFile.Close()
 	if readErr != nil {
-		return openManageResult{OK: false, Error: "bootstrap_key_unreadable"}, nil
+		return openManageFail("bootstrap_key_unreadable", nil), nil
 	}
 	key := strings.TrimSpace(string(keyBytes))
 	if len(key) < 32 {
-		return openManageResult{OK: false, Error: "bootstrap_key_invalid"}, nil
+		return openManageFail("bootstrap_key_invalid", nil), nil
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, baseURL+"/api/v1/session/code", nil)
 	if err != nil {
-		return openManageResult{OK: false, Error: err.Error()}, nil
+		return openManageFail("invalid_service_url", nil), nil
 	}
 	req.Header.Set(pluginBootstrapKeyHeader, key)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return openManageResult{OK: false, Error: "session_code_unreachable"}, nil
+		return openManageFail("service_unreachable", nil), nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return openManageResult{OK: false, Error: fmt.Sprintf("session_code_status_%d", resp.StatusCode)}, nil
+		return openManageFail("session_code_rejected", map[string]any{"status": resp.StatusCode}), nil
 	}
 	var payload struct {
 		Code string `json:"code"`
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload); err != nil {
-		return openManageResult{OK: false, Error: "session_code_invalid_response"}, nil
+		return openManageFail("session_code_invalid_response", nil), nil
 	}
 	if len(payload.Code) != 64 || payload.Path != "/manage/#exchange="+payload.Code {
-		return openManageResult{OK: false, Error: "session_code_invalid_response"}, nil
+		return openManageFail("session_code_invalid_response", nil), nil
 	}
 	return openManageResult{OK: true, Path: payload.Path}, nil
 }
@@ -258,18 +300,25 @@ func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
 	}
 	baseURL, err := validateLoopbackServiceURL(rawURL)
 	if err != nil {
-		return statusResult{Running: false, URL: rawURL, ExtensionDir: extDir, Error: "invalid_service_url"}, nil
+		return statusFail(rawURL, extDir, false, "", "", nil, "invalid_service_url", nil), nil
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/healthz", nil)
 	if err != nil {
-		return statusResult{Running: false, URL: baseURL, ExtensionDir: extDir, Error: err.Error()}, nil
+		return statusFail(baseURL, extDir, false, "", "", nil, "invalid_service_url", nil), nil
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return statusResult{Running: false, URL: baseURL, ExtensionDir: extDir, Error: err.Error()}, nil
+		params := map[string]any{}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			params["timeout"] = true
+		}
+		if len(params) == 0 {
+			params = nil
+		}
+		return statusFail(baseURL, extDir, false, "", "", nil, "service_unreachable", params), nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -277,6 +326,7 @@ func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
 	var health any
 	var reauthReq bool
 	var reauthReason string
+	var credPending string
 	if readErr == nil && len(bytes.TrimSpace(body)) > 0 {
 		if err := json.Unmarshal(body, &health); err != nil {
 			snippet := strings.TrimSpace(string(body))
@@ -291,27 +341,23 @@ func (s *sidecar) checkStatus(ctx context.Context) (statusResult, error) {
 			if v, ok := hm["reauth_reason"].(string); ok {
 				reauthReason = v
 			}
+			if v, ok := hm["credentials_pending"].(string); ok {
+				credPending = strings.TrimSpace(v)
+			}
 		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return statusResult{
-			Running:        false,
-			URL:            baseURL,
-			ExtensionDir:   extDir,
-			ReauthRequired: reauthReq,
-			ReauthReason:   reauthReason,
-			Health:         health,
-			Error:          fmt.Sprintf("healthz_status_%d", resp.StatusCode),
-		}, nil
+		return statusFail(baseURL, extDir, reauthReq, reauthReason, credPending, health, "healthz_non_ok", map[string]any{"status": resp.StatusCode}), nil
 	}
 	return statusResult{
-		Running:        true,
-		URL:            baseURL,
-		ExtensionDir:   extDir,
-		ReauthRequired: reauthReq,
-		ReauthReason:   reauthReason,
-		Health:         health,
+		Running:            true,
+		URL:                baseURL,
+		ExtensionDir:       extDir,
+		ReauthRequired:     reauthReq,
+		ReauthReason:       reauthReason,
+		CredentialsPending: credPending,
+		Health:             health,
 	}, nil
 }
 
@@ -322,8 +368,8 @@ func (s *sidecar) writeResult(w io.Writer, id json.RawMessage, result any) {
 	s.writeJSONLine(w, rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
 }
 
-func (s *sidecar) writeError(w io.Writer, id json.RawMessage, code int, message string) {
-	s.writeJSONLine(w, rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcErrorBody{Code: code, Message: message}})
+func (s *sidecar) writeError(w io.Writer, id json.RawMessage, code int, message string, data map[string]any) {
+	s.writeJSONLine(w, rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcErrorBody{Code: code, Message: message, Data: data}})
 }
 
 func (s *sidecar) writeJSONLine(w io.Writer, msg rpcResponse) {

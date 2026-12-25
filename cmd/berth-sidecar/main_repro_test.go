@@ -69,8 +69,11 @@ func TestReproRejectsNonLoopbackAndRedirect(t *testing.T) {
 		if targetHit {
 			t.Fatal("sidecar followed HTTP redirect to another endpoint")
 		}
-		if res.Running || !strings.HasPrefix(res.Error, "healthz_status_30") {
-			t.Fatalf("expected redirect rejection, got %+v", res)
+		if res.Running || res.ErrorCode != "healthz_non_ok" || res.Error != "healthz_non_ok" {
+			t.Fatalf("expected structured healthz_non_ok redirect rejection, got %+v", res)
+		}
+		if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 302 {
+			t.Fatalf("expected error_params.status=302, got %+v", res.ErrorParams)
 		}
 	})
 }
@@ -138,5 +141,44 @@ func TestOpenManageExchangesBootstrapKey(t *testing.T) {
 	}
 	if strings.Contains(string(raw), secret) {
 		t.Fatal("bootstrap key must never appear in sidecar response")
+	}
+}
+
+func TestOpenManageRejectedReturnsStructuredError(t *testing.T) {
+	dir := t.TempDir()
+	secret := strings.Repeat("a", 64)
+	if err := os.WriteFile(filepath.Join(dir, pluginBootstrapKeyFile), []byte(secret+"\n"), 0600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	sc := newSidecar(func(k string) string {
+		if k == envServiceInferURL {
+			return srv.URL
+		}
+		return ""
+	}, srv.Client())
+	sc.dataDir = dir
+
+	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"om3","method":"mistral.open_manage"}`+"\n")
+	if resp.Error != nil {
+		t.Fatalf("unexpected RPC error: %+v", resp.Error)
+	}
+	raw, _ := json.Marshal(resp.Result)
+	var res openManageResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if res.OK || res.ErrorCode != "session_code_rejected" || res.Error != "session_code_rejected" {
+		t.Fatalf("expected session_code_rejected, got %+v", res)
+	}
+	if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 401 {
+		t.Fatalf("expected error_params.status=401, got %+v", res.ErrorParams)
+	}
+	if strings.Contains(string(raw), "session_code_status_401") {
+		t.Fatalf("legacy concatenated error string leaked: %s", raw)
 	}
 }

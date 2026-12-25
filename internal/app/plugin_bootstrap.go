@@ -2,9 +2,13 @@ package app
 
 import (
 	"crypto/subtle"
+	"encoding/hex"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/shusfun/mistral/internal/safefs"
@@ -14,7 +18,35 @@ const (
 	pluginBootstrapKeyFile   = "plugin-manage.key"
 	pluginBootstrapKeyHeader = "X-Mistral-Bootstrap-Key"
 	pluginDefaultIdleMinutes = 10
+	maxBootstrapKeyFileBytes = 256
 )
+
+func loadReusablePluginBootstrapKey(target string) (string, bool) {
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxBootstrapKeyFileBytes {
+		return "", false
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return "", false
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return "", false
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxBootstrapKeyFileBytes))
+	_ = f.Close()
+	if readErr != nil {
+		return "", false
+	}
+	key := strings.TrimSpace(string(raw))
+	if len(key) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(key); err != nil {
+		return "", false
+	}
+	return strings.ToLower(key), true
+}
 
 func (a *App) ensurePluginBootstrapKey() error {
 	root := a.root()
@@ -26,8 +58,15 @@ func (a *App) ensurePluginBootstrapKey() error {
 		return nil
 	}
 
-	key := randomToken()
 	target := filepath.Join(dataDir, pluginBootstrapKeyFile)
+	if reused, ok := loadReusablePluginBootstrapKey(target); ok {
+		root.mu.Lock()
+		root.pluginBootstrapKey = reused
+		root.mu.Unlock()
+		return nil
+	}
+
+	key := randomToken()
 	tmp := target + "." + randomToken()[:12] + ".tmp"
 	defer func() { _ = safefs.Remove(tmp) }()
 	if err := writeSyncedFile(tmp, []byte(key+"\n"), 0600); err != nil {

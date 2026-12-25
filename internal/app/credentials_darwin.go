@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && cgo
 
 package app
 
@@ -13,8 +13,8 @@ static CFStringRef copyCFString(const char *buf, CFIndex len) {
 }
 
 static CFDictionaryRef createGenericPasswordQuery(CFStringRef service, CFStringRef account, CFBooleanRef returnData, CFStringRef matchLimit) {
-    const void *keys[5];
-    const void *values[5];
+    const void *keys[6];
+    const void *values[6];
     CFIndex count = 0;
 
     keys[count] = kSecClass;
@@ -27,6 +27,10 @@ static CFDictionaryRef createGenericPasswordQuery(CFStringRef service, CFStringR
 
     keys[count] = kSecAttrAccount;
     values[count] = account;
+    count++;
+
+    keys[count] = kSecUseAuthenticationUI;
+    values[count] = kSecUseAuthenticationUIFail;
     count++;
 
     if (returnData != NULL) {
@@ -97,50 +101,68 @@ static OSStatus writeCredential(const char *service, CFIndex serviceLen, const c
         if (cfData != NULL) CFRelease(cfData);
         return errSecAllocate;
     }
-    const void *addKeys[4] = { kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData };
-    const void *addVals[4] = { kSecClassGenericPassword, cfService, cfAccount, cfData };
-    CFDictionaryRef addAttrs = CFDictionaryCreate(kCFAllocatorDefault, addKeys, addVals, 4,
+
+    CFDictionaryRef matchQuery = createGenericPasswordQuery(cfService, cfAccount, NULL, NULL);
+    const void *updKeys[1] = { kSecValueData };
+    const void *updVals[1] = { cfData };
+    CFDictionaryRef updAttrs = CFDictionaryCreate(kCFAllocatorDefault, updKeys, updVals, 1,
                                                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (addAttrs == NULL) {
+    if (matchQuery == NULL || updAttrs == NULL) {
+        if (matchQuery != NULL) CFRelease(matchQuery);
+        if (updAttrs != NULL) CFRelease(updAttrs);
         CFRelease(cfService);
         CFRelease(cfAccount);
         CFRelease(cfData);
         return errSecAllocate;
     }
-    OSStatus status = SecItemAdd(addAttrs, NULL);
-    CFRelease(addAttrs);
-    if (status == errSecDuplicateItem) {
-        CFDictionaryRef matchQuery = createGenericPasswordQuery(cfService, cfAccount, NULL, NULL);
-        const void *updKeys[1] = { kSecValueData };
-        const void *updVals[1] = { cfData };
-        CFDictionaryRef updAttrs = CFDictionaryCreate(kCFAllocatorDefault, updKeys, updVals, 1,
+    OSStatus status = SecItemUpdate(matchQuery, updAttrs);
+    CFRelease(matchQuery);
+    CFRelease(updAttrs);
+
+    if (status == errSecItemNotFound) {
+        const void *addKeys[5] = { kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData, kSecUseAuthenticationUI };
+        const void *addVals[5] = { kSecClassGenericPassword, cfService, cfAccount, cfData, kSecUseAuthenticationUIFail };
+        CFDictionaryRef addAttrs = CFDictionaryCreate(kCFAllocatorDefault, addKeys, addVals, 5,
                                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        if (matchQuery == NULL || updAttrs == NULL) {
-            if (matchQuery != NULL) CFRelease(matchQuery);
-            if (updAttrs != NULL) CFRelease(updAttrs);
+        if (addAttrs == NULL) {
             CFRelease(cfService);
             CFRelease(cfAccount);
             CFRelease(cfData);
             return errSecAllocate;
         }
-        status = SecItemUpdate(matchQuery, updAttrs);
-        CFRelease(matchQuery);
-        CFRelease(updAttrs);
+        status = SecItemAdd(addAttrs, NULL);
+        CFRelease(addAttrs);
     }
     CFRelease(cfService);
     CFRelease(cfAccount);
     CFRelease(cfData);
     return status;
 }
+
+static OSStatus deleteCredential(const char *service, CFIndex serviceLen, const char *account, CFIndex accountLen) {
+    CFStringRef cfService = copyCFString(service, serviceLen);
+    CFStringRef cfAccount = copyCFString(account, accountLen);
+    if (cfService == NULL || cfAccount == NULL) {
+        if (cfService != NULL) CFRelease(cfService);
+        if (cfAccount != NULL) CFRelease(cfAccount);
+        return errSecAllocate;
+    }
+    CFDictionaryRef query = createGenericPasswordQuery(cfService, cfAccount, NULL, NULL);
+    CFRelease(cfService);
+    CFRelease(cfAccount);
+    if (query == NULL) {
+        return errSecAllocate;
+    }
+    OSStatus status = SecItemDelete(query);
+    CFRelease(query);
+    return status;
+}
 */
 import "C"
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"math"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -151,39 +173,11 @@ var (
 	testKeychainMu  sync.Mutex
 	testKeychain    = map[string]string{}
 	testKeychainErr = map[string]error{}
-
-	errCredentialNotFound      = errors.New("credential_not_found")
-	errCredentialLocked        = errors.New("credential_interaction_not_allowed")
-	errCredentialDecryptFailed = errors.New("credential_decrypt_failed")
+	keychainCallMu  sync.Mutex
 )
 
-const (
-	standaloneKeychainService = "com.shusfun.mistral.credentials"
-	pluginKeychainService     = "com.shusfun.mistral.plugin.credentials"
-)
-
-func writeKeychainItem(svc, account, plain string) error {
-	if safefs.IsTestMode() {
-		testKeychainMu.Lock()
-		testKeychain[svc+"\x00"+account] = plain
-		testKeychainMu.Unlock()
-		return nil
-	}
-	cService := C.CString(svc)
-	defer C.free(unsafe.Pointer(cService))
-	cAccount := C.CString(account)
-	defer C.free(unsafe.Pointer(cAccount))
-	var cSecret unsafe.Pointer
-	if len(plain) > 0 {
-		cSecret = C.CBytes([]byte(plain))
-		defer C.free(cSecret)
-	}
-	status := C.writeCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), (*C.char)(cSecret), C.CFIndex(len(plain)))
-	if status != C.errSecSuccess {
-		return errors.New("credential_store_failed")
-	}
-	return nil
-}
+func useKeychainStore() bool { return true }
+func useDPAPIStore() bool    { return false }
 
 func mapKeychainReadStatus(status int32) error {
 	switch status {
@@ -196,6 +190,37 @@ func mapKeychainReadStatus(status int32) error {
 	default:
 		return errCredentialDecryptFailed
 	}
+}
+
+func writeKeychainItem(svc, account, plain string) error {
+	if safefs.IsTestMode() {
+		testKeychainMu.Lock()
+		testKeychain[svc+"\x00"+account] = plain
+		testKeychainMu.Unlock()
+		return nil
+	}
+	_, err := runCredentialOpWithTimeout(credentialOpTimeout, func() (struct{}, error) {
+		keychainCallMu.Lock()
+		defer keychainCallMu.Unlock()
+		cService := C.CString(svc)
+		defer C.free(unsafe.Pointer(cService))
+		cAccount := C.CString(account)
+		defer C.free(unsafe.Pointer(cAccount))
+		var cSecret unsafe.Pointer
+		if len(plain) > 0 {
+			cSecret = C.CBytes([]byte(plain))
+			defer C.free(cSecret)
+		}
+		status := C.writeCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), (*C.char)(cSecret), C.CFIndex(len(plain)))
+		if status != C.errSecSuccess {
+			if status == C.errSecInteractionNotAllowed || status == C.errSecAuthFailed {
+				return struct{}{}, errCredentialLocked
+			}
+			return struct{}{}, errors.New("credential_store_failed")
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func readKeychainItem(svc, account string) (string, error) {
@@ -212,75 +237,74 @@ func readKeychainItem(svc, account string) (string, error) {
 		}
 		return val, nil
 	}
-	cService := C.CString(svc)
-	defer C.free(unsafe.Pointer(cService))
-	cAccount := C.CString(account)
-	defer C.free(unsafe.Pointer(cAccount))
-	var outBuf *C.uchar
-	var outLen C.CFIndex
-	status := C.readCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), &outBuf, &outLen)
-	if err := mapKeychainReadStatus(int32(status)); err != nil {
-		return "", err
+	return runCredentialOpWithTimeout(credentialOpTimeout, func() (string, error) {
+		keychainCallMu.Lock()
+		defer keychainCallMu.Unlock()
+		cService := C.CString(svc)
+		defer C.free(unsafe.Pointer(cService))
+		cAccount := C.CString(account)
+		defer C.free(unsafe.Pointer(cAccount))
+		var outBuf *C.uchar
+		var outLen C.CFIndex
+		status := C.readCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)), &outBuf, &outLen)
+		if err := mapKeychainReadStatus(int32(status)); err != nil {
+			return "", err
+		}
+		if outBuf != nil {
+			defer C.free(unsafe.Pointer(outBuf))
+		}
+		if outLen < 0 || outLen > math.MaxInt32 {
+			return "", errCredentialDecryptFailed
+		}
+		if outLen == 0 {
+			return "", nil
+		}
+		return C.GoStringN((*C.char)(unsafe.Pointer(outBuf)), C.int(outLen)), nil
+	})
+}
+
+func deleteKeychainItem(svc, account string) error {
+	if safefs.IsTestMode() {
+		testKeychainMu.Lock()
+		delete(testKeychain, svc+"\x00"+account)
+		testKeychainMu.Unlock()
+		return nil
 	}
-	if outBuf != nil {
-		defer C.free(unsafe.Pointer(outBuf))
-	}
-	if outLen < 0 || outLen > math.MaxInt32 {
-		return "", errCredentialDecryptFailed
-	}
-	if outLen == 0 {
-		return "", nil
-	}
-	return C.GoStringN((*C.char)(unsafe.Pointer(outBuf)), C.int(outLen)), nil
+	_, err := runCredentialOpWithTimeout(credentialOpTimeout, func() (struct{}, error) {
+		keychainCallMu.Lock()
+		defer keychainCallMu.Unlock()
+		cService := C.CString(svc)
+		defer C.free(unsafe.Pointer(cService))
+		cAccount := C.CString(account)
+		defer C.free(unsafe.Pointer(cAccount))
+		status := C.deleteCredential(cService, C.CFIndex(len(svc)), cAccount, C.CFIndex(len(account)))
+		if status != C.errSecSuccess && status != C.errSecItemNotFound {
+			if status == C.errSecInteractionNotAllowed || status == C.errSecAuthFailed {
+				return struct{}{}, errCredentialLocked
+			}
+			return struct{}{}, errors.New("credential_delete_failed")
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func protectDPAPIValue(_ string) (string, error) {
+	return "", errCredentialDecryptFailed
+}
+
+func unprotectDPAPIValue(_ string) (string, error) {
+	return "", errCredentialDecryptFailed
 }
 
 func protectSecretForMode(plain string, pluginMode bool) (string, error) {
-	if plain == "" {
-		return "", nil
-	}
-	svc := standaloneKeychainService
-	if pluginMode {
-		svc = pluginKeychainService
-	}
-	sum := sha256.Sum256([]byte(plain))
-	account := hex.EncodeToString(sum[:])
-	if err := writeKeychainItem(svc, account, plain); err != nil {
-		return "", err
-	}
-	return "keychain:" + account, nil
+	return protectSecretForAccount(plain, fixedKeychainAccountToken, pluginMode, getCredentialHooks())
 }
 
 func unprotectSecretForMode(stored string, pluginMode bool) (string, bool, error) {
-	if stored == "" {
-		return "", false, nil
+	if pluginMode && isProtectedSecretRef(stored) {
+		return stored, false, nil
 	}
-	if !strings.HasPrefix(stored, "keychain:") {
-		if strings.HasPrefix(stored, "dpapi:") {
-			return "", false, errors.New("credential_decrypt_failed")
-		}
-		return stored, false, nil // Legacy values migrate on the next save.
-	}
-	account := strings.TrimPrefix(stored, "keychain:")
-	if len(account) != 64 {
-		return "", false, errors.New("credential_decrypt_failed")
-	}
-	svc := standaloneKeychainService
-	if pluginMode {
-		svc = pluginKeychainService
-	}
-	val, err := readKeychainItem(svc, account)
-	if err == nil {
-		return val, false, nil
-	}
-	if pluginMode && errors.Is(err, errCredentialNotFound) {
-		legacyVal, legacyErr := readKeychainItem(standaloneKeychainService, account)
-		if legacyErr == nil {
-			if wErr := writeKeychainItem(pluginKeychainService, account, legacyVal); wErr != nil {
-				return "", false, wErr
-			}
-			return legacyVal, true, nil
-		}
-		return "", false, legacyErr
-	}
-	return "", false, err
+	val, migrated, _, err := resolveProtectedRef(stored, pluginMode, getCredentialHooks())
+	return val, migrated, err
 }
