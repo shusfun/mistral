@@ -286,16 +286,15 @@ export interface LiveStoreCache {
   hits: number;
 }
 
-/** 契约 B 补充：近 60 分钟滚动窗口（按分钟桶）。 */
-export interface LiveWindowCounts {
+/** 契约 B 补充：翻译段计数窗口（近 1 小时滚动 / 自启动）。 */
+export interface LiveTranslationWindow {
   segments: number;
   successes: number;
   failures: number;
   cache_hits: number;
 }
 
-/** 契约 B 补充：自本次启动起（仅内存）。命中率 = cache_hits / segments。 */
-export interface LiveSinceStart extends LiveWindowCounts {
+export interface LiveSinceStart extends LiveTranslationWindow {
   started_at: string;
 }
 
@@ -304,9 +303,9 @@ export interface LiveSnapshot {
   primary_route: PrimaryRoute;
   route_health: Record<string, RouteHealth>;
   window_1m: LiveWindow1m;
-  /** 旧后端没有该字段时为 undefined，界面显示「暂无」。 */
+  /** 旧后端（< WB）没有，前端按「暂无」处理。 */
   since_start?: LiveSinceStart;
-  window_1h?: LiveWindowCounts;
+  window_1h?: LiveTranslationWindow;
   recent_segments: LiveRecentSegment[];
   curate_running: boolean;
   inflight_unique: number;
