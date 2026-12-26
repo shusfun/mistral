@@ -1,3 +1,4 @@
+import "./logs.css";
 import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -68,51 +69,19 @@ function LogLineRow({
       <span class="tl-log-no" aria-hidden="true">
         {line.lineNo}
       </span>
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "var(--space-1)",
-          minWidth: 0,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "var(--space-2)",
-            flexWrap: "wrap",
-            minWidth: 0,
-          }}
-        >
-          <span
-            title={line.rawTime}
-            style={{
-              flex: "none",
-              whiteSpace: "nowrap",
-              color: "var(--color-muted)",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
+      <div class="tl-log-body">
+        <div class="tl-log-head">
+          <span class="tl-log-time" title={line.rawTime}>
             {line.parsed.time}
           </span>
-          <span style={{ flex: "none", whiteSpace: "nowrap" }}>
+          <span class="tl-log-level">
             <StatusText
               state={levelStatus.state}
               label={levelStatus.label}
               lang={uiLang}
             />
           </span>
-          <span
-            style={{
-              flex: "1 1 200px",
-              minWidth: 0,
-              whiteSpace: "pre-wrap",
-              overflowWrap: "break-word",
-              wordBreak: "normal",
-              color: "var(--color-text)",
-            }}
-          >
+          <span class="tl-log-msg">
             {line.parsed.message === ""
               ? "—"
               : line.messageParts.map((part, idx) =>
@@ -131,23 +100,9 @@ function LogLineRow({
               variant="ghost"
               aria-expanded={open ? "true" : "false"}
               onClick={() => setOpen((v) => !v)}
-              style={{
-                flex: "none",
-                minHeight: "22px",
-                height: "22px",
-                padding: "0 var(--space-2)",
-                fontSize: "var(--font-xs)",
-                color: "var(--color-muted)",
-                whiteSpace: "nowrap",
-              }}
+              class="tl-log-detail-toggle"
             >
-              <span
-                style={{
-                  display: "inline-flex",
-                  transform: open ? "rotate(90deg)" : undefined,
-                  transition: "transform var(--motion-fast) var(--ease-out)",
-                }}
-              >
+              <span class="tl-log-chevron" data-open={open ? "true" : undefined}>
                 <IconChevronRight size={12} />
               </span>
               {open
@@ -165,37 +120,13 @@ function LogLineRow({
           ) : null}
         </div>
         {hasDetails && open ? (
-          <dl
-            style={{
-              display: "grid",
-              gridTemplateColumns: "auto minmax(0, 1fr)",
-              gap: "var(--space-1) var(--space-3)",
-              margin: "0 0 var(--space-1)",
-              padding: "var(--space-2) var(--space-3)",
-              border: "1px solid var(--color-border)",
-              borderRadius: "var(--radius-sm)",
-              background: "var(--color-sunken)",
-              fontSize: "var(--font-xs)",
-            }}
-          >
+          <dl class="tl-log-details">
             {line.detailEntries.map(([key, value]) => (
               <Fragment key={key}>
-                <dt
-                  style={{
-                    color: "var(--color-muted)",
-                    whiteSpace: "nowrap",
-                  }}
-                >
+                <dt>
                   <HighlightText text={key} query={query} />
                 </dt>
-                <dd
-                  style={{
-                    margin: 0,
-                    color: "var(--color-text)",
-                    overflowWrap: "anywhere",
-                    whiteSpace: "pre-wrap",
-                  }}
-                >
+                <dd>
                   <HighlightText text={value} query={query} />
                 </dd>
               </Fragment>
@@ -397,14 +328,8 @@ export function LogsTab({
 
           {view.lines.length === 0 ? (
             <div
-              class="tl-log-empty"
+              class="tl-log-empty tl-log-empty-stack"
               role="status"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: "var(--space-2)",
-              }}
             >
               <span>{emptyState.text}</span>
               {emptyState.showAllAction ? (
