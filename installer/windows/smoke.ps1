@@ -7,7 +7,9 @@ $installer = (Resolve-Path 'dist/mistral-windows-x64-setup.exe').Path
 $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installRoot") -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode) { throw "Installer failed: $($process.ExitCode)" }
 $binary = Join-Path $installRoot 'mistral.exe'
+$ctlBinary = Join-Path $installRoot 'mistralctl.exe'
 if (!(Test-Path -LiteralPath $binary)) { throw 'Installed executable missing' }
+if (!(Test-Path -LiteralPath $ctlBinary)) { throw 'Installed mistralctl executable missing' }
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $address = '127.0.0.1:' + $listener.LocalEndpoint.Port
@@ -31,5 +33,6 @@ $uninstaller = Join-Path $installRoot 'uninstall.exe'
 $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installRoot") -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode) { throw "Uninstaller failed: $($process.ExitCode)" }
 if (Test-Path -LiteralPath $binary) { throw 'Uninstaller left manager executable' }
+if (Test-Path -LiteralPath $ctlBinary) { throw 'Uninstaller left mistralctl executable' }
 if (!(Test-Path -LiteralPath (Join-Path $dataRoot 'state.json'))) { throw 'Uninstall unexpectedly deleted user data' }
 Write-Output 'Silent install, installed manager health, shutdown, and uninstall passed on disposable runner.'
