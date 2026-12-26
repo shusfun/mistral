@@ -1,7 +1,14 @@
 import { useEffect, useState } from "preact/hooks";
 import { Button, applyTheme } from "@shared/design-system";
 import { OperationProgress } from "../components/OperationProgress";
+import {
+  resolvePreviewTheme,
+  themeToggleLabel,
+  type PreviewTheme,
+} from "../components/operation-progress/preview-theme";
 import type { OperationItem } from "../types";
+
+export { themeToggleLabel };
 
 const NOW = "2026-12-24T02:20:00.000Z";
 
@@ -340,18 +347,60 @@ function PreviewCard({
 }
 
 export function OperationPreviewPage() {
-  const initialTheme =
-    new URLSearchParams(window.location.search).get("theme") === "dark"
-      ? "dark"
-      : "light";
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [theme, setTheme] = useState<PreviewTheme>(() =>
+    resolvePreviewTheme({
+      search: window.location.search,
+      datasetTheme: document.documentElement.dataset.theme,
+      prefersDark:
+        typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          : false,
+    }),
+  );
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    const queryTheme = new URLSearchParams(window.location.search).get("theme");
+    if (queryTheme === "dark" || queryTheme === "light") {
+      applyTheme(queryTheme);
+    }
+
+    const syncFromHost = () => {
+      const dsTheme = document.documentElement.dataset.theme;
+      if (dsTheme === "dark" || dsTheme === "light") {
+        setTheme(dsTheme);
+      } else if (typeof window.matchMedia === "function") {
+        setTheme(
+          window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light",
+        );
+      }
+    };
+
+    const observer = new MutationObserver(syncFromHost);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    mql?.addEventListener?.("change", syncFromHost);
+
+    return () => {
+      observer.disconnect();
+      mql?.removeEventListener?.("change", syncFromHost);
+    };
+  }, []);
 
   const toggleTheme = () => {
-    setTheme((prev) => (prev === "light" ? "dark" : "light"));
+    setTheme((prev) => {
+      const next: PreviewTheme = prev === "light" ? "dark" : "light";
+      applyTheme(next);
+      return next;
+    });
   };
 
   return (
@@ -371,7 +420,7 @@ export function OperationPreviewPage() {
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={toggleTheme}>
-          切换到{theme === "light" ? "深色" : "浅色"}
+          {themeToggleLabel(theme)}
         </Button>
       </header>
       <div style={{ display: "grid", gap: "16px" }}>

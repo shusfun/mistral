@@ -94,10 +94,10 @@ export function OperationProgress({
         ? "Queued"
         : "排队中"
       : info.indeterminate
-        ? en
-          ? "In progress, progress unknown"
-          : "进行中，进度未知"
-        : info.progressText || `${barWidth}%`;
+        ? info.unknownHint || (en ? "Progress unknown" : "进度未知")
+        : info.progressText
+          ? `${info.progressText} (${info.percentLabel})`
+          : info.percentLabel || `${barWidth}%`;
 
     return (
       <div
@@ -114,15 +114,23 @@ export function OperationProgress({
                 <StatusText state={statusState} label={stateLabel} lang={uiLang} />
               </div>
             ) : null}
-            <div class="op-progress-meta">
-              <span>{summaryText}</span>
-              {!queued && info.indeterminate ? (
-                <span class="op-progress-reduced-hint">
-                  · {en ? "In progress, progress unknown" : "进行中，进度未知"}
-                </span>
-              ) : null}
-              {op.detail ? <span class="op-progress-detail">· {op.detail}</span> : null}
-            </div>
+            {summaryText || op.detail || info.unknownHint ? (
+              <div class="op-progress-meta">
+                {summaryText ? <span>{summaryText}</span> : null}
+                {op.detail ? (
+                  <span class="op-progress-detail">
+                    {summaryText ? "· " : ""}
+                    {op.detail}
+                  </span>
+                ) : null}
+                {info.unknownHint ? (
+                  <span class="op-progress-unknown-hint">
+                    {summaryText || op.detail ? "· " : ""}
+                    {info.unknownHint}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           {onCancel ? (
             <Button
@@ -136,18 +144,23 @@ export function OperationProgress({
             </Button>
           ) : null}
         </div>
-        <div
-          class="mg-progress-track"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={info.indeterminate ? undefined : barWidth}
-          aria-valuetext={valueText}
-        >
+        <div class="op-progress-bar-row">
           <div
-            class={barClass}
-            style={!info.indeterminate ? { width: `${barWidth}%` } : undefined}
-          />
+            class="mg-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={info.indeterminate ? undefined : barWidth}
+            aria-valuetext={valueText}
+          >
+            <div
+              class={barClass}
+              style={!info.indeterminate ? { width: `${barWidth}%` } : undefined}
+            />
+          </div>
+          {info.percentLabel ? (
+            <span class="op-progress-percent">{info.percentLabel}</span>
+          ) : null}
         </div>
       </div>
     );

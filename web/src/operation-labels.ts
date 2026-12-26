@@ -256,6 +256,8 @@ export interface OperationProgressInfo {
   stepLabel: string;
   progressText: string;
   percent: number | null;
+  percentLabel: string;
+  unknownHint: string;
   indeterminate: boolean;
   isFileCount: boolean;
 }
@@ -269,12 +271,15 @@ export function formatOperationProgress(
   const isFileCount = op.kind === "import" || op.step === "importing";
   const isBatchCount = op.kind === "glossary_curate";
   const stepLabel = formatOperationStep(op.step, uiLang);
+  const unknownText = en ? "Progress unknown" : "进度未知";
 
   if (isQueuedOperation(op)) {
     return {
-      stepLabel,
+      stepLabel: en ? "Waiting for other tasks" : "等待其它任务完成",
       progressText: "",
       percent: null,
+      percentLabel: "",
+      unknownHint: "",
       indeterminate: true,
       isFileCount,
     };
@@ -285,13 +290,16 @@ export function formatOperationProgress(
 
   if (safeTotal > 0) {
     const percent = Math.min(100, Math.round((safeProgress / safeTotal) * 100));
+    const percentLabel = `${percent}%`;
     if (isBatchCount) {
       return {
         stepLabel,
         progressText: en
-          ? `${safeProgress} / ${safeTotal} batch(es) (${percent}%)`
-          : `${safeProgress} / ${safeTotal} 批（${percent}%）`,
+          ? `${safeProgress} / ${safeTotal} batch(es)`
+          : `${safeProgress} / ${safeTotal} 批`,
         percent,
+        percentLabel,
+        unknownHint: "",
         indeterminate: false,
         isFileCount: false,
       };
@@ -300,17 +308,21 @@ export function formatOperationProgress(
       return {
         stepLabel,
         progressText: en
-          ? `${safeProgress} / ${safeTotal} file(s) (${percent}%)`
-          : `${safeProgress} / ${safeTotal} 个文件（${percent}%）`,
+          ? `${safeProgress} / ${safeTotal} file(s)`
+          : `${safeProgress} / ${safeTotal} 个文件`,
         percent,
+        percentLabel,
+        unknownHint: "",
         indeterminate: false,
         isFileCount: true,
       };
     }
     return {
       stepLabel,
-      progressText: `${formatBytes(safeProgress, uiLang)} / ${formatBytes(safeTotal, uiLang)}（${percent}%）`,
+      progressText: `${formatBytes(safeProgress, uiLang)} / ${formatBytes(safeTotal, uiLang)}`,
       percent,
+      percentLabel,
+      unknownHint: "",
       indeterminate: false,
       isFileCount: false,
     };
@@ -329,16 +341,21 @@ export function formatOperationProgress(
             : `${safeProgress} 个文件`
           : formatBytes(safeProgress, uiLang),
       percent: null,
+      percentLabel: "",
+      unknownHint: unknownText,
       indeterminate: true,
       isFileCount,
     };
   }
 
+  const indeterminate = isIndeterminate(op);
   return {
     stepLabel,
     progressText: "",
     percent: null,
-    indeterminate: isIndeterminate(op),
+    percentLabel: "",
+    unknownHint: indeterminate ? unknownText : "",
+    indeterminate,
     isFileCount,
   };
 }

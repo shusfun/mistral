@@ -77,8 +77,9 @@ test("formatOperationProgress: 字节进度、文件数进度与未知总大小�
   });
   const b = formatOperationProgress(byteOp, "zh-CN");
   assert.equal(b.percent, 50);
+  assert.equal(b.percentLabel, "50%");
   assert.equal(b.indeterminate, false);
-  assert.match(b.progressText, /50%/);
+  assert.equal(b.progressText.includes("%"), false);
 
   const fileOp = makeOp({
     kind: "import",
@@ -89,7 +90,9 @@ test("formatOperationProgress: 字节进度、文件数进度与未知总大小�
   const f = formatOperationProgress(fileOp, "zh-CN");
   assert.equal(f.isFileCount, true);
   assert.equal(f.percent, 50);
-  assert.match(f.progressText, /2 \/ 4 个文件（50%）/);
+  assert.equal(f.percentLabel, "50%");
+  assert.match(f.progressText, /2 \/ 4 个文件/);
+  assert.equal(f.progressText.includes("%"), false);
 
   const unknownTotalOp = makeOp({
     kind: "ocr_install",
