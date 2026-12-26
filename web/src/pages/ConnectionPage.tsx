@@ -6,6 +6,7 @@ import { PageHeader } from "../ui/primitives";
 import { StatusText } from "../ui/status-text";
 import { ClientsTab } from "./connection/ClientsTab";
 import { LocalApiTab } from "./connection/LocalApiTab";
+import "./connection/connection.css";
 
 type ConnectionTab = "clients" | "api";
 

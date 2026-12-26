@@ -1,5 +1,5 @@
 // 配对审批文案与风险判定：首次连接与重新授权分开显示，并对未签名或与客户端类型不符的进程提示风险。
-import type { ClientPairingTicket } from "./llm-types";
+import type { ClientPairingTicket, ClientType } from "./llm-types";
 
 const KNOWN_BROWSER_EXES = new Set([
   "chrome.exe",
@@ -42,19 +42,104 @@ export function pairingPendingStatus(reauthorize: boolean | undefined, en: boole
   return en ? "Pending" : "待审批";
 }
 
+export function pairingClientTypeLabel(type: ClientType | undefined, en: boolean): string {
+  return type === "t3_powertools" ? "T3 PowerTools" : en ? "Browser extension" : "浏览器扩展";
+}
+
+/** 将可执行文件路径拆分为目录与文件名；目录允许换行，文件名整体不断开。 */
+export function splitProgramPath(raw: string | undefined | null): { dir: string; file: string } {
+  if (!raw) return { dir: "", file: "" };
+  const trimmed = raw.trim().replace(/[\\/]+$/, (m, offset: number, str: string) => {
+    if (offset === 0) return m[0];
+    if (offset === 2 && /^[a-zA-Z]:/.test(str)) return m[0];
+    return "";
+  });
+  if (!trimmed) return { dir: "", file: "" };
+  const slash = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (slash < 0) return { dir: "", file: trimmed };
+  if (slash === 0) return { dir: trimmed.slice(0, 1), file: trimmed.slice(1) };
+  if (slash === 2 && /^[a-zA-Z]:/.test(trimmed)) {
+    return { dir: trimmed.slice(0, 3), file: trimmed.slice(3) };
+  }
+  return { dir: trimmed.slice(0, slash), file: trimmed.slice(slash + 1) };
+}
+
 export function extractExeName(exePath: string | undefined | null): string {
-  if (!exePath) return "";
-  const normalized = exePath.replace(/\\/g, "/").trim();
-  const idx = normalized.lastIndexOf("/");
-  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+  return splitProgramPath(exePath).file;
 }
 
 export function pairingExeDir(exePath: string | undefined | null): string {
-  if (!exePath) return "";
-  const trimmed = exePath.trim();
-  const slash = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  if (slash <= 0) return "";
-  return trimmed.slice(0, slash);
+  return splitProgramPath(exePath).dir;
+}
+
+/** 配对弹窗副行文案：仅保留「类型 · 版本」，不露出内部 client_id / extension_id。 */
+export function pairingClientMeta(
+  ticket: Pick<ClientPairingTicket, "client_type" | "version" | "client_id" | "extension_id">,
+  en: boolean,
+): string {
+  const typeLabel = pairingClientTypeLabel(ticket.client_type, en);
+  const rawVer = ticket.version?.trim() ?? "";
+  const verLabel = rawVer ? `v${rawVer.replace(/^[vV]/, "")}` : "";
+  return [typeLabel, verLabel].filter(Boolean).join(" · ");
+}
+
+export interface PairingFact {
+  key: "program" | "signer" | "parent" | "location";
+  label: string;
+  value: string;
+  dir?: string;
+  file?: string;
+  signerStatus?: { text: string; state: "ok" | "fault" | "attention" };
+}
+
+function normalizeDirForCompare(dir: string): string {
+  return dir.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** 配对弹窗详情行：申请程序拆目录/文件名，位置与申请程序目录相同时去重。 */
+export function pairingFacts(
+  ticket: Pick<ClientPairingTicket, "requester">,
+  en: boolean,
+  opts?: { location?: string | null },
+): PairingFact[] {
+  const req = ticket.requester;
+  const unknown = en ? "Unknown" : "未知";
+  const program = splitProgramPath(req?.exe);
+  const signerLabel = pairingSignerStatusLabel(req?.signer, req?.signer_valid, en);
+  const facts: PairingFact[] = [
+    {
+      key: "program",
+      label: en ? "Program" : "申请程序",
+      value: req?.exe?.trim() || unknown,
+      dir: program.dir,
+      file: program.file,
+    },
+    {
+      key: "signer",
+      label: en ? "Signer" : "签名者",
+      value: req?.signer?.trim() || unknown,
+      signerStatus: signerLabel,
+    },
+    {
+      key: "parent",
+      label: en ? "Started by" : "启动者",
+      value: req?.parent_exe?.trim() || unknown,
+    },
+  ];
+
+  const locationValue = (opts?.location ?? "").trim() || program.dir;
+  if (locationValue) {
+    const sameAsProgramDir =
+      Boolean(program.dir) && normalizeDirForCompare(locationValue) === normalizeDirForCompare(program.dir);
+    if (!sameAsProgramDir) {
+      facts.push({
+        key: "location",
+        label: en ? "Location" : "位置",
+        value: locationValue,
+      });
+    }
+  }
+  return facts;
 }
 
 export function pairingSignerStatusLabel(

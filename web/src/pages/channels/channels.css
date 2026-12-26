@@ -209,8 +209,7 @@ button.ch-deploy-link.sm:hover:not(:disabled),
     gap: var(--space-1);
     min-width: 0;
   }
-  .ch-row.rt-row .rt-model.ch-model-empty,
-  .ch-row.rt-row .rt-latency.ch-latency-empty {
+  .ch-row.rt-row .rt-model.ch-model-empty {
     display: none;
   }
   .ch-row.rt-row .rt-concurrency {
