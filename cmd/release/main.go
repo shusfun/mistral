@@ -22,18 +22,36 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "prepare":
+			if e := runPrepare(os.Args[2:], os.Stdout, os.Stderr); e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+			return
+		case "verify":
+			if e := runVerify(os.Args[2:], os.Stdout, os.Stderr); e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	dir := flag.String("dir", "dist", "artifact directory")
 	version := flag.String("version", "", "release tag")
 	repo := flag.String("repository", "", "owner/repository")
 	goos := flag.String("os", "", "package one target")
 	arch := flag.String("arch", "", "amd64 or arm64")
 	platforms := flag.String("platforms", strings.Join(allPlatforms, ","), "comma-separated os/arch targets included in the manifest")
+	notesFile := flag.String("notes-file", defaultNotesFile, "markdown release notes file")
+	minVersion := flag.String("min-version", defaultMinVersion, "minimum supported version for the manifest")
 	flag.Parse()
 	var e error
 	if *goos != "" {
 		e = pack(*dir, *goos, *arch)
 	} else {
-		e = manifestFor(*dir, *version, *repo, strings.Split(*platforms, ","))
+		e = manifestFor(*dir, *version, *repo, strings.Split(*platforms, ","), *notesFile, *minVersion)
 	}
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
@@ -121,16 +139,40 @@ func pack(dir, goos, arch string) error {
 	return w.Close()
 }
 
+type platformTarget struct {
+	os, arch, install, asset, wails string
+}
+
 var allPlatforms = []string{"windows/amd64", "darwin/amd64", "darwin/arm64"}
 
-func manifest(dir, version, repo string) error {
-	return manifestFor(dir, version, repo, allPlatforms)
+var knownPlatforms = map[string]platformTarget{
+	"windows/amd64": {"windows", "amd64", "mistral-windows-x64-setup.exe", "mistral-windows-x64.update.zip", "mistral-windows-x64.wails.update.zip"},
+	"darwin/amd64":  {"darwin", "amd64", "mistral-macos-x64.dmg", "mistral-macos-x64.update.tar.zst", "mistral-macos-x64.update.tar.gz"},
+	"darwin/arm64":  {"darwin", "arm64", "mistral-macos-arm64.dmg", "mistral-macos-arm64.update.tar.zst", "mistral-macos-arm64.update.tar.gz"},
+}
+
+func manifest(dir, version, repo, notesFile, minVersion string) error {
+	return manifestFor(dir, version, repo, allPlatforms, notesFile, minVersion)
 }
 
 // manifestFor writes the signed manifest for exactly the listed platforms; a listed platform with a missing file is an error.
-func manifestFor(dir, version, repo string, platforms []string) error {
+func manifestFor(dir, version, repo string, platforms []string, notesFile, minVersion string) error {
 	if version == "" || strings.ContainsAny(version, "/\\:") || len(strings.Split(repo, "/")) != 2 {
 		return fmt.Errorf("version and repository required")
+	}
+	if err := validateMinVersion(version, minVersion); err != nil {
+		return err
+	}
+	if notesFile == "" {
+		return fmt.Errorf("notes-file is required")
+	}
+	notesRaw, err := os.ReadFile(notesFile)
+	if err != nil {
+		return fmt.Errorf("read notes-file %s: %w", notesFile, err)
+	}
+	notes, err := extractReleaseNotes(string(notesRaw), version)
+	if err != nil {
+		return err
 	}
 	key, e := base64.StdEncoding.DecodeString(os.Getenv("UPDATE_SIGNING_KEY"))
 	if e != nil || len(key) != ed25519.PrivateKeySize {
@@ -144,18 +186,15 @@ func manifestFor(dir, version, repo string, platforms []string) error {
 	m := update.Manifest{
 		Version:      version,
 		ReleaseEpoch: update.ReleaseEpoch,
+		MinVersion:   minVersion,
 		PublishedAt:  now.Format(time.RFC3339),
 		ExpiresAt:    now.AddDate(1, 0, 0).Format(time.RFC3339),
+		Notes:        notes,
 	}
 	var sums []string
-	known := map[string]struct{ os, arch, install, asset, wails string }{
-		"windows/amd64": {"windows", "amd64", "mistral-windows-x64-setup.exe", "mistral-windows-x64.update.zip", "mistral-windows-x64.wails.update.zip"},
-		"darwin/amd64":  {"darwin", "amd64", "mistral-macos-x64.dmg", "mistral-macos-x64.update.tar.zst", "mistral-macos-x64.update.tar.gz"},
-		"darwin/arm64":  {"darwin", "arm64", "mistral-macos-arm64.dmg", "mistral-macos-arm64.update.tar.zst", "mistral-macos-arm64.update.tar.gz"},
-	}
-	var targets []struct{ os, arch, install, asset, wails string }
+	var targets []platformTarget
 	for _, p := range platforms {
-		t, ok := known[strings.TrimSpace(p)]
+		t, ok := knownPlatforms[strings.TrimSpace(p)]
 		if !ok {
 			return fmt.Errorf("unknown platform %q", p)
 		}
