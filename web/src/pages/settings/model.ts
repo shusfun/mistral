@@ -261,23 +261,24 @@ const PRESERVED_FIELD_LABELS: Record<(typeof SETTINGS_PRESERVED_FIELDS)[number],
   translation_cache: { zh: "翻译缓存数据", en: "translation cache data" },
 };
 
-export function buildResetConfirmDetail(opts?: {
+/** 用户认得出的内部字段合并成一项，不把「更新纪元」这类实现细节直接列给用户。 */
+const INTERNAL_PRESERVED = new Set(["highest_seen_version", "update_release_epoch", "model", "engine"]);
+
+/** 重置确认弹窗分组：将被重置 / 会保留，每项一条，便于核对。 */
+export function buildResetConfirmSections(opts?: {
   pluginMode?: boolean;
   lang?: "zh-CN" | "en";
-}): string {
+}): { title: string; items: string[] }[] {
   const en = opts?.lang === "en";
-  const pluginMode = Boolean(opts?.pluginMode);
-  const resetKeys = SETTINGS_RESET_FIELDS.filter(
-    (k) => !(pluginMode && k === "launch_at_login"),
+  const resetKeys = SETTINGS_RESET_FIELDS.filter((k) => !(opts?.pluginMode && k === "launch_at_login"));
+  const preserved = SETTINGS_PRESERVED_FIELDS.filter((k) => !INTERNAL_PRESERVED.has(k)).map(
+    (k) => PRESERVED_FIELD_LABELS[k][en ? "en" : "zh"],
   );
-  if (en) {
-    const enReset = resetKeys.map((k) => RESET_FIELD_LABELS[k].en);
-    const enPreserved = SETTINGS_PRESERVED_FIELDS.map((k) => PRESERVED_FIELD_LABELS[k].en);
-    return `Will reset: ${enReset.join(", ")}. Will preserve: ${enPreserved.join(", ")}. This cannot be undone.`;
-  }
-  const zhReset = resetKeys.map((k) => RESET_FIELD_LABELS[k].zh);
-  const zhPreserved = SETTINGS_PRESERVED_FIELDS.map((k) => PRESERVED_FIELD_LABELS[k].zh);
-  return `将被重置：${zhReset.join("、")}。会保留：${zhPreserved.join("、")}。重置后无法恢复。`;
+  preserved.push(en ? "installed models, runtimes and update records" : "已装模型、运行时与更新记录");
+  return [
+    { title: en ? "Will reset" : "将被重置", items: resetKeys.map((k) => RESET_FIELD_LABELS[k][en ? "en" : "zh"]) },
+    { title: en ? "Will keep" : "会保留", items: preserved },
+  ];
 }
 
 export interface LastCheckSummaryInput {

@@ -12,7 +12,7 @@ import { instancePrimaryActionLabel } from "../src/pages/local-models/instances-
 import {
   SETTINGS_PRESERVED_FIELDS,
   SETTINGS_RESET_FIELDS,
-  buildResetConfirmDetail,
+  buildResetConfirmSections,
   formatLastCheckText,
 } from "../src/pages/settings/model";
 
@@ -142,20 +142,18 @@ test("WH-E3 #14d: 设置重置确认弹窗字段集合与后端 settingsReset �
   assert.deepEqual([...SETTINGS_RESET_FIELDS], expectedReset);
   assert.deepEqual([...SETTINGS_PRESERVED_FIELDS], expectedPreserved);
 
-  const desktopDetail = buildResetConfirmDetail({ pluginMode: false, lang: "zh-CN" });
-  assert.ok(desktopDetail.includes("将被重置："));
-  assert.ok(desktopDetail.includes("会保留："));
-  assert.ok(desktopDetail.includes("开机静默启动"));
-  assert.ok(desktopDetail.includes("界面语言"));
-  assert.ok(desktopDetail.includes("翻译缓存数据"));
+  const [desktopReset, desktopKeep] = buildResetConfirmSections({ pluginMode: false, lang: "zh-CN" });
+  assert.ok(desktopReset.items.includes("开机静默启动"));
+  assert.ok(desktopKeep.items.includes("界面语言"));
+  assert.ok(desktopKeep.items.includes("翻译缓存数据"));
 
-  const pluginDetail = buildResetConfirmDetail({ pluginMode: true, lang: "zh-CN" });
-  assert.equal(pluginDetail.includes("开机静默启动"), false);
+  const [pluginReset] = buildResetConfirmSections({ pluginMode: true, lang: "zh-CN" });
+  assert.equal(pluginReset.items.includes("开机静默启动"), false);
 
   const advSrc = readFileSync(
     resolve(import.meta.dirname, "../src/pages/settings/AdvancedGroup.tsx"),
     "utf8",
   );
   assert.match(advSrc, /"\/api\/v1\/settings\/reset"/);
-  assert.match(advSrc, /buildResetConfirmDetail\(/);
+  assert.match(advSrc, /buildResetConfirmSections\(/);
 });

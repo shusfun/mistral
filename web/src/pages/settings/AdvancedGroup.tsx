@@ -12,7 +12,7 @@ import type { ManagerSettings, StatusResponse } from "../../types";
 import { DangerConfirm } from "../../ui/danger-confirm";
 import { SavedHint } from "../../ui/saved-hint";
 import {
-  buildResetConfirmDetail,
+  buildResetConfirmSections,
   normalizeLines,
   shouldCommitSetting,
   validateMirrorsText,
@@ -247,7 +247,12 @@ export function AdvancedGroup({
         title={en ? "Reset all settings" : "重置所有设置"}
         confirmLabel={en ? "Reset all settings" : "重置所有设置"}
         confirmName="mistral"
-        detail={buildResetConfirmDetail({ pluginMode, lang: uiLang })}
+        detail={
+          en
+            ? "Settings below go back to defaults; the rest stays. This cannot be undone."
+            : "下列设置恢复默认值，其余保持不变。重置后无法恢复。"
+        }
+        sections={buildResetConfirmSections({ pluginMode, lang: uiLang })}
         recoverable={false}
         busy={resetSave.saving}
         lang={uiLang}
