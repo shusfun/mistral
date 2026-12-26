@@ -1,22 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  computeMaxBoxExpansion,
   contrastRatio,
-  estimateFontWeight,
-  getLineAngleRad,
-  groupAdjacentEraseBlocks,
-  groupColumnLabelIndices,
-  groupSiblingLabelIndices,
-  inferParagraphAlignment,
-  isCenteredInContainer,
-  sampleEraseGradient,
   sampleLineColors,
-  smoothColumnWeights,
   type OverlayLineGeom,
   type PixelBuffer,
   type RGB,
 } from "../src/image-overlay-color.ts";
+import {
+  groupAdjacentEraseBlocks,
+  sampleEraseGradient,
+} from "../src/image-overlay-erase.ts";
+import {
+  computeMaxBoxExpansion,
+  getLineAngleRad,
+  inferParagraphAlignment,
+  isCenteredInContainer,
+} from "../src/image-overlay-geometry.ts";
+import {
+  estimateFontWeight,
+  groupColumnLabelIndices,
+  groupSiblingLabelIndices,
+  smoothColumnWeights,
+} from "../src/image-overlay-grouping.ts";
 
 function makeSolidBuffer(width: number, height: number, bg: RGB): PixelBuffer {
   const data = new Uint8ClampedArray(width * height * 4);

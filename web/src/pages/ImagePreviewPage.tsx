@@ -14,10 +14,14 @@ import {
   IconDownload,
   IconMinus,
   IconPlus,
+  IconSpinner,
   SegmentedControl,
   ToastViewport,
+  normalizeUiLang,
   toast,
 } from "@shared/design-system";
+import { FaultBanner } from "../ui/fault-banner";
+import { EmptyState } from "../ui/primitives";
 
 interface PreviewSnapshot {
   src: string;
@@ -93,9 +97,33 @@ async function loadMockPreview(mockSampleId: string, params: URLSearchParams): P
   };
 }
 
+function closePreviewWindow() {
+  void getWailsRuntime().then((runtime) => {
+    if (runtime?.Window?.Close) {
+      runtime.Window.Close();
+    } else {
+      window.close();
+    }
+  });
+}
+
+function getInitialLang(): string {
+  if (typeof window !== "undefined") {
+    const paramLang = new URLSearchParams(window.location.search).get("lang");
+    if (paramLang) return paramLang;
+  }
+  return typeof document !== "undefined" ? document.documentElement.lang || "zh-CN" : "zh-CN";
+}
+
+type PreviewFailure = {
+  lang: string;
+  reasonZh: string;
+  reasonEn: string;
+};
+
 export function ImagePreviewPage() {
   const [image, setImage] = useState<PreviewImage>();
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<PreviewFailure>();
 
   useEffect(() => {
     let disposed = false;
@@ -119,20 +147,48 @@ export function ImagePreviewPage() {
         decoded.src = snapshot.src;
         await decoded.decode();
         if (disposed || request !== requested) return;
-        if (decoded.naturalWidth * decoded.naturalHeight > 32 * 1024 * 1024) throw new Error();
+        if (decoded.naturalWidth * decoded.naturalHeight > 32 * 1024 * 1024) {
+          throw new Error("image_too_large");
+        }
         revision = snapshot.revision;
         applyTheme(snapshot.theme);
-        document.documentElement.lang = snapshot.lang === "en" ? "en" : "zh-CN";
+        const normalizedLang = normalizeUiLang(snapshot.lang) === "en" ? "en" : "zh-CN";
+        document.documentElement.lang = normalizedLang;
         setFailure(undefined);
-        setImage({ ...snapshot, width: decoded.naturalWidth, height: decoded.naturalHeight });
-      } catch {
+        setImage({
+          ...snapshot,
+          view: snapshot.overlays.length ? snapshot.view : "original",
+          width: decoded.naturalWidth,
+          height: decoded.naturalHeight,
+        });
+      } catch (err) {
         if (disposed || request !== requested) return;
         if (snapshot) {
           recordUiTrace(snapshot.trace, "image.preview.render", "failed");
           flushUiTraces();
         }
+        const code = err instanceof Error ? err.message : "";
+        const lang = snapshot?.lang || getInitialLang();
         setImage(undefined);
-        setFailure(snapshot?.lang || document.documentElement.lang);
+        if (code === "image_too_large") {
+          setFailure({
+            lang,
+            reasonZh: "图片尺寸过大（超过 3200 万像素），无法在预览窗口显示。",
+            reasonEn: "The image exceeds 32 megapixels and cannot be displayed.",
+          });
+        } else if (snapshot) {
+          setFailure({
+            lang,
+            reasonZh: "图片解码失败，文件可能已损坏或格式不受支持。",
+            reasonEn: "Could not decode the image. The file may be corrupted or unsupported.",
+          });
+        } else {
+          setFailure({
+            lang,
+            reasonZh: "未能读取预览图片，请关闭窗口后重试。",
+            reasonEn: "Could not load the preview image. Close this window and retry.",
+          });
+        }
       }
     };
     void getWailsRuntime().then((runtime) => {
@@ -143,7 +199,7 @@ export function ImagePreviewPage() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        void getWailsRuntime().then((runtime) => runtime?.Window?.Close?.());
+        closePreviewWindow();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -155,11 +211,30 @@ export function ImagePreviewPage() {
   }, []);
 
   if (image) return <ImageViewer key={image.revision} image={image} />;
-  if (!failure) return null;
+  if (!failure) {
+    const en = normalizeUiLang(getInitialLang()) === "en";
+    return (
+      <main class="mg-viewer-message">
+        <EmptyState
+          compact
+          icon={<IconSpinner size={20} />}
+          title={en ? "Loading image…" : "正在加载图片…"}
+        />
+      </main>
+    );
+  }
+  const en = normalizeUiLang(failure.lang) === "en";
   return (
     <main class="mg-viewer-message">
-      <div role="alert">
-        {failure.startsWith("en") ? "Could not display the image." : "无法显示图片。"}
+      <div class="mg-viewer-error">
+        <FaultBanner
+          tone="fault"
+          reason={en ? failure.reasonEn : failure.reasonZh}
+          action={{
+            label: en ? "Close" : "关闭",
+            onClick: closePreviewWindow,
+          }}
+        />
       </div>
     </main>
   );
@@ -173,31 +248,24 @@ function ImageViewer({ image }: { image: PreviewImage }) {
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState(image.view);
   const [exporting, setExporting] = useState(false);
-  const en = image.lang === "en";
+  const en = normalizeUiLang(image.lang) === "en";
+  const hasOverlays = image.overlays.length > 0;
   const allTranslatedText = image.overlays
     .map((ov) => ov.text)
     .filter(Boolean)
     .join("\n\n");
   const handleExport = async () => {
-    if (!image.overlays.length || exporting) return;
+    if (!hasOverlays || exporting) return;
     setExporting(true);
     try {
-      await exportTranslatedImagePng(image.src, image.overlays);
+      await exportTranslatedImagePng(image.src, image.overlays, undefined, image.lang);
     } catch {
       toast(en ? "Could not export the translated image." : "无法导出译图 PNG。", "error");
     } finally {
       setExporting(false);
     }
   };
-  const handleClose = () => {
-    void getWailsRuntime().then((runtime) => {
-      if (runtime?.Window?.Close) {
-        runtime.Window.Close();
-      } else {
-        window.close();
-      }
-    });
-  };
+  const handleClose = closePreviewWindow;
   const fit = Math.min(1, size.width / image.width, size.height / image.height);
   const artworkScale = Math.max(fit, Math.min(1, 2048 / Math.max(image.width, image.height)));
   const zoom = camera.zoom ?? fit;
@@ -260,23 +328,50 @@ function ImageViewer({ image }: { image: PreviewImage }) {
 
   const zoomOut = en ? "Zoom out" : "缩小";
   const zoomIn = en ? "Zoom in" : "放大";
+  const noTranslationHint = en
+    ? "No translated text available for this image."
+    : "当前图片暂无译文，无法切换至译图。";
   return (
     <main class="mg-viewer">
       <header class="mg-viewer-toolbar">
-        <SegmentedControl<ImageView>
-          value={view}
-          onChange={setView}
-          ariaLabel={en ? "Image view" : "图片预览模式"}
-          options={[
-            { value: "original", label: en ? "Original" : "原图" },
-            { value: "translated", label: en ? "Translated" : "译图", disabled: !image.overlays.length },
-          ]}
-        />
+        <div
+          class="mg-viewer-view-switch"
+          title={!hasOverlays ? noTranslationHint : undefined}
+        >
+          <SegmentedControl<ImageView>
+            value={view}
+            onChange={(next) => {
+              if (next === "translated" && !hasOverlays) return;
+              setView(next);
+            }}
+            ariaLabel={en ? "Image view" : "图片预览模式"}
+            options={[
+              { value: "original", label: en ? "Original" : "原图" },
+              {
+                value: "translated",
+                label: en ? "Translated" : "译图",
+                disabled: !hasOverlays,
+              },
+            ]}
+          />
+        </div>
         <div class="mg-viewer-zoom">
-          <Button size="sm" variant="ghost" aria-pressed={camera.zoom === null} onClick={() => setCamera({ zoom: null, offset: center })}>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-pressed={camera.zoom === null}
+            title={en ? "Fit to window" : "适应窗口"}
+            onClick={() => setCamera({ zoom: null, offset: center })}
+          >
             {en ? "Fit" : "适应窗口"}
           </Button>
-          <Button size="sm" variant="ghost" aria-pressed={camera.zoom === 1} onClick={() => zoomTo(() => 1)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-pressed={camera.zoom === 1}
+            title={en ? "Actual size (100%)" : "实际大小 (100%)"}
+            onClick={() => zoomTo(() => 1)}
+          >
             {en ? "Actual size" : "实际大小"}
           </Button>
           <Button
@@ -289,7 +384,7 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             disabled={!fit || zoom <= minimum}
             onClick={() => zoomTo((previous) => previous / zoomStep)}
           />
-          <output>{`${Math.round(zoom * 100)}%`}</output>
+          <output aria-live="polite">{`${Math.round(zoom * 100)}%`}</output>
           <Button
             class="mg-preview-icon-button"
             size="sm"
@@ -304,18 +399,20 @@ function ImageViewer({ image }: { image: PreviewImage }) {
         <div class="mg-viewer-actions">
           <CopyButton
             text={allTranslatedText}
-            label={en ? "Copy all" : "复制全部译文"}
+            label={en ? "Copy translation" : "复制译文"}
             size="sm"
+            disabled={!allTranslatedText}
             lang={en ? "en" : "zh-CN"}
           />
           <Button
             size="sm"
             icon={<IconDownload size={14} />}
-            disabled={!image.overlays.length}
+            disabled={!hasOverlays}
             busy={exporting}
+            title={!hasOverlays ? noTranslationHint : en ? "Save translated PNG" : "另存为译图 PNG"}
             onClick={() => void handleExport()}
           >
-            {en ? "Save PNG" : "保存译图"}
+            {en ? "Save as" : "另存为"}
           </Button>
           <Button
             size="sm"
@@ -325,7 +422,7 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             aria-label={en ? "Close preview (Esc)" : "关闭预览 (Esc)"}
             onClick={handleClose}
           >
-            {en ? "Close (Esc)" : "关闭 (Esc)"}
+            {en ? "Close" : "关闭"}
           </Button>
         </div>
       </header>
@@ -367,6 +464,7 @@ function ImageViewer({ image }: { image: PreviewImage }) {
               referenceScale={artworkScale / fit}
               naturalWidth={image.width}
               lang={image.lang}
+              onShowOriginal={() => setView("original")}
             />
           </div>
         )}
