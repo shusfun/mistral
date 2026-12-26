@@ -42,7 +42,10 @@ jobs:
           cache: true
       - name: Release gate
         shell: bash
-        run: go run ./cmd/release verify "$VERSION" -platforms "$RELEASE_PLATFORMS"
+        # 推 tag 触发时 checkout 可能把附注 tag 落成轻量 tag，先按远端原样强制取回再验。
+        run: |
+          git fetch --force origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          go run ./cmd/release verify "$VERSION" -platforms "$RELEASE_PLATFORMS"
       - name: Validate release configuration
         shell: bash
         run: test -n "$UPDATE_PUBLIC_KEY"

@@ -226,7 +226,7 @@ func TestReleaseWorkflowContract(t *testing.T) {
 	firstBuildIdx := -1
 	hasPubKeyCheck := false
 	for i, s := range mgrSteps {
-		if s.name == "Release gate" && strings.Contains(s.run, "cmd/release verify") {
+		if s.name == "Release gate" && strings.Contains(s.run, "cmd/release verify") && strings.Contains(s.run, `git fetch --force origin "refs/tags/$VERSION:refs/tags/$VERSION"`) {
 			gateIdx = i
 		}
 		if firstBuildIdx == -1 && (strings.Contains(s.run, "npm ci") || strings.Contains(s.run, "go build")) {
