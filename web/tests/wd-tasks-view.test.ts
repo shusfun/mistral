@@ -8,7 +8,6 @@ import {
   formatTaskStart,
   formatTaskSummary,
   highlightLogLines,
-  humanizeDiagnosticsKey,
   isActiveTaskState,
   isDoneTaskState,
   isFailedTaskState,
@@ -16,10 +15,13 @@ import {
   parseTasksTab,
   resolveTasksTabBadge,
   sortOperationsByStartDesc,
-  summarizeDiagnosticsPack,
   taskStatusView,
   taskTargetDestination,
 } from "../src/pages/tasks/tasks-view";
+import {
+  humanizeDiagnosticsKey,
+  summarizeDiagnosticsPack,
+} from "../src/pages/tasks/diagnostics-view";
 
 function makeOp(overrides: Partial<OperationItem> = {}): OperationItem {
   return {
@@ -355,7 +357,7 @@ test("buildLogView: 超过 2000 行只渲染末尾 2000 行并保留原始行号
 
 test("humanizeDiagnosticsKey & summarizeDiagnosticsPack: 已知键翻人话，未知键原样保留", () => {
   assert.equal(humanizeDiagnosticsKey("version", "zh-CN"), "版本信息");
-  assert.equal(humanizeDiagnosticsKey("logs", "zh-CN"), "运行日志尾部（已脱敏）");
+  assert.equal(humanizeDiagnosticsKey("logs", "zh-CN"), "最近运行日志（已脱敏）");
   assert.equal(humanizeDiagnosticsKey("future_custom_key", "zh-CN"), "future_custom_key");
   assert.equal(humanizeDiagnosticsKey("channels", "en"), "Channels (keys removed)");
 

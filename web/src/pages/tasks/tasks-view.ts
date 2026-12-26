@@ -5,6 +5,7 @@ import {
   formatRelative,
   formatRelativeTitle,
 } from "@shared/design-system/format";
+import { getDeploymentDisplayName } from "../../deployment-ops";
 import { formatCurateSkipReason } from "../../glossary-view";
 import { routeForOperation } from "../../long-task";
 import { humanizeModelName } from "../../model-names";
@@ -29,7 +30,7 @@ export function parseTasksTab(subPath?: string | null): TasksTabKey {
   return cleaned === "logs" || cleaned.startsWith("logs/") ? "logs" : "tasks";
 }
 
-export type TaskFilterBucket = "running" | "failed" | "done" | "cancelled";
+export type TaskFilterBucket = "running" | "failed" | "done" | "skipped" | "cancelled";
 
 export function isFailedTaskState(state?: string | null): boolean {
   return state === "failed" || state === "interrupted";
@@ -47,25 +48,41 @@ export function isActiveTaskState(state?: string | null): boolean {
   return state === "running" || state === "pending_restart";
 }
 
-export function taskFilterBucket(op: Pick<OperationItem, "state">): TaskFilterBucket | null {
+export function isSkippedTaskState(op: Pick<OperationItem, "state" | "step">): boolean {
+  return op.state === "success" && isGlossaryCurateSkippedStep(op.step);
+}
+
+export function taskFilterBucket(
+  op: Pick<OperationItem, "state" | "step">,
+): TaskFilterBucket | null {
   if (isActiveTaskState(op.state)) return "running";
   if (isFailedTaskState(op.state)) return "failed";
   if (isCancelledTaskState(op.state)) return "cancelled";
-  if (isDoneTaskState(op.state)) return "done";
+  if (isDoneTaskState(op.state)) {
+    return isSkippedTaskState(op) ? "skipped" : "done";
+  }
   return null;
 }
 
 export function buildTaskFilters(
-  ops: readonly Pick<OperationItem, "state">[],
+  ops: readonly Pick<OperationItem, "state" | "step">[],
   lang?: string | null,
 ): TableFilter<OperationItem>[] {
   const en = normalizeUiLang(lang) === "en";
+  const hasSkipped = ops.some((op) => taskFilterBucket(op) === "skipped");
   const hasCancelled = ops.some((op) => taskFilterBucket(op) === "cancelled");
   const filters: TableFilter<OperationItem>[] = [
     { key: "running", label: en ? "In progress" : "进行中", test: (op) => taskFilterBucket(op) === "running" },
     { key: "failed", label: en ? "Failed" : "失败", test: (op) => taskFilterBucket(op) === "failed" },
     { key: "done", label: en ? "Completed" : "已完成", test: (op) => taskFilterBucket(op) === "done" },
   ];
+  if (hasSkipped) {
+    filters.push({
+      key: "skipped",
+      label: en ? "Skipped" : "已跳过",
+      test: (op) => taskFilterBucket(op) === "skipped",
+    });
+  }
   if (hasCancelled) {
     filters.push({
       key: "cancelled",
@@ -242,7 +259,26 @@ export function formatTaskSummary(op: OperationItem, lang?: string | null): stri
 export function formatTaskTitle(
   op: Pick<OperationItem, "kind" | "asset_kind" | "asset_id" | "deployment_id">,
   lang?: string | null,
+  defaultModel?: string | null,
 ): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (op.kind === "start") {
+    const depId = (op.deployment_id || "").trim();
+    const assetId = (op.asset_id || "").trim();
+    const cleanDefault = (defaultModel || "").trim();
+    const kindLabel = formatOperationKind("start", lang);
+    if (depId) {
+      if (depId === "default" || (cleanDefault && depId === cleanDefault)) {
+        return `${kindLabel} · ${getDeploymentDisplayName({ id: depId, default: true }, en)}`;
+      }
+      const humanDep = humanizeModelName(depId, lang);
+      return `${kindLabel} · ${getDeploymentDisplayName({ id: humanDep || depId, default: false }, en)}`;
+    }
+    if (!assetId || (cleanDefault && assetId === cleanDefault)) {
+      return `${kindLabel} · ${getDeploymentDisplayName({ id: "", default: true }, en)}`;
+    }
+    return `${kindLabel} · ${humanizeModelName(assetId, lang) || assetId}`;
+  }
   const title = formatOperationTitle(op, lang);
   // OCR 资产 id（如 rapidocr-ppocrv4）是内部标识，标题只写动作。
   if (op.kind === "ocr_install") return title.split(" · ")[0];
@@ -311,10 +347,22 @@ const ROUTE_OPEN_LABELS: Record<RouteId, { zh: string; en: string }> = {
 };
 
 export function taskTargetDestination(
-  op: Pick<OperationItem, "kind" | "source">,
+  op: Pick<OperationItem, "kind" | "source"> &
+    Partial<Pick<OperationItem, "state" | "step">>,
   lang?: string | null,
 ): { route: RouteId; subPath?: string; label: string } {
   const en = normalizeUiLang(lang) === "en";
+  if (
+    op.kind === "glossary_curate" &&
+    op.state === "success" &&
+    op.step === "curate_model_unavailable"
+  ) {
+    return {
+      route: "glossary",
+      subPath: "curate",
+      label: en ? "Set curate model" : "去设置整理模型",
+    };
+  }
   const route = routeForOperation(op);
   let subPath: string | undefined;
   if (route === "local-models") {
@@ -337,10 +385,11 @@ export function matchesTaskSearch(
   op: OperationItem,
   needle: string,
   lang?: string | null,
+  defaultModel?: string | null,
 ): boolean {
   const q = needle.trim().toLowerCase();
   if (!q) return true;
-  const title = formatTaskTitle(op, lang).toLowerCase();
+  const title = formatTaskTitle(op, lang, defaultModel).toLowerCase();
   const rawTitle = formatOperationTitle(op, lang).toLowerCase();
   const kind = formatOperationKind(op.kind, lang).toLowerCase();
   const summary = formatTaskSummary(op, lang).toLowerCase();
@@ -472,59 +521,5 @@ export function buildLogView(
     totalLines: allLines.length,
     matchCount: query ? matchCount : 0,
     truncated,
-  };
-}
-
-const DIAGNOSTICS_KEY_LABELS: Record<string, { zh: string; en: string }> = {
-  version: { zh: "版本信息", en: "Version" },
-  platform: { zh: "平台与架构", en: "Platform" },
-  status: { zh: "运行时状态", en: "Runtime status" },
-  config: { zh: "应用配置（已脱敏）", en: "Configuration (redacted)" },
-  channels: { zh: "渠道列表（不含密钥）", en: "Channels (keys removed)" },
-  route_health: { zh: "路由健康状态", en: "Route health" },
-  live: { zh: "实时指标快照", en: "Live snapshot" },
-  stats: { zh: "今日翻译统计", en: "Today's stats" },
-  store_status: { zh: "翻译存储与缓存状态", en: "Store & cache status" },
-  clients: { zh: "客户端与扩展（不含令牌）", en: "Clients & extensions (tokens removed)" },
-  deployments: { zh: "部署实例", en: "Deployments" },
-  operations: { zh: "任务记录", en: "Operations" },
-  logs: { zh: "运行日志尾部（已脱敏）", en: "Manager logs tail (redacted)" },
-};
-
-export function humanizeDiagnosticsKey(key: string, lang?: string | null): string {
-  const hit = DIAGNOSTICS_KEY_LABELS[key];
-  if (!hit) return key;
-  return normalizeUiLang(lang) === "en" ? hit.en : hit.zh;
-}
-
-export interface DiagnosticsPackItem {
-  key: string;
-  label: string;
-  bytes: number;
-  sizeLabel: string;
-}
-
-export function summarizeDiagnosticsPack(
-  diag: Record<string, unknown>,
-  lang?: string | null,
-): { items: DiagnosticsPackItem[]; totalBytes: number; totalSizeLabel: string } {
-  const uiLang = normalizeUiLang(lang);
-  const items: DiagnosticsPackItem[] = [];
-  for (const [key, value] of Object.entries(diag)) {
-    const serialized = value === undefined ? "null" : JSON.stringify(value);
-    const bytes = serialized ? serialized.length : 0;
-    items.push({
-      key,
-      label: humanizeDiagnosticsKey(key, uiLang),
-      bytes,
-      sizeLabel: formatBytes(bytes, uiLang),
-    });
-  }
-  const full = JSON.stringify(diag);
-  const totalBytes = full ? full.length : 0;
-  return {
-    items,
-    totalBytes,
-    totalSizeLabel: formatBytes(totalBytes, uiLang),
   };
 }

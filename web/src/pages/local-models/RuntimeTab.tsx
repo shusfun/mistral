@@ -35,6 +35,7 @@ import {
   actualBackendLabel,
   formatCpuMemoryLine,
   formatGpuSummaryLine,
+  formatRuntimeVersionLabel,
   formatSystemNotesLine,
   getAccelSegmentedOptions,
   runtimeFailureView,
@@ -75,7 +76,7 @@ export function RuntimeTab({
   const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
   const engineDownloading = engineInstallOp?.state === "running";
   const failureView = runtimeFailureView(engineInstallOp, data.settings, uiLang);
-  const engineInstalled = Boolean(data.settings.engine);
+  const engineInstalled = Boolean((data.settings.engine || "").trim());
   const segOptions = getAccelSegmentedOptions(locale, osKey);
   const currentBackend = data.settings.backend || "auto";
 
@@ -160,113 +161,114 @@ export function RuntimeTab({
       ]
     : [];
 
-  return (
-    <div class="lm-tab-stack">
-      <FeedbackBanner scope="runtime" lang={uiLang} />
-
-      <Section
-        title={en ? "Local hardware" : "本机硬件"}
-        actions={
-          <div class="lm-inline-row">
-            <StatusText state={badge.state} label={badge.label} lang={uiLang} />
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<IconRefresh size={13} />}
-              busy={store.isBusy("device:detect") || deviceDetectState === "detecting"}
-              onClick={() => void handleRedetect()}
-            >
-              {en ? "Re-detect" : "重新检测"}
-            </Button>
-          </div>
-        }
-      >
-        {deviceDetectState === "detecting" && !deviceInfo ? (
-          <Skeleton rows={3} height={36} label={en ? "Detecting hardware…" : "检测硬件中…"} />
-        ) : deviceDetectState === "failed" && !deviceInfo ? (
-          <FaultBanner
-            tone="attention"
-            reason={en ? "Hardware detection failed" : "未知"}
-            impact={
-              en
-                ? "Could not read GPU and memory information."
-                : "未能读取显卡与内存信息。"
-            }
-            action={{
-              label: en ? "Re-detect" : "重新检测",
-              onClick: () => void handleRedetect(),
-            }}
-          />
-        ) : (
-          <div class="lm-kv-list">
-            <div class="lm-kv-row">
-              <span class="lm-kv-key">{en ? "Graphics" : "显卡"}</span>
-              <span class="lm-kv-val">{formatGpuSummaryLine(deviceInfo, uiLang)}</span>
-            </div>
-            <div class="lm-kv-row">
-              <span class="lm-kv-key">{en ? "CPU & memory" : "处理器与内存"}</span>
-              <span class="lm-kv-val">{formatCpuMemoryLine(deviceInfo, uiLang)}</span>
-            </div>
-            <div class="lm-kv-row">
-              <span class="lm-kv-key">{en ? "Platform" : "系统"}</span>
-              <span class="lm-kv-val">{humanizePlatform(data.platform, uiLang)}</span>
-            </div>
-            {systemNotes ? (
-              <div class="lm-kv-row">
-                <span class="lm-kv-key">{en ? "Dependencies" : "系统说明"}</span>
-                <span class="lm-kv-val lm-muted">{systemNotes}</span>
-              </div>
-            ) : null}
-          </div>
-        )}
-      </Section>
-
-      <Section title={en ? "Inference acceleration" : "推理加速"}>
-        <div class="lm-kv-row lm-kv-plain">
-          <div class="lm-cell-stack">
-            <span class="lm-kv-key">
-              {en ? "Acceleration mode" : "加速方式"}
-            </span>
-            <span class="lm-cell-sub">
-              {en
-                ? `Active: ${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`
-                : `当前实际：${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`}
-            </span>
-          </div>
-          <div class="lm-inline-row">
-            <SavedHint token={savedToken} lang={uiLang} />
-            <SegmentedControl
-              value={currentBackend}
-              options={segOptions.map((o) => ({
-                ...o,
-                disabled: store.isBusy("runtime:save-backend"),
-              }))}
-              onChange={handleChangeBackend}
-              ariaLabel={en ? "Acceleration mode" : "加速方式"}
-            />
-          </div>
+  const hardwareSection = (
+    <Section
+      title={en ? "Local hardware" : "本机硬件"}
+      actions={
+        <div class="lm-inline-row">
+          <StatusText state={badge.state} label={badge.label} lang={uiLang} />
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<IconRefresh size={13} />}
+            busy={store.isBusy("device:detect") || deviceDetectState === "detecting"}
+            onClick={() => void handleRedetect()}
+          >
+            {en ? "Re-detect" : "重新检测"}
+          </Button>
         </div>
-        {backendError ? (
-          <div class="lm-inline-banner">
-            <FaultBanner reason={backendError} />
+      }
+    >
+      {deviceDetectState === "detecting" && !deviceInfo ? (
+        <Skeleton rows={3} height={36} label={en ? "Detecting hardware…" : "检测硬件中…"} />
+      ) : deviceDetectState === "failed" && !deviceInfo ? (
+        <FaultBanner
+          tone="attention"
+          reason={en ? "Hardware detection failed" : "未知"}
+          impact={
+            en
+              ? "Could not read GPU and memory information."
+              : "未能读取显卡与内存信息。"
+          }
+          action={{
+            label: en ? "Re-detect" : "重新检测",
+            onClick: () => void handleRedetect(),
+          }}
+        />
+      ) : (
+        <div class="lm-kv-list">
+          <div class="lm-kv-row">
+            <span class="lm-kv-key">{en ? "Graphics" : "显卡"}</span>
+            <span class="lm-kv-val">{formatGpuSummaryLine(deviceInfo, uiLang)}</span>
           </div>
-        ) : null}
-      </Section>
+          <div class="lm-kv-row">
+            <span class="lm-kv-key">{en ? "CPU & memory" : "处理器与内存"}</span>
+            <span class="lm-kv-val">{formatCpuMemoryLine(deviceInfo, uiLang)}</span>
+          </div>
+          <div class="lm-kv-row">
+            <span class="lm-kv-key">{en ? "Platform" : "系统"}</span>
+            <span class="lm-kv-val">{humanizePlatform(data.platform, uiLang)}</span>
+          </div>
+          {systemNotes ? (
+            <div class="lm-kv-row">
+              <span class="lm-kv-key">{en ? "Dependencies" : "系统说明"}</span>
+              <span class="lm-kv-val lm-muted">{systemNotes}</span>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </Section>
+  );
 
-      <Section
-        title={en ? "Runtime" : "运行时"}
-        actions={
-          <div class="lm-inline-row">
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<IconRefresh size={13} />}
-              busy={assets.loading}
-              onClick={() => void assets.fetchAssets({ refresh: true })}
-            >
-              {en ? "Check updates" : "检查更新"}
-            </Button>
-            {failureView ? null : (
+  const accelSection = (
+    <Section title={en ? "Inference acceleration" : "推理加速"}>
+      <div class="lm-kv-row lm-kv-plain">
+        <div class="lm-cell-stack">
+          <span class="lm-kv-key">
+            {en ? "Acceleration mode" : "加速方式"}
+          </span>
+          <span class="lm-cell-sub">
+            {en
+              ? `Active: ${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`
+              : `当前实际：${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`}
+          </span>
+        </div>
+        <div class="lm-inline-row">
+          <SavedHint token={savedToken} lang={uiLang} />
+          <SegmentedControl
+            value={currentBackend}
+            options={segOptions.map((o) => ({
+              ...o,
+              disabled: store.isBusy("runtime:save-backend"),
+            }))}
+            onChange={handleChangeBackend}
+            ariaLabel={en ? "Acceleration mode" : "加速方式"}
+          />
+        </div>
+      </div>
+      {backendError ? (
+        <div class="lm-inline-banner">
+          <FaultBanner reason={backendError} />
+        </div>
+      ) : null}
+    </Section>
+  );
+
+  const runtimeSection = (
+    <Section
+      title={en ? "Runtime" : "运行时"}
+      actions={
+        <div class="lm-inline-row">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<IconRefresh size={13} />}
+            busy={assets.loading}
+            onClick={() => void assets.fetchAssets({ refresh: true })}
+          >
+            {en ? "Check updates" : "检查更新"}
+          </Button>
+          {failureView ? null : (
             <Button
               size="sm"
               variant={!engineInstalled ? "primary" : "secondary"}
@@ -287,75 +289,99 @@ export function RuntimeTab({
                     ? "Install runtime"
                     : "安装运行时"}
             </Button>
-            )}
-            {runtimeMoreItems.length > 0 ? (
-              <Menu
-                label={en ? "More runtime actions" : "更多运行时操作"}
-                items={runtimeMoreItems}
-              />
-            ) : null}
-          </div>
-        }
-      >
-        <div class="lm-kv-row lm-kv-plain">
-          <span class="lm-kv-key">{en ? "Current version" : "当前版本"}</span>
-          <span class="lm-kv-val">
-            {engineInstalled
-              ? data.settings.engine_version || (en ? "Installed" : "已安装")
-              : en
-                ? "Not installed"
-                : "未安装"}
-          </span>
+          )}
+          {runtimeMoreItems.length > 0 ? (
+            <Menu
+              label={en ? "More runtime actions" : "更多运行时操作"}
+              items={runtimeMoreItems}
+            />
+          ) : null}
         </div>
+      }
+    >
+      <div class="lm-kv-row lm-kv-plain">
+        <span class="lm-kv-key">{en ? "Current version" : "当前版本"}</span>
+        <span class="lm-kv-val">
+          {engineInstalled ? (
+            formatRuntimeVersionLabel(data.settings, uiLang)
+          ) : (
+            <>
+              {formatRuntimeVersionLabel(data.settings, uiLang)}
+              {" · "}
+              <span class="lm-muted">
+                {en ? "Install to start local models" : "安装后才能启动本地模型"}
+              </span>
+            </>
+          )}
+        </span>
+      </div>
 
-        {engineDownloading && engineInstallOp ? (
-          <div class="lm-inline-banner">
-            <OperationProgress
-              op={engineInstallOp}
-              kindLabel={formatOperationKind("install", uiLang)}
-              compact
-              hideHeader
-              lang={uiLang}
-              busyCancel={store.isBusy(`op:cancel:${engineInstallOp.id}`)}
-              onCancel={() => void handleCancelOp(engineInstallOp)}
-            />
-          </div>
-        ) : null}
+      {engineDownloading && engineInstallOp ? (
+        <div class="lm-inline-banner">
+          <OperationProgress
+            op={engineInstallOp}
+            kindLabel={formatOperationKind("install", uiLang)}
+            compact
+            hideHeader
+            lang={uiLang}
+            busyCancel={store.isBusy(`op:cancel:${engineInstallOp.id}`)}
+            onCancel={() => void handleCancelOp(engineInstallOp)}
+          />
+        </div>
+      ) : null}
 
-        {failureView ? (
-          <div class="lm-inline-banner">
-            <FaultBanner
-              reason={failureView.reason}
-              impact={
-                <span class="lm-fault-impact">
-                  <span>{failureView.impact}</span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      failureView.detail
-                        ? setShowFailureDetail((prev) => !prev)
-                        : onNavigate("tasks", "logs")
-                    }
-                  >
-                    {en ? "View detailed log" : "查看详细日志"}
-                  </Button>
-                </span>
-              }
-              action={{
-                label: failureView.primaryLabel,
-                onClick: () =>
-                  failureView.canFallbackCpu
-                    ? void handleInstallEngine("cpu", failureView.assetId)
-                    : void handleInstallEngine(undefined, failureView.assetId || undefined),
-              }}
-            />
-            {failureView.detail && showFailureDetail ? (
-              <pre class="lm-log-pre lm-failure-links">{failureView.detail}</pre>
-            ) : null}
-          </div>
-        ) : null}
-      </Section>
+      {failureView ? (
+        <div class="lm-inline-banner">
+          <FaultBanner
+            reason={failureView.reason}
+            impact={
+              <span class="lm-fault-impact">
+                <span>{failureView.impact}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    failureView.detail
+                      ? setShowFailureDetail((prev) => !prev)
+                      : onNavigate("tasks", "logs")
+                  }
+                >
+                  {en ? "View detailed log" : "查看详细日志"}
+                </Button>
+              </span>
+            }
+            action={{
+              label: failureView.primaryLabel,
+              onClick: () =>
+                failureView.canFallbackCpu
+                  ? void handleInstallEngine("cpu", failureView.assetId)
+                  : void handleInstallEngine(undefined, failureView.assetId || undefined),
+            }}
+          />
+          {failureView.detail && showFailureDetail ? (
+            <pre class="lm-log-pre lm-failure-links">{failureView.detail}</pre>
+          ) : null}
+        </div>
+      ) : null}
+    </Section>
+  );
+
+  return (
+    <div class="lm-tab-stack">
+      <FeedbackBanner scope="runtime" lang={uiLang} />
+      {engineInstalled ? (
+        <>
+          {hardwareSection}
+          {accelSection}
+          {runtimeSection}
+        </>
+      ) : (
+        <>
+          {runtimeSection}
+          {hardwareSection}
+          {accelSection}
+        </>
+      )}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import {
   IconRefresh,
   SearchInput,
   SegmentedControl,
+  formatBytes,
   resolveError,
 } from "@shared/design-system";
 import { api } from "../../api";
@@ -123,8 +124,8 @@ export function LogsTab({
                   ? `${view.matchCount} matching line(s)`
                   : `${view.matchCount} 行匹配`
                 : en
-                  ? `Showing ${view.lines.length} of ${view.totalLines} lines (manager.log tail, redacted)`
-                  : `共 ${view.totalLines} 行（manager.log 尾部 64 KiB，已脱敏）`}
+                  ? `Showing ${view.lines.length} of ${view.totalLines} lines (recent ${formatBytes(64 * 1024, uiLang)} of logs, redacted)`
+                  : `共 ${view.totalLines} 行（最近 ${formatBytes(64 * 1024, uiLang)} 日志，已脱敏）`}
             </span>
             {view.truncated ? (
               <span class="tl-log-trunc">

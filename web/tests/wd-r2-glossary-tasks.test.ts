@@ -139,7 +139,7 @@ test("WD-R2 #4: taskFilterBucket and buildTaskFilters split cancelled out of com
     ],
   );
 
-  // 负向回归：1 失败 + 1 已取消 + 2 已完成（其中 1 条术语整理已跳过）
+  // 负向回归：1 失败 + 1 已取消 + 1 已完成 + 1 术语整理已跳过（WD-R4 起已跳过单独成桶，不算已完成）
   const ops = [
     makeOp({ id: "f1", state: "failed" }),
     makeOp({ id: "c1", state: "cancelled" }),
@@ -153,6 +153,7 @@ test("WD-R2 #4: taskFilterBucket and buildTaskFilters split cancelled out of com
       ["running", "进行中"],
       ["failed", "失败"],
       ["done", "已完成"],
+      ["skipped", "已跳过"],
       ["cancelled", "已取消"],
     ],
   );
@@ -164,12 +165,13 @@ test("WD-R2 #4: taskFilterBucket and buildTaskFilters split cancelled out of com
   assert.deepEqual(queried.filterCounts, {
     running: 0,
     failed: 1,
-    done: 2,
+    done: 1,
+    skipped: 1,
     cancelled: 1,
   });
   assert.deepEqual(
     queried.pageRows.map((o) => o.id),
-    ["s1", "s2"],
+    ["s1"],
   );
 
   const tabSrc = fs.readFileSync(TASKS_TAB_PATH, "utf8");

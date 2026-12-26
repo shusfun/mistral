@@ -1,9 +1,10 @@
 import { formatBytes, formatDuration } from "@shared/design-system/format";
 import { normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { extractLatestInstallOp } from "../../deployment-ops";
 import { humanizeBackend } from "../../format";
 import { formatRuntimeState, formatStage, type ManagerLocale } from "../../i18n";
 import { formatOperationStep } from "../../operation-labels";
-import type { CatalogAsset, DeploymentView, OperationItem } from "../../types";
+import type { CatalogAsset, DeploymentView, OperationItem, StatusResponse } from "../../types";
 import type { StatusState } from "../../ui/status-text";
 import { humanizeModelName } from "../../model-names";
 
@@ -53,6 +54,33 @@ export function instancePrimaryActionLabel(
 
 export function isInstanceFaultState(dep: Pick<DeploymentView, "status">): boolean {
   return dep.status.state === "failed" || dep.status.state === "cooldown";
+}
+
+export interface LocalModelsTabBadges {
+  instances: { count: number; tone?: "fault" };
+  runtime?: { count: number; tone: "fault" };
+}
+
+/**
+ * 本地模型页签角标口径：
+ * - 实例标签有故障实例时，count=故障实例数、tone="fault"；无故障时 count=实例总数、不设 tone。
+ * - 运行时安装失败/中断时，红标挂在「运行时与硬件」标签（count=1, tone="fault"），不挂实例标签。
+ */
+export function localModelsTabBadges(
+  data: Pick<StatusResponse, "deployments" | "operations">,
+): LocalModelsTabBadges {
+  const faultCount = data.deployments.filter((d) => isInstanceFaultState(d)).length;
+  const instances =
+    faultCount > 0
+      ? { count: faultCount, tone: "fault" as const }
+      : { count: data.deployments.length, tone: undefined };
+  const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
+  const runtimeFailed =
+    engineInstallOp?.state === "failed" || engineInstallOp?.state === "interrupted";
+  return {
+    instances,
+    runtime: runtimeFailed ? { count: 1, tone: "fault" } : undefined,
+  };
 }
 
 export function isInstanceBusyState(dep: Pick<DeploymentView, "status">): boolean {
@@ -204,7 +232,7 @@ export function instanceStatusView(
   };
 }
 
-/** 估算实例显存/内存占用文案；未知时显示「—」。 */
+/** 估算实例显存/内存占用文案；仅运行/启动/加载态展示预计值，其余或未知显示「—」。 */
 export function formatInstanceFootprint(
   dep: Pick<DeploymentView, "model" | "model_version" | "backend" | "status">,
   installedModels: readonly CatalogAsset[],
@@ -212,6 +240,10 @@ export function formatInstanceFootprint(
 ): string {
   const uiLang = normalizeUiLang(lang);
   const en = uiLang === "en";
+  const st = dep.status.state;
+  if (st !== "running" && st !== "starting" && st !== "loading") {
+    return "—";
+  }
   if (!dep.model) return "—";
   const matched = installedModels.find(
     (m) =>
@@ -225,14 +257,23 @@ export function formatInstanceFootprint(
   const estimated = baseWeight * 1.25 + 512 * 1024 * 1024;
   const backend = (dep.status.backend || dep.backend || "").toLowerCase();
   const isCpu = backend === "cpu";
-  const prefix = isCpu
-    ? en
-      ? "RAM ~"
-      : "内存 "
-    : en
-      ? "VRAM ~"
-      : "显存 ";
-  return `${prefix}${formatBytes(estimated, uiLang)}`;
+  const sizeText = formatBytes(estimated, uiLang);
+  if (en) {
+    return `Est. ${sizeText} (${isCpu ? "RAM" : "VRAM"})`;
+  }
+  return `预计 ${sizeText}（${isCpu ? "内存" : "显存"}）`;
+}
+
+/** 后端 DeploymentView 暂无 port 字段：运行中显示「未知」，其余显示「—」。 */
+export function formatInstancePort(
+  dep: Pick<DeploymentView, "status">,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (dep.status.state === "running") {
+    return en ? "Unknown" : "未知";
+  }
+  return "—";
 }
 
 export interface InstanceFormValues {

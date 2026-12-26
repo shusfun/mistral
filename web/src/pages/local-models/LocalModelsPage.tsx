@@ -14,7 +14,7 @@ import { useLocalAssets } from "./assets-cache";
 import type { DeviceDetectState } from "./device-view";
 import { InstanceDrawer } from "./InstanceDrawer";
 import { InstancesTab } from "./InstancesTab";
-import { isInstanceFaultState } from "./instances-view";
+import { localModelsTabBadges } from "./instances-view";
 import { ModelsTab } from "./ModelsTab";
 import { RuntimeTab } from "./RuntimeTab";
 
@@ -62,14 +62,14 @@ export function LocalModelsPage(props: {
   const [drawerCreate, setDrawerCreate] = useState(false);
   const [editingDep, setEditingDep] = useState<DeploymentView | null>(null);
 
-  const hasFaultInstance = data.deployments.some((d) => isInstanceFaultState(d));
+  const badges = localModelsTabBadges(data);
 
   const tabs: readonly PageTab<LocalModelsTabKey>[] = [
     {
       key: "instances",
       label: en ? "Instances" : "实例",
-      count: data.deployments.length,
-      tone: hasFaultInstance ? "fault" : undefined,
+      count: badges.instances.count,
+      tone: badges.instances.tone,
     },
     {
       key: "models",
@@ -79,6 +79,8 @@ export function LocalModelsPage(props: {
     {
       key: "runtime",
       label: en ? "Runtime & hardware" : "运行时与硬件",
+      count: badges.runtime?.count,
+      tone: badges.runtime?.tone,
     },
   ];
 

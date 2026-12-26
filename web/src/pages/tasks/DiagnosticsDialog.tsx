@@ -10,7 +10,7 @@ import { api, isDesktopMode, nativeCommand } from "../../api";
 import { toUiLang, type ManagerLocale } from "../../i18n";
 import { FaultBanner } from "../../ui/fault-banner";
 import { Skeleton } from "../../ui/primitives";
-import { summarizeDiagnosticsPack } from "./tasks-view";
+import { summarizeDiagnosticsPack } from "./diagnostics-view";
 
 export function DiagnosticsDialog({
   open,
@@ -76,8 +76,8 @@ export function DiagnosticsDialog({
         await nativeCommand("export");
         toast(
           en
-            ? "Diagnostics file saved (tokens & keys redacted)."
-            : "已保存脱敏诊断文件（所有密钥与 Token 已自动剔除）。",
+            ? "Diagnostics file saved (keys and tokens removed)."
+            : "已保存脱敏诊断文件（密钥与令牌已剔除）。",
           "success",
         );
         onClose();
@@ -163,8 +163,8 @@ export function DiagnosticsDialog({
 
           <p class="tl-diag-note">
             {en
-              ? "Access tokens, API keys, and extension tokens are removed."
-              : "访问 Token、API Key、扩展令牌已剔除"}
+              ? "Keys and tokens are removed."
+              : "密钥与令牌已剔除"}
           </p>
 
           <div class="tl-diag-actions">
