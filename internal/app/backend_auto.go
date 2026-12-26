@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -242,6 +243,33 @@ func selectBackendAuto(device Device, model Installed, baseTuning Tuning, instal
 		if dec, path, eff, handled := tryAccelerator("metal", "Metal", hwDesc, device.Available, "Apple Metal"); handled {
 			return dec, path, eff
 		}
+	} else if (device.OS == "darwin" && device.Arch == "arm64") || (device.OS == "" && device.Arch == "" && runtime.GOOS == "darwin" && runtime.GOARCH == "arm64") {
+		if findEngineForBackend(installed, "metal", preferredEngine) != "" {
+			hwDesc := "Apple Silicon"
+			if device.Available > 0 {
+				hwDesc = fmt.Sprintf("Apple Silicon 可用 %s", formatGB(device.Available))
+			}
+			if dec, path, eff, handled := tryAccelerator("metal", "Metal", hwDesc, device.Available, "Apple Metal"); handled {
+				return dec, path, eff
+			}
+		}
+	}
+
+	if preferredEngine != "" {
+		for i := len(installed) - 1; i >= 0; i-- {
+			in := installed[i]
+			if in.Kind == "engine" && in.Path == preferredEngine {
+				if in.Backend != "" && in.Backend != "cpu" {
+					return BackendDecision{
+						Backend:   in.Backend,
+						Quant:     inferGGUFQuant(model),
+						Reason:    fmt.Sprintf("未检测到可用 GPU，回退到已配置引擎后端 %s", strings.ToUpper(in.Backend)),
+						DecidedAt: now,
+					}, in.Path, effective
+				}
+				break
+			}
+		}
 	}
 
 	return BackendDecision{
@@ -280,7 +308,7 @@ func (a *App) resolveBackendDecision(ctx context.Context) (BackendDecision, stri
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	device := detectDevice(probeCtx)
+	device := deviceDetector(probeCtx)
 	cancel()
 
 	dec, path, effective := selectBackendAuto(device, model, baseTuning, installed, preferredEngine)
