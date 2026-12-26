@@ -49,8 +49,17 @@ if (-not $Version) {
 if (-not $SupplementRepository) {
     $SupplementRepository = [string]$manifest.repo
 }
+$UpdatePublicKey = if ($UpdatePublicKey) { $UpdatePublicKey.Trim() } else { "" }
 if (-not $UpdatePublicKey) {
-    Write-Warning "未设置 UPDATE_PUBLIC_KEY；补充推理引擎与 OCR 下载将跳过 Ed25519 签名校验。"
+    throw "缺少 UPDATE_PUBLIC_KEY（请通过 -UpdatePublicKey 或环境变量 UPDATE_PUBLIC_KEY 传入 Base64 编码的 32 字节 Ed25519 公钥）。"
+}
+try {
+    $pubKeyBytes = [Convert]::FromBase64String($UpdatePublicKey)
+} catch {
+    throw "UPDATE_PUBLIC_KEY 不是有效的 Base64 字符串。"
+}
+if ($pubKeyBytes.Length -ne 32) {
+    throw "UPDATE_PUBLIC_KEY 必须解码为 32 字节 Ed25519 公钥（当前 $($pubKeyBytes.Length) 字节）。"
 }
 
 if (-not $StageDir) {
@@ -179,7 +188,10 @@ function Invoke-BerthPack {
 
 $wantUnsigned = $Unsigned.IsPresent -or ($env:BERTH_PLUGIN_UNSIGNED -eq "1")
 $signDir = $env:BERTH_PLUGIN_SIGNING_DIR
-$berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+$berthCmd = Get-Command berth.com -ErrorAction SilentlyContinue
+if (-not $berthCmd) {
+    $berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+}
 
 if ($wantUnsigned) {
     if (-not $berthCmd) {

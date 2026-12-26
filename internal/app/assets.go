@@ -1,8 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
@@ -17,6 +21,78 @@ import (
 	"strings"
 	"time"
 )
+
+func validateSupplementalSigningKey(pubKey string) error {
+	trimmed := strings.TrimSpace(pubKey)
+	if trimmed == "" {
+		return errors.New("update_key_unconfigured: missing UPDATE_PUBLIC_KEY for supplemental asset verification")
+	}
+	raw, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return errors.New("update_key_unconfigured: invalid UPDATE_PUBLIC_KEY (expected base64 32-byte Ed25519 public key)")
+	}
+	return nil
+}
+
+func (a *App) prepareSupplementalSignature(signatureURL string) error {
+	if err := validateSupplementalSigningKey(UpdatePublicKey); err != nil {
+		return err
+	}
+	if strings.TrimSpace(signatureURL) == "" {
+		return errors.New("asset_signature_invalid: signature URL is missing")
+	}
+	return nil
+}
+
+// verifySupplementalAsset is the single runtime Ed25519 verification entry point
+// for all supplemental downloads (runtime engines and OCR bundles). On any failure
+// it deletes filePath before returning a readable error.
+func (a *App) verifySupplementalAsset(ctx context.Context, filePath, signatureURL string) error {
+	if err := a.prepareSupplementalSignature(signatureURL); err != nil {
+		_ = safefs.Remove(filePath)
+		return err
+	}
+	client := a.client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	sigReq, err := http.NewRequestWithContext(ctx, http.MethodGet, signatureURL, nil)
+	if err != nil {
+		_ = safefs.Remove(filePath)
+		return fmt.Errorf("asset_signature_invalid: invalid signature request: %w", err)
+	}
+	resp, err := client.Do(sigReq)
+	if err != nil {
+		_ = safefs.Remove(filePath)
+		return fmt.Errorf("asset_signature_invalid: signature download failed: %w", err)
+	}
+	sigBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096+1))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = safefs.Remove(filePath)
+		return fmt.Errorf("asset_signature_invalid: signature download returned HTTP %d", resp.StatusCode)
+	}
+	if readErr != nil {
+		_ = safefs.Remove(filePath)
+		return fmt.Errorf("asset_signature_invalid: failed to read signature body: %w", readErr)
+	}
+	if len(sigBytes) > 4096 {
+		_ = safefs.Remove(filePath)
+		return errors.New("asset_signature_invalid: signature file exceeds size limit")
+	}
+	if len(bytes.TrimSpace(sigBytes)) == 0 {
+		_ = safefs.Remove(filePath)
+		return errors.New("asset_signature_invalid: signature file is empty")
+	}
+	if err := update.VerifyFileSignature(filePath, sigBytes, strings.TrimSpace(UpdatePublicKey)); err != nil {
+		_ = safefs.Remove(filePath)
+		if err.Error() == "update_key_unconfigured" {
+			return errors.New("update_key_unconfigured: invalid UPDATE_PUBLIC_KEY")
+		}
+		return errors.New("asset_signature_invalid: Ed25519 signature verification failed")
+	}
+	return nil
+}
 
 func (a *App) install(ctx context.Context, id string, asset catalog.Asset) error {
 	if err := a.acquireResources(ctx); err != nil {
@@ -42,8 +118,19 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	for _, m := range mirrors {
 		urls = append(urls, strings.TrimRight(m, "/")+"/"+asset.URL)
 	}
+	requireSig := (asset.Kind == "engine" && asset.Source != "official") || asset.Source == "supplement" || asset.SignatureURL != ""
+	if requireSig {
+		if err := a.prepareSupplementalSignature(asset.SignatureURL); err != nil {
+			return err
+		}
+	}
 	dest := filepath.Join(a.dataDir, "downloads", asset.Version+"-"+asset.ID)
-	err := download.Download(ctx, download.Request{Headers: http.Header{"Traceparent": []string{a.operationTrace(id)}}, URLs: urls, Dest: dest, SHA256: asset.SHA256, MaxSize: asset.Size, Idle: 60 * time.Second,
+	downloadDest := dest
+	if requireSig {
+		downloadDest = dest + ".unverified"
+		_ = safefs.Remove(downloadDest)
+	}
+	err := download.Download(ctx, download.Request{Headers: http.Header{"Traceparent": []string{a.operationTrace(id)}}, URLs: urls, Dest: downloadDest, SHA256: asset.SHA256, MaxSize: asset.Size, Idle: 60 * time.Second,
 		OnProgress: func(p download.Progress) {
 			a.changeOp(id, func(o *Operation) {
 				o.Progress = p.Done
@@ -62,25 +149,19 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 		},
 	})
 	if err != nil {
+		if requireSig {
+			_ = safefs.Remove(downloadDest)
+		}
 		return err
 	}
-	if asset.Kind == "engine" && asset.SignatureURL != "" && UpdatePublicKey != "" {
-		sigReq, e := http.NewRequestWithContext(ctx, "GET", asset.SignatureURL, nil)
-		if e != nil {
-			return e
+	if requireSig {
+		a.changeOp(id, func(o *Operation) { o.Step = "verifying" })
+		if err = a.verifySupplementalAsset(ctx, downloadDest, asset.SignatureURL); err != nil {
+			return err
 		}
-		resp, e := a.client.Do(sigReq)
-		if e != nil {
-			return e
-		}
-		sigBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		if resp.StatusCode != 200 || readErr != nil {
-			return errors.New("asset_signature_invalid")
-		}
-		if e = update.VerifyFileSignature(dest, sigBytes, UpdatePublicKey); e != nil {
-			_ = safefs.Remove(dest)
-			return e
+		if err = safefs.Rename(downloadDest, dest); err != nil {
+			_ = safefs.Remove(downloadDest)
+			return err
 		}
 	}
 	path := dest

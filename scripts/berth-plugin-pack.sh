@@ -51,7 +51,22 @@ VERSION="${VERSION:-$MANIFEST_VERSION}"
 SUPPLEMENT_REPOSITORY="${SUPPLEMENT_REPOSITORY:-$MANIFEST_REPO}"
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
 if [ -z "$UPDATE_PUBLIC_KEY" ]; then
-  echo "警告: 未设置 UPDATE_PUBLIC_KEY；补充推理引擎与 OCR 下载将跳过 Ed25519 签名校验。" >&2
+  echo "错误: 缺少 UPDATE_PUBLIC_KEY（请传入 Base64 编码的 32 字节 Ed25519 公钥）。" >&2
+  exit 1
+fi
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c "import base64, sys; k = base64.b64decode(sys.argv[1].strip(), validate=True); assert len(k) == 32" "$UPDATE_PUBLIC_KEY" || {
+    echo "错误: UPDATE_PUBLIC_KEY 不是有效的 32 字节 Base64 Ed25519 公钥。" >&2
+    exit 1
+  }
+elif command -v node >/dev/null 2>&1; then
+  node -e "const raw = (process.argv[1]||'').trim(); const b = Buffer.from(raw, 'base64'); if (b.length !== 32 || b.toString('base64') !== raw) process.exit(1);" "$UPDATE_PUBLIC_KEY" || {
+    echo "错误: UPDATE_PUBLIC_KEY 不是有效的 32 字节 Base64 Ed25519 公钥。" >&2
+    exit 1
+  }
+else
+  echo "错误: 缺少 python3 或 node 以校验 UPDATE_PUBLIC_KEY。" >&2
+  exit 1
 fi
 
 cd "$REPO_ROOT"
