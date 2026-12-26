@@ -266,9 +266,10 @@ export function RuntimeTab({
             >
               {en ? "Check updates" : "检查更新"}
             </Button>
+            {failureView ? null : (
             <Button
               size="sm"
-              variant={!engineInstalled && !failureView ? "primary" : "secondary"}
+              variant={!engineInstalled ? "primary" : "secondary"}
               icon={<IconDownload size={13} />}
               disabled={engineDownloading}
               busy={store.isBusy("runtime:install-engine")}
@@ -278,18 +279,15 @@ export function RuntimeTab({
                 ? en
                   ? "Installing…"
                   : "安装中…"
-                : failureView
+                : engineInstalled
                   ? en
-                    ? "Retry"
-                    : "重试"
-                  : engineInstalled
-                    ? en
-                      ? "Update / Reinstall"
-                      : "更新或重装"
-                    : en
-                      ? "Install runtime"
-                      : "安装运行时"}
+                    ? "Update / Reinstall"
+                    : "更新或重装"
+                  : en
+                    ? "Install runtime"
+                    : "安装运行时"}
             </Button>
+            )}
             {runtimeMoreItems.length > 0 ? (
               <Menu
                 label={en ? "More runtime actions" : "更多运行时操作"}

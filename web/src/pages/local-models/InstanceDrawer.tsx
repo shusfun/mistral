@@ -33,6 +33,7 @@ import type {
   RouteId,
   StatusResponse,
 } from "../../types";
+import { humanizeModelName } from "../../model-names";
 import { Drawer } from "../../ui/overlays";
 import { FaultBanner } from "../../ui/fault-banner";
 import { getBackendOptions } from "./device-view";
@@ -266,7 +267,7 @@ export function InstanceDrawer({
     installedModels.length > 0
       ? installedModels.map((m) => ({
           value: `${m.id}@${m.version}`,
-          label: `${m.id}（${formatBytes(m.size, uiLang)} · ${m.version.slice(0, 8)}）`,
+          label: `${humanizeModelName(m.id, uiLang)}（${formatBytes(m.size, uiLang)}）`,
         }))
       : [
           {

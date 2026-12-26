@@ -116,7 +116,7 @@ export function TermsImportDialog({
             <Textarea
               rows={7}
               value={text}
-              placeholder={format === "csv" ? CSV_EXAMPLE : JSON_EXAMPLE}
+              placeholder={en ? "Paste content here" : "把内容粘贴到这里"}
               onValueInput={(v) => {
                 setText(v);
                 if (error) setError(null);

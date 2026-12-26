@@ -244,7 +244,9 @@ export function formatTaskTitle(
   lang?: string | null,
 ): string {
   const title = formatOperationTitle(op, lang);
-  const rawAssetId = (op.asset_id || "").trim();
+  // OCR 资产 id（如 rapidocr-ppocrv4）是内部标识，标题只写动作。
+  if (op.kind === "ocr_install") return title.split(" · ")[0];
+  const rawAssetId = (op.asset_id || op.deployment_id || "").trim();
   if (!rawAssetId || op.kind === "update") return title;
   const human = humanizeModelName(rawAssetId, lang);
   if (!human || human === rawAssetId) return title;

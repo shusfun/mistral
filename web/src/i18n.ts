@@ -57,7 +57,7 @@ const DICT = {
     stage_warming_up: "正在建立推理服务监听",
 
     // Backends & Sources (M-35)
-    backend_auto: "自动选择（Auto）",
+    backend_auto: "自动选择",
     backend_cpu: "CPU 通用推理",
     backend_cuda: "NVIDIA CUDA 加速",
     backend_metal: "Apple Metal 加速",
