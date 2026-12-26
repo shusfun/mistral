@@ -77,7 +77,7 @@ export function AppSidebar({
       title: en ? "Quit mistral" : "退出 mistral",
       message: en
         ? "Stop all running models and quit mistral? Browser extensions and T3 PowerTools will fall back to their other engines."
-        : "停止所有运行中的模型并退出 mistral？浏览器扩展和 T3 PowerTools 会改用它们的其它引擎。",
+        : "停止所有运行中的模型并退出 mistral？浏览器扩展和 T3 PowerTools 会改用它们的其他引擎。",
       danger: true,
       confirmLabel: en ? "Quit" : "退出",
       lang: uiLang,

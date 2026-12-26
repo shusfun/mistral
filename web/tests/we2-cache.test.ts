@@ -54,7 +54,7 @@ test("we2-cache: 清空确认文案含段数、大小、「不可恢复」、「
 
 test("we2-cache: 表格存储查询命中与指标卡文案", () => {
   const lookup = formatScopeLookupText(3, 22, "zh-CN");
-  assert.equal(lookup.text, "3 / 25 段 · 12%");
+  assert.equal(lookup.text, "3 / 25 次 · 12%");
   assert.equal(lookup.detail, "3 / 25 · 12%");
   assert.equal(lookup.title, "按存储查询计：命中 3 / 查询 25");
 

@@ -275,7 +275,7 @@ export function formatOperationProgress(
 
   if (isQueuedOperation(op)) {
     return {
-      stepLabel: en ? "Waiting for other tasks" : "等待其它任务完成",
+      stepLabel: en ? "Waiting for other tasks" : "等待其他任务完成",
       progressText: "",
       percent: null,
       percentLabel: "",
