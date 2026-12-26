@@ -5,9 +5,11 @@ import { normalizeUiLang } from "@shared/design-system/errors";
 import {
   applyTableQuery,
   pruneSelection,
+  resolveRowTone,
   shouldShowControls,
   toggleAllOnPage,
   toggleSelection,
+  type DataTableRowTone,
   type TableFilter,
 } from "./data-table-model";
 import { Menu, type MenuItem } from "./overlays";
@@ -46,6 +48,7 @@ export function DataTable<T>({
   renderExpanded,
   onRowClick,
   rowClassName,
+  rowTone,
   maxHeight,
   fixedLayout = false,
   wrapClassName,
@@ -69,6 +72,7 @@ export function DataTable<T>({
   renderExpanded?: (row: T) => ComponentChildren;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string | undefined;
+  rowTone?: (row: T) => DataTableRowTone | undefined;
   maxHeight?: string;
   fixedLayout?: boolean;
   wrapClassName?: string;
@@ -280,7 +284,9 @@ export function DataTable<T>({
                   data-action-col="true"
                   scope="col"
                   aria-label={en ? "Actions" : "操作"}
-                />
+                >
+                  {en ? "Actions" : "操作"}
+                </th>
               ) : null}
             </tr>
           </thead>
@@ -290,10 +296,13 @@ export function DataTable<T>({
               const expanded = Boolean(isExpanded?.(row) && renderExpanded);
               const menuItems = rowMenu ? rowMenu(row) : [];
               const isRowSelected = selectable && effectiveSelected.has(key);
+              const rowClass = rowClassName?.(row);
+              const tone = resolveRowTone(rowClass, rowTone?.(row));
               return (
                 <Fragment key={key}>
                   <tr
-                    class={rowClassName?.(row)}
+                    class={rowClass}
+                    data-tone={tone}
                     data-expanded={expanded ? "true" : undefined}
                     data-selected={isRowSelected ? "true" : undefined}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}

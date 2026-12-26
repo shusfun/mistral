@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Button, SearchInput } from "@shared/design-system";
 import { humanizePlatform } from "../format";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
@@ -16,6 +16,7 @@ import { GeneralGroup } from "./settings/GeneralGroup";
 import {
   SETTINGS_GROUPS,
   buildSettingsSearchIndex,
+  pickActiveGroup,
   searchSettings,
   type SettingsGroupId,
   type SettingsItemId,
@@ -58,6 +59,8 @@ export function SettingsPage({
   const [searchQuery, setSearchQuery] = useState("");
   const [activeGroup, setActiveGroup] = useState<SettingsGroupId>("general");
   const [resetEpoch, setResetEpoch] = useState(0);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);
   const [freshCheck, setFreshCheck] = useState<{
     result: UpdateCheckView;
     checkedAt: number;
@@ -148,6 +151,62 @@ export function SettingsPage({
     }
   }, [searchResult.isFiltering, searchResult.groups, visibleGroups, activeGroup]);
 
+  useEffect(() => {
+    if (!_active) return;
+    const scroller = contentRef.current?.closest(".mg-main-scroll") as HTMLElement | null;
+    if (!scroller) return;
+
+    let rafId = 0;
+    const syncActiveGroup = () => {
+      rafId = 0;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const groupTops = searchResult.groups
+        .map((id) => {
+          const el = document.getElementById(`settings-group-${id}`);
+          if (!el) return null;
+          return {
+            id,
+            top: el.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop,
+          };
+        })
+        .filter((item): item is { id: SettingsGroupId; top: number } => item !== null);
+      const navEl = navRef.current;
+      const isStackedNav = Boolean(
+        navEl &&
+          window.matchMedia?.("(max-width: 900px)").matches,
+      );
+      const threshold = isStackedNav && navEl
+        ? Math.max(96, Math.round(navEl.getBoundingClientRect().height + 24))
+        : 96;
+      const next = pickActiveGroup(
+        groupTops,
+        scroller.scrollTop,
+        scroller.clientHeight,
+        threshold,
+        scroller.scrollHeight,
+      );
+      if (next) {
+        setActiveGroup((prev) => (prev === next ? prev : next));
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(syncActiveGroup);
+    };
+
+    syncActiveGroup();
+    scroller.addEventListener("scroll", scheduleSync, { passive: true });
+    window.addEventListener("resize", scheduleSync);
+    return () => {
+      scroller.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [_active, searchResult.groups]);
+
   return (
     <section class="panel mg-section">
       <PageHeader
@@ -182,7 +241,7 @@ export function SettingsPage({
       />
 
       <div class="st-layout">
-        <div class="st-nav">
+        <div class="st-nav" ref={navRef}>
           <div class="st-search-bar">
             <SearchInput
               value={searchQuery}
@@ -212,7 +271,7 @@ export function SettingsPage({
           </nav>
         </div>
 
-        <div class="st-content">
+        <div class="st-content" ref={contentRef}>
           {searchResult.isFiltering && searchResult.groups.length === 0 ? (
             <EmptyState
               compact
