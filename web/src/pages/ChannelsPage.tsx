@@ -1,17 +1,19 @@
 // 渠道管理页：故障横幅、路由列表（拖动 + 更多菜单排序）、行内测试/编辑、单条危险确认与切页保活编辑抽屉。
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Button, FeedbackBanner, IconPlus, StateBlock } from "@shared/design-system";
+import { Button, Dialog, FeedbackBanner, IconPlus, StateBlock } from "@shared/design-system";
 import { ChannelEditor } from "../components/ChannelEditor";
 import { formatRuntimeState, type ManagerLocale } from "../i18n";
-import type { ChannelView } from "../llm-types";
+import { effectiveProtocol, protocolLabel } from "../llm-api";
+import { LOCAL_ROUTE_ID, type ChannelView } from "../llm-types";
 import type { RouteId, StatusResponse } from "../types";
 import { DangerConfirm } from "../ui/danger-confirm";
 import { FaultBanner } from "../ui/fault-banner";
 import { IconRoute } from "../ui/icons";
 import { EmptyState, PageHeader, Section, Skeleton } from "../ui/primitives";
 import { StatusText } from "../ui/status-text";
+import { formatChannelRowTypeTag } from "./channels/channel-display";
 import { channelEditorDraftStore } from "./channels/channel-draft";
-import { ChannelRowList, type DropTarget } from "./channels/ChannelRowList";
+import { ChannelRowList, type DropTarget, type RouteRow } from "./channels/ChannelRowList";
 import { formatRouteSummary } from "./channels/channel-route";
 import { useChannelsController } from "./channels/useChannelsController";
 import "./channels/channels.css";
@@ -37,6 +39,7 @@ export function ChannelsPage({
     const saved = channelEditorDraftStore.getEditing();
     return saved.open ? { channel: saved.channel } : null;
   });
+  const [detailRow, setDetailRow] = useState<RouteRow | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [armedId, setArmedId] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropTarget>(null);
@@ -175,6 +178,7 @@ export function ChannelsPage({
                 onTest={(ch) => void ctrl.runTest(ch)}
                 onEdit={(ch) => openEditor({ channel: ch })}
                 onFetchModels={(ch) => void ctrl.fetchModels(ch)}
+                onShowDetails={(row) => setDetailRow(row)}
                 onRequestDelete={(ch) => ctrl.setDeleteTarget(ch)}
                 onNavigate={onNavigate}
               />
@@ -229,6 +233,63 @@ export function ChannelsPage({
         onSaved={ctrl.applySaved}
         onTested={ctrl.recordTested}
       />
+
+      <Dialog
+        open={Boolean(detailRow)}
+        title={
+          detailRow
+            ? detailRow.id === LOCAL_ROUTE_ID
+              ? en
+                ? "Local model details"
+                : "本地模型详情"
+              : detailRow.channel?.label || detailRow.channel?.base_url || (en ? "Channel details" : "渠道详情")
+            : ""
+        }
+        lang={lang}
+        onClose={() => setDetailRow(null)}
+      >
+        {detailRow ? (() => {
+          const isLocal = detailRow.id === LOCAL_ROUTE_ID;
+          const ch = detailRow.channel;
+          const proto = ch ? effectiveProtocol(ch) : undefined;
+          const typeLabel = formatChannelRowTypeTag(isLocal, ch?.kind, en);
+          const protocolText = isLocal
+            ? en
+              ? "Local runtime"
+              : "本地推理运行时"
+            : proto?.protocol
+              ? `${protocolLabel(proto.protocol)}${proto.detected ? (en ? " (auto-detected)" : "（自动探测）") : ""}`
+              : ch?.kind === "llm" && ch.protocol === "auto"
+                ? en
+                  ? "Auto-detect (remembered after first request)"
+                  : "自动探测（首次请求成功后记住）"
+                : "—";
+          return (
+            <dl class="ch-info-list">
+              <div class="ch-info-row">
+                <dt class="ch-info-label">{en ? "Type" : "类型"}</dt>
+                <dd class="ch-info-value">{typeLabel}</dd>
+              </div>
+              <div class="ch-info-row">
+                <dt class="ch-info-label">{en ? "Protocol" : "协议"}</dt>
+                <dd class="ch-info-value">{protocolText}</dd>
+              </div>
+              <div class="ch-info-row">
+                <dt class="ch-info-label">{en ? "Model" : "模型"}</dt>
+                <dd class="ch-info-value ui-mono">
+                  {isLocal ? data.settings.model || "—" : ch?.kind === "deepl" ? "DeepL API" : ch?.model || "—"}
+                </dd>
+              </div>
+              {!isLocal && ch?.base_url ? (
+                <div class="ch-info-row">
+                  <dt class="ch-info-label">{en ? "Address" : "服务地址"}</dt>
+                  <dd class="ch-info-value ui-mono">{ch.base_url}</dd>
+                </div>
+              ) : null}
+            </dl>
+          );
+        })() : null}
+      </Dialog>
 
       <DangerConfirm
         open={Boolean(ctrl.deleteTarget)}

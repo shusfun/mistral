@@ -1,4 +1,4 @@
-import { normalizeUiLang } from "@shared/design-system/errors";
+import { normalizeUiLang, resolveError } from "@shared/design-system/errors";
 import { formatBytes } from "@shared/design-system/format";
 import type { StatusState } from "./ui/status-text";
 import type { OperationItem } from "./types";
@@ -417,4 +417,44 @@ export function pickOperation(
     }
   }
   return best;
+}
+
+const OCR_ENGINE_ERROR_CODES = new Set([
+  "supplement_repository_required",
+  "engine_exited",
+  "engine_start_failed",
+  "engine_inference_failed",
+  "model_load_timeout",
+  "runtime_cooldown",
+]);
+
+/**
+ * OCR 安装/运行失败时返回 OCR 专用说明文案，避免套用推理运行时「可改用 CPU」话术。
+ * 引导用户：重试 / 在「设置 → 高级」换下载镜像 / 在「任务与日志 → 运行日志」查看日志。
+ */
+export function formatOcrFailureMessage(
+  error?: string | null,
+  lang?: string | null,
+): string {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const raw = (error || "").trim();
+  const code = raw.split(":")[0];
+  if (code === "supplement_repository_required") {
+    return en
+      ? "The official download source does not have a matching OCR package right now. You can retry later, switch download mirror in Settings → Advanced, or check logs."
+      : "官方下载源暂未提供适合本机的 OCR 安装包，可稍后重试、到「设置 → 高级」换下载镜像，或查看日志。";
+  }
+  if (code === "engine_exited") {
+    return en
+      ? "OCR engine exited unexpectedly. Retry, switch download mirror in Settings → Advanced, or check logs."
+      : "OCR 引擎异常退出：可重试、到「设置 → 高级」换下载镜像，或查看日志。";
+  }
+  const msg = raw ? resolveError(raw, uiLang).message : "";
+  if (!msg || /cpu/i.test(msg) || OCR_ENGINE_ERROR_CODES.has(code)) {
+    return en
+      ? "OCR installation failed. Retry, switch download mirror in Settings → Advanced, or check logs."
+      : "OCR 安装失败：可重试、到「设置 → 高级」换下载镜像，或查看日志。";
+  }
+  return msg;
 }

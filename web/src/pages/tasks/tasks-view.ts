@@ -6,10 +6,12 @@ import {
   formatRelativeTitle,
 } from "@shared/design-system/format";
 import { getDeploymentDisplayName } from "../../deployment-ops";
+import { humanizeBackend } from "../../format";
 import { formatCurateSkipReason } from "../../glossary-view";
 import { routeForOperation } from "../../long-task";
 import { humanizeModelName } from "../../model-names";
 import {
+  formatOcrFailureMessage,
   formatOperationKind,
   formatOperationProgress,
   formatOperationStep,
@@ -221,16 +223,16 @@ export function formatTaskSummary(op: OperationItem, lang?: string | null): stri
   if (op.state === "pending_restart") {
     return formatOperationStep(op.step, uiLang);
   }
-  if (op.state === "failed") {
-    if (op.error?.trim()) return resolveError(op.error, uiLang).message;
+  if (op.state === "failed" || op.state === "interrupted") {
+    if (op.error?.trim()) {
+      return op.kind === "ocr_install"
+        ? formatOcrFailureMessage(op.error, uiLang)
+        : resolveError(op.error, uiLang).message;
+    }
+    if (op.state === "interrupted") return en ? "Interrupted before completion" : "任务已中断";
     const kindLabel = formatOperationKind(op.kind, uiLang);
-    const title = formatOperationTitle(op, uiLang);
-    if (hasDistinctDetail(op, kindLabel, title)) return op.detail!.trim();
+    if (hasDistinctDetail(op, kindLabel, formatOperationTitle(op, uiLang))) return op.detail!.trim();
     return en ? "Task failed" : "任务执行失败";
-  }
-  if (op.state === "interrupted") {
-    if (op.error?.trim()) return resolveError(op.error, uiLang).message;
-    return en ? "Interrupted before completion" : "任务已中断";
   }
   if (op.state === "cancelled") {
     return en ? "Cancelled" : "已取消";
@@ -289,6 +291,16 @@ export function formatTaskTitle(
   const suffix = ` · ${rawAssetId}`;
   if (title.endsWith(suffix)) return `${title.slice(0, -suffix.length)} · ${human}`;
   return title.split(rawAssetId).join(human);
+}
+
+const BACKEND_TASK_KINDS = new Set(["prepare", "start", "restart", "fallback_cpu"]);
+
+export function formatTaskBackend(op: Pick<OperationItem, "backend">, lang?: string | null): string {
+  return humanizeBackend(op.backend, undefined, lang);
+}
+
+export function shouldShowTaskBackend(op: Pick<OperationItem, "kind" | "asset_kind" | "backend">): boolean {
+  return Boolean((op.backend || "").trim()) || (op.kind === "install" && op.asset_kind === "engine") || BACKEND_TASK_KINDS.has(op.kind);
 }
 
 export function taskSummaryLine(

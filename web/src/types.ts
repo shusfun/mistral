@@ -115,6 +115,7 @@ export interface DeploymentView {
   idle_minutes: number;
   tuning: Tuning;
   fingerprint: string;
+  port?: number;
   status: RuntimeState;
   port?: number;
 }
@@ -358,6 +359,7 @@ export interface StatusResponse {
   backend_decision?: BackendDecision;
   update_result?: Record<string, unknown>;
   plugin_mode?: boolean;
+  manager_token_hint?: string;
 }
 
 export interface GPUDetail {

@@ -36,6 +36,7 @@ import {
   buildClearRowTarget,
   cacheHitSummary,
   formatCacheBytes,
+  formatCacheLastWritten,
   formatScopeLookupText,
 } from "./cache/model";
 import "./cache/cache-page.css";
@@ -410,6 +411,7 @@ export function CachePage({
                 isExpanded={(r) => r.key === expandedKey}
                 renderExpanded={(r) => {
                   const lookup = formatScopeLookupText(r.hits, r.misses, lang);
+                  const lastWritten = formatCacheLastWritten(r.last_written_at, lang);
                   return (
                     <div class="ch-detail-panel">
                       <div class="ch-detail-item">
@@ -419,8 +421,13 @@ export function CachePage({
                         </span>
                       </div>
                       <div class="ch-detail-item">
-                        <span class="ch-detail-label">{en ? "Last written" : "最近写入时间"}</span>
-                        <span class="ch-detail-value ui-muted">{en ? "Unknown" : "未知"}</span>
+                        <span class="ch-detail-label">{en ? "Last written" : "最近写入"}</span>
+                        <span
+                          class={lastWritten.missing ? "ch-detail-value ui-muted" : "ch-detail-value"}
+                          title={lastWritten.title}
+                        >
+                          {lastWritten.text}
+                        </span>
                       </div>
                       <div class="ch-detail-item ch-detail-scopes">
                         <span class="ch-detail-label">{en ? "Cache scopes" : "缓存范围标识"}</span>

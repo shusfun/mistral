@@ -84,7 +84,7 @@ const ALL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: "idle_minutes", groupId: "runtime", titleZh: "空闲多久后自动停止", titleEn: "Stop idle models after", keywordsZh: ["空闲", "自动停止", "显存", "分钟"], keywordsEn: ["idle", "auto stop", "vram", "memory", "minutes"] },
   { id: "max_running_deployments", groupId: "runtime", titleZh: "同时运行的实例上限", titleEn: "Running deployments at most", keywordsZh: ["实例上限", "并发", "自动", "可用内存"], keywordsEn: ["deployments", "instances", "limit", "max running", "concurrency"] },
   { id: "auto_start", groupId: "runtime", titleZh: "有请求时自动启动默认模型", titleEn: "Start the default model on demand", keywordsZh: ["自动启动", "按需启动", "默认模型"], keywordsEn: ["auto start", "on demand", "default model"] },
-  { id: "ocr_engine", groupId: "storage", titleZh: "本地 OCR 引擎", titleEn: "Local OCR engine", keywordsZh: ["OCR", "图片识别", "截图", "安装", "移除"], keywordsEn: ["ocr", "image", "screenshot", "install", "remove"] },
+  { id: "ocr_engine", groupId: "storage", titleZh: "本地 OCR 引擎", titleEn: "Local OCR engine", keywordsZh: ["OCR", "图片识别", "截图", "安装", "删除"], keywordsEn: ["ocr", "image", "screenshot", "install", "delete"] },
   { id: "unfinished_downloads", groupId: "storage", titleZh: "未完成的下载", titleEn: "Unfinished downloads", keywordsZh: ["下载", "临时文件", "清理"], keywordsEn: ["temp", "partial", "cleanup", "download"] },
   { id: "legacy_data", groupId: "storage", titleZh: "旧版数据", titleEn: "Old mistral-gui data", keywordsZh: ["旧版", "mistral-gui", "迁移", "清理"], keywordsEn: ["legacy", "old data", "mistral-gui", "cleanup"] },
   { id: "current_version", groupId: "update", titleZh: "当前版本", titleEn: "Current version", keywordsZh: ["版本", "更新", "检查更新"], keywordsEn: ["version", "update", "check"] },

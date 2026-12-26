@@ -24,11 +24,13 @@ import { EmptyState } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import {
   buildTaskFilters,
+  formatTaskBackend,
   formatTaskDuration,
   formatTaskStart,
   formatTaskTitle,
   isFailedTaskState,
   matchesTaskSearch,
+  shouldShowTaskBackend,
   sortOperationsByStartDesc,
   taskStatusView,
   taskSummaryLine,
@@ -117,10 +119,17 @@ export function TasksTab({
       render: (op) => {
         const view = taskStatusView(op, uiLang);
         const summary = taskSummaryLine(op, view.label, uiLang);
+        const backendLabel = shouldShowTaskBackend(op)
+          ? `${en ? "Backend" : "后端"}：${formatTaskBackend(op, uiLang)}`
+          : "";
         return (
           <div class="tl-task-cell">
             <div class="tl-task-title">{formatTaskTitle(op, uiLang, defaultModel)}</div>
-            {summary ? <div class="tl-task-sub">{summary}</div> : null}
+            {summary || backendLabel ? (
+              <div class="tl-task-sub">
+                {[summary, backendLabel].filter(Boolean).join(" · ")}
+              </div>
+            ) : null}
           </div>
         );
       },
@@ -221,14 +230,33 @@ export function TasksTab({
                   {en ? "Retry" : "重试"}
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onNavigate(target.route, target.subPath)}
-              >
-                {target.label}
-                <IconChevronRight size={13} />
-              </Button>
+              {op.kind === "ocr_install" ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onNavigate("settings", "advanced")}
+                  >
+                    {en ? "Switch mirror" : "换下载镜像"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onNavigate("tasks", "logs")}
+                  >
+                    {en ? "View logs" : "查看日志"}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onNavigate(target.route, target.subPath)}
+                >
+                  {target.label}
+                  <IconChevronRight size={13} />
+                </Button>
+              )}
             </div>
           );
         }

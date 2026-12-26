@@ -1,6 +1,12 @@
 // 缓存页纯函数与口径模型（B4：页面级命中率只取 LiveSnapshot.since_start）。
 import { normalizeUiLang } from "@shared/design-system/errors";
-import { formatBytes, formatCount, formatPercent } from "@shared/design-system/format";
+import {
+  formatAbsolute,
+  formatBytes,
+  formatCount,
+  formatPercent,
+  formatRelative,
+} from "@shared/design-system/format";
 import type { LiveSnapshot } from "../../types";
 
 export const CACHE_METER_MIN_WIDTH_PX = 2;
@@ -192,4 +198,25 @@ export function buildClearRowTarget(
   const what = model ? `${routeName} · ${modelLabel}` : routeName;
   const countText = formatCount(Number.isFinite(entries) && entries > 0 ? entries : 0, lang);
   return en ? `${what} (${countText} segments)` : `${what}（${countText} 段）`;
+}
+
+/** 缓存详情「最近写入」格式化：无值或非法时间戳统一显示「—」，有效值附绝对时间 title。 */
+export function formatCacheLastWritten(
+  iso: string | null | undefined,
+  lang?: string | null,
+  now?: number,
+): { text: string; title?: string; missing: boolean } {
+  const trimmed = (iso || "").trim();
+  if (!trimmed) {
+    return { text: "—", missing: true };
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    return { text: "—", missing: true };
+  }
+  return {
+    text: formatRelative(trimmed, lang, now),
+    title: formatAbsolute(trimmed, lang, { withZone: true }),
+    missing: false,
+  };
 }

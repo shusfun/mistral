@@ -42,7 +42,7 @@ export function instancePrimaryActionLabel(
     case "stop":
       return en ? "Stop" : "停止";
     case "abort":
-      return en ? "Abort" : "中止";
+      return en ? "Cancel" : "取消";
     case "reason":
       return en ? "View reason" : "查看原因";
     case "get-model":
@@ -269,16 +269,51 @@ export function formatInstanceFootprint(
   return `预计 ${sizeText}（${isCpu ? "内存" : "显存"}）`;
 }
 
-/** 后端 DeploymentView 暂无 port 字段：运行中显示「未知」，其余显示「—」。 */
-export function formatInstancePort(
-  dep: Pick<DeploymentView, "status">,
-  lang?: string | null,
-): string {
+export interface InstanceValueCell {
+  text: string;
+  title?: string;
+  missing: boolean;
+}
+
+function missingValueCell(lang?: string | null): InstanceValueCell {
   const en = normalizeUiLang(lang) === "en";
-  if (dep.status.state === "running") {
-    return en ? "Unknown" : "未知";
+  return {
+    text: "—",
+    title: en ? "No data" : "暂无数据",
+    missing: true,
+  };
+}
+
+/** 估算实例显存/内存占用单元格：缺失统一显示「—」并带「暂无数据」悬停提示。 */
+export function formatInstanceFootprintCell(
+  dep: Pick<DeploymentView, "model" | "model_version" | "backend" | "status">,
+  installedModels: readonly CatalogAsset[],
+  lang?: string | null,
+): InstanceValueCell {
+  const text = formatInstanceFootprint(dep, installedModels, lang);
+  if (text === "—") return missingValueCell(lang);
+  return { text, missing: false };
+}
+
+/** 实例端口文案：有有效 port 显示真实端口，缺失统一显示「—」（不混写「未知」）。 */
+export function formatInstancePort(
+  dep: Pick<DeploymentView, "port" | "status">,
+  _lang?: string | null,
+): string {
+  if (typeof dep.port === "number" && Number.isFinite(dep.port) && dep.port > 0) {
+    return String(Math.trunc(dep.port));
   }
   return "—";
+}
+
+/** 实例端口单元格：缺失统一显示「—」并带「暂无数据」悬停提示。 */
+export function formatInstancePortCell(
+  dep: Pick<DeploymentView, "port" | "status">,
+  lang?: string | null,
+): InstanceValueCell {
+  const text = formatInstancePort(dep, lang);
+  if (text === "—") return missingValueCell(lang);
+  return { text, title: undefined, missing: false };
 }
 
 export interface InstanceFormValues {

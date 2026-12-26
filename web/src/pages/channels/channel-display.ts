@@ -62,6 +62,17 @@ export function shouldShowKindTag(name: string, kindLabel: string): boolean {
   return n.toLowerCase() !== k.toLowerCase();
 }
 
+/** 渠道列表行内唯一类型标签文案（协议已挪至抽屉与「…→详情」）。 */
+export function formatChannelRowTypeTag(
+  isLocal: boolean,
+  kind: ChannelKind | undefined,
+  en: boolean,
+): string {
+  if (isLocal) return en ? "Local model" : "本地模型";
+  if (kind === "deepl") return "DeepL";
+  return en ? "Cloud LLM" : "云端大模型";
+}
+
 /** 格式化列表「最近测试」单元格：写明哪一次与结果，悬停给出绝对时间与详情。 */
 export function formatLastTestSummary(
   test: LastTestSummary | null | undefined,

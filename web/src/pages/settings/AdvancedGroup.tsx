@@ -8,12 +8,12 @@ import {
 } from "@shared/design-system";
 import { api } from "../../api";
 import { toUiLang, type ManagerLocale } from "../../i18n";
-import type { StatusResponse } from "../../types";
+import type { ManagerSettings, StatusResponse } from "../../types";
 import { DangerConfirm } from "../../ui/danger-confirm";
 import { SavedHint } from "../../ui/saved-hint";
 import {
+  buildResetConfirmDetail,
   normalizeLines,
-  settingsResetPayload,
   shouldCommitSetting,
   validateMirrorsText,
   type SettingsItemId,
@@ -107,12 +107,14 @@ export function AdvancedGroup({
   };
 
   const handleConfirmReset = async () => {
-    const payload = settingsResetPayload({ pluginMode });
     const ok = await resetSave.run(async () => {
-      await api("/api/v1/settings", payload);
-      onThemePreview(payload.theme);
-      applyTheme(payload.theme);
-      onLocaleSaved(payload.language);
+      const res = await api<{ settings?: ManagerSettings }>("/api/v1/settings/reset", {});
+      const nextTheme = res?.settings?.theme || "system";
+      onThemePreview(nextTheme);
+      applyTheme(nextTheme);
+      if (res?.settings?.language === "zh-CN" || res?.settings?.language === "en-US") {
+        onLocaleSaved(res.settings.language);
+      }
       await onRefresh();
     });
     if (ok) {
@@ -218,8 +220,8 @@ export function AdvancedGroup({
               title={en ? "Reset all settings" : "重置所有设置"}
               description={
                 en
-                  ? "Restores all preferences on this page to defaults. Channels, tokens and glossary are not affected."
-                  : "将本页管理的所有设置恢复为默认值，不影响渠道、Token 和词库。"
+                  ? "Restores tunable preferences and cache policy to defaults. Channels, tokens, language, glossary and cached translations are kept."
+                  : "将可调偏好与缓存策略恢复为默认值；渠道、Token、界面语言、词库与缓存译文会保留。"
               }
               error={resetSave.error}
             >
@@ -245,6 +247,7 @@ export function AdvancedGroup({
         title={en ? "Reset all settings" : "重置所有设置"}
         confirmLabel={en ? "Reset all settings" : "重置所有设置"}
         confirmName="mistral"
+        detail={buildResetConfirmDetail({ pluginMode, lang: uiLang })}
         recoverable={false}
         busy={resetSave.saving}
         lang={uiLang}
