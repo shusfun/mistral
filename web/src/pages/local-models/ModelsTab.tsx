@@ -45,6 +45,9 @@ import {
 
 type LocalAssetsHandle = ReturnType<typeof useLocalAssets>;
 
+const MODEL_FIT_COL_WIDTH = "196px";
+const MODEL_ACTION_COL_WIDTH = "120px";
+
 export function ModelsTab({
   data,
   installedModels,
@@ -224,6 +227,7 @@ export function ModelsTab({
       key: "fit",
       header: en ? "Fit" : "适配",
       priority: "secondary",
+      width: MODEL_FIT_COL_WIDTH,
       render: (m) => {
         const fit = evaluateModelFit(m, deviceInfo, assets.backend, locale);
         if (!fit) return <StatusText state="unknown" label={en ? "Unknown" : "未知"} lang={uiLang} />;
@@ -233,7 +237,7 @@ export function ModelsTab({
             <span class="lm-cell-sub">
               {en
                 ? `Est. ${fit.memoryKind === "vram" ? "VRAM" : "RAM"} ${formatBytes(fit.estimated, uiLang)}`
-                : `预计占用 ${fit.memoryKind === "vram" ? "显存" : "内存"} ${formatBytes(fit.estimated, uiLang)}`}
+                : `预计占用${fit.memoryKind === "vram" ? "显存" : "内存"} ${formatBytes(fit.estimated, uiLang)}`}
             </span>
           </div>
         );
@@ -244,7 +248,7 @@ export function ModelsTab({
       header: en ? "Action" : "操作",
       align: "end",
       priority: "primary",
-      width: "120px",
+      width: MODEL_ACTION_COL_WIDTH,
       render: (m) => {
         const isDefault =
           data.settings.model === m.id &&
@@ -289,6 +293,7 @@ export function ModelsTab({
       key: "fit",
       header: en ? "Fit" : "适配",
       priority: "secondary",
+      width: MODEL_FIT_COL_WIDTH,
       render: (m) => {
         const fit = evaluateModelFit(m, deviceInfo, assets.backend, locale);
         if (!fit) return <StatusText state="unknown" label={en ? "Unknown" : "未知"} lang={uiLang} />;
@@ -298,7 +303,7 @@ export function ModelsTab({
             <span class="lm-cell-sub">
               {en
                 ? `Est. ${fit.memoryKind === "vram" ? "VRAM" : "RAM"} ${formatBytes(fit.estimated, uiLang)}`
-                : `预计占用 ${fit.memoryKind === "vram" ? "显存" : "内存"} ${formatBytes(fit.estimated, uiLang)}`}
+                : `预计占用${fit.memoryKind === "vram" ? "显存" : "内存"} ${formatBytes(fit.estimated, uiLang)}`}
             </span>
           </div>
         );
@@ -309,7 +314,7 @@ export function ModelsTab({
       header: en ? "Action" : "操作",
       align: "end",
       priority: "primary",
-      width: "120px",
+      width: MODEL_ACTION_COL_WIDTH,
       render: (m) => {
         const alreadyInstalled = installedModels.some(
           (im) => im.id === m.id && im.version === m.version,
@@ -412,6 +417,7 @@ export function ModelsTab({
           rows={installedModels}
           rowKey={(m) => `${m.id}@${m.version}`}
           label={en ? "Installed models" : "已安装模型"}
+          fixedLayout
           rowMenu={installedRowMenu}
           empty={
             <EmptyState
@@ -469,6 +475,7 @@ export function ModelsTab({
           rows={assets.catalogModels}
           rowKey={(m) => `${m.id}@${m.version}`}
           label={en ? "Recommended models" : "推荐下载模型"}
+          fixedLayout
           rowMenu={catalogRowMenu}
           empty={
             <EmptyState compact title={en ? "No compatible models found" : "未找到兼容的模型"}>

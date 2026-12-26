@@ -130,6 +130,7 @@ export function LocalModelsPage(props: {
         <InstancesTab
           data={data}
           installedModels={installedModels}
+          deviceInfo={deviceInfo}
           locale={locale}
           onRefresh={onRefresh}
           onNavigate={onNavigate}

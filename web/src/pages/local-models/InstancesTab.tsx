@@ -2,12 +2,9 @@ import { useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
-  IconExternalLink,
   IconPlay,
-  IconRefresh,
   IconSettings,
   IconSquare,
-  IconTrash,
   confirmAction,
   feedbackStore,
   runTracked,
@@ -25,17 +22,17 @@ import { resolveTaskTriggerError } from "../../long-task";
 import type {
   CatalogAsset,
   DeploymentView,
+  DeviceInfoResponse,
   OperationItem,
   RouteId,
   StatusResponse,
 } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
 import { DangerConfirm } from "../../ui/danger-confirm";
-import { IconFileText, IconFlask, IconRotateLeft } from "./local-icons";
-import type { MenuItem } from "../../ui/overlays";
 import { EmptyState, IconButton, Section } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import { InstanceExpandedRow } from "./InstanceExpandedRow";
+import { buildInstanceRowMenu } from "./instance-row-menu";
 import {
   formatInstanceFootprintCell,
   formatInstancePortCell,
@@ -43,12 +40,12 @@ import {
   instancePrimaryAction,
   instancePrimaryActionLabel,
   instanceStatusView,
-  isInstanceBusyState,
 } from "./instances-view";
 
 export function InstancesTab({
   data,
   installedModels,
+  deviceInfo = null,
   locale,
   onRefresh,
   onNavigate,
@@ -57,6 +54,7 @@ export function InstancesTab({
 }: {
   data: StatusResponse;
   installedModels: CatalogAsset[];
+  deviceInfo?: DeviceInfoResponse | null;
   locale: ManagerLocale;
   onRefresh: (trace?: string) => Promise<void>;
   onNavigate: (route: RouteId, subPath?: string) => void;
@@ -265,15 +263,33 @@ export function InstancesTab({
           locale,
           runtimeReady,
           hasEngine,
+          deviceInfo,
           prepOp,
           fallbackOp,
         });
+        const inlineAction = view.failureAction;
         return (
           <div class="lm-cell-stack">
             <StatusText state={view.state} label={view.label} lang={uiLang} />
-            {view.detail || view.needsModelLink ? (
-              <span class="lm-cell-sub lm-status-detail" title={view.detail || undefined}>
+            {view.detail || view.needsModelLink || inlineAction ? (
+              <span class="lm-cell-sub" title={view.detail || undefined}>
                 {view.detail}
+                {inlineAction && inlineAction.route ? (
+                  <>
+                    {view.detail ? " " : ""}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      class="lm-inline-link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate(inlineAction.route!, inlineAction.subPath);
+                      }}
+                    >
+                      {inlineAction.label}
+                    </Button>
+                  </>
+                ) : null}
                 {view.needsModelLink ? (
                   <>
                     {" · "}
@@ -389,68 +405,21 @@ export function InstancesTab({
     },
   ];
 
-  const buildRowMenu = (d: DeploymentView): MenuItem[] => {
-    const isRunning = d.status.state === "running";
-    const busyNow = isInstanceBusyState(d);
-    const items: MenuItem[] = [
-      {
-        key: "test",
-        label: en ? "Test" : "测试",
-        icon: <IconFlask size={14} />,
-        disabled: !runtimeReady || d.status.state === "starting" || d.status.state === "loading",
-        onSelect: () => void handleTest(d),
-      },
-    ];
-    if (isRunning) {
-      items.push(
-        {
-          key: "webui",
-          label: en ? "Open WebUI" : "打开 WebUI",
-          icon: <IconExternalLink size={14} />,
-          onSelect: () => void openWebUI(d),
-        },
-        {
-          key: "restart",
-          label: en ? "Restart" : "重启",
-          icon: <IconRefresh size={14} />,
-          disabled: store.isBusy(`dep:${d.id}:restart`),
-          onSelect: () => void handleRuntime(d, "restart"),
-        },
-      );
-    }
-    items.push({
-      key: "logs",
-      label: en ? "View logs" : "查看日志",
-      icon: <IconFileText size={14} />,
-      onSelect: () => void handleLoadLogs(d),
+  const buildRowMenu = (d: DeploymentView) =>
+    buildInstanceRowMenu({
+      dep: d,
+      en,
+      runtimeReady,
+      isRestartBusy: store.isBusy(`dep:${d.id}:restart`),
+      isRollbackBusy: store.isBusy(`dep:${d.id}:rollback`),
+      isDeleteBusy: store.isBusy(`dep:${d.id}:delete`),
+      onTest: (dep) => void handleTest(dep),
+      onOpenWebUI: (dep) => void openWebUI(dep),
+      onRestart: (dep) => void handleRuntime(dep, "restart"),
+      onLoadLogs: (dep) => void handleLoadLogs(dep),
+      onRollback: (dep) => void handleRollback(dep),
+      onDelete: (dep) => setDeleteTarget(dep),
     });
-    if (d.previous_model) {
-      items.push({
-        key: "rollback",
-        label: en ? "Roll back to previous model" : "回滚到上一版模型",
-        icon: <IconRotateLeft size={14} />,
-        disabled: busyNow || store.isBusy(`dep:${d.id}:rollback`),
-        onSelect: () => void handleRollback(d),
-      });
-    }
-    if (!d.default) {
-      items.push({
-        key: "delete",
-        label: busyNow
-          ? en
-            ? "Delete (stop first)"
-            : "删除（请先停止）"
-          : en
-            ? "Delete"
-            : "删除",
-        icon: <IconTrash size={14} />,
-        danger: true,
-        disabled: busyNow || store.isBusy(`dep:${d.id}:delete`),
-        onSelect: () => setDeleteTarget(d),
-      });
-    }
-    return items;
-  };
 
   return (
     <div class="lm-tab-stack">
@@ -496,12 +465,14 @@ export function InstancesTab({
               prepOp={pickDeploymentPrepareOp(data.operations, d)}
               fallbackOp={pickDeploymentFallbackOp(data.operations, d)}
               runtimeReady={runtimeReady}
+              deviceInfo={deviceInfo}
               sample={testResults[d.id]}
               logs={engineLogs[d.id]}
               uiLang={uiLang}
               onCancelOp={(op) => void handleCancelOp(op)}
               onRetryPrepare={(op) => void handleRetryPrepare(op)}
               onFallbackCpu={(dep) => void handleRuntime(dep, "fallback-cpu")}
+              onNavigate={onNavigate}
             />
           )}
           empty={
