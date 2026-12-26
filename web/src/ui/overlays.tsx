@@ -107,7 +107,7 @@ export function Drawer({
 }
 
 /** 把浮层定位到触发器下方；空间不够时翻到上方。 */
-function usePopoverPosition(
+export function usePopoverPosition(
   open: boolean,
   anchor: HTMLElement | null,
   popover: HTMLElement | null,
