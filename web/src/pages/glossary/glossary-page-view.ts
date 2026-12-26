@@ -100,6 +100,13 @@ export function parseSelectedIds(keys: Iterable<string>): number[] {
   return out;
 }
 
+export {
+  computeTermsColumnWidths,
+  getTermsFixedColumnWidths,
+  remainingSelection,
+  type TermsFixedColumnWidths,
+} from "./terms-table-model";
+
 export function countVisibleGlossaryRows(entries: readonly GlossaryEntryView[]): {
   total: number;
   pending: number;
@@ -393,6 +400,7 @@ export function buildRevisionPayload(
 export function resolveGlossaryHeaderAction(
   tab: GlossaryTabKey,
   en: boolean,
+  options?: { packsEmpty?: boolean },
 ): string | null {
   switch (tab) {
     case "terms":
@@ -400,20 +408,43 @@ export function resolveGlossaryHeaderAction(
     case "revisions":
       return en ? "Add revision" : "新增修订";
     case "packs":
+      if (options?.packsEmpty) return null;
       return en ? "Import pack" : "导入词库包";
     case "curate":
       return null;
   }
 }
 
+function formatCurateFrequencyLabel(
+  frequency: "daily" | "interval" | "manual",
+  intervalHours: number | undefined,
+  en: boolean,
+): string {
+  if (frequency === "daily") {
+    return en ? "Daily" : "每天";
+  }
+  if (frequency === "interval") {
+    const hours =
+      typeof intervalHours === "number" && Number.isFinite(intervalHours) && intervalHours > 0
+        ? Math.floor(intervalHours)
+        : null;
+    if (hours !== null) {
+      return en ? `Every ${hours} h` : `每 ${hours} 小时`;
+    }
+    return en ? "By interval" : "按间隔";
+  }
+  return en ? "Manual only" : "仅手动";
+}
+
 export function formatCurateScheduleLine(input: {
   enabled: boolean;
   frequency: "daily" | "interval" | "manual";
+  intervalHours?: number;
   nextRunAt?: string;
   en: boolean;
   now?: number;
 }): { text: string; title?: string } {
-  const { enabled, frequency, nextRunAt, en, now } = input;
+  const { enabled, frequency, intervalHours, nextRunAt, en, now } = input;
   const lang = en ? "en" : "zh-CN";
   const condition = en ? "Runs only with new cache" : "只在有新缓存时运行";
   if (!enabled) {
@@ -422,18 +453,22 @@ export function formatCurateScheduleLine(input: {
   if (frequency === "manual") {
     return { text: en ? "Manual runs only" : "仅手动运行" };
   }
+  const freqLabel = formatCurateFrequencyLabel(frequency, intervalHours, en);
   if (!nextRunAt) {
-    return { text: condition };
+    return { text: `${freqLabel} · ${condition}` };
   }
   const ts = Date.parse(nextRunAt);
   if (!Number.isFinite(ts)) {
-    return { text: `${en ? "Next: Unknown" : "下次：未知"} · ${condition}` };
+    return { text: `${freqLabel} · ${en ? "Next: Unknown" : "下次：未知"} · ${condition}` };
   }
-  const rel = formatRelative(ts, lang, now);
+  const refNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
   const abs = formatAbsolute(ts, lang);
+  const todayDate = formatAbsolute(refNow, lang, { dateOnly: true });
+  const nextLabel = abs.startsWith(`${todayDate} `) ? abs.slice(11, 16) : abs;
+  const rel = formatRelative(ts, lang, refNow);
   return {
-    text: `${en ? `Next: ${rel}` : `下次：${rel}`} · ${condition}`,
-    title: `${abs} (${formatAbsolute(ts, lang, { withZone: true })})`,
+    text: `${freqLabel} · ${en ? `Next: ${nextLabel}` : `下次：${nextLabel}`} · ${condition}`,
+    title: `${rel} · ${formatAbsolute(ts, lang, { withZone: true })}`,
   };
 }
 
