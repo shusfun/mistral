@@ -6,17 +6,43 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"time"
 )
 
+var openBrowserURL = openURL
+
 func (a *App) OpenBrowser() {
-	code := a.issueExchangeCode()
-	target := "http://" + a.addr + "/manage#exchange=" + code
-	if err := openURL(target); err != nil {
-		slog.Warn("browser.open_failed", "error", err)
+	if err := a.OpenBrowserRoute(""); err != nil {
+		slog.Warn("browser.open_failed", "reason", a.sanitizeDetail(err.Error()))
 	}
+}
+
+// OpenBrowserRoute opens the local manager UI in the default browser with a
+// single-use exchange ticket. The ticket is never returned or logged.
+func (a *App) OpenBrowserRoute(route string) error {
+	// 已配对客户端也能调用：成功打开后 3 秒内不再重复弹出浏览器窗口。
+	root := a.root()
+	root.mu.Lock()
+	recent := !root.lastBrowserOpen.IsZero() && time.Since(root.lastBrowserOpen) < 3*time.Second
+	root.mu.Unlock()
+	if recent {
+		return nil
+	}
+	code := root.issueExchangeCode()
+	target := "http://" + a.addr + "/manage#exchange=" + code
+	if route != "" {
+		target += "&route=" + url.QueryEscape(route)
+	}
+	if err := openBrowserURL(target); err != nil {
+		return err
+	}
+	root.mu.Lock()
+	root.lastBrowserOpen = time.Now()
+	root.mu.Unlock()
+	return nil
 }
 
 func openURL(target string) error {

@@ -1,0 +1,2924 @@
+[
+  {
+    "id": "01-light-ui",
+    "title": "白底界面多段文字与居中标题",
+    "file": "01-light-ui.png",
+    "sha256": "2c7af8c9841c4ed1fa3526de797ccedba9ee06d55983adcee36ea72a4f6dca84",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Harbor Notes",
+        "raw_source": "Harbor Notes",
+        "box": [
+          0.0615,
+          0.0267,
+          0.1767,
+          0.062
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0615,
+              0.0267,
+              0.1767,
+              0.062
+            ],
+            "quad": [
+              [
+                0.0615,
+                0.0267
+              ],
+              [
+                0.1767,
+                0.0267
+              ],
+              [
+                0.1767,
+                0.062
+              ],
+              [
+                0.0615,
+                0.062
+              ]
+            ]
+          }
+        ],
+        "translation": "海港笔记",
+        "channel": "cloud"
+      },
+      {
+        "source": "Synced just now",
+        "raw_source": "Synced just now",
+        "box": [
+          0.8641,
+          0.03,
+          0.9698,
+          0.0651
+        ],
+        "lines": [
+          {
+            "box": [
+              0.8641,
+              0.03,
+              0.9698,
+              0.0651
+            ],
+            "quad": [
+              [
+                0.8641,
+                0.03
+              ],
+              [
+                0.9698,
+                0.03
+              ],
+              [
+                0.9698,
+                0.0651
+              ],
+              [
+                0.8641,
+                0.0651
+              ]
+            ]
+          }
+        ],
+        "translation": "刚刚同步",
+        "channel": "cloud"
+      },
+      {
+        "source": "Weekly Workspace Digest",
+        "raw_source": "Weekly Workspace Digest",
+        "box": [
+          0.2942,
+          0.16,
+          0.7058,
+          0.2264
+        ],
+        "lines": [
+          {
+            "box": [
+              0.2942,
+              0.16,
+              0.7058,
+              0.2264
+            ],
+            "quad": [
+              [
+                0.2942,
+                0.16
+              ],
+              [
+                0.7058,
+                0.16
+              ],
+              [
+                0.7058,
+                0.2264
+              ],
+              [
+                0.2942,
+                0.2264
+              ]
+            ]
+          }
+        ],
+        "translation": "每周工作区摘要",
+        "channel": "cloud"
+      },
+      {
+        "source": "A concise summary of every note, checklist, and draft updated by your team.",
+        "raw_source": "A concise summary of every note, checklist,\nand draft updated by your team.",
+        "box": [
+          0.3281,
+          0.2433,
+          0.6719,
+          0.3286
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3281,
+              0.2433,
+              0.6719,
+              0.2853
+            ],
+            "quad": [
+              [
+                0.3281,
+                0.2433
+              ],
+              [
+                0.6719,
+                0.2433
+              ],
+              [
+                0.6719,
+                0.2853
+              ],
+              [
+                0.3281,
+                0.2853
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.3699,
+              0.2867,
+              0.6301,
+              0.3286
+            ],
+            "quad": [
+              [
+                0.3699,
+                0.2867
+              ],
+              [
+                0.6301,
+                0.2867
+              ],
+              [
+                0.6301,
+                0.3286
+              ],
+              [
+                0.3699,
+                0.3286
+              ]
+            ]
+          }
+        ],
+        "translation": "简明汇总团队本周更新的\n每篇笔记、清单与草稿。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Offline drafts stay available even when your laptop leaves the office network.",
+        "raw_source": "Offline drafts stay available even when\nyour laptop leaves the office network.",
+        "box": [
+          0.1615,
+          0.4267,
+          0.4848,
+          0.5133
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1615,
+              0.4267,
+              0.4848,
+              0.4699
+            ],
+            "quad": [
+              [
+                0.1615,
+                0.4267
+              ],
+              [
+                0.4848,
+                0.4267
+              ],
+              [
+                0.4848,
+                0.4699
+              ],
+              [
+                0.1615,
+                0.4699
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.1615,
+              0.47,
+              0.4784,
+              0.5133
+            ],
+            "quad": [
+              [
+                0.1615,
+                0.47
+              ],
+              [
+                0.4784,
+                0.47
+              ],
+              [
+                0.4784,
+                0.5133
+              ],
+              [
+                0.1615,
+                0.5133
+              ]
+            ]
+          }
+        ],
+        "translation": "即使离开办公网络，离线草稿仍可在笔记本上继续编辑。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Reviewers resolved twelve open comments before the Friday afternoon freeze.",
+        "raw_source": "Reviewers resolved twelve open comments\nbefore the Friday afternoon freeze.",
+        "box": [
+          0.1615,
+          0.5667,
+          0.5217,
+          0.6533
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1615,
+              0.5667,
+              0.5217,
+              0.6099
+            ],
+            "quad": [
+              [
+                0.1615,
+                0.5667
+              ],
+              [
+                0.5217,
+                0.5667
+              ],
+              [
+                0.5217,
+                0.6099
+              ],
+              [
+                0.1615,
+                0.6099
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.1615,
+              0.61,
+              0.4545,
+              0.6533
+            ],
+            "quad": [
+              [
+                0.1615,
+                0.61
+              ],
+              [
+                0.4545,
+                0.61
+              ],
+              [
+                0.4545,
+                0.6533
+              ],
+              [
+                0.1615,
+                0.6533
+              ]
+            ]
+          }
+        ],
+        "translation": "审校人员已在周五下午冻结前解决了十二条待处理批注。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Next milestone",
+        "raw_source": "Next milestone",
+        "box": [
+          0.1302,
+          0.75,
+          0.251,
+          0.784
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1302,
+              0.75,
+              0.251,
+              0.784
+            ],
+            "quad": [
+              [
+                0.1302,
+                0.75
+              ],
+              [
+                0.251,
+                0.75
+              ],
+              [
+                0.251,
+                0.784
+              ],
+              [
+                0.1302,
+                0.784
+              ]
+            ]
+          }
+        ],
+        "translation": "下一里程碑",
+        "channel": "cloud"
+      },
+      {
+        "source": "Export final release notes and archive completed tasks.",
+        "raw_source": "Export final release notes and archive completed tasks.",
+        "box": [
+          0.1302,
+          0.7967,
+          0.5124,
+          0.8344
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1302,
+              0.7967,
+              0.5124,
+              0.8344
+            ],
+            "quad": [
+              [
+                0.1302,
+                0.7967
+              ],
+              [
+                0.5124,
+                0.7967
+              ],
+              [
+                0.5124,
+                0.8344
+              ],
+              [
+                0.1302,
+                0.8344
+              ]
+            ]
+          }
+        ],
+        "translation": "导出最终发布说明，并归档已完成的任务。",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "02-dark-ui",
+    "title": "深色界面设置面板",
+    "file": "02-dark-ui.png",
+    "sha256": "bd8086045fab5fa051d7a7aab458121ae952bc8c07f6b2a0e728545326655608",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Runtime Preferences",
+        "raw_source": "Runtime Preferences",
+        "box": [
+          0.1135,
+          0.1367,
+          0.404,
+          0.1862
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.1367,
+              0.404,
+              0.1862
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.1367
+              ],
+              [
+                0.404,
+                0.1367
+              ],
+              [
+                0.404,
+                0.1862
+              ],
+              [
+                0.1135,
+                0.1862
+              ]
+            ]
+          }
+        ],
+        "translation": "运行时偏好设置",
+        "channel": "cloud"
+      },
+      {
+        "source": "Configure local acceleration and idle shutdown behavior.",
+        "raw_source": "Configure local acceleration and idle shutdown behavior.",
+        "box": [
+          0.1135,
+          0.2067,
+          0.5108,
+          0.2444
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.2067,
+              0.5108,
+              0.2444
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.2067
+              ],
+              [
+                0.5108,
+                0.2067
+              ],
+              [
+                0.5108,
+                0.2444
+              ],
+              [
+                0.1135,
+                0.2444
+              ]
+            ]
+          }
+        ],
+        "translation": "配置本地加速与空闲自动释放行为。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Automatic sleep after idle period",
+        "raw_source": "Automatic sleep after idle period",
+        "box": [
+          0.1135,
+          0.3267,
+          0.3997,
+          0.3699
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.3267,
+              0.3997,
+              0.3699
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.3267
+              ],
+              [
+                0.3997,
+                0.3267
+              ],
+              [
+                0.3997,
+                0.3699
+              ],
+              [
+                0.1135,
+                0.3699
+              ]
+            ]
+          }
+        ],
+        "translation": "空闲后自动休眠",
+        "channel": "cloud"
+      },
+      {
+        "source": "Release GPU memory automatically when no requests arrive within the configured timeout window.",
+        "raw_source": "Release GPU memory automatically when no requests\narrive within the configured timeout window.",
+        "box": [
+          0.1135,
+          0.3767,
+          0.4902,
+          0.4511
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.3767,
+              0.4902,
+              0.4144
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.3767
+              ],
+              [
+                0.4902,
+                0.3767
+              ],
+              [
+                0.4902,
+                0.4144
+              ],
+              [
+                0.1135,
+                0.4144
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.1135,
+              0.4133,
+              0.4293,
+              0.4511
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.4133
+              ],
+              [
+                0.4293,
+                0.4133
+              ],
+              [
+                0.4293,
+                0.4511
+              ],
+              [
+                0.1135,
+                0.4511
+              ]
+            ]
+          }
+        ],
+        "translation": "在设定超时窗口内没有新请求时，自动释放显存。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Strict privacy boundary",
+        "raw_source": "Strict privacy boundary",
+        "box": [
+          0.1135,
+          0.54,
+          0.3171,
+          0.5833
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.54,
+              0.3171,
+              0.5833
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.54
+              ],
+              [
+                0.3171,
+                0.54
+              ],
+              [
+                0.3171,
+                0.5833
+              ],
+              [
+                0.1135,
+                0.5833
+              ]
+            ]
+          }
+        ],
+        "translation": "严格隐私边界",
+        "channel": "cloud"
+      },
+      {
+        "source": "Keep screenshot OCR text on this device unless you explicitly approve cloud fallback for a session.",
+        "raw_source": "Keep screenshot OCR text on this device unless you\nexplicitly approve cloud fallback for a session.",
+        "box": [
+          0.1135,
+          0.59,
+          0.4746,
+          0.6644
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1135,
+              0.59,
+              0.4746,
+              0.6277
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.59
+              ],
+              [
+                0.4746,
+                0.59
+              ],
+              [
+                0.4746,
+                0.6277
+              ],
+              [
+                0.1135,
+                0.6277
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.1135,
+              0.6267,
+              0.4332,
+              0.6644
+            ],
+            "quad": [
+              [
+                0.1135,
+                0.6267
+              ],
+              [
+                0.4332,
+                0.6267
+              ],
+              [
+                0.4332,
+                0.6644
+              ],
+              [
+                0.1135,
+                0.6644
+              ]
+            ]
+          }
+        ],
+        "translation": "除非在当前会话中明确批准云端回退，否则截图识别文字始终留在本机。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Engine healthy · Ready for low-latency requests",
+        "raw_source": "Engine healthy · Ready for low-latency requests",
+        "box": [
+          0.1385,
+          0.76,
+          0.4803,
+          0.7977
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1385,
+              0.76,
+              0.4803,
+              0.7977
+            ],
+            "quad": [
+              [
+                0.1385,
+                0.76
+              ],
+              [
+                0.4803,
+                0.76
+              ],
+              [
+                0.4803,
+                0.7977
+              ],
+              [
+                0.1385,
+                0.7977
+              ]
+            ]
+          }
+        ],
+        "translation": "引擎运行正常 · 已就绪响应低延迟请求",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "03-color-buttons",
+    "title": "彩色按钮与横幅",
+    "file": "03-color-buttons.png",
+    "sha256": "831690a3c42253b2d83fbab0a99954537bd445815fa1718b41e44abc5605efee",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Release Channel Ready",
+        "raw_source": "Release Channel Ready",
+        "box": [
+          0.0552,
+          0.04,
+          0.3744,
+          0.0995
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0552,
+              0.04,
+              0.3744,
+              0.0995
+            ],
+            "quad": [
+              [
+                0.0552,
+                0.04
+              ],
+              [
+                0.3744,
+                0.04
+              ],
+              [
+                0.3744,
+                0.0995
+              ],
+              [
+                0.0552,
+                0.0995
+              ]
+            ]
+          }
+        ],
+        "translation": "发布通道已就绪",
+        "channel": "cloud"
+      },
+      {
+        "source": "Version 2.4 passed all integration checks and is ready to ship.",
+        "raw_source": "Version 2.4 passed all integration checks and is ready to ship.",
+        "box": [
+          0.0552,
+          0.1067,
+          0.5091,
+          0.1473
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0552,
+              0.1067,
+              0.5091,
+              0.1473
+            ],
+            "quad": [
+              [
+                0.0552,
+                0.1067
+              ],
+              [
+                0.5091,
+                0.1067
+              ],
+              [
+                0.5091,
+                0.1473
+              ],
+              [
+                0.0552,
+                0.1473
+              ]
+            ]
+          }
+        ],
+        "translation": "2.4 版本已通过全部集成检查，可以开始发布。",
+        "channel": "cloud"
+      },
+      {
+        "source": "All automated smoke tests succeeded with zero warnings.",
+        "raw_source": "All automated smoke tests succeeded with zero warnings.",
+        "box": [
+          0.0844,
+          0.2867,
+          0.5266,
+          0.3273
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0844,
+              0.2867,
+              0.5266,
+              0.3273
+            ],
+            "quad": [
+              [
+                0.0844,
+                0.2867
+              ],
+              [
+                0.5266,
+                0.2867
+              ],
+              [
+                0.5266,
+                0.3273
+              ],
+              [
+                0.0844,
+                0.3273
+              ]
+            ]
+          }
+        ],
+        "translation": "全部自动化冒烟测试均已通过，零警告。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Scheduled maintenance window begins Sunday at 02:00 UTC.",
+        "raw_source": "Scheduled maintenance window begins Sunday at 02:00 UTC.",
+        "box": [
+          0.0844,
+          0.4367,
+          0.5539,
+          0.4773
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0844,
+              0.4367,
+              0.5539,
+              0.4773
+            ],
+            "quad": [
+              [
+                0.0844,
+                0.4367
+              ],
+              [
+                0.5539,
+                0.4367
+              ],
+              [
+                0.5539,
+                0.4773
+              ],
+              [
+                0.0844,
+                0.4773
+              ]
+            ]
+          }
+        ],
+        "translation": "计划维护窗口将于周日 02:00 UTC 开始。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Quick Actions",
+        "raw_source": "Quick Actions",
+        "box": [
+          0.0844,
+          0.61,
+          0.2077,
+          0.6499
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0844,
+              0.61,
+              0.2077,
+              0.6499
+            ],
+            "quad": [
+              [
+                0.0844,
+                0.61
+              ],
+              [
+                0.2077,
+                0.61
+              ],
+              [
+                0.2077,
+                0.6499
+              ],
+              [
+                0.0844,
+                0.6499
+              ]
+            ]
+          }
+        ],
+        "translation": "快捷操作",
+        "channel": "cloud"
+      },
+      {
+        "source": "Choose how you would like to publish this build.",
+        "raw_source": "Choose how you would like to publish this build.",
+        "box": [
+          0.0844,
+          0.66,
+          0.4246,
+          0.6977
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0844,
+              0.66,
+              0.4246,
+              0.6977
+            ],
+            "quad": [
+              [
+                0.0844,
+                0.66
+              ],
+              [
+                0.4246,
+                0.66
+              ],
+              [
+                0.4246,
+                0.6977
+              ],
+              [
+                0.0844,
+                0.6977
+              ]
+            ]
+          }
+        ],
+        "translation": "选择本次构建的发布方式。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Publish Now",
+        "raw_source": "Publish Now",
+        "box": [
+          0.1235,
+          0.7633,
+          0.2307,
+          0.7986
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1235,
+              0.7633,
+              0.2307,
+              0.7986
+            ],
+            "quad": [
+              [
+                0.1235,
+                0.7633
+              ],
+              [
+                0.2307,
+                0.7633
+              ],
+              [
+                0.2307,
+                0.7986
+              ],
+              [
+                0.1235,
+                0.7986
+              ]
+            ]
+          }
+        ],
+        "translation": "立即发布",
+        "channel": "cloud"
+      },
+      {
+        "source": "Approve",
+        "raw_source": "Approve",
+        "box": [
+          0.346,
+          0.7633,
+          0.4207,
+          0.8053
+        ],
+        "lines": [
+          {
+            "box": [
+              0.346,
+              0.7633,
+              0.4207,
+              0.8053
+            ],
+            "quad": [
+              [
+                0.346,
+                0.7633
+              ],
+              [
+                0.4207,
+                0.7633
+              ],
+              [
+                0.4207,
+                0.8053
+              ],
+              [
+                0.346,
+                0.8053
+              ]
+            ]
+          }
+        ],
+        "translation": "批准通过",
+        "channel": "cloud"
+      },
+      {
+        "source": "Share Link",
+        "raw_source": "Share Link",
+        "box": [
+          0.5326,
+          0.7633,
+          0.6216,
+          0.7986
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5326,
+              0.7633,
+              0.6216,
+              0.7986
+            ],
+            "quad": [
+              [
+                0.5326,
+                0.7633
+              ],
+              [
+                0.6216,
+                0.7633
+              ],
+              [
+                0.6216,
+                0.7986
+              ],
+              [
+                0.5326,
+                0.7986
+              ]
+            ]
+          }
+        ],
+        "translation": "分享链接",
+        "channel": "cloud"
+      },
+      {
+        "source": "Rollback",
+        "raw_source": "Rollback",
+        "box": [
+          0.7443,
+          0.7633,
+          0.8182,
+          0.7986
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7443,
+              0.7633,
+              0.8182,
+              0.7986
+            ],
+            "quad": [
+              [
+                0.7443,
+                0.7633
+              ],
+              [
+                0.8182,
+                0.7633
+              ],
+              [
+                0.8182,
+                0.7986
+              ],
+              [
+                0.7443,
+                0.7986
+              ]
+            ]
+          }
+        ],
+        "translation": "回滚版本",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "04-gradient-photo",
+    "title": "渐变风景背景上的文字",
+    "file": "04-gradient-photo.png",
+    "sha256": "862f99abe3a935e8beef32f09cf37830f7a888b7ff52f78844ab1c536f393e65",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Explore Quiet Horizons",
+        "raw_source": "Explore Quiet Horizons",
+        "box": [
+          0.076,
+          0.1933,
+          0.5802,
+          0.2802
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.1933,
+              0.5802,
+              0.2802
+            ],
+            "quad": [
+              [
+                0.076,
+                0.1933
+              ],
+              [
+                0.5802,
+                0.1933
+              ],
+              [
+                0.5802,
+                0.2802
+              ],
+              [
+                0.076,
+                0.2802
+              ]
+            ]
+          }
+        ],
+        "translation": "探索宁静地平线",
+        "channel": "cloud"
+      },
+      {
+        "source": "Capture field sketches, atmospheric routes, and evening trails without leaving the map.",
+        "raw_source": "Capture field sketches, atmospheric routes,\nand evening trails without leaving the map.",
+        "box": [
+          0.076,
+          0.3167,
+          0.4784,
+          0.4175
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.3167,
+              0.4765,
+              0.3642
+            ],
+            "quad": [
+              [
+                0.076,
+                0.3167
+              ],
+              [
+                0.4765,
+                0.3167
+              ],
+              [
+                0.4765,
+                0.3642
+              ],
+              [
+                0.076,
+                0.3642
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.076,
+              0.37,
+              0.4784,
+              0.4175
+            ],
+            "quad": [
+              [
+                0.076,
+                0.37
+              ],
+              [
+                0.4784,
+                0.37
+              ],
+              [
+                0.4784,
+                0.4175
+              ],
+              [
+                0.076,
+                0.4175
+              ]
+            ]
+          }
+        ],
+        "translation": "无需离开地图，即可记录\n野外速写、氛围路线与黄昏小径。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Ridge Trail · Elevation 1,840 m",
+        "raw_source": "Ridge Trail · Elevation 1,840 m",
+        "box": [
+          0.076,
+          0.85,
+          0.3347,
+          0.8933
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.85,
+              0.3347,
+              0.8933
+            ],
+            "quad": [
+              [
+                0.076,
+                0.85
+              ],
+              [
+                0.3347,
+                0.85
+              ],
+              [
+                0.3347,
+                0.8933
+              ],
+              [
+                0.076,
+                0.8933
+              ]
+            ]
+          }
+        ],
+        "translation": "山脊步道 · 海拔 1,840 米",
+        "channel": "cloud"
+      },
+      {
+        "source": "Clear visibility expected through dusk.",
+        "raw_source": "Clear visibility expected through dusk.",
+        "box": [
+          0.076,
+          0.9,
+          0.3435,
+          0.9377
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.9,
+              0.3435,
+              0.9377
+            ],
+            "quad": [
+              [
+                0.076,
+                0.9
+              ],
+              [
+                0.3435,
+                0.9
+              ],
+              [
+                0.3435,
+                0.9377
+              ],
+              [
+                0.076,
+                0.9377
+              ]
+            ]
+          }
+        ],
+        "translation": "预计黄昏前能见度良好。",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "05-table",
+    "title": "数据表格",
+    "file": "05-table.png",
+    "sha256": "02621d1c3025ec1292730fcdcbada6be5511f597d79781bca561015424103a96",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Service Health Overview",
+        "raw_source": "Service Health Overview",
+        "box": [
+          0.0552,
+          0.0767,
+          0.3727,
+          0.1236
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0552,
+              0.0767,
+              0.3727,
+              0.1236
+            ],
+            "quad": [
+              [
+                0.0552,
+                0.0767
+              ],
+              [
+                0.3727,
+                0.0767
+              ],
+              [
+                0.3727,
+                0.1236
+              ],
+              [
+                0.0552,
+                0.1236
+              ]
+            ]
+          }
+        ],
+        "translation": "服务健康总览",
+        "channel": "cloud"
+      },
+      {
+        "source": "Live latency snapshot across synthetic test clusters.",
+        "raw_source": "Live latency snapshot across synthetic test clusters.",
+        "box": [
+          0.0552,
+          0.14,
+          0.4107,
+          0.1777
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0552,
+              0.14,
+              0.4107,
+              0.1777
+            ],
+            "quad": [
+              [
+                0.0552,
+                0.14
+              ],
+              [
+                0.4107,
+                0.14
+              ],
+              [
+                0.4107,
+                0.1777
+              ],
+              [
+                0.0552,
+                0.1777
+              ]
+            ]
+          }
+        ],
+        "translation": "合成测试集群的实时延迟快照。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Service Name",
+        "raw_source": "Service Name",
+        "box": [
+          0.076,
+          0.26,
+          0.1732,
+          0.2914
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.26,
+              0.1732,
+              0.2914
+            ],
+            "quad": [
+              [
+                0.076,
+                0.26
+              ],
+              [
+                0.1732,
+                0.26
+              ],
+              [
+                0.1732,
+                0.2914
+              ],
+              [
+                0.076,
+                0.2914
+              ]
+            ]
+          }
+        ],
+        "translation": "服务名称",
+        "channel": "cloud"
+      },
+      {
+        "source": "Region",
+        "raw_source": "Region",
+        "box": [
+          0.3365,
+          0.26,
+          0.389,
+          0.2964
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3365,
+              0.26,
+              0.389,
+              0.2964
+            ],
+            "quad": [
+              [
+                0.3365,
+                0.26
+              ],
+              [
+                0.389,
+                0.26
+              ],
+              [
+                0.389,
+                0.2964
+              ],
+              [
+                0.3365,
+                0.2964
+              ]
+            ]
+          }
+        ],
+        "translation": "区域",
+        "channel": "cloud"
+      },
+      {
+        "source": "Status",
+        "raw_source": "Status",
+        "box": [
+          0.5656,
+          0.26,
+          0.6123,
+          0.2914
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5656,
+              0.26,
+              0.6123,
+              0.2914
+            ],
+            "quad": [
+              [
+                0.5656,
+                0.26
+              ],
+              [
+                0.6123,
+                0.26
+              ],
+              [
+                0.6123,
+                0.2914
+              ],
+              [
+                0.5656,
+                0.2914
+              ]
+            ]
+          }
+        ],
+        "translation": "状态",
+        "channel": "cloud"
+      },
+      {
+        "source": "Latency",
+        "raw_source": "Latency",
+        "box": [
+          0.7635,
+          0.26,
+          0.8202,
+          0.2964
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7635,
+              0.26,
+              0.8202,
+              0.2964
+            ],
+            "quad": [
+              [
+                0.7635,
+                0.26
+              ],
+              [
+                0.8202,
+                0.26
+              ],
+              [
+                0.8202,
+                0.2964
+              ],
+              [
+                0.7635,
+                0.2964
+              ]
+            ]
+          }
+        ],
+        "translation": "延迟",
+        "channel": "cloud"
+      },
+      {
+        "source": "Gateway Proxy",
+        "raw_source": "Gateway Proxy",
+        "box": [
+          0.076,
+          0.36,
+          0.194,
+          0.4007
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.36,
+              0.194,
+              0.4007
+            ],
+            "quad": [
+              [
+                0.076,
+                0.36
+              ],
+              [
+                0.194,
+                0.36
+              ],
+              [
+                0.194,
+                0.4007
+              ],
+              [
+                0.076,
+                0.4007
+              ]
+            ]
+          }
+        ],
+        "translation": "网关代理",
+        "channel": "cloud"
+      },
+      {
+        "source": "East Zone",
+        "raw_source": "East Zone",
+        "box": [
+          0.3365,
+          0.36,
+          0.4143,
+          0.394
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3365,
+              0.36,
+              0.4143,
+              0.394
+            ],
+            "quad": [
+              [
+                0.3365,
+                0.36
+              ],
+              [
+                0.4143,
+                0.36
+              ],
+              [
+                0.4143,
+                0.394
+              ],
+              [
+                0.3365,
+                0.394
+              ]
+            ]
+          }
+        ],
+        "translation": "东部区域",
+        "channel": "cloud"
+      },
+      {
+        "source": "Healthy",
+        "raw_source": "Healthy",
+        "box": [
+          0.5656,
+          0.36,
+          0.6302,
+          0.4007
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5656,
+              0.36,
+              0.6302,
+              0.4007
+            ],
+            "quad": [
+              [
+                0.5656,
+                0.36
+              ],
+              [
+                0.6302,
+                0.36
+              ],
+              [
+                0.6302,
+                0.4007
+              ],
+              [
+                0.5656,
+                0.4007
+              ]
+            ]
+          }
+        ],
+        "translation": "正常",
+        "channel": "cloud"
+      },
+      {
+        "source": "18 ms",
+        "raw_source": "18 ms",
+        "box": [
+          0.7635,
+          0.36,
+          0.8123,
+          0.394
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7635,
+              0.36,
+              0.8123,
+              0.394
+            ],
+            "quad": [
+              [
+                0.7635,
+                0.36
+              ],
+              [
+                0.8123,
+                0.36
+              ],
+              [
+                0.8123,
+                0.394
+              ],
+              [
+                0.7635,
+                0.394
+              ]
+            ]
+          }
+        ],
+        "translation": "18 毫秒",
+        "channel": "cloud"
+      },
+      {
+        "source": "OCR Worker",
+        "raw_source": "OCR Worker",
+        "box": [
+          0.076,
+          0.4733,
+          0.1755,
+          0.5073
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.4733,
+              0.1755,
+              0.5073
+            ],
+            "quad": [
+              [
+                0.076,
+                0.4733
+              ],
+              [
+                0.1755,
+                0.4733
+              ],
+              [
+                0.1755,
+                0.5073
+              ],
+              [
+                0.076,
+                0.5073
+              ]
+            ]
+          }
+        ],
+        "translation": "识别工作进程",
+        "channel": "cloud"
+      },
+      {
+        "source": "Central Zone",
+        "raw_source": "Central Zone",
+        "box": [
+          0.3365,
+          0.4733,
+          0.4371,
+          0.5073
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3365,
+              0.4733,
+              0.4371,
+              0.5073
+            ],
+            "quad": [
+              [
+                0.3365,
+                0.4733
+              ],
+              [
+                0.4371,
+                0.4733
+              ],
+              [
+                0.4371,
+                0.5073
+              ],
+              [
+                0.3365,
+                0.5073
+              ]
+            ]
+          }
+        ],
+        "translation": "中部区域",
+        "channel": "cloud"
+      },
+      {
+        "source": "Warming",
+        "raw_source": "Warming",
+        "box": [
+          0.5656,
+          0.4733,
+          0.6411,
+          0.514
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5656,
+              0.4733,
+              0.6411,
+              0.514
+            ],
+            "quad": [
+              [
+                0.5656,
+                0.4733
+              ],
+              [
+                0.6411,
+                0.4733
+              ],
+              [
+                0.6411,
+                0.514
+              ],
+              [
+                0.5656,
+                0.514
+              ]
+            ]
+          }
+        ],
+        "translation": "预热中",
+        "channel": "cloud"
+      },
+      {
+        "source": "94 ms",
+        "raw_source": "94 ms",
+        "box": [
+          0.7635,
+          0.4733,
+          0.8152,
+          0.5073
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7635,
+              0.4733,
+              0.8152,
+              0.5073
+            ],
+            "quad": [
+              [
+                0.7635,
+                0.4733
+              ],
+              [
+                0.8152,
+                0.4733
+              ],
+              [
+                0.8152,
+                0.5073
+              ],
+              [
+                0.7635,
+                0.5073
+              ]
+            ]
+          }
+        ],
+        "translation": "94 毫秒",
+        "channel": "cloud"
+      },
+      {
+        "source": "Cache Index",
+        "raw_source": "Cache Index",
+        "box": [
+          0.076,
+          0.5867,
+          0.1741,
+          0.6207
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.5867,
+              0.1741,
+              0.6207
+            ],
+            "quad": [
+              [
+                0.076,
+                0.5867
+              ],
+              [
+                0.1741,
+                0.5867
+              ],
+              [
+                0.1741,
+                0.6207
+              ],
+              [
+                0.076,
+                0.6207
+              ]
+            ]
+          }
+        ],
+        "translation": "缓存索引",
+        "channel": "cloud"
+      },
+      {
+        "source": "West Zone",
+        "raw_source": "West Zone",
+        "box": [
+          0.3365,
+          0.5867,
+          0.421,
+          0.6207
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3365,
+              0.5867,
+              0.421,
+              0.6207
+            ],
+            "quad": [
+              [
+                0.3365,
+                0.5867
+              ],
+              [
+                0.421,
+                0.5867
+              ],
+              [
+                0.421,
+                0.6207
+              ],
+              [
+                0.3365,
+                0.6207
+              ]
+            ]
+          }
+        ],
+        "translation": "西部区域",
+        "channel": "cloud"
+      },
+      {
+        "source": "Healthy",
+        "raw_source": "Healthy",
+        "box": [
+          0.5656,
+          0.5867,
+          0.6302,
+          0.6273
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5656,
+              0.5867,
+              0.6302,
+              0.6273
+            ],
+            "quad": [
+              [
+                0.5656,
+                0.5867
+              ],
+              [
+                0.6302,
+                0.5867
+              ],
+              [
+                0.6302,
+                0.6273
+              ],
+              [
+                0.5656,
+                0.6273
+              ]
+            ]
+          }
+        ],
+        "translation": "正常",
+        "channel": "cloud"
+      },
+      {
+        "source": "6 ms",
+        "raw_source": "6 ms",
+        "box": [
+          0.7635,
+          0.5867,
+          0.8056,
+          0.6207
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7635,
+              0.5867,
+              0.8056,
+              0.6207
+            ],
+            "quad": [
+              [
+                0.7635,
+                0.5867
+              ],
+              [
+                0.8056,
+                0.5867
+              ],
+              [
+                0.8056,
+                0.6207
+              ],
+              [
+                0.7635,
+                0.6207
+              ]
+            ]
+          }
+        ],
+        "translation": "6 毫秒",
+        "channel": "cloud"
+      },
+      {
+        "source": "Audit Queue",
+        "raw_source": "Audit Queue",
+        "box": [
+          0.076,
+          0.7,
+          0.178,
+          0.7373
+        ],
+        "lines": [
+          {
+            "box": [
+              0.076,
+              0.7,
+              0.178,
+              0.7373
+            ],
+            "quad": [
+              [
+                0.076,
+                0.7
+              ],
+              [
+                0.178,
+                0.7
+              ],
+              [
+                0.178,
+                0.7373
+              ],
+              [
+                0.076,
+                0.7373
+              ]
+            ]
+          }
+        ],
+        "translation": "审计队列",
+        "channel": "cloud"
+      },
+      {
+        "source": "North Zone",
+        "raw_source": "North Zone",
+        "box": [
+          0.3365,
+          0.7,
+          0.4278,
+          0.734
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3365,
+              0.7,
+              0.4278,
+              0.734
+            ],
+            "quad": [
+              [
+                0.3365,
+                0.7
+              ],
+              [
+                0.4278,
+                0.7
+              ],
+              [
+                0.4278,
+                0.734
+              ],
+              [
+                0.3365,
+                0.734
+              ]
+            ]
+          }
+        ],
+        "translation": "北部区域",
+        "channel": "cloud"
+      },
+      {
+        "source": "Degraded",
+        "raw_source": "Degraded",
+        "box": [
+          0.5656,
+          0.7,
+          0.6465,
+          0.7407
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5656,
+              0.7,
+              0.6465,
+              0.7407
+            ],
+            "quad": [
+              [
+                0.5656,
+                0.7
+              ],
+              [
+                0.6465,
+                0.7
+              ],
+              [
+                0.6465,
+                0.7407
+              ],
+              [
+                0.5656,
+                0.7407
+              ]
+            ]
+          }
+        ],
+        "translation": "降级",
+        "channel": "cloud"
+      },
+      {
+        "source": "240 ms",
+        "raw_source": "240 ms",
+        "box": [
+          0.7635,
+          0.7,
+          0.8244,
+          0.734
+        ],
+        "lines": [
+          {
+            "box": [
+              0.7635,
+              0.7,
+              0.8244,
+              0.734
+            ],
+            "quad": [
+              [
+                0.7635,
+                0.7
+              ],
+              [
+                0.8244,
+                0.7
+              ],
+              [
+                0.8244,
+                0.734
+              ],
+              [
+                0.7635,
+                0.734
+              ]
+            ]
+          }
+        ],
+        "translation": "240 毫秒",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "06-two-column-zh-en",
+    "title": "双栏排版与中转英变长译文",
+    "file": "06-two-column-zh-en.png",
+    "sha256": "9045f25f7c616200bec9b28e2c7e383cac1d35c05ecdec06e7a108b5dd7acc59",
+    "width": 960,
+    "height": 600,
+    "target_lang": "en",
+    "detected_source_lang": "zh-CN",
+    "segments": [
+      {
+        "source": "双栏排版与长译文测试",
+        "raw_source": "双栏排版与长译文测试",
+        "box": [
+          0.0469,
+          0.0833,
+          0.3448,
+          0.1395
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0469,
+              0.0833,
+              0.3448,
+              0.1395
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.0833
+              ],
+              [
+                0.3448,
+                0.0833
+              ],
+              [
+                0.3448,
+                0.1395
+              ],
+              [
+                0.0469,
+                0.1395
+              ]
+            ]
+          }
+        ],
+        "translation": "Two-Column Layout & Long English Expansion Test",
+        "channel": "cloud"
+      },
+      {
+        "source": "架构摘要",
+        "raw_source": "架构摘要",
+        "box": [
+          0.0469,
+          0.2367,
+          0.1323,
+          0.2796
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0469,
+              0.2367,
+              0.1323,
+              0.2796
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.2367
+              ],
+              [
+                0.1323,
+                0.2367
+              ],
+              [
+                0.1323,
+                0.2796
+              ],
+              [
+                0.0469,
+                0.2796
+              ]
+            ]
+          }
+        ],
+        "translation": "Architecture Overview",
+        "channel": "cloud"
+      },
+      {
+        "source": "本地缓存优先响应高频词条， 未命中时才调度远端模型。",
+        "raw_source": "本地缓存优先响应高频词条，\n未命中时才调度远端模型。",
+        "box": [
+          0.0469,
+          0.3033,
+          0.2698,
+          0.3873
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0469,
+              0.3033,
+              0.2698,
+              0.3407
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.3033
+              ],
+              [
+                0.2698,
+                0.3033
+              ],
+              [
+                0.2698,
+                0.3407
+              ],
+              [
+                0.0469,
+                0.3407
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.0469,
+              0.35,
+              0.2531,
+              0.3873
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.35
+              ],
+              [
+                0.2531,
+                0.35
+              ],
+              [
+                0.2531,
+                0.3873
+              ],
+              [
+                0.0469,
+                0.3873
+              ]
+            ]
+          }
+        ],
+        "translation": "Local cache answers frequently requested entries first, and only dispatches remote models when a cache miss occurs.",
+        "channel": "cloud"
+      },
+      {
+        "source": "系统在空闲十分钟后释放内存， 并保留最近一次健康快照。",
+        "raw_source": "系统在空闲十分钟后释放内存，\n并保留最近一次健康快照。",
+        "box": [
+          0.0469,
+          0.4867,
+          0.2865,
+          0.5707
+        ],
+        "lines": [
+          {
+            "box": [
+              0.0469,
+              0.4867,
+              0.2865,
+              0.524
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.4867
+              ],
+              [
+                0.2865,
+                0.4867
+              ],
+              [
+                0.2865,
+                0.524
+              ],
+              [
+                0.0469,
+                0.524
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.0469,
+              0.5333,
+              0.2531,
+              0.5707
+            ],
+            "quad": [
+              [
+                0.0469,
+                0.5333
+              ],
+              [
+                0.2531,
+                0.5333
+              ],
+              [
+                0.2531,
+                0.5707
+              ],
+              [
+                0.0469,
+                0.5707
+              ]
+            ]
+          }
+        ],
+        "translation": "The runtime releases unused memory after ten idle minutes while preserving the most recent health snapshot.",
+        "channel": "cloud"
+      },
+      {
+        "source": "质量保障",
+        "raw_source": "质量保障",
+        "box": [
+          0.5344,
+          0.2367,
+          0.6198,
+          0.2796
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5344,
+              0.2367,
+              0.6198,
+              0.2796
+            ],
+            "quad": [
+              [
+                0.5344,
+                0.2367
+              ],
+              [
+                0.6198,
+                0.2367
+              ],
+              [
+                0.6198,
+                0.2796
+              ],
+              [
+                0.5344,
+                0.2796
+              ]
+            ]
+          }
+        ],
+        "translation": "Quality Safeguards",
+        "channel": "cloud"
+      },
+      {
+        "source": "每段文字保留独立四点坐标， 避免覆盖旁边图标与空白区域。",
+        "raw_source": "每段文字保留独立四点坐标，\n避免覆盖旁边图标与空白区域。",
+        "box": [
+          0.5344,
+          0.3033,
+          0.774,
+          0.3873
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5344,
+              0.3033,
+              0.7573,
+              0.3407
+            ],
+            "quad": [
+              [
+                0.5344,
+                0.3033
+              ],
+              [
+                0.7573,
+                0.3033
+              ],
+              [
+                0.7573,
+                0.3407
+              ],
+              [
+                0.5344,
+                0.3407
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.5344,
+              0.35,
+              0.774,
+              0.3873
+            ],
+            "quad": [
+              [
+                0.5344,
+                0.35
+              ],
+              [
+                0.774,
+                0.35
+              ],
+              [
+                0.774,
+                0.3873
+              ],
+              [
+                0.5344,
+                0.3873
+              ]
+            ]
+          }
+        ],
+        "translation": "Every detected line preserves its own four-point polygon so nearby icons and margins remain completely untouched.",
+        "channel": "cloud"
+      },
+      {
+        "source": "对比度不足时自动回退黑白字色， 确保浅色与深色主题下都清晰。",
+        "raw_source": "对比度不足时自动回退黑白字色，\n确保浅色与深色主题下都清晰。",
+        "box": [
+          0.5344,
+          0.4867,
+          0.7906,
+          0.5707
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5344,
+              0.4867,
+              0.7906,
+              0.524
+            ],
+            "quad": [
+              [
+                0.5344,
+                0.4867
+              ],
+              [
+                0.7906,
+                0.4867
+              ],
+              [
+                0.7906,
+                0.524
+              ],
+              [
+                0.5344,
+                0.524
+              ]
+            ]
+          },
+          {
+            "box": [
+              0.5344,
+              0.5333,
+              0.774,
+              0.5707
+            ],
+            "quad": [
+              [
+                0.5344,
+                0.5333
+              ],
+              [
+                0.774,
+                0.5333
+              ],
+              [
+                0.774,
+                0.5707
+              ],
+              [
+                0.5344,
+                0.5707
+              ]
+            ]
+          }
+        ],
+        "translation": "Low-contrast colors automatically fall back to black or white so translated text stays sharp in both light and dark themes.",
+        "channel": "cloud"
+      }
+    ]
+  },
+  {
+    "id": "07-tilted-note",
+    "title": "倾斜卡片文字",
+    "file": "07-tilted-note.png",
+    "sha256": "9195fda3d9c9f07bd8274b91c36cb1051492fca2b1822ead613176b98dfd6326",
+    "width": 960,
+    "height": 600,
+    "target_lang": "zh-CN",
+    "detected_source_lang": "en",
+    "segments": [
+      {
+        "source": "Desk Snapshot · Tilted Labels",
+        "raw_source": "Desk Snapshot · Tilted Labels",
+        "box": [
+          0.3262,
+          0.0667,
+          0.6738,
+          0.121
+        ],
+        "lines": [
+          {
+            "box": [
+              0.3262,
+              0.0667,
+              0.6738,
+              0.121
+            ],
+            "quad": [
+              [
+                0.3262,
+                0.0667
+              ],
+              [
+                0.6738,
+                0.0667
+              ],
+              [
+                0.6738,
+                0.121
+              ],
+              [
+                0.3262,
+                0.121
+              ]
+            ]
+          }
+        ],
+        "translation": "桌面实拍 · 倾斜标签",
+        "channel": "cloud"
+      },
+      {
+        "source": "Field Note #14",
+        "raw_source": "Field Note #14",
+        "box": [
+          0.1307,
+          0.4024,
+          0.2972,
+          0.4884
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1307,
+              0.4024,
+              0.2972,
+              0.4884
+            ],
+            "quad": [
+              [
+                0.1307,
+                0.4389
+              ],
+              [
+                0.2929,
+                0.4024
+              ],
+              [
+                0.2972,
+                0.452
+              ],
+              [
+                0.1351,
+                0.4884
+              ]
+            ],
+            "angle": -0.1396
+          }
+        ],
+        "translation": "外勤记录 #14",
+        "channel": "cloud"
+      },
+      {
+        "source": "Keep backup batteries inside the dry top compartment.",
+        "raw_source": "Keep backup batteries inside\nthe dry top compartment.",
+        "box": [
+          0.1374,
+          0.4635,
+          0.3691,
+          0.6023
+        ],
+        "lines": [
+          {
+            "box": [
+              0.1374,
+              0.4635,
+              0.3691,
+              0.5561
+            ],
+            "quad": [
+              [
+                0.1374,
+                0.5148
+              ],
+              [
+                0.3655,
+                0.4635
+              ],
+              [
+                0.3691,
+                0.5048
+              ],
+              [
+                0.141,
+                0.5561
+              ]
+            ],
+            "angle": -0.1396
+          },
+          {
+            "box": [
+              0.1415,
+              0.5148,
+              0.3509,
+              0.6023
+            ],
+            "quad": [
+              [
+                0.1415,
+                0.561
+              ],
+              [
+                0.3472,
+                0.5148
+              ],
+              [
+                0.3509,
+                0.556
+              ],
+              [
+                0.1451,
+                0.6023
+              ]
+            ],
+            "angle": -0.1396
+          }
+        ],
+        "translation": "将备用电池存放在干燥的顶层隔间。",
+        "channel": "cloud"
+      },
+      {
+        "source": "Transit Pass",
+        "raw_source": "Transit Pass",
+        "box": [
+          0.5589,
+          0.3909,
+          0.6927,
+          0.4643
+        ],
+        "lines": [
+          {
+            "box": [
+              0.5589,
+              0.3909,
+              0.6927,
+              0.4643
+            ],
+            "quad": [
+              [
+                0.5624,
+                0.3909
+              ],
+              [
+                0.6927,
+                0.4146
+              ],
+              [
+                0.6891,
+                0.4643
+              ],
+              [
+                0.5589,
+                0.4406
+              ]
+            ],
+            "angle": 0.1134
+          }
+        ],
+        "translation": "通勤通行证",
+        "channel": "cloud"
+      },
+      {
+        "source": "Platform 3 · Express line Valid through Friday evening.",
+        "raw_source": "Platform 3 · Express line\nValid through Friday evening.",
+        "box": [
+          0.5507,
+          0.4671,
+          0.7864,
+          0.5972
+        ],
+        "lines": [
+          {
+            "box": [
+              0.554,
+              0.4671,
+              0.7471,
+              0.5431
+            ],
+            "quad": [
+              [
+                0.557,
+                0.4671
+              ],
+              [
+                0.7471,
+                0.5017
+              ],
+              [
+                0.7442,
+                0.5431
+              ],
+              [
+                0.554,
+                0.5085
+              ]
+            ],
+            "angle": 0.1134
+          },
+          {
+            "box": [
+              0.5507,
+              0.5134,
+              0.7864,
+              0.5972
+            ],
+            "quad": [
+              [
+                0.5537,
+                0.5134
+              ],
+              [
+                0.7864,
+                0.5558
+              ],
+              [
+                0.7835,
+                0.5972
+              ],
+              [
+                0.5507,
+                0.5548
+              ]
+            ],
+            "angle": 0.1134
+          }
+        ],
+        "translation": "3 号站台 · 快线，周五傍晚前有效。",
+        "channel": "cloud"
+      }
+    ]
+  }
+]

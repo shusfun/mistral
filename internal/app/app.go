@@ -21,7 +21,7 @@ import (
 	"github.com/shusfun/mistral/internal/store"
 )
 
-var Version = "0.2.0"
+var Version = "0.2.12"
 var UpdateRepository = ""
 var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"
@@ -40,41 +40,38 @@ type FailureRecord struct {
 }
 
 type Config struct {
-	Theme                 string           `json:"theme"`
-	Deployments           []Deployment     `json:"deployments,omitempty"`
-	Tuning                Tuning           `json:"tuning"`
-	Token                 string           `json:"-"`
-	Language              string           `json:"language"`
-	Backend               string           `json:"backend"`
-	Model                 string           `json:"model"`
-	ModelVersion          string           `json:"model_version,omitempty"`
-	PreviousModel         string           `json:"previous_model"`
-	PreviousModelVersion  string           `json:"previous_model_version,omitempty"`
-	AutoStart             bool             `json:"auto_start"`
-	IdleMinutes           int              `json:"idle_minutes"`
-	Mirrors               []string         `json:"mirrors"`
-	Engine                string           `json:"engine"`
-	PreviousEngine        string           `json:"previous_engine"`
-	EngineVersion         string           `json:"engine_version"`
-	AllowedExtensions     []string         `json:"allowed_extensions,omitempty"`
-	MaxRunningDeployments int              `json:"max_running_deployments,omitempty"`
-	HighestSeenVersion    string           `json:"highest_seen_version,omitempty"`
-	UpdateReleaseEpoch    int              `json:"update_release_epoch,omitempty"`
-	CloudAPIURL           string           `json:"cloud_api_url,omitempty"`
-	CloudAPIKey           string           `json:"-"`
-	CloudModel            string           `json:"cloud_model,omitempty"`
-	CloudServiceType      string           `json:"cloud_service_type,omitempty"`
-	DeepLURL              string           `json:"deepl_url,omitempty"`
-	DeepLKey              string           `json:"-"`
-	DailyRequestLimit     int64            `json:"daily_request_limit,omitempty"`
-	DailyTokenLimit       int64            `json:"daily_token_limit,omitempty"`
-	DefaultTargetLang     string           `json:"default_target_lang,omitempty"`
-	CacheBudgetBytes      int64            `json:"cache_budget_bytes,omitempty"`
-	ExtensionTokens       []ExtensionGrant `json:"-"`
-	TranslateRouting      string           `json:"translate_routing,omitempty"`
-	ScreenshotHotkey      string           `json:"screenshot_hotkey,omitempty"`
-	LaunchAtLogin         bool             `json:"launch_at_login,omitempty"`
-	CloudImageConfirmed   bool             `json:"cloud_image_confirmed,omitempty"`
+	Theme                 string                `json:"theme"`
+	Deployments           []Deployment          `json:"deployments,omitempty"`
+	Tuning                Tuning                `json:"tuning"`
+	Token                 string                `json:"-"`
+	Language              string                `json:"language"`
+	Backend               string                `json:"backend"`
+	Model                 string                `json:"model"`
+	ModelVersion          string                `json:"model_version,omitempty"`
+	PreviousModel         string                `json:"previous_model"`
+	PreviousModelVersion  string                `json:"previous_model_version,omitempty"`
+	AutoStart             bool                  `json:"auto_start"`
+	IdleMinutes           int                   `json:"idle_minutes"`
+	Mirrors               []string              `json:"mirrors"`
+	Engine                string                `json:"engine"`
+	PreviousEngine        string                `json:"previous_engine"`
+	EngineVersion         string                `json:"engine_version"`
+	AllowedExtensions     []string              `json:"allowed_extensions,omitempty"`
+	MaxRunningDeployments int                   `json:"max_running_deployments,omitempty"`
+	HighestSeenVersion    string                `json:"highest_seen_version,omitempty"`
+	UpdateReleaseEpoch    int                   `json:"update_release_epoch,omitempty"`
+	Channels              []Channel             `json:"channels,omitempty"`
+	RouteOrder            []string              `json:"route_order,omitempty"`
+	ColdStartFastlane     bool                  `json:"cold_start_fastlane"`
+	CacheFallbackAny      bool                  `json:"cache_fallback_any"`
+	DefaultTargetLang     string                `json:"default_target_lang,omitempty"`
+	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
+	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
+	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
+	ClientTokens          []ClientGrant         `json:"-"`
+	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
+	LaunchAtLogin         bool                  `json:"launch_at_login,omitempty"`
+	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
 }
 
 type State struct {
@@ -89,6 +86,7 @@ type State struct {
 	Model         string         `json:"model"`
 	Revision      string         `json:"revision"`
 	Error         string         `json:"error,omitempty"`
+	Warning       string         `json:"warning,omitempty"`
 	Detail        string         `json:"detail,omitempty"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	Active        int            `json:"active"`
@@ -148,6 +146,7 @@ type App struct {
 	engine                   *engineProcess
 	backendDecision          *BackendDecision
 	unsupportedEngineMemory  engineMemoryProfile
+	tokenizerAttempted       map[string]bool
 	runtimeLog               *ringLogBuffer
 	lastUse                  time.Time
 	closed                   chan struct{}
@@ -157,6 +156,7 @@ type App struct {
 	catalog                  catalog.Client
 	dataLock                 *DataDirLock
 	exchangeCodes            map[string]exchangeTicket
+	lastBrowserOpen          time.Time
 	recoveredFromBackup      bool
 	freshState               bool
 	updating                 bool
@@ -177,17 +177,40 @@ type App struct {
 	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
+	stats                    *translationStats
+	glossaryMu               sync.Mutex
+	glossaryByLang           map[string]*glossaryLangIndex
+	curateMu                 sync.Mutex
+	curateRunning            bool
+	curateWakeCh             chan struct{}
+	curateLastSkip           string
+	curateLastSkipAt         time.Time
 	ocr                      *OCRSupervisor
 	warmupPending            bool
 	localSem                 *prioritySemaphore
+	channelLimiters          map[string]*cloudChannelLimiter
+	breakers                 *breakerRegistry
 	streamMu                 sync.Mutex
 	streamQueues             map[string]*streamPlaces
 	tabMu                    sync.Mutex
 	tabSessions              map[int]*tabSessionEntry
 	pairingMu                sync.Mutex
+	pairRate                 *pairRateState
 	pendingPairings          map[string]*PairingTicket
-	lastExtensionSeen        time.Time
-	lastExtensionVersion     string
+	clientPresence           map[string]*clientPresenceEntry
+	pendingScopeMigrations   []store.LegacyScopeMapping
+	eventsMu                 sync.Mutex
+	eventSubs                map[chan struct{}]struct{}
+	lastOpNotify             time.Time
+	opNotifyPending          bool
+	hub                      *sseHub
+	tempStorageCache         statusCacheEntry[TempStorageSummary]
+	storeStatusCache         statusCacheEntry[store.StoreStatus]
+	updateStatusCache        statusCacheEntry[map[string]any]
+	deployFPMu               sync.Mutex
+	deployFPCache            map[string]string
+	tempScanCount            atomic.Int64
+	storeStatusCount         atomic.Int64
 	extensionBundleVer       string
 	extensionInstallDir      string
 }
@@ -235,6 +258,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		exchangeCodes: map[string]exchangeTicket{},
 		runtimeLog:    newRingLogBuffer(defaultRingLogCapacity),
 		closed:        make(chan struct{}),
+		curateWakeCh:  make(chan struct{}, 1),
 		client:        &http.Client{},
 		state:         State{State: "stopped", UpdatedAt: time.Now().UTC()},
 		pluginMode:    pluginMode,
@@ -242,12 +266,23 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
 	a.resourceQueue = make(chan struct{}, 1)
-	a.config = Config{Token: randomToken(), Backend: "auto", Model: catalog.DefaultModel, AutoStart: true, IdleMinutes: defaultIdle, TranslateRouting: "local-first"}
+	a.config = Config{
+		Token:             randomToken(),
+		Backend:           "auto",
+		Model:             catalog.DefaultModel,
+		AutoStart:         true,
+		IdleMinutes:       defaultIdle,
+		RouteOrder:        []string{"local"},
+		ColdStartFastlane: true,
+		CacheFallbackAny:  true,
+	}
+	a.breakers = a.newBoundBreakerRegistry()
 
 	loaded, err := a.loadInitialState(dir, pluginMode)
 	if err != nil {
 		return nil, err
 	}
+	a.pendingScopeMigrations = loaded.scopeMappings
 	if loaded.secretsReadOnly {
 		a.secretsReadOnly = true
 		a.credentialsPending = loaded.credRec.pendingReason
@@ -261,16 +296,20 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		a.reauthRequired = true
 		a.reauthReason = loaded.credRec.reason
 	}
+	needsSave := false
 	a.applyConfigDefaults()
 	a.restoreDeployments()
 	for i := range a.operations {
 		if a.operations[i].State == "running" {
 			a.operations[i].State = "interrupted"
 			a.operations[i].Error = "manager_restarted"
+			needsSave = true
 		}
 	}
+	if a.restorePendingRestart() {
+		needsSave = true
+	}
 	cleanupStartupStaging(dir)
-
 	// Non-reversible 3-step startup persistence (O6-MS2):
 	// Step 1: Write secrets.json first (and .bak if valid previous exists).
 	// On transient unreadable errors or pending plugin-mode migration, never overwrite secrets.json.
@@ -307,7 +346,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	// If the previous state.json on disk still holds legacy secret keys, skip copying it to state.json.bak.
 	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations)
 	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged || loaded.legacyStateHadSecrets ||
-		!loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
+		loaded.stateMigrated || needsSave || !loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
 	if stateNeedsSave {
 		if err = a.saveStateLocked(!loaded.legacyStateHadSecrets); err != nil {
 			return nil, err
@@ -332,6 +371,54 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		}
 	}
 	return a, nil
+}
+
+func cloneConfig(cfg Config) Config {
+	cp := cfg
+	cp.Deployments = append([]Deployment(nil), cfg.Deployments...)
+	cp.Mirrors = append([]string(nil), cfg.Mirrors...)
+	cp.AllowedExtensions = append([]string(nil), cfg.AllowedExtensions...)
+	cp.Channels = cloneChannels(cfg.Channels)
+	cp.RouteOrder = append([]string(nil), cfg.RouteOrder...)
+	cp.ProtectedTerms = append([]string(nil), cfg.ProtectedTerms...)
+	if cfg.GlossaryCurate != nil {
+		gc := *cfg.GlossaryCurate
+		cp.GlossaryCurate = &gc
+	}
+	cp.ClientTokens = append([]ClientGrant(nil), cfg.ClientTokens...)
+	return cp
+}
+
+// persistConfigChange clones live config under persist lock, runs prepare against
+// the clone, persists to disk, and invokes commit on live config ONLY after the
+// disk write succeeds. Returning changed=false skips writing to disk.
+func (a *App) persistConfigChange(prepare func(cfg *Config) (changed bool, commit func(live *Config), err error)) (bool, error) {
+	root := a.root()
+	if root.parent != nil {
+		return false, nil
+	}
+	root.persist.Lock()
+	defer root.persist.Unlock()
+
+	root.mu.Lock()
+	cfgCopy := cloneConfig(root.config)
+	installedCopy := append([]Installed(nil), root.installed...)
+	opsCopy := append([]Operation(nil), root.operations...)
+	root.mu.Unlock()
+
+	changed, commit, err := prepare(&cfgCopy)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := root.writePersistedStateLocked(cfgCopy, installedCopy, opsCopy); err != nil {
+		return false, err
+	}
+	root.mu.Lock()
+	if commit != nil {
+		commit(&root.config)
+	}
+	root.mu.Unlock()
+	return true, nil
 }
 
 func (a *App) root() *App {

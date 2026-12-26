@@ -1,8 +1,18 @@
+import type { OverlayLineGeom } from "./image-overlay-color";
+import type {
+  ChannelView,
+  ClientGrantItem,
+  ClientPairingTicket,
+  RouteHealth,
+} from "./llm-types";
+
 export type RouteId =
   | "overview"
   | "translate"
   | "instances"
   | "models"
+  | "channels"
+  | "cache"
   | "device"
   | "connection"
   | "activity"
@@ -41,6 +51,7 @@ export interface RuntimeState {
   model: string;
   revision: string;
   error?: string;
+  warning?: string;
   detail?: string;
   updated_at: string;
   active: number;
@@ -74,15 +85,10 @@ export interface ManagerSettings {
   engine_version?: string;
   allowed_extensions?: string[];
   max_running_deployments?: number;
-  cloud_api_url?: string;
-  cloud_model?: string;
-  cloud_service_type?: "chat" | "deepl";
-  deepl_url?: string;
-  daily_request_limit?: number;
-  daily_token_limit?: number;
   default_target_lang?: string;
+  protected_terms?: string[];
   cache_budget_bytes?: number;
-  translate_routing?: "local-first" | "local-only" | "cloud-only";
+  cache_fallback_any?: boolean;
   screenshot_hotkey?: string;
   launch_at_login?: boolean;
   cloud_image_confirmed?: boolean;
@@ -120,7 +126,13 @@ export interface PrepareRequest {
 export interface OperationItem {
   id: string;
   kind: string;
-  state: "running" | "success" | "failed" | "cancelled" | "interrupted";
+  state:
+    | "running"
+    | "pending_restart"
+    | "success"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
   progress: number;
   total: number;
   step: string;
@@ -153,8 +165,13 @@ export interface CatalogAsset {
 }
 
 export interface TempStorageReport {
-  files: number;
-  bytes: number;
+  files?: number;
+  bytes?: number;
+  partial_bytes?: number;
+  partial_count?: number;
+  staging_bytes?: number;
+  staging_count?: number;
+  total_bytes?: number;
 }
 
 export interface PackSummary {
@@ -203,23 +220,6 @@ export interface TranslationStoreStatus {
   usage: UsageSummaryView;
 }
 
-export interface ExtensionPairingTicket {
-  request_id: string;
-  code: string;
-  extension_id: string;
-  version?: string;
-  status: string;
-  created_at: string;
-  expires_at: string;
-}
-
-export interface ExtensionGrantItem {
-  id: string;
-  extension_id: string;
-  label?: string;
-  created_at: string;
-}
-
 export interface ExtensionStatus {
   directory: string;
   bundle_version: string;
@@ -227,8 +227,8 @@ export interface ExtensionStatus {
   connected_recent: boolean;
   last_seen_at?: string;
   reported_version?: string;
-  grants: ExtensionGrantItem[];
-  pending_pairings: ExtensionPairingTicket[];
+  grants: ClientGrantItem[];
+  pending_pairings: ClientPairingTicket[];
 }
 
 export interface OCRStatus {
@@ -236,27 +236,90 @@ export interface OCRStatus {
   running: boolean;
   state: string;
   download_bytes: number;
+  download_bytes_estimated?: boolean;
   disk_bytes: number;
   engine: string;
   license: string;
   platform_capture: boolean;
 }
 
+export interface PrimaryRoute {
+  id: string;
+  kind: "cloud" | "local" | "none";
+  label: string;
+  model: string;
+  min_cache_tier: "cloud" | "";
+}
+
+export interface LiveWindow1m {
+  segments: number;
+  chars: number;
+  requests: number;
+  successes: number;
+  failures: number;
+  cache_hits: number;
+  fallbacks: number;
+  p50_ms: number;
+}
+
+export interface LiveRecentSegment {
+  ts: string;
+  client_type: "t3pt" | "extension" | "manager" | "api" | "curate" | (string & {});
+  client_label: string;
+  route_id: string;
+  model: string;
+  source_kind:
+    | "cloud"
+    | "local"
+    | "cache"
+    | "cache-template"
+    | "term"
+    | "verbatim"
+    | "deepl"
+    | (string & {});
+  duration_ms: number;
+  fallback: boolean;
+  error: string;
+}
+
+export interface LiveStoreCache {
+  lookups: number;
+  hits: number;
+}
+
+export interface LiveSnapshot {
+  stats_version: number;
+  primary_route: PrimaryRoute;
+  route_health: Record<string, RouteHealth>;
+  window_1m: LiveWindow1m;
+  recent_segments: LiveRecentSegment[];
+  curate_running: boolean;
+  inflight_unique: number;
+  inflight_coalesced?: number;
+  store_cache: LiveStoreCache;
+}
+
 export interface StatusResponse {
   status: RuntimeState;
   settings: ManagerSettings;
-  has_cloud_key: boolean;
-  has_deepl_key?: boolean;
   recovered_from_backup: boolean;
   evicted_deployments?: string[];
   temp_storage: TempStorageReport;
   translation_store?: TranslationStoreStatus;
   extension?: ExtensionStatus;
   extension_version?: string;
+  channels?: ChannelView[];
+  route_order?: string[];
+  primary_route?: PrimaryRoute;
+  cold_start_fastlane?: boolean;
+  cache_fallback_any?: boolean;
+  route_health?: Record<string, RouteHealth>;
   ocr: OCRStatus;
   operations: OperationItem[];
   platform: string;
   version: string;
+  instance?: string;
+  update_release_url?: string;
   model_revision: string;
   deployment_revision: string;
   deployments: DeploymentView[];
@@ -320,8 +383,10 @@ export interface TranslateSegment {
   source: string;
   raw_source?: string;
   box?: [number, number, number, number];
+  lines?: OverlayLineGeom[];
   translation?: string;
   channel?: string;
+  source_kind?: string;
   error?: string;
 }
 
@@ -333,4 +398,63 @@ export interface DesktopTranslateResponse {
   ocr_ms?: number;
   fallback_reason?: string;
   model_used?: string;
+  detected_source_lang?: string;
+}
+
+export type StatsWindow = "1h" | "24h" | "today" | "48h";
+
+export interface RouteStatsView {
+  route_id: string;
+  route_label: string;
+  model: string;
+  total_segments: number;
+  success_count: number;
+  failure_count: number;
+  request_count?: number;
+  cache_hits: number;
+  term_kept: number;
+  term_missed?: number;
+  verbatim_count: number;
+  fallback_count: number;
+  chars: number;
+  success_rate: number | null;
+  p50_ms: number;
+  p95_ms: number;
+  errors: Record<string, number>;
+}
+
+export interface ClientStatsView {
+  client_key: string;
+  client_type: string;
+  client_id: string;
+  display_name: string;
+  total_segments: number;
+  success_count: number;
+  failure_count: number;
+  request_count?: number;
+  cache_hits: number;
+  term_kept: number;
+  term_missed?: number;
+  verbatim_count: number;
+  fallback_count: number;
+  chars: number;
+  success_rate: number | null;
+  cache_hit_rate: number | null;
+  p50_ms: number;
+  p95_ms: number;
+  primary_route_id: string;
+  primary_route_label: string;
+  primary_model: string;
+  errors: Record<string, number>;
+  routes: RouteStatsView[];
+}
+
+export interface StatsResponse {
+  window: StatsWindow;
+  window_start: string;
+  window_end: string;
+  timezone: string;
+  total_segments: number;
+  total_requests?: number;
+  clients: ClientStatsView[];
 }

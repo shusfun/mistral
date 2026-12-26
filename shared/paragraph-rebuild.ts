@@ -3,6 +3,7 @@ import rules from "./translation-rules.json";
 export interface RebuiltParagraph {
   merged: string;
   raw: string;
+  verbatim?: boolean;
 }
 
 export interface RebuildOptions {
@@ -104,24 +105,63 @@ export function mergeTwoLines(
   return mergedSoFar + " " + nextTrimmed;
 }
 
+interface FenceMarker {
+  char: string;
+  len: number;
+  hasRest: boolean;
+}
+
+function parseFenceMarker(line: string): FenceMarker | null {
+  if (!codeFenceRe.test(line)) return null;
+  const t = line.trim();
+  if (!t) return null;
+  const ch = t[0];
+  let len = 0;
+  while (len < t.length && t[len] === ch) len++;
+  const hasRest = t.slice(len).trim().length > 0;
+  return { char: ch, len, hasRest };
+}
+
+function isClosingFence(line: string, fence: { char: string; len: number }): boolean {
+  const m = parseFenceMarker(line);
+  return m !== null && m.char === fence.char && m.len >= fence.len && !m.hasRest;
+}
+
 export function rebuildParagraphs(
   input: string,
   options?: RebuildOptions,
 ): RebuiltParagraph[] {
   const norm = input.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const lines = norm.split("\n");
+  const out: RebuiltParagraph[] = [];
+  let fence: { char: string; len: number; lines: string[] } | null = null;
+
+  const flushFence = () => {
+    if (!fence) return;
+    const block = fence.lines.join("\n");
+    out.push({ merged: block, raw: block, verbatim: true });
+    fence = null;
+  };
 
   if (options?.preserveLineBreaks) {
-    const out: RebuiltParagraph[] = [];
-    for (const line of lines) {
-      const t = line.trim();
+    for (const rawLine of lines) {
+      if (fence) {
+        fence.lines.push(rawLine);
+        if (isClosingFence(rawLine, fence)) flushFence();
+        continue;
+      }
+      const open = parseFenceMarker(rawLine);
+      if (open) {
+        fence = { char: open.char, len: open.len, lines: [rawLine] };
+        continue;
+      }
+      const t = rawLine.trim();
       if (t) out.push({ merged: t, raw: t });
     }
+    flushFence();
     return out;
   }
 
-  const out: RebuiltParagraph[] = [];
-  let inCodeFence = false;
   let acc: { merged: string; rawLines: string[]; prevTrimmed: string } | null =
     null;
 
@@ -132,20 +172,20 @@ export function rebuildParagraphs(
   };
 
   for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (codeFenceRe.test(trimmed)) {
-      flush();
-      out.push({ merged: trimmed, raw: trimmed });
-      inCodeFence = !inCodeFence;
+    if (fence) {
+      fence.lines.push(rawLine);
+      if (isClosingFence(rawLine, fence)) flushFence();
       continue;
     }
+    const open = parseFenceMarker(rawLine);
+    if (open) {
+      flush();
+      fence = { char: open.char, len: open.len, lines: [rawLine] };
+      continue;
+    }
+    const trimmed = rawLine.trim();
     if (!trimmed) {
       flush();
-      continue;
-    }
-    if (inCodeFence) {
-      flush();
-      out.push({ merged: trimmed, raw: trimmed });
       continue;
     }
     if (!acc) {
@@ -162,5 +202,6 @@ export function rebuildParagraphs(
     }
   }
   flush();
+  flushFence();
   return out;
 }

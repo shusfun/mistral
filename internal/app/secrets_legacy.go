@@ -30,25 +30,46 @@ func extractRawLegacySecrets(b []byte) rawLegacySecrets {
 		return out
 	}
 	out.presence = parseSecretPresence(root.Config)
+	// Also inspect channels[].api_key even when top-level secret keys are absent.
+	var chanEnv struct {
+		Config struct {
+			Channels []struct {
+				ID     string `json:"id"`
+				APIKey string `json:"api_key"`
+			} `json:"channels"`
+		} `json:"config"`
+	}
+	var chanKeys map[string]string
+	if json.Unmarshal(b, &chanEnv) == nil {
+		for _, ch := range chanEnv.Config.Channels {
+			if ch.ID != "" && ch.APIKey != "" {
+				if chanKeys == nil {
+					chanKeys = map[string]string{}
+				}
+				chanKeys[ch.ID] = ch.APIKey
+				out.presence.channelKeys = true
+			}
+		}
+	}
 	if !out.presence.any() {
 		return out
 	}
 	if rawCfg, err := json.Marshal(root.Config); err == nil {
 		var legacyCfg struct {
-			Token           string           `json:"token"`
-			CloudAPIKey     string           `json:"cloud_api_key"`
-			DeepLKey        string           `json:"deepl_key"`
-			ExtensionTokens []ExtensionGrant `json:"extension_tokens"`
+			Token        string        `json:"token"`
+			ClientTokens []ClientGrant `json:"client_tokens"`
 		}
 		if json.Unmarshal(rawCfg, &legacyCfg) == nil {
 			out.data = persistedSecrets{
-				Schema:          secretsSchemaVersionStandalone,
-				Token:           legacyCfg.Token,
-				CloudAPIKey:     legacyCfg.CloudAPIKey,
-				DeepLKey:        legacyCfg.DeepLKey,
-				ExtensionTokens: legacyCfg.ExtensionTokens,
+				Schema:       secretsSchemaVersionStandalone,
+				Token:        legacyCfg.Token,
+				ChannelKeys:  chanKeys,
+				ClientTokens: legacyCfg.ClientTokens,
 			}
 		}
+	}
+	if out.data.ChannelKeys == nil && len(chanKeys) > 0 {
+		out.data.ChannelKeys = chanKeys
 	}
 	return out
 }
@@ -64,7 +85,24 @@ func fileConfigHasLegacySecrets(path string) bool {
 	if err := json.Unmarshal(b, &root); err != nil {
 		return false
 	}
-	return parseSecretPresence(root.Config).any()
+	if parseSecretPresence(root.Config).any() {
+		return true
+	}
+	var chanEnv struct {
+		Config struct {
+			Channels []struct {
+				APIKey string `json:"api_key"`
+			} `json:"channels"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(b, &chanEnv) == nil {
+		for _, ch := range chanEnv.Config.Channels {
+			if ch.APIKey != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collectPendingRefs(in persistedSecrets, presence secretFieldPresence) (persistedSecrets, secretFieldPresence, bool) {
@@ -76,21 +114,23 @@ func collectPendingRefs(in persistedSecrets, presence secretFieldPresence) (pers
 		mask.token = true
 		hasAny = true
 	}
-	if presence.cloudAPIKey && isProtectedSecretRef(in.CloudAPIKey) {
-		pending.CloudAPIKey = in.CloudAPIKey
-		mask.cloudAPIKey = true
-		hasAny = true
+	if presence.channelKeys {
+		for id, key := range in.ChannelKeys {
+			if isProtectedSecretRef(key) {
+				if pending.ChannelKeys == nil {
+					pending.ChannelKeys = map[string]string{}
+				}
+				pending.ChannelKeys[id] = key
+				mask.channelKeys = true
+				hasAny = true
+			}
+		}
 	}
-	if presence.deeplKey && isProtectedSecretRef(in.DeepLKey) {
-		pending.DeepLKey = in.DeepLKey
-		mask.deeplKey = true
-		hasAny = true
-	}
-	if presence.extensionTokens {
-		for _, g := range in.ExtensionTokens {
+	if presence.clientTokens {
+		for _, g := range in.ClientTokens {
 			if isProtectedSecretRef(g.Token) {
-				pending.ExtensionTokens = append(pending.ExtensionTokens, g)
-				mask.extensionTokens = true
+				pending.ClientTokens = append(pending.ClientTokens, g)
+				mask.clientTokens = true
 				hasAny = true
 			}
 		}

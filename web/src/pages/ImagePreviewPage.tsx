@@ -1,16 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { flushUiTraces, getWailsRuntime, nativeCommand, recordUiTrace } from "../api";
 import {
-  ImageTranslation,
+  ImageOverlayLayer,
+  exportTranslatedImagePng,
   type ImageOverlay,
   type ImageView,
 } from "../components/ImageTranslation";
 import {
   applyTheme,
   Button,
+  CopyButton,
+  IconClose,
+  IconDownload,
   IconMinus,
   IconPlus,
   SegmentedControl,
+  ToastViewport,
+  toast,
 } from "@shared/design-system";
 
 interface PreviewSnapshot {
@@ -38,6 +44,55 @@ const zoomStep = 1.25;
 const maxZoom = 8;
 const limit = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
+// 仅 dev-mock 使用：按样例直接喂预览数据。生产构建里 import.meta.env.DEV 为 false，整段被剔除。
+async function loadMockPreview(mockSampleId: string, params: URLSearchParams): Promise<PreviewSnapshot> {
+  const listRes = await fetch("/__mock/ocr-samples");
+  if (!listRes.ok) throw new Error();
+  const { samples } = (await listRes.json()) as {
+    samples: {
+      id: string;
+      file: string;
+      segments: {
+        source: string;
+        raw_source: string;
+        box: [number, number, number, number];
+        lines?: ImageOverlay["lines"];
+        translation: string;
+      }[];
+    }[];
+  };
+  const found = samples.find((s) => s.id === mockSampleId) || samples[0];
+  if (!found) throw new Error();
+  const imgRes = await fetch(`/__mock/ocr-samples/${found.file}`);
+  if (!imgRes.ok) throw new Error();
+  const blob = await imgRes.blob();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  return {
+    src: dataUrl,
+    overlays: found.segments.map((seg: (typeof found.segments)[number]) => ({
+      box: seg.box,
+      lines: seg.lines,
+      text: seg.translation,
+      sourceLines: Math.max(
+        1,
+        (seg.raw_source || seg.source)
+          .split(/\r\n?|\n/)
+          .filter((l) => l.trim()).length,
+      ),
+    })),
+    view: params.get("mode") === "original" ? "original" : "translated",
+    theme: params.get("theme") || "light",
+    lang: params.get("lang") || "zh-CN",
+    revision: 1,
+    trace: "mock-preview",
+  };
+}
+
 export function ImagePreviewPage() {
   const [image, setImage] = useState<PreviewImage>();
   const [failure, setFailure] = useState<string>();
@@ -51,7 +106,14 @@ export function ImagePreviewPage() {
       const request = ++requested;
       let snapshot: PreviewSnapshot | undefined;
       try {
-        snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
+        const mockSampleId = import.meta.env.DEV
+          ? new URLSearchParams(window.location.search).get("mock-preview")
+          : null;
+        if (import.meta.env.DEV && mockSampleId) {
+          snapshot = await loadMockPreview(mockSampleId, new URLSearchParams(window.location.search));
+        } else {
+          snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
+        }
         if (disposed || request !== requested || snapshot.revision <= revision) return;
         const decoded = new Image();
         decoded.src = snapshot.src;
@@ -110,7 +172,32 @@ function ImageViewer({ image }: { image: PreviewImage }) {
   const [camera, setCamera] = useState<{ zoom: number | null; offset: Point }>({ zoom: null, offset: center });
   const [dragging, setDragging] = useState(false);
   const [view, setView] = useState(image.view);
+  const [exporting, setExporting] = useState(false);
   const en = image.lang === "en";
+  const allTranslatedText = image.overlays
+    .map((ov) => ov.text)
+    .filter(Boolean)
+    .join("\n\n");
+  const handleExport = async () => {
+    if (!image.overlays.length || exporting) return;
+    setExporting(true);
+    try {
+      await exportTranslatedImagePng(image.src, image.overlays);
+    } catch {
+      toast(en ? "Could not export the translated image." : "无法导出译图 PNG。", "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+  const handleClose = () => {
+    void getWailsRuntime().then((runtime) => {
+      if (runtime?.Window?.Close) {
+        runtime.Window.Close();
+      } else {
+        window.close();
+      }
+    });
+  };
   const fit = Math.min(1, size.width / image.width, size.height / image.height);
   const artworkScale = Math.max(fit, Math.min(1, 2048 / Math.max(image.width, image.height)));
   const zoom = camera.zoom ?? fit;
@@ -214,6 +301,33 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             onClick={() => zoomTo((previous) => previous * zoomStep)}
           />
         </div>
+        <div class="mg-viewer-actions">
+          <CopyButton
+            text={allTranslatedText}
+            label={en ? "Copy all" : "复制全部译文"}
+            size="sm"
+            lang={en ? "en" : "zh-CN"}
+          />
+          <Button
+            size="sm"
+            icon={<IconDownload size={14} />}
+            disabled={!image.overlays.length}
+            busy={exporting}
+            onClick={() => void handleExport()}
+          >
+            {en ? "Save PNG" : "保存译图"}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<IconClose size={14} />}
+            title={en ? "Close (Esc)" : "关闭 (Esc)"}
+            aria-label={en ? "Close preview (Esc)" : "关闭预览 (Esc)"}
+            onClick={handleClose}
+          >
+            {en ? "Close (Esc)" : "关闭 (Esc)"}
+          </Button>
+        </div>
       </header>
       <div
         ref={viewport}
@@ -246,12 +360,18 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             transform: `translate(${offset.x}px, ${offset.y}px) translate(-50%, -50%) scale(${zoom / artworkScale})`,
           }}>
             <img src={image.src} alt={en ? "Previewed image" : "预览图片"} draggable={false} />
-            {view === "translated" && image.overlays.map((overlay, index) => (
-              <ImageTranslation key={index} {...overlay} referenceScale={artworkScale / fit} />
-            ))}
+            <ImageOverlayLayer
+              src={image.src}
+              overlays={image.overlays}
+              active={view === "translated"}
+              referenceScale={artworkScale / fit}
+              naturalWidth={image.width}
+              lang={image.lang}
+            />
           </div>
         )}
       </div>
+      <ToastViewport />
     </main>
   );
 }

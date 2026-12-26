@@ -62,14 +62,20 @@ func TestReproPluginModeNoKeychainOrDPAPI(t *testing.T) {
 	}
 	defer a.Close()
 
-	// Also exercise saving a cloud key, DeepL key, and extension grant in plugin mode.
+	// Also exercise saving a channel API key and client grant in plugin mode.
 	a.mu.Lock()
-	a.config.CloudAPIKey = "sk-plugin-plain-test-key"
-	a.config.DeepLKey = "deepl-plugin-plain-test:fx"
-	a.config.ExtensionTokens = []ExtensionGrant{{
-		ID:          "g-plain",
-		ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
-		Token:       "ext-plugin-plain-token",
+	a.config.Channels = []Channel{{
+		ID:       "ch_plain",
+		Label:    "OpenAI Test",
+		Kind:     "cloud",
+		Protocol: "openai_chat",
+		APIKey:   "sk-plugin-plain-test-key",
+	}}
+	a.config.ClientTokens = []ClientGrant{{
+		ID:         "g-plain",
+		ClientType: clientTypeBrowserExtension,
+		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
+		Token:      "ext-plugin-plain-token",
 	}}
 	a.mu.Unlock()
 	if err := a.save(); err != nil {
@@ -99,17 +105,16 @@ func TestReproPluginModeNoKeychainOrDPAPI(t *testing.T) {
 		val  string
 	}{
 		{"token", sec.Token},
-		{"cloud_api_key", sec.CloudAPIKey},
-		{"deepl_key", sec.DeepLKey},
+		{"channel_key", sec.ChannelKeys["ch_plain"]},
 	} {
 		if strings.HasPrefix(pair.val, "keychain:") || strings.HasPrefix(pair.val, "dpapi:") {
 			t.Fatalf("plugin mode stored OS-protected ref for %s: %q", pair.name, pair.val)
 		}
 	}
-	if sec.CloudAPIKey != "sk-plugin-plain-test-key" {
-		t.Fatalf("cloud_api_key = %q, want plaintext key", sec.CloudAPIKey)
+	if sec.ChannelKeys["ch_plain"] != "sk-plugin-plain-test-key" {
+		t.Fatalf("channel_keys[ch_plain] = %q, want plaintext key", sec.ChannelKeys["ch_plain"])
 	}
-	if len(sec.ExtensionTokens) != 1 || sec.ExtensionTokens[0].Token != "ext-plugin-plain-token" {
-		t.Fatalf("extension_tokens = %+v, want plaintext token", sec.ExtensionTokens)
+	if len(sec.ClientTokens) != 1 || sec.ClientTokens[0].Token != "ext-plugin-plain-token" {
+		t.Fatalf("client_tokens = %+v, want plaintext token", sec.ClientTokens)
 	}
 }

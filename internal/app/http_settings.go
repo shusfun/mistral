@@ -2,13 +2,10 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -36,12 +33,13 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	c := a.config
-	hasCloudKey := c.CloudAPIKey != ""
-	hasDeepLKey := c.DeepLKey != ""
+	channelViews := make([]ChannelView, len(c.Channels))
+	for i, ch := range c.Channels {
+		channelViews[i] = channelToView(ch)
+	}
 	c.Token = ""
-	c.CloudAPIKey = ""
-	c.DeepLKey = ""
-	c.ExtensionTokens = nil
+	c.Channels = nil
+	c.ClientTokens = nil
 	s := a.state
 	recovered := a.recoveredFromBackup
 	evicted := append([]string(nil), a.evictedDeployments...)
@@ -64,10 +62,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var updateResult map[string]any
-	if b, e := os.ReadFile(filepath.Join(a.dataDir, "update-status.json")); e == nil {
-		_ = json.Unmarshal(b, &updateResult)
-	}
+	updateResult := a.cachedUpdateStatus()
 	views := a.deploymentViews()
 	fingerprint := ""
 	for _, v := range views {
@@ -77,9 +72,10 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var storeStat any
-	if st := a.root().ensureTranslationStore(); st != nil {
-		storeStat = st.Status()
+	if ss, ok := a.root().cachedStoreStatus(); ok {
+		storeStat = ss
 	}
+	health := a.root().routeHealthSnapshot()
 	pluginMode := a.root().isPluginMode()
 	endpoint := "http://" + a.addr
 	if pluginMode && r != nil && r.Host != "" {
@@ -97,23 +93,28 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	if backendDec != nil && backendDec.Backend != "" && c.Backend == "auto" {
 		selectedBackend = backendDec.Backend
 	}
-	out := map[string]any{
+	resp := map[string]any{
 		"status":                s,
 		"settings":              c,
-		"has_cloud_key":         hasCloudKey,
-		"has_deepl_key":         hasDeepLKey,
+		"channels":              channelViews,
+		"route_order":           c.RouteOrder,
+		"cold_start_fastlane":   c.ColdStartFastlane,
+		"cache_fallback_any":    c.CacheFallbackAny,
+		"route_health":          health,
+		"primary_route":         a.root().primaryRouteForRouting("", health),
 		"reauth_required":       reauthReq,
 		"reauth_reason":         reauthReason,
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
-		"temp_storage":          scanTempStorage(a.dataDir),
+		"temp_storage":          a.cachedTempStorage(),
 		"translation_store":     storeStat,
-		"extension":             a.root().extensionStatusSnapshot(),
+		"extension":             a.root().extensionStatusSnapshotFor(a.isAdminRequest(r)),
 		"extension_version":     a.root().ExtensionBundleVersion(),
 		"ocr":                   a.root().ensureOCRSupervisor().Status(),
 		"operations":            ops,
 		"platform":              runtime.GOOS + "/" + runtime.GOARCH,
 		"version":               Version,
+		"instance":              a.instance(),
 		"model_revision":        revision,
 		"deployment_revision":   fingerprint,
 		"deployments":           views,
@@ -124,9 +125,12 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"plugin_mode":           pluginMode,
 	}
 	if credPending != "" {
-		out["credentials_pending"] = credPending
+		resp["credentials_pending"] = credPending
 	}
-	writeJSON(w, 200, out)
+	if UpdateRepository != "" && !pluginMode {
+		resp["update_release_url"] = "https://github.com/" + UpdateRepository + "/releases/latest"
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
@@ -141,25 +145,17 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		Mirrors               *[]string `json:"mirrors"`
 		AllowedExtensions     *[]string `json:"allowed_extensions"`
 		MaxRunningDeployments *int      `json:"max_running_deployments"`
-		CloudAPIURL           *string   `json:"cloud_api_url"`
-		CloudAPIKey           *string   `json:"cloud_api_key"`
-		ClearCloudKey         *bool     `json:"clear_cloud_key"`
-		CloudModel            *string   `json:"cloud_model"`
-		CloudServiceType      *string   `json:"cloud_service_type"`
-		DeepLURL              *string   `json:"deepl_url"`
-		DeepLKey              *string   `json:"deepl_key"`
-		ClearDeepLKey         *bool     `json:"clear_deepl_key"`
-		DailyRequestLimit     *int64    `json:"daily_request_limit"`
-		DailyTokenLimit       *int64    `json:"daily_token_limit"`
+		ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
+		CacheFallbackAny      *bool     `json:"cache_fallback_any"`
 		DefaultTargetLang     *string   `json:"default_target_lang"`
+		ProtectedTerms        *[]string `json:"protected_terms"`
 		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
-		TranslateRouting      *string   `json:"translate_routing"`
 		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
 		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 	}
-	if err := decode(w, r, &v); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Theme != nil && *v.Theme != "system" && *v.Theme != "light" && *v.Theme != "dark" {
@@ -180,35 +176,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.MaxRunningDeployments != nil && (*v.MaxRunningDeployments < 0 || *v.MaxRunningDeployments > 32) {
 		fail(w, 400, "invalid_tuning")
-		return
-	}
-	if v.TranslateRouting != nil && *v.TranslateRouting != "local-first" && *v.TranslateRouting != "local-only" && *v.TranslateRouting != "cloud-only" {
-		fail(w, 400, "invalid_routing")
-		return
-	}
-	if v.CloudAPIURL != nil && strings.TrimSpace(*v.CloudAPIURL) != "" {
-		u, e := url.Parse(strings.TrimSpace(*v.CloudAPIURL))
-		if e != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) || u.Host == "" || u.User != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-	}
-	if v.CloudServiceType != nil && *v.CloudServiceType != "chat" && *v.CloudServiceType != "deepl" {
-		fail(w, 400, "invalid_service_type")
-		return
-	}
-	if v.DeepLURL != nil && strings.TrimSpace(*v.DeepLURL) != "" {
-		if _, e := ResolveDeepLEndpoint(*v.DeepLURL, ""); e != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-	}
-	if v.DailyRequestLimit != nil && (*v.DailyRequestLimit < 0 || *v.DailyRequestLimit > 100_000_000) {
-		fail(w, 400, "invalid_quota_limit")
-		return
-	}
-	if v.DailyTokenLimit != nil && (*v.DailyTokenLimit < 0 || *v.DailyTokenLimit > 100_000_000_000) {
-		fail(w, 400, "invalid_quota_limit")
 		return
 	}
 	if v.CacheBudgetBytes != nil && (*v.CacheBudgetBytes < 32<<20 || *v.CacheBudgetBytes > 16<<30) {
@@ -277,44 +244,22 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.MaxRunningDeployments != nil {
 		a.config.MaxRunningDeployments = *v.MaxRunningDeployments
 	}
-	if v.CloudAPIURL != nil {
-		a.config.CloudAPIURL = strings.TrimSpace(*v.CloudAPIURL)
+	if v.ColdStartFastlane != nil {
+		a.config.ColdStartFastlane = *v.ColdStartFastlane
 	}
-	if v.ClearCloudKey != nil && *v.ClearCloudKey {
-		a.config.CloudAPIKey = ""
-	} else if v.CloudAPIKey != nil && strings.TrimSpace(*v.CloudAPIKey) != "" {
-		a.config.CloudAPIKey = strings.TrimSpace(*v.CloudAPIKey)
-	}
-	if v.CloudModel != nil {
-		a.config.CloudModel = strings.TrimSpace(*v.CloudModel)
-	}
-	if v.CloudServiceType != nil {
-		a.config.CloudServiceType = *v.CloudServiceType
-	}
-	if v.DeepLURL != nil {
-		a.config.DeepLURL = strings.TrimSpace(*v.DeepLURL)
-	}
-	if v.ClearDeepLKey != nil && *v.ClearDeepLKey {
-		a.config.DeepLKey = ""
-	} else if v.DeepLKey != nil && strings.TrimSpace(*v.DeepLKey) != "" {
-		a.config.DeepLKey = strings.TrimSpace(*v.DeepLKey)
-	}
-	if v.DailyRequestLimit != nil {
-		a.config.DailyRequestLimit = *v.DailyRequestLimit
-	}
-	if v.DailyTokenLimit != nil {
-		a.config.DailyTokenLimit = *v.DailyTokenLimit
+	if v.CacheFallbackAny != nil {
+		a.config.CacheFallbackAny = *v.CacheFallbackAny
 	}
 	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
 		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
+	}
+	if v.ProtectedTerms != nil {
+		a.config.ProtectedTerms = cleanProtectedTerms(*v.ProtectedTerms)
 	}
 	var updatedBudget int64
 	if v.CacheBudgetBytes != nil {
 		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
 		updatedBudget = *v.CacheBudgetBytes
-	}
-	if v.TranslateRouting != nil {
-		a.config.TranslateRouting = *v.TranslateRouting
 	}
 	if v.ScreenshotHotkey != nil {
 		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
@@ -337,6 +282,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if updatedBudget > 0 {
 		if st := a.root().ensureTranslationStore(); st != nil {
 			st.SetBudgetBytes(updatedBudget)
+			a.root().invalidateStoreStatusCache()
 		}
 	}
 	if err := a.save(); err != nil {
@@ -351,51 +297,78 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			desktop.RefreshMenus()
 		}
 	}
+	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 
 func (a *App) events(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	f, ok := w.(http.Flusher)
-	if !ok {
+	if isDesktopInProcessRequest(r) {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
 		return
 	}
-	root := a.root()
-	root.activeSSE.Add(1)
-	defer root.activeSSE.Add(-1)
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		b, _ := json.Marshal(map[string]any{"status": a.stateSnapshot(), "operations": a.operationSnapshot(), "deployments": a.deploymentViews(), "extension_version": a.root().ExtensionBundleVersion(), "extension": a.root().extensionStatusSnapshot()})
-		if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
-			return
+	f, ok := w.(http.Flusher)
+	if !ok {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
+		return
+	}
+	isAdmin := a.isAdminRequest(r)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sub, unsub := a.subscribeSSE(isAdmin)
+	defer unsub()
+	flushPending := func() bool {
+		statusFrame, liveFrame, ping, closed := sub.drain()
+		if closed {
+			return false
 		}
-		f.Flush()
+		wrote := false
+		if statusFrame != nil {
+			if _, err := w.Write(statusFrame); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if liveFrame != nil {
+			if _, err := w.Write(liveFrame); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if ping && !wrote {
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if wrote {
+			f.Flush()
+		}
+		return true
+	}
+	if !flushPending() {
+		return
+	}
+	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-a.closed:
 			return
-		case <-tick.C:
+		case <-sub.notify:
+			if !flushPending() {
+				return
+			}
 		}
 	}
 }
 
 func (a *App) managerLogs(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
+	dataDir := a.dataDir
 	secrets := a.secretValuesLocked()
 	a.mu.Unlock()
-	logs := ""
-	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
-		defer f.Close()
-		info, _ := f.Stat()
-		if info != nil && info.Size() > 64<<10 {
-			_, _ = f.Seek(-(64 << 10), io.SeekEnd)
-		}
-		b, _ := io.ReadAll(io.LimitReader(f, 64<<10))
-		logs = redactSecretValues(string(b), secrets)
-	}
+	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
 	writeJSON(w, 200, map[string]string{"logs": logs})
 }
 

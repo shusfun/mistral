@@ -73,17 +73,33 @@ func TestPluginBackgroundMigrationFromLegacyKeychainToSchema2(t *testing.T) {
 	})
 	defer restore()
 
+	seedState := map[string]any{
+		"config": map[string]any{
+			"theme": "system",
+			"channels": []map[string]any{
+				{"id": "ch_1", "label": "Cloud", "kind": "cloud", "protocol": "openai_chat"},
+			},
+		},
+		"installed":  []any{},
+		"operations": []any{},
+	}
+	sb, _ := json.Marshal(seedState)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), sb, 0600); err != nil {
+		t.Fatal(err)
+	}
 	legacy := map[string]any{
-		"schema":        1,
-		"token":         "keychain:" + tokAcct,
-		"cloud_api_key": "keychain:" + cloudAcct,
-		"deepl_key":     "",
-		"extension_tokens": []map[string]any{
+		"schema": 1,
+		"token":  "keychain:" + tokAcct,
+		"channel_keys": map[string]string{
+			"ch_1": "keychain:" + cloudAcct,
+		},
+		"client_tokens": []map[string]any{
 			{
-				"id":           "g-mig",
-				"extension_id": "epficbaecbjclndbkkkdoliihpnbdejm",
-				"token":        "keychain:" + extAcct,
-				"label":        "Migrated",
+				"id":          "g-mig",
+				"client_type": "browser_extension",
+				"client_id":   "epficbaecbjclndbkkkdoliihpnbdejm",
+				"token":       "keychain:" + extAcct,
+				"label":       "Migrated",
 			},
 		},
 	}
@@ -121,11 +137,11 @@ func TestPluginBackgroundMigrationFromLegacyKeychainToSchema2(t *testing.T) {
 	if deletedBeforeFilePlain.Load() {
 		t.Fatal("deleteKeychain was called before plaintext schema: 2 secrets.json was safely written")
 	}
-	if a.token() != tokPlain || a.config.CloudAPIKey != cloudPlain {
-		t.Fatalf("migrated values mismatch: tok=%q cloud=%q", a.token(), a.config.CloudAPIKey)
+	if a.token() != tokPlain || len(a.config.Channels) != 1 || a.config.Channels[0].APIKey != cloudPlain {
+		t.Fatalf("migrated values mismatch: tok=%q channels=%+v", a.token(), a.config.Channels)
 	}
-	if len(a.config.ExtensionTokens) != 1 || a.config.ExtensionTokens[0].Token != extPlain {
-		t.Fatalf("migrated extension tokens mismatch: %+v", a.config.ExtensionTokens)
+	if len(a.config.ClientTokens) != 1 || a.config.ClientTokens[0].Token != extPlain {
+		t.Fatalf("migrated client tokens mismatch: %+v", a.config.ClientTokens)
 	}
 
 	afterRaw, err := os.ReadFile(secretsPath)

@@ -40,6 +40,7 @@ var (
 	deviceCacheTTL = 30 * time.Second
 	deviceProbeFn  = detectDeviceUncached
 	deviceNowFn    = time.Now
+	deviceDetector = detectDevice
 )
 
 func resetDeviceCache() {

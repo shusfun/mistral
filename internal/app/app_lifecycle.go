@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -33,15 +35,17 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 	activeReqs := a.activeRequestCount()
 	activeSSE := a.root().activeSSE.Load()
 	resp := map[string]any{
-		"ok":                ready,
-		"service":           "mistral",
-		"version":           Version,
-		"extension_version": a.ExtensionBundleVersion(),
-		"instance":          a.instance(),
-		"busy":              activeOps > 0 || activeReqs > 0 || activeSSE > 0,
-		"active_operations": activeOps,
-		"active_requests":   activeReqs,
-		"active_sse":        activeSSE,
+		"ok":                     ready,
+		"service":                "mistral",
+		"version":                Version,
+		"api_version":            clientAPIVersion,
+		"min_client_api_version": minClientAPIVersion,
+		"extension_version":      a.ExtensionBundleVersion(),
+		"instance":               a.instance(),
+		"busy":                   activeOps > 0 || activeReqs > 0 || activeSSE > 0,
+		"active_operations":      activeOps,
+		"active_requests":        activeReqs,
+		"active_sse":             activeSSE,
 	}
 	root := a.root()
 	root.mu.Lock()
@@ -113,6 +117,7 @@ func (a *App) ServeListener(l net.Listener) error {
 	if !a.isPluginMode() {
 		_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
 	}
+	_ = a.ensureTranslationStore()
 
 	srv := &http.Server{
 		Handler:           a.Handler(),
@@ -128,6 +133,9 @@ func (a *App) ServeListener(l net.Listener) error {
 		_ = srv.Shutdown(ctx)
 	}()
 	go a.idleLoop()
+	_ = a.ensureStats()
+	go a.statsFlushLoop()
+	go a.glossaryCurateLoop()
 	slog.Info("mistral listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
 	err := srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -140,6 +148,12 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.removePluginBootstrapKey()
 		close(a.closed)
+		a.eventsMu.Lock()
+		hub := a.hub
+		a.eventsMu.Unlock()
+		if hub != nil {
+			hub.wake()
+		}
 		a.credMigrateWG.Wait()
 		for _, child := range a.children() {
 			child.stopEngine()
@@ -157,6 +171,7 @@ func (a *App) Close() {
 		lock := a.dataLock
 		a.dataLock = nil
 		a.mu.Unlock()
+		a.flushStatsOnClose(st)
 		if st != nil {
 			_ = st.Close()
 		}
@@ -166,6 +181,8 @@ func (a *App) Close() {
 		}
 	})
 }
+
+const opProgressNotifyInterval = 100 * time.Millisecond
 
 func (a *App) operation(kind, trace string, run func(context.Context, string) error) Operation {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -177,30 +194,52 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.operations = a.operations[len(a.operations)-50:]
 	}
 	a.mu.Unlock()
+	a.root().notifyEventSubscribers()
 	_ = a.save()
 	go func() {
 		started := time.Now()
 		slog.Info("operation.start", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind)
 		err := run(ctx, op.ID)
 		slog.Info("operation.end", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind, "durationMs", time.Since(started).Milliseconds(), "error", err)
+		sanitizedDetail := ""
+		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
+			sanitizedDetail = a.sanitizeDetail(err.Error())
+		}
 		a.changeOp(op.ID, func(o *Operation) {
 			o.State = "success"
 			if err != nil {
+				if errors.Is(err, ErrAlreadyCurrent) {
+					o.State = "success"
+					o.Step = "already_current"
+					o.Error = ""
+					o.Detail = ""
+					o.AssetKind = "update"
+					if o.AssetID == "" {
+						o.AssetID = Version
+					}
+					return
+				}
+				if errors.Is(err, ErrPendingRestart) {
+					o.State = "pending_restart"
+					o.Step = "ready_to_restart"
+					o.Error = ""
+					return
+				}
 				if errors.Is(err, ErrUserCancelled) || ctx.Err() != nil {
 					o.State = "cancelled"
 					o.Error = ""
 					return
 				}
 				o.State = "failed"
-				o.Error = err.Error()
-				code, _, _ := strings.Cut(o.Error, ":")
-				if opErrorCodeRe.MatchString(code) {
+				rawErr := err.Error()
+				code, _, _ := strings.Cut(rawErr, ":")
+				if controlledErrorCodeRe.MatchString(code) {
 					o.Error = code
 				} else {
 					o.Error = "operation_failed"
 				}
-				if o.Error != err.Error() {
-					o.Detail = err.Error()
+				if o.Error != rawErr {
+					o.Detail = sanitizedDetail
 				}
 			}
 		})
@@ -209,19 +248,71 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.mu.Unlock()
 		cancel()
 		_ = a.save()
-		a.notifyCompletion(op.ID)
+		if !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) {
+			a.notifyCompletion(op.ID)
+		}
 	}()
 	return op
 }
 
 func (a *App) changeOp(id string, f func(*Operation)) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	changed := false
+	urgent := false
 	for i := range a.operations {
 		if a.operations[i].ID == id {
+			before := a.operations[i]
+			beforeJSON, errBefore := json.Marshal(before)
 			f(&a.operations[i])
-			a.operations[i].UpdatedAt = time.Now().UTC()
+			after := a.operations[i]
+			afterJSON, errAfter := json.Marshal(after)
+			if errBefore != nil || errAfter != nil || !bytes.Equal(beforeJSON, afterJSON) {
+				a.operations[i].UpdatedAt = time.Now().UTC()
+				changed = true
+				if before.State != after.State ||
+					before.Step != after.Step ||
+					before.Error != after.Error ||
+					before.Detail != after.Detail ||
+					before.DeploymentID != after.DeploymentID ||
+					before.Source != after.Source ||
+					before.AssetKind != after.AssetKind ||
+					before.AssetID != after.AssetID ||
+					before.SpanTrace != after.SpanTrace ||
+					before.PrepareKey != after.PrepareKey ||
+					(after.Total > 0 && after.Progress >= after.Total) {
+					urgent = true
+				}
+			}
 		}
+	}
+	a.mu.Unlock()
+	if !changed {
+		return
+	}
+	root := a.root()
+	if urgent {
+		root.notifyEventSubscribers()
+		return
+	}
+	root.eventsMu.Lock()
+	now := time.Now()
+	shouldNotify := root.lastOpNotify.IsZero() || now.Sub(root.lastOpNotify) >= opProgressNotifyInterval
+	if shouldNotify {
+		root.lastOpNotify = now
+	} else if !root.opNotifyPending {
+		// Trailing edge: a throttled progress update must still reach the UI if progress then stalls.
+		root.opNotifyPending = true
+		time.AfterFunc(opProgressNotifyInterval-now.Sub(root.lastOpNotify), func() {
+			root.eventsMu.Lock()
+			root.opNotifyPending = false
+			root.lastOpNotify = time.Now()
+			root.eventsMu.Unlock()
+			root.notifyEventSubscribers()
+		})
+	}
+	root.eventsMu.Unlock()
+	if shouldNotify {
+		root.notifyEventSubscribers()
 	}
 }
 

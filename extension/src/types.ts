@@ -69,15 +69,28 @@ export const MiB = 1024 * 1024;
 export const CONFIG_KEY = "qingyi.reading.v4";
 export const AUTH_KEY = "qingyi.manager.auth";
 
+declare const __MISTRAL_DEV_MANAGER_URL__: string | undefined;
+declare const __MISTRAL_BUNDLE_VERSION__: string | undefined;
+
+export const BUNDLE_VERSION =
+  typeof __MISTRAL_BUNDLE_VERSION__ !== "undefined" && __MISTRAL_BUNDLE_VERSION__
+    ? __MISTRAL_BUNDLE_VERSION__
+    : "0.0.0-test";
+
+export const DEFAULT_LOCAL_URL =
+  typeof __MISTRAL_DEV_MANAGER_URL__ !== "undefined" &&
+  __MISTRAL_DEV_MANAGER_URL__
+    ? __MISTRAL_DEV_MANAGER_URL__
+    : "http://127.0.0.1:19820";
+
 export const DEFAULTS: Config = {
-  localUrl: "http://127.0.0.1:19820",
+  localUrl: DEFAULT_LOCAL_URL,
   mode: "chinese",
   targetLang: "zh-CN",
   translateAttributes: true,
 };
 
 export const encoder = new TextEncoder();
-export const decoder = new TextDecoder();
 
 export async function sha256(value: string | Uint8Array): Promise<string> {
   const data = typeof value === "string" ? encoder.encode(value) : value;
@@ -179,6 +192,26 @@ export function placeholders(s: string): string[] {
   return [...orderedPlaceholders(s)].sort();
 }
 
+export function extractTokenSlices(
+  tokens: string[],
+  value: string,
+): { token: string; text: string }[] | null {
+  if (tokens.length === 1 && tokens[0] === "") {
+    return [{ token: "", text: value }];
+  }
+  const matches = [...value.matchAll(/__QY\d+__/g)];
+  if (matches.length !== tokens.length) return null;
+  const expected = [...tokens].sort();
+  const actual = matches.map((m) => m[0]).sort();
+  if (expected.some((tok, i) => tok !== actual[i])) return null;
+  return matches.map((m, i) => {
+    const token = m[0];
+    const start = m.index! + token.length;
+    const end = i + 1 < matches.length ? matches[i + 1].index : undefined;
+    return { token, text: value.slice(start, end) };
+  });
+}
+
 export function validTranslation(
   source: string,
   value: unknown,
@@ -187,7 +220,7 @@ export function validTranslation(
     typeof value === "string" &&
     value.trim().length > 0 &&
     value.length < Math.max(4000, source.length * 12) &&
-    JSON.stringify(orderedPlaceholders(source)) ===
-      JSON.stringify(orderedPlaceholders(value))
+    JSON.stringify(placeholders(source)) ===
+      JSON.stringify(placeholders(value))
   );
 }

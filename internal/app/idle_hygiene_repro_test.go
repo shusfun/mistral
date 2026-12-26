@@ -71,11 +71,12 @@ func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 	// Seed a paired extension token so heartbeat requests succeed without mutating state.json.
 	extToken := randomToken()
 	a.mu.Lock()
-	a.config.ExtensionTokens = []ExtensionGrant{{
-		ID:          "grant-idle-test",
-		ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
-		Token:       extToken,
-		CreatedAt:   time.Now().UTC(),
+	a.config.ClientTokens = []ClientGrant{{
+		ID:         "grant-idle-test",
+		ClientType: clientTypeBrowserExtension,
+		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
+		Token:      extToken,
+		CreatedAt:  time.Now().UTC(),
 	}}
 	a.mu.Unlock()
 	if err := a.save(); err != nil {
@@ -253,8 +254,19 @@ func TestPluginModeIdle60sZeroDiskWrites(t *testing.T) {
 		done <- a.ServeListener(ln)
 	}()
 
-	// Wait briefly for listener & first idle ticks, then verify zero instance.json and zero disk writes across >20 ticks (equivalent to >60s at 15s interval).
-	time.Sleep(30 * time.Millisecond)
+	// Wait until server is listening & initial DB migration finishes before taking the idle snapshot.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, gErr := http.Get("http://" + ln.Addr().String() + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == 200 {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
 	if _, statErr := os.Stat(filepath.Join(dir, "instance.json")); !os.IsNotExist(statErr) {
 		a.Close()
 		<-done

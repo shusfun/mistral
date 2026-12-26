@@ -44,8 +44,7 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 			EngineVersion:     "v1",
 			AutoStart:         true,
 			IdleMinutes:       pluginDefaultIdleMinutes,
-			TranslateRouting:  "local-first",
-			CloudServiceType:  "chat",
+			RouteOrder:        []string{"local"},
 			DefaultTargetLang: "zh-CN",
 			CacheBudgetBytes:  store.DefaultModelBudgetBytes,
 		},
@@ -66,7 +65,7 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 	secretsRaw, err := json.MarshalIndent(persistedSecrets{
 		Schema:          secretsSchemaVersionPlugin,
 		Token:           protTok,
-		ExtensionTokens: []ExtensionGrant{},
+		ClientTokens: []ClientGrant{},
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +126,7 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Missing defaults (Theme, TranslateRouting, CloudServiceType, DefaultTargetLang,
+	// Missing defaults (Theme, RouteOrder, DefaultTargetLang,
 	// CacheBudgetBytes, ModelVersion), legacy token in state.json, and absolute path inside dataDir.
 	state := map[string]any{
 		"config": map[string]any{
@@ -177,7 +176,7 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 	if len(saved.Installed) != 1 || saved.Installed[0].Path != relModel {
 		t.Fatalf("expected legacy absolute path persisted as relative %q, got %+v", relModel, saved.Installed)
 	}
-	if saved.Config.Theme == "" || saved.Config.TranslateRouting == "" || saved.Config.DefaultTargetLang == "" {
+	if saved.Config.Theme == "" || len(saved.Config.RouteOrder) == 0 || saved.Config.DefaultTargetLang == "" {
 		t.Fatalf("expected defaults populated on first boot, got %+v", saved.Config)
 	}
 

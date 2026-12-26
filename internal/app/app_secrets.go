@@ -22,22 +22,20 @@ const (
 )
 
 type persistedSecrets struct {
-	Schema          int              `json:"schema"`
-	Token           string           `json:"token"`
-	CloudAPIKey     string           `json:"cloud_api_key"`
-	DeepLKey        string           `json:"deepl_key"`
-	ExtensionTokens []ExtensionGrant `json:"extension_tokens"`
+	Schema       int               `json:"schema"`
+	Token        string            `json:"token"`
+	ChannelKeys  map[string]string `json:"channel_keys,omitempty"`
+	ClientTokens []ClientGrant     `json:"client_tokens"`
 }
 
 type secretFieldPresence struct {
-	token           bool
-	cloudAPIKey     bool
-	deeplKey        bool
-	extensionTokens bool
+	token        bool
+	channelKeys  bool
+	clientTokens bool
 }
 
 func (p secretFieldPresence) any() bool {
-	return p.token || p.cloudAPIKey || p.deeplKey || p.extensionTokens
+	return p.token || p.channelKeys || p.clientTokens
 }
 
 type loadedSecrets struct {
@@ -58,9 +56,8 @@ func parseSecretPresence(raw map[string]json.RawMessage) secretFieldPresence {
 		return p
 	}
 	_, p.token = raw["token"]
-	_, p.cloudAPIKey = raw["cloud_api_key"]
-	_, p.deeplKey = raw["deepl_key"]
-	_, p.extensionTokens = raw["extension_tokens"]
+	_, p.channelKeys = raw["channel_keys"]
+	_, p.clientTokens = raw["client_tokens"]
 	return p
 }
 
@@ -110,24 +107,29 @@ func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pl
 	if presence.token {
 		out.Token, _ = unprotectOne("token", in.Token)
 	}
-	if presence.cloudAPIKey {
-		out.CloudAPIKey, _ = unprotectOne("cloud_api_key", in.CloudAPIKey)
+	if presence.channelKeys && len(in.ChannelKeys) > 0 {
+		out.ChannelKeys = make(map[string]string, len(in.ChannelKeys))
+		for id, rawKey := range in.ChannelKeys {
+			if rawKey == "" {
+				continue
+			}
+			if val, keep := unprotectOne("channel_key:"+id, rawKey); keep && val != "" {
+				out.ChannelKeys[id] = val
+			}
+		}
 	}
-	if presence.deeplKey {
-		out.DeepLKey, _ = unprotectOne("deepl_key", in.DeepLKey)
-	}
-	if presence.extensionTokens {
-		kept := make([]ExtensionGrant, 0, len(in.ExtensionTokens))
-		for i := range in.ExtensionTokens {
-			et, keep := unprotectOne("extension_token", in.ExtensionTokens[i].Token)
+	if presence.clientTokens {
+		kept := make([]ClientGrant, 0, len(in.ClientTokens))
+		for i := range in.ClientTokens {
+			et, keep := unprotectOne("client_token", in.ClientTokens[i].Token)
 			if !keep {
 				continue
 			}
-			g := in.ExtensionTokens[i]
+			g := in.ClientTokens[i]
 			g.Token = et
 			kept = append(kept, g)
 		}
-		out.ExtensionTokens = kept
+		out.ClientTokens = kept
 	}
 	return out, rec, migrated, oldRefs
 }
@@ -165,20 +167,24 @@ func loadSecretsFileDetailed(path string, pluginMode bool) (loadedSecrets, error
 		if presence.token && !isProtectedSecretRef(parsed.Token) {
 			plain.Token = parsed.Token
 		}
-		if presence.cloudAPIKey && !isProtectedSecretRef(parsed.CloudAPIKey) {
-			plain.CloudAPIKey = parsed.CloudAPIKey
+		if presence.channelKeys && len(parsed.ChannelKeys) > 0 {
+			for id, key := range parsed.ChannelKeys {
+				if key != "" && !isProtectedSecretRef(key) {
+					if plain.ChannelKeys == nil {
+						plain.ChannelKeys = map[string]string{}
+					}
+					plain.ChannelKeys[id] = key
+				}
+			}
 		}
-		if presence.deeplKey && !isProtectedSecretRef(parsed.DeepLKey) {
-			plain.DeepLKey = parsed.DeepLKey
-		}
-		if presence.extensionTokens {
-			kept := make([]ExtensionGrant, 0, len(parsed.ExtensionTokens))
-			for _, g := range parsed.ExtensionTokens {
+		if presence.clientTokens {
+			kept := make([]ClientGrant, 0, len(parsed.ClientTokens))
+			for _, g := range parsed.ClientTokens {
 				if !isProtectedSecretRef(g.Token) {
 					kept = append(kept, g)
 				}
 			}
-			plain.ExtensionTokens = kept
+			plain.ClientTokens = kept
 		}
 		out.data = plain
 		if parsed.Schema != secretsSchemaVersionPlugin && !hasPending {
@@ -230,17 +236,30 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 		fallbackIn.Token = legacy.data.Token
 		fallbackMask.token = true
 	}
-	if (!hasSec || !sec.presence.cloudAPIKey) && legacy.presence.cloudAPIKey {
-		fallbackIn.CloudAPIKey = legacy.data.CloudAPIKey
-		fallbackMask.cloudAPIKey = true
+	if !hasSec && legacy.presence.channelKeys {
+		for id, key := range legacy.data.ChannelKeys {
+			if fallbackIn.ChannelKeys == nil {
+				fallbackIn.ChannelKeys = map[string]string{}
+			}
+			fallbackIn.ChannelKeys[id] = key
+			fallbackMask.channelKeys = true
+		}
+	} else if hasSec && !sec.presence.channelKeys && legacy.presence.channelKeys {
+		// If secrets.json exists with schema 1 and no channel_keys field, skip stale legacy state.json
+		// only if secrets.json already declared another field (e.g. crash recovery after clearing keys).
+		if !sec.presence.token && !sec.presence.clientTokens {
+			for id, key := range legacy.data.ChannelKeys {
+				if fallbackIn.ChannelKeys == nil {
+					fallbackIn.ChannelKeys = map[string]string{}
+				}
+				fallbackIn.ChannelKeys[id] = key
+				fallbackMask.channelKeys = true
+			}
+		}
 	}
-	if (!hasSec || !sec.presence.deeplKey) && legacy.presence.deeplKey {
-		fallbackIn.DeepLKey = legacy.data.DeepLKey
-		fallbackMask.deeplKey = true
-	}
-	if (!hasSec || !sec.presence.extensionTokens) && legacy.presence.extensionTokens {
-		fallbackIn.ExtensionTokens = legacy.data.ExtensionTokens
-		fallbackMask.extensionTokens = true
+	if (!hasSec || !sec.presence.clientTokens) && legacy.presence.clientTokens {
+		fallbackIn.ClientTokens = legacy.data.ClientTokens
+		fallbackMask.clientTokens = true
 	}
 	if !fallbackMask.any() {
 		return merged, rec, migrated, false, pending, pendingMask, hasPending, oldRefs
@@ -255,32 +274,37 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 				pending.Token = fbPending.Token
 				pendingMask.token = true
 			}
-			if fbMask.cloudAPIKey {
-				pending.CloudAPIKey = fbPending.CloudAPIKey
-				pendingMask.cloudAPIKey = true
+			if fbMask.channelKeys {
+				if pending.ChannelKeys == nil {
+					pending.ChannelKeys = map[string]string{}
+				}
+				for id, key := range fbPending.ChannelKeys {
+					pending.ChannelKeys[id] = key
+				}
+				pendingMask.channelKeys = true
 			}
-			if fbMask.deeplKey {
-				pending.DeepLKey = fbPending.DeepLKey
-				pendingMask.deeplKey = true
-			}
-			if fbMask.extensionTokens {
-				pending.ExtensionTokens = append(pending.ExtensionTokens, fbPending.ExtensionTokens...)
-				pendingMask.extensionTokens = true
+			if fbMask.clientTokens {
+				pending.ClientTokens = append(pending.ClientTokens, fbPending.ClientTokens...)
+				pendingMask.clientTokens = true
 			}
 		}
 		if fallbackMask.token && !isProtectedSecretRef(fallbackIn.Token) {
 			merged.Token = fallbackIn.Token
 		}
-		if fallbackMask.cloudAPIKey && !isProtectedSecretRef(fallbackIn.CloudAPIKey) {
-			merged.CloudAPIKey = fallbackIn.CloudAPIKey
+		if fallbackMask.channelKeys {
+			for id, key := range fallbackIn.ChannelKeys {
+				if key != "" && !isProtectedSecretRef(key) {
+					if merged.ChannelKeys == nil {
+						merged.ChannelKeys = map[string]string{}
+					}
+					merged.ChannelKeys[id] = key
+				}
+			}
 		}
-		if fallbackMask.deeplKey && !isProtectedSecretRef(fallbackIn.DeepLKey) {
-			merged.DeepLKey = fallbackIn.DeepLKey
-		}
-		if fallbackMask.extensionTokens {
-			for _, g := range fallbackIn.ExtensionTokens {
+		if fallbackMask.clientTokens {
+			for _, g := range fallbackIn.ClientTokens {
 				if !isProtectedSecretRef(g.Token) {
-					merged.ExtensionTokens = append(merged.ExtensionTokens, g)
+					merged.ClientTokens = append(merged.ClientTokens, g)
 				}
 			}
 		}
@@ -292,14 +316,16 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 	if fallbackMask.token {
 		merged.Token = fb.Token
 	}
-	if fallbackMask.cloudAPIKey {
-		merged.CloudAPIKey = fb.CloudAPIKey
+	if fallbackMask.channelKeys && len(fb.ChannelKeys) > 0 {
+		if merged.ChannelKeys == nil {
+			merged.ChannelKeys = map[string]string{}
+		}
+		for id, key := range fb.ChannelKeys {
+			merged.ChannelKeys[id] = key
+		}
 	}
-	if fallbackMask.deeplKey {
-		merged.DeepLKey = fb.DeepLKey
-	}
-	if fallbackMask.extensionTokens {
-		merged.ExtensionTokens = fb.ExtensionTokens
+	if fallbackMask.clientTokens {
+		merged.ClientTokens = fb.ClientTokens
 	}
 	if fbRec.transient {
 		rec.transient = true
@@ -320,14 +346,22 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 }
 
 func secretsFromConfig(cfg Config) persistedSecrets {
-	grants := make([]ExtensionGrant, len(cfg.ExtensionTokens))
-	copy(grants, cfg.ExtensionTokens)
+	grants := make([]ClientGrant, len(cfg.ClientTokens))
+	copy(grants, cfg.ClientTokens)
+	var chanKeys map[string]string
+	for _, ch := range cfg.Channels {
+		if ch.ID != "" && ch.APIKey != "" {
+			if chanKeys == nil {
+				chanKeys = map[string]string{}
+			}
+			chanKeys[ch.ID] = ch.APIKey
+		}
+	}
 	return persistedSecrets{
-		Schema:          secretsSchemaVersion,
-		Token:           cfg.Token,
-		CloudAPIKey:     cfg.CloudAPIKey,
-		DeepLKey:        cfg.DeepLKey,
-		ExtensionTokens: grants,
+		Schema:       secretsSchemaVersion,
+		Token:        cfg.Token,
+		ChannelKeys:  chanKeys,
+		ClientTokens: grants,
 	}
 }
 
@@ -336,8 +370,11 @@ func secretsDigest(sec persistedSecrets) ([32]byte, error) {
 }
 
 func secretsDigestForSchema(sec persistedSecrets, schema int) ([32]byte, error) {
-	if sec.ExtensionTokens == nil {
-		sec.ExtensionTokens = []ExtensionGrant{}
+	if sec.ClientTokens == nil {
+		sec.ClientTokens = []ClientGrant{}
+	}
+	if len(sec.ChannelKeys) == 0 {
+		sec.ChannelKeys = nil
 	}
 	sec.Schema = schema
 	b, err := json.Marshal(sec)
@@ -378,6 +415,16 @@ func (a *App) saveSecretsLocked() error {
 		return nil
 	}
 	sec := secretsFromConfig(a.config)
+	a.mu.Unlock()
+	return a.saveSecretsForLocked(sec)
+}
+
+func (a *App) saveSecretsForLocked(sec persistedSecrets) error {
+	a.mu.Lock()
+	if a.secretsReadOnly {
+		a.mu.Unlock()
+		return nil
+	}
 	pluginMode := a.pluginMode
 	prevHash := a.lastSecretsHash
 	hasPrevHash := a.hasSecretsHash
@@ -398,16 +445,15 @@ func (a *App) saveSecretsLocked() error {
 	if pluginMode {
 		// Plugin mode persists plaintext fields protected by restrictive file permissions
 		// and Berth ADR 0115 declarative destruction — zero keychain or DPAPI calls.
-		grants := sec.ExtensionTokens
+		grants := sec.ClientTokens
 		if grants == nil {
-			grants = []ExtensionGrant{}
+			grants = []ClientGrant{}
 		}
 		payload = persistedSecrets{
-			Schema:          secretsSchemaVersionPlugin,
-			Token:           sec.Token,
-			CloudAPIKey:     sec.CloudAPIKey,
-			DeepLKey:        sec.DeepLKey,
-			ExtensionTokens: grants,
+			Schema:       secretsSchemaVersionPlugin,
+			Token:        sec.Token,
+			ChannelKeys:  sec.ChannelKeys,
+			ClientTokens: grants,
 		}
 	} else {
 		hooks := getCredentialHooks()
@@ -415,29 +461,31 @@ func (a *App) saveSecretsLocked() error {
 		if err != nil {
 			return err
 		}
-		protCloud, err := protectSecretForAccount(sec.CloudAPIKey, fixedKeychainAccountCloudAPIKey, false, hooks)
-		if err != nil {
-			return err
+		var protChanKeys map[string]string
+		if len(sec.ChannelKeys) > 0 {
+			protChanKeys = make(map[string]string, len(sec.ChannelKeys))
+			for id, key := range sec.ChannelKeys {
+				pk, err := protectSecretForAccount(key, fixedKeychainAccountExt("ch_"+id), false, hooks)
+				if err != nil {
+					return err
+				}
+				protChanKeys[id] = pk
+			}
 		}
-		protDeepL, err := protectSecretForAccount(sec.DeepLKey, fixedKeychainAccountDeepLKey, false, hooks)
-		if err != nil {
-			return err
-		}
-		protGrants := make([]ExtensionGrant, len(sec.ExtensionTokens))
-		for i := range sec.ExtensionTokens {
-			pt, err := protectSecretForAccount(sec.ExtensionTokens[i].Token, fixedKeychainAccountExt(sec.ExtensionTokens[i].ID), false, hooks)
+		protGrants := make([]ClientGrant, len(sec.ClientTokens))
+		for i := range sec.ClientTokens {
+			pt, err := protectSecretForAccount(sec.ClientTokens[i].Token, fixedKeychainAccountExt(sec.ClientTokens[i].ID), false, hooks)
 			if err != nil {
 				return err
 			}
-			protGrants[i] = sec.ExtensionTokens[i]
+			protGrants[i] = sec.ClientTokens[i]
 			protGrants[i].Token = pt
 		}
 		payload = persistedSecrets{
-			Schema:          secretsSchemaVersionStandalone,
-			Token:           protTok,
-			CloudAPIKey:     protCloud,
-			DeepLKey:        protDeepL,
-			ExtensionTokens: protGrants,
+			Schema:       secretsSchemaVersionStandalone,
+			Token:        protTok,
+			ChannelKeys:  protChanKeys,
+			ClientTokens: protGrants,
 		}
 	}
 
@@ -460,13 +508,12 @@ func (a *App) secretValuesLocked() []string {
 	if a.config.Token != "" {
 		out = append(out, a.config.Token)
 	}
-	if a.config.CloudAPIKey != "" {
-		out = append(out, a.config.CloudAPIKey)
+	for _, ch := range a.config.Channels {
+		if ch.APIKey != "" {
+			out = append(out, ch.APIKey)
+		}
 	}
-	if a.config.DeepLKey != "" {
-		out = append(out, a.config.DeepLKey)
-	}
-	for _, g := range a.config.ExtensionTokens {
+	for _, g := range a.config.ClientTokens {
 		if g.Token != "" {
 			out = append(out, g.Token)
 		}

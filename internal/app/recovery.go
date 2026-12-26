@@ -10,9 +10,11 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if r.ContentLength > 0 && decode(w, r, &req) != nil {
-		fail(w, 400, "invalid_json")
-		return
+	if r.ContentLength > 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+			fail(w, status, code)
+			return
+		}
 	}
 	target, err := a.resolveDeployment(req.ID)
 	if err != nil {
@@ -21,13 +23,17 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 	}
 	a.taskStart.Lock()
 	defer a.taskStart.Unlock()
-	for _, op := range a.operationSnapshot() {
-		if op.State == "running" {
-			fail(w, 409, "task_in_progress")
-			return
-		}
+	if conflict, ok := a.exclusiveTaskConflict("fallback_cpu"); ok {
+		failTaskConflict(w, conflict)
+		return
 	}
 	trace := r.Header.Get("traceparent")
+	canonicalID := req.ID
+	if target == a {
+		a.mu.Lock()
+		canonicalID = a.config.Model
+		a.mu.Unlock()
+	}
 	op := a.operation("fallback_cpu", trace, func(ctx context.Context, id string) error {
 		target.stopEngine()
 		a.mu.Lock()
@@ -84,8 +90,9 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
-	if req.ID != "" {
-		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = req.ID })
+	if canonicalID != "" {
+		op.DeploymentID = canonicalID
+		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = canonicalID })
 	}
 	writeJSON(w, 202, op)
 }

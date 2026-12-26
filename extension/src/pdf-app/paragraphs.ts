@@ -1,4 +1,7 @@
-import { rebuildParagraphs } from "@shared/paragraph-rebuild";
+import {
+  rebuildParagraphs,
+  type RebuiltParagraph,
+} from "@shared/paragraph-rebuild";
 import type {
   TextItem,
   TextMarkedContent,
@@ -14,15 +17,15 @@ type PdfLine = {
   trailingSpace: boolean;
 };
 
-export function rebuildPdfParagraphs(
+export function rebuildPdfParagraphEntries(
   items: (TextItem | TextMarkedContent)[],
-): string[] {
+): RebuiltParagraph[] {
   const lines: PdfLine[] = [];
   for (const item of items) {
     if (!("str" in item)) continue;
     const previous = lines.at(-1);
-    const text = item.str.trim();
-    if (!text) {
+    const trimmed = item.str.trim();
+    if (!trimmed) {
       if (previous) {
         previous.endsLine ||= item.hasEOL;
         previous.trailingSpace ||= item.str.length > 0;
@@ -47,14 +50,14 @@ export function rebuildPdfParagraphs(
         previous.trailingSpace ||
         /^\s/.test(item.str) ||
         x - previous.right > 0.15 * height;
-      previous.text += (separator ? " " : "") + text;
+      previous.text += (separator ? " " : "") + trimmed;
       previous.right = Math.max(previous.right, x + item.width);
       previous.height = Math.max(previous.height, height);
       previous.endsLine = item.hasEOL;
       previous.trailingSpace = trailingSpace;
     } else {
       lines.push({
-        text,
+        text: item.str.replace(/\s+$/, ""),
         x,
         y,
         right: x + item.width,
@@ -81,5 +84,11 @@ export function rebuildPdfParagraphs(
     }
     input.push(line.text);
   }
-  return rebuildParagraphs(input.join("\n")).map(({ merged }) => merged);
+  return rebuildParagraphs(input.join("\n"));
+}
+
+export function rebuildPdfParagraphs(
+  items: (TextItem | TextMarkedContent)[],
+): string[] {
+  return rebuildPdfParagraphEntries(items).map(({ merged }) => merged);
 }

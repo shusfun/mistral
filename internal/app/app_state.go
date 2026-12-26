@@ -39,6 +39,8 @@ type initialLoadResult struct {
 	legacyStateHadSecrets      bool
 	legacyBakHadSecrets        bool
 	pathsChanged               bool
+	stateMigrated              bool
+	scopeMappings              []store.LegacyScopeMapping
 }
 
 func loadPersistedFile(path string) (persistedState, error) {
@@ -75,6 +77,33 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 	case loadErr == nil:
 		legacy = extractRawLegacySecrets(rawState)
 		res.legacyStateHadSecrets = legacy.presence.any()
+		var rawEnv struct {
+			Config json.RawMessage `json:"config"`
+		}
+		_ = json.Unmarshal(rawState, &rawEnv)
+		if sm, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &d.Config, pluginMode); migErr == nil {
+			res.scopeMappings = sm
+			res.stateMigrated = mig
+			if mig {
+				for _, ch := range d.Config.Channels {
+					if ch.ID != "" && ch.APIKey != "" {
+						if legacy.data.ChannelKeys == nil {
+							legacy.data.ChannelKeys = map[string]string{}
+						}
+						if _, exists := legacy.data.ChannelKeys[ch.ID]; !exists {
+							legacy.data.ChannelKeys[ch.ID] = ch.APIKey
+							legacy.presence.channelKeys = true
+							res.legacyStateHadSecrets = true
+						}
+					}
+				}
+				if len(d.Config.ClientTokens) > 0 && !legacy.presence.clientTokens {
+					legacy.data.ClientTokens = d.Config.ClientTokens
+					legacy.presence.clientTokens = true
+					res.legacyStateHadSecrets = true
+				}
+			}
+		}
 		if sum, sumErr := a.stateDigest(d.Config, d.Installed, d.Operations); sumErr == nil {
 			res.stateHash = sum
 			res.hasStateHash = true
@@ -95,6 +124,14 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 			return res, fmt.Errorf("state_corrupt: %w", loadErr)
 		}
 		legacy = extractRawLegacySecrets(rawBak)
+		var rawEnv struct {
+			Config json.RawMessage `json:"config"`
+		}
+		_ = json.Unmarshal(rawBak, &rawEnv)
+		if sm, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &bak.Config, pluginMode); migErr == nil {
+			res.scopeMappings = sm
+			res.stateMigrated = mig
+		}
 		if resolvePersistedPaths(&bak, dir) {
 			res.pathsChanged = true
 			slog.Info("state.paths_remapped", "data_dir", dir)
@@ -165,10 +202,18 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 	res.secretsFilledFromLegacy = filledFromLegacy
 
 	if res.hasSecretsFile || filledFromLegacy {
-		a.config.Token = merged.Token
-		a.config.CloudAPIKey = merged.CloudAPIKey
-		a.config.DeepLKey = merged.DeepLKey
-		a.config.ExtensionTokens = merged.ExtensionTokens
+		if merged.Token != "" {
+			a.config.Token = merged.Token
+		} else if !res.secretsReadOnly {
+			a.config.Token = ""
+		}
+		for i := range a.config.Channels {
+			a.config.Channels[i].APIKey = ""
+			if k, ok := merged.ChannelKeys[a.config.Channels[i].ID]; ok {
+				a.config.Channels[i].APIKey = k
+			}
+		}
+		a.config.ClientTokens = merged.ClientTokens
 	}
 	return res, nil
 }
@@ -180,11 +225,8 @@ func (a *App) applyConfigDefaults() {
 	if a.config.Theme == "" {
 		a.config.Theme = "system"
 	}
-	if a.config.TranslateRouting == "" {
-		a.config.TranslateRouting = "local-first"
-	}
-	if a.config.CloudServiceType == "" {
-		a.config.CloudServiceType = "chat"
+	if len(a.config.RouteOrder) == 0 && len(a.config.Channels) == 0 {
+		a.config.RouteOrder = []string{"local"}
 	}
 	if a.config.DefaultTargetLang == "" {
 		a.config.DefaultTargetLang = "zh-CN"
@@ -216,11 +258,25 @@ func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
 	return f.Close()
 }
 
+func stripConfigSecrets(cfg Config) Config {
+	if len(cfg.Channels) > 0 {
+		chCopy := make([]Channel, len(cfg.Channels))
+		for i, ch := range cfg.Channels {
+			ch.APIKey = ""
+			chCopy[i] = ch
+		}
+		cfg.Channels = chCopy
+	}
+	cfg.Token = ""
+	cfg.ClientTokens = nil
+	return cfg
+}
+
 func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation) ([32]byte, error) {
 	installedCopy := append([]Installed(nil), installed...)
 	opsCopy := append([]Operation(nil), ops...)
 	payload := persistedState{
-		Config:     cfg,
+		Config:     stripConfigSecrets(cfg),
 		Installed:  installedCopy,
 		Operations: opsCopy,
 	}
@@ -246,9 +302,22 @@ func (a *App) save() error {
 
 func (a *App) saveStateLocked(backupPrev bool) error {
 	a.mu.Lock()
-	cfgCopy := a.config
+	cfgCopy := cloneConfig(a.config)
 	installedCopy := append([]Installed(nil), a.installed...)
 	opsCopy := append([]Operation(nil), a.operations...)
+	a.mu.Unlock()
+	return a.saveStateForLocked(cfgCopy, installedCopy, opsCopy, backupPrev)
+}
+
+func (a *App) writePersistedStateLocked(cfgCopy Config, installedCopy []Installed, opsCopy []Operation) error {
+	if err := a.saveSecretsForLocked(secretsFromConfig(cfgCopy)); err != nil {
+		return err
+	}
+	return a.saveStateForLocked(cfgCopy, installedCopy, opsCopy, true)
+}
+
+func (a *App) saveStateForLocked(cfgCopy Config, installedCopy []Installed, opsCopy []Operation, backupPrev bool) error {
+	a.mu.Lock()
 	prevHash := a.lastStateHash
 	hasPrevHash := a.hasStateHash
 	a.mu.Unlock()
@@ -264,7 +333,7 @@ func (a *App) saveStateLocked(backupPrev bool) error {
 	}
 
 	payload := persistedState{
-		Config:     cfgCopy,
+		Config:     stripConfigSecrets(cfgCopy),
 		Installed:  installedCopy,
 		Operations: opsCopy,
 	}

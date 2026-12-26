@@ -1,5 +1,6 @@
 import { newTrace, childTrace, validTrace } from "./trace";
 import {
+  extractTokenSlices,
   MiB,
   normalizeLang,
   normalizeSource,
@@ -7,7 +8,10 @@ import {
   type Trace,
 } from "./types";
 import { ByteLRU } from "./memory";
-import { resolvePageError as resolveError } from "./inpage/errors-lite";
+import {
+  resolvePageError as resolveError,
+  shortErrorTitle,
+} from "./inpage/errors-lite";
 import {
   buildSkipSelector,
   detectMainArticleRoot,
@@ -19,6 +23,37 @@ import {
   type TextPart,
 } from "./dom-collect";
 import { createInPageOverlay } from "./inpage/overlay";
+import {
+  ANNOTATION_BLOCK_CSS,
+  ANNOTATION_INLINE_CSS,
+  ANNOTATION_RUN_CSS,
+  createErrorMark,
+  createPendingMark,
+  placeMark,
+} from "./inpage/marks";
+import {
+  describeOrigin,
+  displaySource,
+  originFromLookupSource,
+  originFromSegment,
+  type TranslationOrigin,
+} from "./inpage/origin";
+import {
+  addBoundedDirtyRoot,
+  buildPageMemoryKey,
+  classifyRuntimeContextError,
+  dedupeAncestorRoots,
+  DIRTY_DISPATCH_DEBOUNCE_MS,
+  disconnectBackoffMs,
+  isFatalPageError,
+  MAX_DIRTY_ROOTS,
+  MAX_LOOKUP_TRANSIENT_RETRIES,
+  MODEL_REFILL,
+  MODEL_WINDOW,
+  pickModelWindow,
+  remainingRetryDelayMs,
+  shouldRetryDisconnect,
+} from "./inpage/stream-policy";
 import { rebuildParagraphs } from "@shared/paragraph-rebuild";
 import type { StreamEvent } from "./manager-client";
 
@@ -28,17 +63,7 @@ declare global {
   }
 }
 
-const FATAL_PAGE_ERRORS = new Set([
-  "MANAGER_OFFLINE",
-  "MANAGER_UPDATING",
-  "MANAGER_UNPAIRED",
-  "KEY_REQUIRED",
-  "DEEPL_KEY_REQUIRED",
-  "LOCAL_MODEL_NOT_INSTALLED",
-  "LOCAL_RUNTIME_STOPPED",
-  "LOCAL_RUNTIME_COOLDOWN",
-  "DAILY_QUOTA_REACHED",
-]);
+let expectedReload = false;
 
 if (window.__qingyi3?.runtime.id !== chrome.runtime.id) {
   window.__qingyi3 = { runtime: chrome.runtime };
@@ -66,17 +91,31 @@ async function send(
   type: string,
   payload: Record<string, unknown> = {},
 ): Promise<any> {
+  if (!chrome.runtime?.id || expectedReload) {
+    throw new Error("EXTENSION_RELOADED");
+  }
   let r: any;
   try {
     r = await chrome.runtime.sendMessage({ type, ...payload });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "";
-    if (/Receiving end does not exist|message port closed/i.test(msg)) {
-      throw new Error("EXTENSION_DISCONNECTED");
+    const mapped = classifyRuntimeContextError(
+      err,
+      Boolean(chrome.runtime?.id),
+      expectedReload,
+    );
+    if (mapped) {
+      throw new Error(mapped);
     }
     throw err;
   }
-  if (!r?.ok) throw Error(r?.error || "EXTENSION_DISCONNECTED");
+  if (!r?.ok) {
+    const mapped = classifyRuntimeContextError(
+      r?.error,
+      Boolean(chrome.runtime?.id),
+      expectedReload,
+    );
+    throw new Error(r?.error || mapped || "EXTENSION_DISCONNECTED");
+  }
   return r.data;
 }
 
@@ -118,6 +157,35 @@ async function launch() {
 
   // In-memory translation reuse on current page for instant mode toggling & re-translate (ADR 0006).
   const pageMemory = new ByteLRU<string>(4 * MiB);
+  // Where each remembered translation came from, so mode toggles keep the hover details.
+  const originMemory = new ByteLRU<TranslationOrigin>(256 * 1024);
+  let lastRouteKey = "";
+
+  function currentRouteKey(): string {
+    const routing = info.siteRule?.routing || info.routing || "";
+    const model = info.siteRule?.model || info.model || "";
+    const fp = info.routeFingerprint || "";
+    return `${routing}|${model}|${fp}`;
+  }
+
+  function syncRouteMemory() {
+    const next = currentRouteKey();
+    if (lastRouteKey && next !== lastRouteKey) {
+      pageMemory.clear();
+      originMemory.clear();
+    }
+    lastRouteKey = next;
+  }
+  syncRouteMemory();
+
+  function memKeyFor(source: string): string {
+    return buildPageMemoryKey({
+      sourceLang: document.documentElement.lang || "auto",
+      targetLang: info.targetLang || "zh-CN",
+      routeKey: currentRouteKey(),
+      source,
+    });
+  }
 
   type Unit = {
     kind: "element" | "inline-run" | "attribute";
@@ -131,25 +199,108 @@ async function launch() {
     translation?: string;
     showingOriginal?: boolean;
     annotation?: HTMLElement;
+    // Presentation only: pending placeholder or error dot at the end of the paragraph.
+    mark?: HTMLElement;
+    origin?: TranslationOrigin;
+    errorCode?: string;
     priority: 0 | 1 | 2;
     dispatched: boolean;
     queued?: { streamId: string; index: number; priority: number };
     failed?: boolean;
+    disconnectRetries?: number;
+    lookupRetries?: number;
     version: number;
     isConnected(): boolean;
   };
 
   let unitsByElement = new WeakMap<Element, Unit[]>();
+  let textPartsByNode = new WeakMap<Text, TextPart>();
   const allUnits = new Set<Unit>();
   const pendingUnits = new Set<Unit>();
   const queuedUnits = new Set<Unit>();
   const modelQueue = new Map<Unit, number>();
-  const MODEL_WINDOW = 32;
-  const MODEL_REFILL = 16;
+  // In-flight singleflight map keyed by memKey so identical sources are never requested concurrently.
+  const inFlightBySource = new Map<
+    string,
+    {
+      primary: Unit;
+      waiters: { unit: Unit; version: number; trace: Trace }[];
+    }
+  >();
   let runtimeLoading = false;
   const dirtyRoots = new Set<Node>();
   const observedRoots = new Set<Node>();
   const streamHandlers = new Map<string, (ev: StreamEvent) => void>();
+
+  let retryNotBefore = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const visibleElements = new WeakSet<Element>();
+  let viewportObserver: IntersectionObserver | undefined;
+  if (typeof IntersectionObserver !== "undefined") {
+    viewportObserver = new IntersectionObserver(
+      (entries) => {
+        let sawNewlyVisible = false;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            visibleElements.add(entry.target);
+            sawNewlyVisible = true;
+          } else {
+            visibleElements.delete(entry.target);
+          }
+        }
+        if (sawNewlyVisible && active) {
+          scheduleQueuedPriorityRefresh();
+          if (pendingUnits.size > 0) scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+        }
+      },
+      { rootMargin: "0px" },
+    );
+  }
+
+  function observeUnitVisibility(el: Element) {
+    try {
+      viewportObserver?.observe(el);
+    } catch {
+      // ignore detached or non-observable elements
+    }
+  }
+
+  function releaseInFlight(memKey: string) {
+    inFlightBySource.delete(memKey);
+  }
+
+  function fanoutInFlightSuccess(
+    memKey: string,
+    value: string,
+    origin?: TranslationOrigin,
+  ) {
+    const entry = inFlightBySource.get(memKey);
+    if (!entry) return;
+    inFlightBySource.delete(memKey);
+    for (const w of entry.waiters) {
+      if (w.unit.translation !== undefined || !w.unit.isConnected()) continue;
+      if (renderUnit(w.unit, value, w.version, w.trace, origin)) {
+        hits++;
+      }
+    }
+  }
+
+  function fanoutInFlightFailure(memKey: string, code: string) {
+    const entry = inFlightBySource.get(memKey);
+    if (!entry) return;
+    inFlightBySource.delete(memKey);
+    for (const w of entry.waiters) {
+      if (w.unit.translation !== undefined || !w.unit.isConnected()) continue;
+      w.unit.dispatched = false;
+      clearMark(w.unit);
+      if (code === "RETRY_WAIT") {
+        pendingUnits.add(w.unit);
+      } else {
+        markUnitFailed(w.unit, code);
+      }
+    }
+  }
 
   const traceQueue: {
     trace: Trace;
@@ -202,19 +353,19 @@ async function launch() {
     if (styleCfg.gapPx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-gap",
-        `${Number(styleCfg.gapPx) || 3}px`,
+        `${Number(styleCfg.gapPx) || 4}px`,
       );
     }
     if (styleCfg.strokePx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-stroke",
-        `${Number(styleCfg.strokePx) ?? 3}px`,
+        `${Number(styleCfg.strokePx) || 0}px`,
       );
     }
     if (styleCfg.insetPx !== undefined) {
       rootStyle.setProperty(
         "--qingyi-translation-inset",
-        `${Number(styleCfg.insetPx) || 7}px`,
+        `${Number(styleCfg.insetPx) || 8}px`,
       );
     }
     if (styleCfg.opacity !== undefined) {
@@ -253,7 +404,7 @@ async function launch() {
           targetLang,
           trace: t,
         });
-        const memKey = `${targetLang}\x00${normalizeSource(source)}`;
+        const memKey = memKeyFor(source);
         pageMemory.set(
           memKey,
           translation,
@@ -323,6 +474,7 @@ async function launch() {
   }
 
   function computeViewportPriority(el: Element): 0 | 1 | 2 {
+    if (visibleElements.has(el)) return 0;
     let r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0 && el.getClientRects().length === 0) {
       // display: contents elements have no box of their own; measure what they render.
@@ -354,6 +506,7 @@ async function launch() {
   }
 
   function removeUnitAccounting(unit: Unit) {
+    clearMark(unit);
     if (!allUnits.has(unit)) return;
     allUnits.delete(unit);
     pendingUnits.delete(unit);
@@ -367,6 +520,7 @@ async function launch() {
   }
 
   function restoreUnit(unit: Unit) {
+    clearMark(unit);
     unit.annotation?.remove();
     unit.annotation = undefined;
     if (
@@ -395,12 +549,31 @@ async function launch() {
     pendingUnits.add(unit);
   }
 
-  function scheduleDispatch() {
-    if (!active || dispatchTimer || pendingUnits.size === 0) return;
+  function scheduleRetryAfter(delayMs: number, token: number) {
+    const safeDelay = Math.max(0, delayMs);
+    retryNotBefore = Math.max(retryNotBefore, Date.now() + safeDelay);
+    clearTimeout(retryTimer);
+    const wait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (token === generation && active && pendingUnits.size > 0) {
+        kick();
+      }
+    }, wait);
+  }
+
+  function scheduleDispatch(delayMs = DIRTY_DISPATCH_DEBOUNCE_MS) {
+    if (!active || pendingUnits.size === 0) return;
+    const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    if (retryWait > 0) {
+      scheduleRetryAfter(retryWait, generation);
+      return;
+    }
+    if (dispatchTimer) return;
     dispatchTimer = setTimeout(() => {
       dispatchTimer = undefined;
       kick();
-    }, 16);
+    }, delayMs);
   }
 
   function collectAttributesOnElement(
@@ -547,6 +720,10 @@ async function launch() {
         allUnits.add(unit);
         discoveredCount++;
         registerUnitOnElement(el, unit);
+        for (const p of g.parts) {
+          textPartsByNode.set(p.node, p);
+        }
+        observeUnitVisibility(el);
         enqueueUnit(unit, forceViewport);
       }
     }
@@ -554,8 +731,16 @@ async function launch() {
     return descendInto;
   }
 
-  function scan(root: Node, forceViewport = false) {
-    if (!active || !root.isConnected) return;
+  function scan(
+    root: Node,
+    forceViewport = false,
+    deferDispatch = false,
+    onDone?: () => void,
+  ) {
+    if (!active || !root.isConnected) {
+      onDone?.();
+      return;
+    }
     const t = trace ? childTrace(trace) : undefined;
     const start = performance.now();
     const token = generation;
@@ -566,6 +751,7 @@ async function launch() {
     const step = () => {
       if (!active || token !== generation) {
         scanning--;
+        onDone?.();
         return;
       }
       const budget = performance.now() + 10;
@@ -579,7 +765,7 @@ async function launch() {
         }
       }
       if (pending.length) {
-        if (pendingUnits.size >= 64) scheduleDispatch();
+        if (!deferDispatch && pendingUnits.size >= 64) scheduleDispatch(16);
         setTimeout(step, 0);
       } else {
         scanning--;
@@ -594,8 +780,11 @@ async function launch() {
           durationMs: performance.now() - start,
           items: discoveredCount,
         });
-        if (pendingUnits.size > 0) {
-          kick();
+        if (onDone) {
+          onDone();
+        } else if (pendingUnits.size > 0) {
+          if (deferDispatch) scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+          else kick();
         } else if (!running) {
           complete();
         }
@@ -645,11 +834,143 @@ async function launch() {
     }, 200);
   }
 
-  function markUnitFailed(unit: Unit) {
+  // --- Presentation hooks: quiet inline marks (no effect on queueing or extraction) ---
+  const markedUnits = new Set<Unit>();
+
+  function wantsInlineMark(unit: Unit, minChars: number) {
+    if (unit.kind === "attribute" || !(unit.el instanceof HTMLElement)) {
+      return false;
+    }
+    const text = unit.source.replace(/__QY\d+__/g, "").trim();
+    if (INLINE_INTERACTIVE_TAGS.has(unit.el.tagName) && text.length <= 42) {
+      return false;
+    }
+    return text.length >= minChars;
+  }
+
+  function clearMark(unit: Unit) {
+    if (!unit.mark) return;
+    unit.mark.remove();
+    unit.mark = undefined;
+    markedUnits.delete(unit);
+  }
+
+  function clearAllMarks() {
+    for (const u of markedUnits) {
+      u.mark?.remove();
+      u.mark = undefined;
+    }
+    markedUnits.clear();
+  }
+
+  function showPendingMark(unit: Unit) {
+    if (unit.mark || !wantsInlineMark(unit, 12)) return;
+    const mark = createPendingMark();
+    placeMark(mark, unit.el, unit.anchorNode, unit.kind === "inline-run");
+    unit.mark = mark;
+    markedUnits.add(unit);
+  }
+
+  function openManagerWithFeedback(route = "") {
+    void send("OPEN_MANAGER", { route })
+      .then((res: any) => {
+        if (res && res.ok === false) {
+          const code = res.errorCode || "manager_window_unavailable";
+          const resolved = resolveError(code, overlay.getLang());
+          updateProgress(
+            shortErrorTitle(code, overlay.getLang()),
+            resolved.message,
+            "error",
+            true,
+            resolved.action?.label,
+            resolved.action
+              ? () => runErrorAction(resolved.action)
+              : undefined,
+          );
+        }
+      })
+      .catch((err) => {
+        const resolved = resolveError(err, overlay.getLang());
+        updateProgress(
+          shortErrorTitle(err, overlay.getLang()),
+          resolved.message,
+          "error",
+          true,
+        );
+      });
+  }
+
+  function runErrorAction(
+    action: { kind: "open-settings" | "open-manager" | "reload-page"; route?: string } | undefined,
+  ) {
+    if (action?.kind === "reload-page") {
+      window.location.reload();
+      return;
+    }
+    if (action?.kind === "open-settings") {
+      void send("OPEN_SETTINGS", {
+        section: action.route || "manager",
+      }).catch(() => {});
+    } else {
+      openManagerWithFeedback(action?.route || "");
+    }
+  }
+
+  function showErrorMark(unit: Unit) {
+    clearMark(unit);
+    if (!unit.isConnected() || !wantsInlineMark(unit, 2)) return;
+    const isEn = overlay.getLang() === "en";
+    const mark = createErrorMark(
+      isEn ? "Not translated — show why" : "这段未译出，点开查看原因",
+      (anchor) => {
+        const resolved = resolveError(
+          unit.errorCode || "TRANSLATION_FAILED",
+          overlay.getLang(),
+        );
+        overlay.showErrorDetails({
+          rect: anchor.getBoundingClientRect(),
+          message: resolved.message,
+          code: resolved.code,
+          actionLabel: resolved.action?.label,
+          onAction: resolved.action
+            ? () => runErrorAction(resolved.action)
+            : undefined,
+          onRetry: () => retryUnit(unit),
+        });
+      },
+    );
+    placeMark(mark, unit.el, unit.anchorNode, unit.kind === "inline-run");
+    unit.mark = mark;
+    markedUnits.add(unit);
+  }
+
+  function retryUnit(unit: Unit) {
+    if (!unit.failed) return;
+    clearMark(unit);
+    unit.failed = false;
+    unit.errorCode = undefined;
+    unit.dispatched = false;
+    failedCount = Math.max(0, failedCount - 1);
+    if (!active) {
+      void start(mode, undefined, true);
+      return;
+    }
+    enqueueUnit(unit, true);
+    updateProgress(
+      overlay.getLang() === "en" ? "Retrying paragraph…" : "正在重试这段…",
+      "",
+      "neutral",
+    );
+    scheduleDispatch();
+  }
+
+  function markUnitFailed(unit: Unit, code = "TRANSLATION_FAILED") {
+    unit.errorCode = code;
     if (!unit.failed) {
       unit.failed = true;
       failedCount++;
     }
+    showErrorMark(unit);
   }
 
   function renderUnit(
@@ -657,6 +978,7 @@ async function launch() {
     value: string | null | undefined,
     version: number,
     t: Trace,
+    origin?: TranslationOrigin,
   ): boolean {
     const start = performance.now();
     if (
@@ -671,17 +993,23 @@ async function launch() {
     }
 
     if (!validTranslation(unit.source, value)) {
-      markUnitFailed(unit);
+      markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
 
     const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
-    const memKey = `${targetLangAttr}\x00${normalizeSource(unit.source)}`;
+    const memKey = memKeyFor(unit.source);
     pageMemory.set(memKey, value, unit.source.length + value.length + 64);
+    if (origin && origin.kind !== "memory") {
+      originMemory.set(memKey, origin, 128);
+    }
+    unit.origin =
+      origin?.kind === "memory" ? originMemory.get(memKey) || origin : origin;
 
     if (unit.kind === "attribute" && unit.attrName) {
       const cleanVal = value.replace(/__QY\d+__/g, "").trim();
       unit.el.setAttribute(unit.attrName, cleanVal);
+      clearMark(unit);
       if (unit.translation === undefined) renderedCount++;
       unit.translation = value;
       unit.failed = false;
@@ -689,18 +1017,14 @@ async function launch() {
     }
 
     const tokens = unit.parts.map((p) => p.token);
-    const matches =
-      unit.parts.length === 1 && tokens[0] === ""
-        ? [{ index: 0, 0: "" }]
-        : [...value.matchAll(/__QY\d+__/g)];
-    if (
-      matches.length !== tokens.length ||
-      matches.some((m, i) => m[0] !== tokens[i])
-    ) {
-      markUnitFailed(unit);
+    const slices = extractTokenSlices(tokens, value);
+    if (!slices) {
+      markUnitFailed(unit, "INVALID_TRANSLATION");
       return false;
     }
 
+    clearMark(unit);
+    unit.errorCode = undefined;
     unit.annotation?.remove();
     unit.annotation = undefined;
     if (unit.translation === undefined) renderedCount++;
@@ -712,11 +1036,10 @@ async function launch() {
     unit.showingOriginal = false;
 
     if (mode === "chinese") {
+      // 按译文里的出现顺序依次填回各文本节点：语序调换时保证读起来的顺序正确，
+      // 代价是行内样式可能落到相邻词上；按占位符名回填会把语义读反。
       unit.parts.forEach((p, i) => {
-        const text = value.slice(
-          matches[i].index! + tokens[i].length,
-          i + 1 < matches.length ? matches[i + 1].index : undefined,
-        );
+        const text = slices[i]?.text ?? "";
         p.current = text;
         p.node.data = text;
       });
@@ -741,39 +1064,74 @@ async function launch() {
             tag === "BUTTON" ||
             tag === "LABEL"));
 
-      const annotation = document.createElement("span");
-      annotation.dataset.qingyi = "translation";
-      annotation.setAttribute("translate", "no");
-      annotation.setAttribute("lang", targetLangAttr);
+      // A segment the manager kept as written (terms, identifiers) needs no second copy under it.
+      if (cleanText !== unit.source.replace(/__QY\d+__/g, "").trim()) {
+        const annotation = document.createElement("span");
+        annotation.dataset.qingyi = "translation";
+        annotation.setAttribute("translate", "no");
+        annotation.setAttribute("lang", targetLangAttr);
 
-      if (
-        isInlineControl &&
-        unit.kind === "element" &&
-        (tag === "BUTTON" || tag === "A") &&
-        unit.source.length <= 28
-      ) {
-        annotation.style.cssText =
-          "display:inline;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.88);margin-inline-start:var(--qingyi-translation-inset, 5px);";
-        annotation.textContent = `· ${cleanText}`;
-      } else if (unit.kind === "inline-run") {
-        annotation.style.cssText =
-          "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
-        annotation.textContent = cleanText;
-      } else {
-        annotation.style.cssText =
-          "display:block;color:inherit;font:inherit;opacity:var(--qingyi-translation-opacity, 0.92);margin-block-start:var(--qingyi-translation-gap, 3px);border-inline-start:var(--qingyi-translation-stroke, 3px) solid currentColor;padding-inline-start:var(--qingyi-translation-inset, 7px);";
-        annotation.textContent = cleanText;
-      }
+        const csDisplay = (() => {
+          try {
+            return getComputedStyle(unit.el).display;
+          } catch {
+            return "";
+          }
+        })();
+        const isFlexOrGrid = /(^|-)flex$|(^|-)grid$/.test(csDisplay);
 
-      if (
-        unit.kind === "inline-run" &&
-        unit.anchorNode?.parentNode === unit.el
-      ) {
-        unit.el.insertBefore(annotation, unit.anchorNode.nextSibling);
-      } else {
-        unit.el.append(annotation);
+        if (
+          isInlineControl &&
+          unit.kind === "element" &&
+          (tag === "BUTTON" || tag === "A") &&
+          unit.source.length <= 28
+        ) {
+          annotation.style.cssText = ANNOTATION_INLINE_CSS;
+          annotation.textContent = `· ${cleanText}`;
+        } else if (unit.kind === "inline-run") {
+          annotation.style.cssText = isFlexOrGrid
+            ? ANNOTATION_INLINE_CSS
+            : ANNOTATION_RUN_CSS;
+          annotation.textContent = cleanText;
+        } else if (isFlexOrGrid) {
+          // Avoid disrupting flex/grid item alignment when the unit itself is a flex/grid container (E-05).
+          annotation.style.cssText =
+            csDisplay.includes("grid")
+              ? ANNOTATION_BLOCK_CSS + "grid-column:1 / -1;"
+              : ANNOTATION_INLINE_CSS;
+          annotation.textContent = cleanText;
+        } else {
+          annotation.style.cssText = ANNOTATION_BLOCK_CSS;
+          annotation.textContent = cleanText;
+        }
+
+        if (unit.kind === "inline-run" && isFlexOrGrid) {
+          // Find the inline element wrapping the last text part so the flex/grid parent keeps its child count (E-05).
+          const lastPartEl = unit.parts[unit.parts.length - 1]?.node.parentElement;
+          let targetChild: Element | null = lastPartEl || null;
+          while (targetChild && targetChild.parentNode !== unit.el) {
+            targetChild = targetChild.parentElement;
+          }
+          if (targetChild) {
+            targetChild.append(annotation);
+          } else if (
+            unit.anchorNode instanceof Element &&
+            unit.anchorNode.parentNode === unit.el
+          ) {
+            unit.anchorNode.append(annotation);
+          } else {
+            unit.el.append(annotation);
+          }
+        } else if (
+          unit.kind === "inline-run" &&
+          unit.anchorNode?.parentNode === unit.el
+        ) {
+          unit.el.insertBefore(annotation, unit.anchorNode.nextSibling);
+        } else {
+          unit.el.append(annotation);
+        }
+        unit.annotation = annotation;
       }
-      unit.annotation = annotation;
     }
 
     emit(childTrace(t), "render.end", {
@@ -801,8 +1159,8 @@ async function launch() {
           ? `Finished · ${failedCount} segment(s) incomplete`
           : `已完成 · ${failedCount} 段未译出`,
         isEn
-          ? "Right-click and translate again to retry remaining segments"
-          : "右键再次翻译将直接复用缓存并重试未完成段落",
+          ? "Click the red dot after a paragraph to see why and retry"
+          : "点段落末尾的红点可查看原因并重试",
         "warning",
       );
     } else if (unitLimitReached) {
@@ -837,24 +1195,50 @@ async function launch() {
   function kick() {
     if (!active || !trace || pendingUnits.size === 0) return;
 
-    const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
+    const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+    if (retryWait > 0) {
+      scheduleRetryAfter(retryWait, generation);
+      return;
+    }
+
     const readyForRpc: Unit[] = [];
 
-    // 1. Instant in-page memory cache reuse (mode switches / re-translate)
+    // 1. Instant in-page memory cache reuse & in-flight source singleflight deduplication
     for (const u of Array.from(pendingUnits)) {
       pendingUnits.delete(u);
       if (!u.isConnected()) {
         removeUnitAccounting(u);
         continue;
       }
+      // ADR 0013: skip elements whose entire content is verbatim fenced code block(s).
+      const rebuiltUnit = rebuildParagraphs(u.source);
+      if (rebuiltUnit.length > 0 && rebuiltUnit.every((p) => p.verbatim)) {
+        u.dispatched = true;
+        continue;
+      }
       u.priority = computeViewportPriority(u.el);
-      const memKey = `${targetLangAttr}\x00${normalizeSource(u.source)}`;
+      const memKey = memKeyFor(u.source);
       const memHit = pageMemory.get(memKey);
-      if (memHit && renderUnit(u, memHit, u.version, trace)) {
+      if (
+        memHit &&
+        renderUnit(u, memHit, u.version, trace, { kind: "memory" })
+      ) {
         hits++;
         continue;
       }
+      const inflight = inFlightBySource.get(memKey);
+      if (inflight) {
+        u.dispatched = true;
+        showPendingMark(u);
+        inflight.waiters.push({ unit: u, version: u.version, trace });
+        if (u.priority < inflight.primary.priority) {
+          inflight.primary.priority = u.priority;
+        }
+        continue;
+      }
       u.dispatched = true;
+      showPendingMark(u);
+      inFlightBySource.set(memKey, { primary: u, waiters: [] });
       readyForRpc.push(u);
     }
 
@@ -869,6 +1253,7 @@ async function launch() {
 
     for (let offset = 0; offset < readyForRpc.length; offset += 256) {
       const batch = readyForRpc.slice(offset, offset + 256);
+      const batchMemKeys = batch.map((u) => memKeyFor(u.source));
       const versions = batch.map((u) => u.version);
       const token = generation;
       const batchTrace = childTrace(trace, { batchId: crypto.randomUUID() });
@@ -888,8 +1273,10 @@ async function launch() {
         const misses: { unitIdx: number }[] = [];
         batch.forEach((u, idx) => {
           const val = cached.translations?.[idx];
-          if (val && renderUnit(u, val, versions[idx], batchTrace)) {
+          const origin = originFromLookupSource(cached.sources?.[idx]);
+          if (val && renderUnit(u, val, versions[idx], batchTrace, origin)) {
             hits++;
+            fanoutInFlightSuccess(batchMemKeys[idx], val, origin);
           } else {
             misses.push({ unitIdx: idx });
           }
@@ -909,28 +1296,99 @@ async function launch() {
           if (token !== generation) return;
           const code =
             err instanceof Error ? err.message : "TRANSLATION_FAILED";
-          if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+
+          if (code === "EXTENSION_RELOADED") {
+            for (const mk of batchMemKeys) releaseInFlight(mk);
             for (const u of batch) {
               if (u.translation === undefined) {
                 u.dispatched = false;
-                pendingUnits.add(u);
+                clearMark(u);
               }
             }
-            setTimeout(() => {
-              if (token === generation && active) kick();
-            }, 350);
+            pause("error", "EXTENSION_RELOADED");
             return;
           }
-          for (const u of batch) {
-            if (u.translation === undefined) u.dispatched = false;
+
+          if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id && !expectedReload) {
+            const retryable: Unit[] = [];
+            let maxAttempt = 0;
+            batch.forEach((u, idx) => {
+              if (u.translation !== undefined) {
+                releaseInFlight(batchMemKeys[idx]);
+                return;
+              }
+              const prev = u.disconnectRetries ?? 0;
+              if (shouldRetryDisconnect(prev)) {
+                u.disconnectRetries = prev + 1;
+                maxAttempt = Math.max(maxAttempt, u.disconnectRetries);
+                u.dispatched = false;
+                pendingUnits.add(u);
+                retryable.push(u);
+                fanoutInFlightFailure(batchMemKeys[idx], "RETRY_WAIT");
+              } else {
+                markUnitFailed(u, "EXTENSION_DISCONNECTED");
+                fanoutInFlightFailure(batchMemKeys[idx], "EXTENSION_DISCONNECTED");
+              }
+            });
+            if (retryable.length > 0) {
+              scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+            } else {
+              updateProgress();
+            }
+            return;
           }
-          pause("error", code);
+
+          if (isFatalPageError(code)) {
+            for (const mk of batchMemKeys) releaseInFlight(mk);
+            for (const u of batch) {
+              if (u.translation === undefined) {
+                u.dispatched = false;
+                clearMark(u);
+              }
+            }
+            pause("error", code);
+            return;
+          }
+
+          // Non-fatal per-batch LOOKUP errors (timeout, single-batch 5xx, transient stream error)
+          // must NOT pause() the whole page and kill healthy sibling batches.
+          let maxAttempt = 0;
+          batch.forEach((u, idx) => {
+            if (u.translation !== undefined) {
+              releaseInFlight(batchMemKeys[idx]);
+              return;
+            }
+            const prev = u.lookupRetries ?? 0;
+            if (prev < MAX_LOOKUP_TRANSIENT_RETRIES) {
+              u.lookupRetries = prev + 1;
+              maxAttempt = Math.max(maxAttempt, u.lookupRetries);
+              u.dispatched = false;
+              pendingUnits.add(u);
+              fanoutInFlightFailure(batchMemKeys[idx], "RETRY_WAIT");
+            } else {
+              markUnitFailed(u, code);
+              fanoutInFlightFailure(batchMemKeys[idx], code);
+            }
+          });
+          if (maxAttempt > 0) {
+            scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+          } else {
+            updateProgress();
+          }
         })
         .finally(() => {
           running = Math.max(0, running - 1);
           if (active && token === generation) {
-            if (pendingUnits.size > 0) kick();
-            else complete();
+            if (pendingUnits.size > 0) {
+              const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+              if (retryWait > 0) {
+                scheduleRetryAfter(retryWait, token);
+              } else {
+                scheduleDispatch(0);
+              }
+            } else {
+              complete();
+            }
           }
         });
     }
@@ -939,25 +1397,17 @@ async function launch() {
   // Text waiting for the model is sent a window at a time, so what the reader scrolls to never sits behind the whole page.
   function pumpModelQueue() {
     if (!active || !trace || modelQueue.size === 0) return;
-    const picked: { u: Unit; p: number }[] = [];
-    const rest: { u: Unit; p: number }[] = [];
-    for (const u of modelQueue.keys()) {
-      if (!u.isConnected()) {
-        modelQueue.delete(u);
-        removeUnitAccounting(u);
-        continue;
-      }
-      const p = pageForeground ? computeViewportPriority(u.el) : 3;
-      if (p === 0 && picked.length < 256) picked.push({ u, p });
-      else rest.push({ u, p });
-    }
-    if (queuedUnits.size + picked.length <= MODEL_REFILL) {
-      rest.sort((a, b) => a.p - b.p);
-      const room = Math.min(
-        MODEL_WINDOW - queuedUnits.size - picked.length,
-        256 - picked.length,
-      );
-      picked.push(...rest.slice(0, Math.max(0, room)));
+    const { picked, disconnected } = pickModelWindow({
+      queue: modelQueue.keys(),
+      queuedCount: queuedUnits.size,
+      getPriority: (u) => (pageForeground ? computeViewportPriority(u.el) : 3),
+      isConnected: (u) => u.isConnected(),
+      windowSize: MODEL_WINDOW,
+      refillAt: MODEL_REFILL,
+    });
+    for (const u of disconnected) {
+      modelQueue.delete(u);
+      removeUnitAccounting(u);
     }
     if (picked.length) streamUnits(picked);
   }
@@ -990,25 +1440,52 @@ async function launch() {
     streamHandlers.set(streamId, (ev: StreamEvent) => {
       if (token !== generation) return;
       if (ev.type === "stage") {
-        if (ev.stage === "berth_waking" || ev.state === "waking") {
-          updateProgress(
-            isEn ? "Berth is waking mistral…" : "Berth 正在唤醒 mistral…",
-            isEn
-              ? "Auto-retrying for up to 90 seconds"
-              : "正在退避重试，最长等待 90 秒",
-            "neutral",
-          );
-          return;
-        }
-        updateProgress(
-          isEn ? "Loading local model…" : "本地模型加载权重中…",
+        const baseHint =
           ev.stage === "loading_weights"
             ? isEn
               ? "Reading GGUF / safetensors into device memory"
               : "正在载入模型权重至显存/内存"
-            : "",
+            : "";
+        const timingParts: string[] = [];
+        if (typeof ev.elapsed_ms === "number" && ev.elapsed_ms >= 0) {
+          timingParts.push(
+            isEn
+              ? `elapsed ${(ev.elapsed_ms / 1000).toFixed(1)}s`
+              : `已等待 ${(ev.elapsed_ms / 1000).toFixed(1)}s`,
+          );
+        }
+        if (typeof ev.estimated_ms === "number" && ev.estimated_ms > 0) {
+          timingParts.push(
+            isEn
+              ? `est. ${(ev.estimated_ms / 1000).toFixed(0)}s`
+              : `预计 ${(ev.estimated_ms / 1000).toFixed(0)}s`,
+          );
+        }
+        const hint = [baseHint, timingParts.join(" · ")].filter(Boolean).join(" · ");
+        updateProgress(
+          isEn ? "Loading local model…" : "本地模型加载权重中…",
+          hint,
           "neutral",
         );
+        return;
+      }
+      if (ev.type === "cancelled" || ev.type === "failed") {
+        const code = ev.type === "failed" ? ev.error || "translation_failed" : "CANCELLED";
+        for (const { u } of picked) {
+          if (u.translation === undefined && !u.failed && u.isConnected()) {
+            leaveManagerQueue(u);
+            const mk = memKeyFor(u.source);
+            if (ev.type === "failed") {
+              markUnitFailed(u, code);
+              fanoutInFlightFailure(mk, code);
+            } else {
+              releaseInFlight(mk);
+              u.dispatched = false;
+              clearMark(u);
+            }
+          }
+        }
+        updateProgress();
         return;
       }
       if (ev.type === "segment") {
@@ -1016,20 +1493,33 @@ async function launch() {
         if (!u) return;
         runtimeLoading = false;
         leaveManagerQueue(u);
+        const mk = memKeyFor(u.source);
         if (ev.translation) {
-          renderUnit(u, ev.translation, versions[ev.index], streamTrace);
+          const origin = originFromSegment(ev);
+          renderUnit(u, ev.translation, versions[ev.index], streamTrace, origin);
+          fanoutInFlightSuccess(mk, ev.translation, origin);
           updateProgress(
             isEn ? "Translating…" : "正在逐段回填…",
             "",
             "neutral",
           );
         } else {
-          const code = ev.error || "TRANSLATION_FAILED";
-          if (FATAL_PAGE_ERRORS.has(code)) {
+          const code = ev.error || "translation_failed";
+          if (isFatalPageError(code)) {
+            // Cancel stream immediately on fatal errors instead of waiting for the batch to finish (E-12).
             fatalError = code;
-          } else {
-            markUnitFailed(u);
+            for (const { u: item } of picked) {
+              releaseInFlight(memKeyFor(item.source));
+              if (item.translation === undefined) {
+                item.dispatched = false;
+                clearMark(item);
+              }
+            }
+            pause("error", code);
+            return;
           }
+          markUnitFailed(u, code);
+          fanoutInFlightFailure(mk, code);
           updateProgress();
         }
         if (queuedUnits.size <= MODEL_REFILL) pumpModelQueue();
@@ -1048,25 +1538,57 @@ async function launch() {
       trace: streamTrace,
     })
       .then(() => {
-        if (fatalError) throw new Error(fatalError);
+        if (token !== generation || fatalError) return;
+        // Clear pending placeholders and mark any segment that never received a result as failed (E-12).
+        for (const { u } of picked) {
+          if (u.translation === undefined && !u.failed && u.isConnected()) {
+            leaveManagerQueue(u);
+            markUnitFailed(u, "STREAM_INTERRUPTED");
+            fanoutInFlightFailure(memKeyFor(u.source), "STREAM_INTERRUPTED");
+          } else {
+            releaseInFlight(memKeyFor(u.source));
+          }
+        }
+        updateProgress();
       })
       .catch((err) => {
-        if (token !== generation) return;
-        const code = err instanceof Error ? err.message : "TRANSLATION_FAILED";
-        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id) {
+        if (token !== generation || fatalError) return;
+        const code = err instanceof Error ? err.message : "translation_failed";
+        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id && !expectedReload) {
+          const retryable: Unit[] = [];
+          let maxAttempt = 0;
           for (const { u } of picked) {
-            if (u.translation === undefined) {
+            const mk = memKeyFor(u.source);
+            if (u.translation !== undefined) {
+              releaseInFlight(mk);
+              continue;
+            }
+            const prev = u.disconnectRetries ?? 0;
+            if (shouldRetryDisconnect(prev)) {
+              u.disconnectRetries = prev + 1;
+              maxAttempt = Math.max(maxAttempt, u.disconnectRetries);
               u.dispatched = false;
               pendingUnits.add(u);
+              retryable.push(u);
+              fanoutInFlightFailure(mk, "RETRY_WAIT");
+            } else {
+              markUnitFailed(u, "EXTENSION_DISCONNECTED");
+              fanoutInFlightFailure(mk, "EXTENSION_DISCONNECTED");
             }
           }
-          setTimeout(() => {
-            if (token === generation && active) kick();
-          }, 350);
+          if (retryable.length > 0) {
+            scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
+          } else {
+            updateProgress();
+          }
           return;
         }
         for (const { u } of picked) {
-          if (u.translation === undefined) u.dispatched = false;
+          releaseInFlight(memKeyFor(u.source));
+          if (u.translation === undefined) {
+            u.dispatched = false;
+            clearMark(u);
+          }
         }
         pause("error", code);
       })
@@ -1077,7 +1599,14 @@ async function launch() {
         }
         running = Math.max(0, running - 1);
         if (active && token === generation) {
-          if (pendingUnits.size > 0) kick();
+          if (pendingUnits.size > 0) {
+            const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
+            if (retryWait > 0) {
+              scheduleRetryAfter(retryWait, token);
+            } else {
+              scheduleDispatch(0);
+            }
+          }
           pumpModelQueue();
           complete();
         }
@@ -1112,29 +1641,24 @@ async function launch() {
         if (m.type === "childList") {
           for (const n of Array.from(m.addedNodes)) {
             if (n.nodeType === 3 && n.textContent?.trim()) {
-              dirtyRoots.add(targetEl);
+              addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
             } else if (n instanceof Element && !n.matches("[data-qingyi]")) {
-              dirtyRoots.add(n);
+              addBoundedDirtyRoot(dirtyRoots, n, MAX_DIRTY_ROOTS);
             }
           }
         } else if (m.type === "attributes") {
-          dirtyRoots.add(targetEl);
+          addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
         } else if (m.type === "characterData") {
-          const existingList = unitsByElement.get(targetEl);
-          if (
-            !existingList ||
-            existingList.some((u) =>
-              u.parts.some(
-                (p) => p.node === m.target && p.node.data !== p.current,
-              ),
-            )
-          ) {
-            dirtyRoots.add(targetEl);
+          const textNode = m.target as Text;
+          const ownPart = textPartsByNode.get(textNode);
+          if (ownPart && ownPart.node.data === ownPart.current) {
+            continue;
           }
+          addBoundedDirtyRoot(dirtyRoots, targetEl, MAX_DIRTY_ROOTS);
         }
       }
       if (dirtyRoots.size && !scanTimer) {
-        scanTimer = setTimeout(drainDirtyRoots, 160);
+        scanTimer = setTimeout(drainDirtyRoots, DIRTY_DISPATCH_DEBOUNCE_MS);
       }
     });
     observeRoot(document.documentElement);
@@ -1146,13 +1670,32 @@ async function launch() {
       dirtyRoots.clear();
       return;
     }
-    const budget = performance.now() + 8;
-    while (dirtyRoots.size && performance.now() < budget) {
-      const root = dirtyRoots.values().next().value!;
-      dirtyRoots.delete(root);
-      scan(root);
+    const deduped = dedupeAncestorRoots(dirtyRoots);
+    dirtyRoots.clear();
+    if (!deduped.length) return;
+
+    const batch = deduped.slice(0, 64);
+    for (let i = 64; i < deduped.length; i++) {
+      addBoundedDirtyRoot(dirtyRoots, deduped[i], MAX_DIRTY_ROOTS);
     }
-    if (dirtyRoots.size) scanTimer = setTimeout(drainDirtyRoots, 50);
+
+    let remaining = batch.length;
+    const onRootDone = () => {
+      remaining--;
+      if (remaining > 0) return;
+      if (dirtyRoots.size && !scanTimer) {
+        scanTimer = setTimeout(drainDirtyRoots, 50);
+      }
+      if (pendingUnits.size > 0) {
+        scheduleDispatch(DIRTY_DISPATCH_DEBOUNCE_MS);
+      } else if (!running && !scanning) {
+        complete();
+      }
+    };
+
+    for (const root of batch) {
+      scan(root, false, true, onRootDone);
+    }
   }
 
   function pause(
@@ -1176,9 +1719,15 @@ async function launch() {
     }
     active = false;
     generation++;
+    // Pending placeholders belong to this run; failed dots stay so the reason remains reachable.
+    for (const u of Array.from(markedUnits)) {
+      if (!u.failed) clearMark(u);
+    }
+    overlay.hideHoverCard(true);
     pendingUnits.clear();
     modelQueue.clear();
     queuedUnits.clear();
+    inFlightBySource.clear();
     dirtyRoots.clear();
     streamHandlers.clear();
     observer?.disconnect();
@@ -1188,6 +1737,9 @@ async function launch() {
     scanTimer = undefined;
     clearTimeout(dispatchTimer);
     dispatchTimer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    retryNotBefore = 0;
 
     if (kind === "restart" || kind === "navigation") return;
 
@@ -1209,10 +1761,10 @@ async function launch() {
     if (kind === "error" && errorCode) {
       if (errorCode === "MANAGER_OFFLINE") {
         updateProgress(
-          isEn ? "mistral Service Unavailable" : "mistral 服务未响应",
+          isEn ? "mistral Manager Not Running" : "mistral 管理器未运行",
           isEn
-            ? "Confirm Berth is running"
-            : "请确认 Berth 正在运行",
+            ? "Launch mistral desktop app to enable translation"
+            : "请先打开桌面上的 mistral 管理器后再翻译网页",
           "warning",
           true,
           isEn ? "Open Connection Guide" : "打开连接说明",
@@ -1248,34 +1800,29 @@ async function launch() {
         );
         return;
       }
-      if (errorCode === "DAILY_QUOTA_REACHED") {
-        const resolved = resolveError(errorCode, overlay.getLang());
-        updateProgress(
-          isEn ? "Daily cloud limit reached" : "已达今日云端上限",
-          resolved.message,
-          "warning",
-          true,
-          isEn ? "Open mistral" : "打开管理器",
-          () => {
-            void send("OPEN_MANAGER", { route: "updates" }).catch(() => {});
-          },
-        );
-        return;
-      }
       const resolved = resolveError(errorCode, overlay.getLang());
+      const action = resolved.action;
       updateProgress(
+        shortErrorTitle(errorCode, overlay.getLang()),
         resolved.message,
-        "",
         resolved.isCancelled ? "neutral" : "error",
         !resolved.isCancelled,
         !resolved.isCancelled
-          ? isEn
-            ? "Open mistral"
-            : "打开管理器排查"
+          ? action?.label || (isEn ? "Open mistral" : "打开管理器排查")
           : undefined,
         !resolved.isCancelled
           ? () => {
-              void send("OPEN_MANAGER", {}).catch(() => {});
+              if (action?.kind === "reload-page") {
+                window.location.reload();
+                return;
+              }
+              if (action?.kind === "open-settings") {
+                void send("OPEN_SETTINGS", {
+                  section: action.route || "manager",
+                }).catch(() => {});
+              } else {
+                openManagerWithFeedback(action?.route || "");
+              }
             }
           : undefined,
       );
@@ -1285,6 +1832,7 @@ async function launch() {
   }
 
   function restoreAll() {
+    clearAllMarks();
     for (const u of allUnits) {
       restoreUnit(u);
       if (
@@ -1303,6 +1851,7 @@ async function launch() {
     nextMode: string,
     provided?: Trace,
     userInitiated = false,
+    skipInitialScan = false,
   ): Promise<void> {
     startQueue = startQueue
       .catch(() => {})
@@ -1310,6 +1859,7 @@ async function launch() {
         if (active) pause("restart");
         restoreAll();
         info = await send("PUBLIC");
+        syncRouteMemory();
         if (info.never && !userInitiated) return;
 
         overlay.setTheme(info.theme || "system");
@@ -1334,18 +1884,21 @@ async function launch() {
         allUnits.clear();
         pendingUnits.clear();
         unitsByElement = new WeakMap();
+        textPartsByNode = new WeakMap();
 
         emit(trace, "operation.start", { outcome: "started" });
-        watchDom();
-        const scanRoot = info.siteRule?.articleOnly
-          ? detectMainArticleRoot(document)
-          : document.body;
-        if (scanRoot) scan(scanRoot);
-        updateProgress(
-          overlay.getLang() === "en" ? "Scanning page" : "正在扫描页面",
-          "",
-          "neutral",
-        );
+        if (!skipInitialScan) {
+          watchDom();
+          const scanRoot = info.siteRule?.articleOnly
+            ? detectMainArticleRoot(document)
+            : document.body;
+          if (scanRoot) scan(scanRoot, false, false);
+          updateProgress(
+            overlay.getLang() === "en" ? "Scanning page" : "正在扫描页面",
+            "",
+            "neutral",
+          );
+        }
       });
     return startQueue;
   }
@@ -1360,9 +1913,8 @@ async function launch() {
 
   async function translateSelectedArea(elements: Element[]) {
     if (!active) {
-      await start(info.mode || "bilingual", undefined, true);
-      pendingUnits.clear();
-      for (const u of allUnits) u.dispatched = true;
+      // Skip initial full-page scan so area selection never accidentally translates the whole page (E-13).
+      await start(info.mode || "bilingual", undefined, true, true);
     }
     for (const el of elements) {
       const list = unitsByElement.get(el) || [];
@@ -1385,18 +1937,30 @@ async function launch() {
     const rebuilt = rebuildParagraphs(baseInput, {
       preserveLineBreaks: sessionState.preserveLineBreaks,
     });
-    const sources = rebuilt.map((p) => p.merged).filter(Boolean);
-    if (!sources.length) return;
+    const items = rebuilt.filter((p) => p.merged.length > 0);
+    if (!items.length) return;
+
+    const sources = items.map((p) => p.merged);
+    const lookupIndices: number[] = [];
+    const outTexts: string[] = new Array(items.length).fill("");
+    items.forEach((p, idx) => {
+      if (p.verbatim) {
+        outTexts[idx] = p.merged;
+      } else {
+        lookupIndices.push(idx);
+      }
+    });
 
     const joinedSource = sources.join(
       sessionState.preserveLineBreaks ? "\n" : "\n\n",
     );
+    const joiner = sessionState.preserveLineBreaks ? "\n" : "\n\n";
     const hasLineBreaks = /\r|\n/.test(sessionState.rawText);
 
     const commonCallbacks = {
       hasLineBreaks,
       preserveLineBreaks: sessionState.preserveLineBreaks,
-      canSaveRevision: sources.length === 1,
+      canSaveRevision: items.length === 1 && lookupIndices.length === 1,
       onTogglePreserveLines: (next: boolean) => {
         void runSelectionSession({
           ...sessionState,
@@ -1412,6 +1976,17 @@ async function launch() {
       },
     };
 
+    if (lookupIndices.length === 0) {
+      overlay.showSelectionPopover({
+        rect: sessionState.rect,
+        source: joinedSource,
+        translation: outTexts.join(joiner),
+        origin: describeOrigin({ kind: "verbatim" }, overlay.getLang()),
+        ...commonCallbacks,
+      });
+      return;
+    }
+
     overlay.showSelectionPopover({
       rect: sessionState.rect,
       source: joinedSource,
@@ -1422,27 +1997,30 @@ async function launch() {
     const t = newTrace();
     try {
       const srcLang = document.documentElement.lang || "auto";
+      const lookupSources = lookupIndices.map((idx) => items[idx].merged);
       const cached = await send("LOOKUP", {
-        sources,
+        sources: lookupSources,
         sourceLang: srcLang,
         trace: t,
       });
-      const outTexts: string[] = new Array(sources.length).fill("");
       const missingIdx: number[] = [];
-      let usedChannel: "local" | "cloud" | "cache" = "cache";
+      let usedOrigin: TranslationOrigin = originFromLookupSource(
+        cached.sources?.find((x: string) => x && x !== "miss"),
+      );
 
-      sources.forEach((_, idx) => {
-        const hit = cached.translations?.[idx];
+      lookupIndices.forEach((origIdx, k) => {
+        const hit = cached.translations?.[k];
         if (hit) {
-          outTexts[idx] = hit;
+          outTexts[origIdx] = hit;
         } else {
-          missingIdx.push(idx);
+          missingIdx.push(origIdx);
         }
       });
 
+      let partialFailed = 0;
       if (missingIdx.length > 0) {
         const res = await send("TRANSLATE", {
-          sources: missingIdx.map((i) => sources[i]),
+          sources: missingIdx.map((i) => items[i].merged),
           sourceLang: srcLang,
           priority: 0,
           trace: t,
@@ -1450,20 +2028,36 @@ async function launch() {
         missingIdx.forEach((origIdx, j) => {
           const tr = res.translations?.[j];
           if (!tr) {
-            throw new Error(res.errors?.[j] || "TRANSLATION_FAILED");
+            partialFailed++;
+            const segErr = resolveError(
+              res.errors?.[j] || "translation_failed",
+              overlay.getLang(),
+            );
+            outTexts[origIdx] =
+              overlay.getLang() === "en"
+                ? `[Failed: ${segErr.message}]`
+                : `[未译出：${segErr.message}]`;
+            return;
           }
           outTexts[origIdx] = tr;
-          const ch = res.channels?.[j];
-          if (ch === "local") usedChannel = "local";
-          else if (usedChannel !== "local") usedChannel = "cloud";
+          usedOrigin = originFromSegment({
+            channel: res.channels?.[j],
+            source_kind: res.sourceKinds?.[j],
+            route_id: res.routes?.[j]?.id,
+            route_label: res.routes?.[j]?.label,
+            model: res.routes?.[j]?.model,
+          });
         });
+        if (partialFailed === lookupIndices.length) {
+          throw new Error(res.errors?.find(Boolean) || "translation_failed");
+        }
       }
 
       overlay.showSelectionPopover({
         rect: sessionState.rect,
         source: joinedSource,
-        translation: outTexts.join("\n\n"),
-        channel: usedChannel,
+        translation: outTexts.join(joiner),
+        origin: describeOrigin(usedOrigin, overlay.getLang()),
         ...commonCallbacks,
       });
     } catch (err) {
@@ -1525,6 +2119,96 @@ async function launch() {
     true,
   );
 
+  // Hover details: original text (translated-only mode) and where the translation came from.
+  let hoverUnit: Unit | undefined;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function originalText(unit: Unit) {
+    const joined = unit.parts.map((p) => p.original).join("");
+    return displaySource(joined || unit.source);
+  }
+
+  function showHoverFor(unit: Unit, pointerY: number) {
+    if (!unit.translation || !unit.isConnected()) return;
+    const anchor = unit.annotation || unit.el;
+    overlay.showHoverCard({
+      rect: anchor.getBoundingClientRect(),
+      pointerY,
+      source: unit.annotation ? undefined : originalText(unit),
+      origin: describeOrigin(unit.origin, overlay.getLang()),
+      onRevise: () =>
+        overlay.showRevisionEditor({
+          rect: unit.el.getBoundingClientRect(),
+          source: unit.source,
+          initialTranslation: unit.translation!,
+          onSaved: (newVal) => {
+            renderUnit(unit, newVal, unit.version, trace || newTrace(), {
+              kind: "revision",
+            });
+          },
+        }),
+    });
+  }
+
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      if (e.pointerType !== "mouse" || e.buttons !== 0 || !allUnits.size) {
+        return;
+      }
+      const target = e.target as Element | null;
+      // Bilingual: only the translation line opens details, so reading the original stays quiet.
+      const inAnnotation = target?.closest?.('[data-qingyi="translation"]');
+      const found = findTranslatedUnitAt(target);
+      const unit =
+        found && (found.annotation ? inAnnotation === found.annotation : true)
+          ? found
+          : undefined;
+      if (unit === hoverUnit) return;
+      hoverUnit = unit;
+      clearTimeout(hoverTimer);
+      if (!unit) {
+        hoverTimer = setTimeout(() => overlay.hideHoverCard(), 220);
+        return;
+      }
+      const y = e.clientY;
+      hoverTimer = setTimeout(() => showHoverFor(unit, y), 480);
+    },
+    { capture: true, passive: true },
+  );
+
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      if (!allUnits.size) return;
+      const found = findTranslatedUnitAt(e.target);
+      if (!found || !found.translation) return;
+      clearTimeout(hoverTimer);
+      hoverUnit = found;
+      const r = found.el.getBoundingClientRect();
+      showHoverFor(found, r.top);
+    },
+    true,
+  );
+
+  addEventListener("keydown", (e) => {
+    if ((e as KeyboardEvent).key === "Escape") {
+      clearTimeout(hoverTimer);
+      hoverUnit = undefined;
+      overlay.hideHoverCard(true);
+    }
+  });
+
+  addEventListener(
+    "scroll",
+    () => {
+      clearTimeout(hoverTimer);
+      hoverUnit = undefined;
+      overlay.hideHoverCard(true);
+    },
+    { capture: true, passive: true },
+  );
+
   function openInlineRevisionForLastTarget() {
     const unit = lastContextUnit;
     if (!unit || !unit.translation) {
@@ -1545,7 +2229,9 @@ async function launch() {
       source: unit.source,
       initialTranslation: unit.translation,
       onSaved: (newVal) => {
-        renderUnit(unit, newVal, unit.version, trace || newTrace());
+        renderUnit(unit, newVal, unit.version, trace || newTrace(), {
+          kind: "revision",
+        });
       },
     });
   }
@@ -1622,23 +2308,30 @@ async function launch() {
       case "config-updated":
         if (active) {
           info = await send("PUBLIC");
+          syncRouteMemory();
           pause("config-updated");
         }
         return;
-      case "notify-waking": {
-        const isEn = overlay.getLang() === "en";
-        updateProgress(
-          isEn ? "Berth is waking mistral…" : "Berth 正在唤醒 mistral…",
-          isEn
-            ? "Auto-retrying for up to 90 seconds"
-            : "正在退避重试，最长等待 90 秒",
-          "neutral",
-        );
+      case "extension-reloading":
+        expectedReload = true;
+        pause("error", "EXTENSION_RELOADED");
         return;
-      }
       case "notify-error":
         if (isTopFrame && m.code) {
           pause("error", m.code);
+        }
+        return;
+      case "notify-temp-never":
+        if (isTopFrame) {
+          const isEn = overlay.getLang() === "en";
+          updateProgress(
+            isEn ? "Temporary translation" : "本次已临时翻译",
+            isEn
+              ? "This site stays in your Never translate list."
+              : "该站点仍保持「永不翻译」规则，下次打开不会自动翻译。",
+            "warning",
+            true,
+          );
         }
         return;
     }

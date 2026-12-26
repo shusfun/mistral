@@ -17,8 +17,7 @@ func (a *App) uiEvents(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Events []UIEvent `json:"events"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32768)
-	if decode(w, r, &body) != nil || len(body.Events) > 100 {
+	if status, _ := decodeStrict(w, r, 32768, &body); status != 0 || len(body.Events) > 100 {
 		fail(w, 400, "invalid_ui_events")
 		return
 	}
@@ -28,6 +27,7 @@ func (a *App) uiEvents(w http.ResponseWriter, r *http.Request) {
 		"native.start": true, "native.end": true,
 		"image.load": true, "image.decode": true, "translation.render": true,
 		"translation.automatic": true, "translation.manual": true,
+		"translation.stream": true, "translation.image": true,
 		"image.preview.render": true,
 	}
 	outcomes := map[string]bool{"started": true, "success": true, "failed": true, "cancelled": true}

@@ -9,18 +9,46 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 )
 
-func (a *App) managerShow(w http.ResponseWriter, _ *http.Request) {
+func (a *App) managerShow(w http.ResponseWriter, r *http.Request) {
 	if a.root().isPluginMode() {
 		fail(w, http.StatusConflict, "plugin_managed_ui")
+		return
+	}
+	var body struct {
+		Route string `json:"route"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+	}
+	route := normalizeManagerRouteAlias(body.Route)
+	if route != "" && !validManagerRoutes[route] {
+		fail(w, 400, "invalid_route")
 		return
 	}
 	a.mu.Lock()
 	d := a.desktop
 	a.mu.Unlock()
 	if d != nil {
-		d.Show()
+		if route != "" {
+			if sr, ok := d.(interface{ ShowRoute(string) }); ok {
+				sr.ShowRoute(route)
+			} else {
+				d.Show()
+			}
+		} else {
+			d.Show()
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "opened": "window"})
+		return
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	if err := a.OpenBrowserRoute(route); err != nil {
+		fail(w, http.StatusServiceUnavailable, "manager_window_unavailable")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "opened": "browser"})
 }
 
 func (a *App) extensionOpenDir(w http.ResponseWriter, _ *http.Request) {
@@ -45,8 +73,8 @@ func (a *App) modelsDelete(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Version string `json:"version"`
 	}
-	if decode(w, r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if err := a.deleteModel(v.ID, v.Version); err != nil {
@@ -54,6 +82,8 @@ func (a *App) modelsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.save()
+	a.root().invalidateTempStorageCache()
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -79,6 +109,7 @@ func (a *App) modelsRollback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 
@@ -88,8 +119,8 @@ func (a *App) runtimeSelect(w http.ResponseWriter, r *http.Request) {
 		Version string `json:"version"`
 		Backend string `json:"backend"`
 	}
-	if decode(w, r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	a.lifecycle.Lock()
@@ -122,6 +153,7 @@ func (a *App) runtimeSelect(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 
@@ -142,6 +174,7 @@ func (a *App) runtimeRollback(w http.ResponseWriter, _ *http.Request) {
 	}
 	a.mu.Unlock()
 	_ = a.save()
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -153,6 +186,7 @@ func (a *App) tokenRotate(w http.ResponseWriter, _ *http.Request) {
 		fail(w, 500, "settings_write_failed")
 		return
 	}
+	a.root().closeHTTPSSE()
 	a.setCookie(w)
 	writeJSON(w, 200, map[string]string{"token": a.token()})
 }
@@ -161,8 +195,8 @@ func (a *App) tasksCancel(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(w, r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": a.cancelOperation(v.ID)})
@@ -186,7 +220,7 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 		models, e := a.catalogModels(ctx, r.URL.Query().Get("repository"), r.URL.Query().Get("refresh") == "1")
 		result <- modelResult{models, e}
 	}()
-	engine, e := a.engineAsset(ctx, backend)
+	engine, resolution, e := a.engineAssetWithResolution(ctx, backend)
 	mr := <-result
 	models, me := mr.models, mr.err
 	errs := map[string]string{}
@@ -196,7 +230,15 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 	if me != nil {
 		errs["models"] = me.Error()
 	}
-	writeJSON(w, 200, map[string]any{"engine": engine, "models": models, "errors": errs})
+	writeJSON(w, 200, map[string]any{
+		"engine":            engine,
+		"models":            models,
+		"errors":            errs,
+		"backend_requested": resolution.Requested,
+		"backend_resolved":  resolution.Resolved,
+		"backend_reason":    resolution.Reason,
+		"backend_gpu":       resolution.GPUName,
+	})
 }
 
 func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
@@ -208,8 +250,8 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		Repository string `json:"repository"`
 		Backend    string `json:"backend"`
 	}
-	if decode(w, r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Kind != "engine" && v.Kind != "model" {
@@ -221,14 +263,11 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 	if v.Backend != "" {
 		backend = v.Backend
 	}
-	for _, op := range a.operations {
-		if (op.Kind == "install" || op.Kind == "update" || op.Kind == "fallback_cpu") && op.State == "running" {
-			a.mu.Unlock()
-			fail(w, 409, "installation_in_progress")
-			return
-		}
-	}
 	a.mu.Unlock()
+	if conflict, ok := a.exclusiveTaskConflict("install"); ok {
+		failTaskConflict(w, conflict)
+		return
+	}
 	trace := r.Header.Get("traceparent")
 	op := a.operation("install", trace, func(ctx context.Context, id string) error {
 		a.changeOp(id, func(o *Operation) {

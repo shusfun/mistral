@@ -37,9 +37,18 @@ func TestDictionarySyncPriorityAndDesktopTranslateRouting(t *testing.T) {
 
 	a.mu.Lock()
 	a.config.AutoStart = false
-	a.config.CloudAPIURL = cloudSrv.URL + "/v1/chat/completions"
-	a.config.CloudAPIKey = "sk-test-cloud"
-	a.config.CloudModel = "Qwen/Qwen3-8B"
+	a.config.Channels = []Channel{{
+		ID:       "ch_test1",
+		Label:    "Test Cloud",
+		Kind:     "llm",
+		Protocol: "openai_chat",
+		BaseURL:  cloudSrv.URL,
+		APIKey:   "sk-test-cloud",
+		Model:    "Qwen/Qwen3-8B",
+		Enabled:  true,
+		Params:   defaultChannelParams(),
+	}}
+	a.config.RouteOrder = []string{"local", "ch_test1"}
 	a.mu.Unlock()
 
 	h := a.Handler()
@@ -304,9 +313,18 @@ func main() {
 	}))
 	defer cloud.Close()
 	a.mu.Lock()
-	a.config.CloudAPIURL = cloud.URL
-	a.config.CloudAPIKey = "test-key"
-	a.config.CloudModel = "test-model"
+	a.config.Channels = []Channel{{
+		ID:       "ch_test2",
+		Label:    "Test Cloud 2",
+		Kind:     "llm",
+		Protocol: "openai_chat",
+		BaseURL:  cloud.URL,
+		APIKey:   "test-key",
+		Model:    "test-model",
+		Enabled:  true,
+		Params:   defaultChannelParams(),
+	}}
+	a.config.RouteOrder = []string{"local", "ch_test2"}
 	a.mu.Unlock()
 	for _, routing := range []string{"local-first", "cloud-only"} {
 		blocked := request(t, a, "POST", "/api/v1/translate", `{"text":"Fresh text","ready_only":true,"routing":"`+routing+`"}`, true)

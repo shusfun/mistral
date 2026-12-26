@@ -1,16 +1,18 @@
 {
   "name": "mistral-web",
-  "version": "0.2.0",
+  "version": "0.2.12",
   "private": true,
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit && node ../scripts/check-line-ratchet.mjs --roots web/src",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --max-old-space-size=8192 --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "preact": "11.2.0"
   },
   "devDependencies": {
+    "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "vite": "^6.2.0"
   }

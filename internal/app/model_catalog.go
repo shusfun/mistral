@@ -8,6 +8,7 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
 	"github.com/shusfun/mistral/internal/safefs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -124,6 +125,11 @@ func (a *App) installModel(ctx context.Context, op string, asset catalog.Asset) 
 	modelPath := root
 	if asset.Format == "gguf" {
 		modelPath = filepath.Join(root, filepath.FromSlash(asset.Files[0].Path))
+		if strings.HasPrefix(asset.ID, "HY-MT") {
+			if _, tokErr := a.downloadHYMTTokenizer(ctx, root); tokErr != nil {
+				slog.Warn("model.tokenizer_download_failed", "model", asset.ID, "error", tokErr)
+			}
+		}
 	}
 	a.mu.Lock()
 	exists := false

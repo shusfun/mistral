@@ -1,10 +1,21 @@
 import { createContext, type ComponentChildren, type JSX } from "preact";
 import { createPortal } from "preact/compat";
-import { useContext, useEffect, useId, useRef, useState } from "preact/hooks";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "preact/hooks";
 import { normalizeUiLang, type UiLang } from "./errors";
 import {
+  computeNextFocusIndex,
   feedbackStore,
-  toast,
+  formatStepperTitle,
+  hasActiveTopPopover,
+  isMaskedPlaceholder,
+  resolveCopyText,
   type FeedbackMessage,
   type FeedbackTone,
 } from "./feedback";
@@ -19,6 +30,11 @@ import {
   IconUpload,
   IconSpinner,
 } from "./icons";
+import {
+  createOverlayStack,
+  decideOverlayClose,
+  type OverlayCloseSource,
+} from "./overlay-policy";
 
 export function useFeedbackStore() {
   const [, setTick] = useState(0);
@@ -72,6 +88,7 @@ export function Button({
 
 export function CopyButton({
   text,
+  getText,
   label,
   copiedLabel,
   variant = "secondary",
@@ -80,6 +97,7 @@ export function CopyButton({
   lang,
 }: {
   text: string;
+  getText?: () => Promise<string | undefined>;
   label?: string;
   copiedLabel?: string;
   variant?: "secondary" | "primary" | "ghost";
@@ -87,28 +105,90 @@ export function CopyButton({
   disabled?: boolean;
   lang?: string | null;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<
+    "idle" | "copied" | "unavailable" | "failed"
+  >("idle");
+  const [copying, setCopying] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const en = normalizeUiLang(lang) === "en";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const flashState = (next: "copied" | "unavailable" | "failed", ms: number) => {
+    setCopyState(next);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setCopyState("idle");
+    }, ms);
+  };
+
+  const staticAllowed = Boolean(text && !isMaskedPlaceholder(text));
+  const statusTitle =
+    copyState === "unavailable"
+      ? en
+        ? "Value unavailable to copy."
+        : "暂时无法复制真实内容。"
+      : copyState === "failed"
+        ? en
+          ? "Copy failed."
+          : "复制失败。"
+        : undefined;
 
   return (
     <Button
       variant={variant}
       size={size}
-      disabled={disabled || !text}
-      icon={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      busy={copying}
+      disabled={disabled || (!getText && !staticAllowed)}
+      data-copy-state={copyState !== "idle" ? copyState : undefined}
+      title={statusTitle}
+      icon={copyState === "copied" ? <IconCheck size={14} /> : <IconCopy size={14} />}
       onClick={async () => {
+        if (copying) return;
+        let valueToCopy: string | undefined;
         try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
+          if (getText) {
+            setCopying(true);
+            valueToCopy = await getText();
+          } else {
+            valueToCopy = text;
+          }
+          if (!valueToCopy || isMaskedPlaceholder(valueToCopy)) {
+            if (mountedRef.current) flashState("unavailable", 2000);
+            return;
+          }
+          await navigator.clipboard.writeText(valueToCopy);
+          if (!mountedRef.current) return;
+          flashState("copied", 1600);
         } catch {
-          toast(en ? "Copy failed." : "复制失败。", "error");
+          if (mountedRef.current) flashState("failed", 2000);
+        } finally {
+          if (mountedRef.current) setCopying(false);
         }
       }}
     >
-      {copied
+      {copyState === "copied"
         ? copiedLabel || (en ? "Copied" : "已复制")
-        : label || (en ? "Copy" : "复制")}
+        : copyState === "unavailable"
+          ? en
+            ? "Unavailable"
+            : "无法复制"
+          : copyState === "failed"
+            ? en
+              ? "Copy failed"
+              : "复制失败"
+            : label || (en ? "Copy" : "复制")}
     </Button>
   );
 }
@@ -168,6 +248,7 @@ export type TextInputProps = {
   error?: string;
   onValueInput?: (value: string, event: Event) => void;
   onChange?: (event: Event) => void;
+  onBlur?: (event: FocusEvent) => void;
 };
 
 export function TextInput({
@@ -186,7 +267,21 @@ export function TextInput({
       }}
     />
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -239,7 +334,8 @@ export function NumberStepper({
         <button
           type="button"
           class="ds-tool"
-          title={en ? `Decrease ${title}` : `减小${title}`}
+          title={formatStepperTitle("decrease", title, en)}
+          aria-label={formatStepperTitle("decrease", title, en)}
           disabled={disabled || (shown !== "" && Number(shown) <= min)}
           onClick={() => adjust(-1)}
         >
@@ -268,7 +364,8 @@ export function NumberStepper({
         <button
           type="button"
           class="ds-tool"
-          title={en ? `Increase ${title}` : `增大${title}`}
+          title={formatStepperTitle("increase", title, en)}
+          aria-label={formatStepperTitle("increase", title, en)}
           disabled={
             disabled ||
             (shown !== "" && max !== undefined && Number(shown) >= max)
@@ -458,7 +555,21 @@ export function Textarea({
       }}
     />
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -516,7 +627,21 @@ export function Select({
       <IconChevronDown size={14} class="ds-select-arrow" />
     </span>
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -563,7 +688,21 @@ export function SelectField({
       <IconChevronDown size={14} class="ds-select-arrow" />
     </span>
   );
-  if (!label) return control;
+  if (!label) {
+    if (!error && !hint) return control;
+    return (
+      <div class="field field-bare">
+        {control}
+        {error ? (
+          <span class="field-error" role="alert">
+            {error}
+          </span>
+        ) : hint ? (
+          <span class="field-hint">{hint}</span>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field label={label} hint={hint} error={error}>
       {control}
@@ -779,82 +918,299 @@ export function SettingRow({
   );
 }
 
+function MetricCardValue({ value }: { value: ComponentChildren }) {
+  const ref = useRef<HTMLElement>(null);
+  const [title, setTitle] = useState<string | undefined>(undefined);
+
+  const syncTitle = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.scrollWidth > el.clientWidth) {
+      const full = el.textContent?.trim();
+      setTitle(full || undefined);
+    } else {
+      setTitle(undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncTitle();
+    window.addEventListener("resize", syncTitle);
+    return () => window.removeEventListener("resize", syncTitle);
+  }, [value, syncTitle]);
+
+  return (
+    <strong
+      ref={ref}
+      class="metric-card-value"
+      title={title}
+      onMouseEnter={syncTitle}
+    >
+      {value}
+    </strong>
+  );
+}
+
 export function MetricGrid({
   items,
 }: {
-  items: { label: string; value: ComponentChildren }[];
+  items: {
+    label: string;
+    value: ComponentChildren;
+    sub?: ComponentChildren;
+    headerExtra?: ComponentChildren;
+  }[];
 }) {
   return (
     <div class="metric-grid">
       {items.map((item, idx) => (
         <div key={idx} class="metric-card">
-          <span class="metric-card-label">{item.label}</span>
-          <strong class="metric-card-value">{item.value}</strong>
+          {item.headerExtra ? (
+            <div class="metric-card-head">
+              <span class="metric-card-label">{item.label}</span>
+              <span class="metric-card-extra">{item.headerExtra}</span>
+            </div>
+          ) : (
+            <span class="metric-card-label">{item.label}</span>
+          )}
+          <MetricCardValue value={item.value} />
+          {item.sub ? <span class="metric-card-sub">{item.sub}</span> : null}
         </div>
       ))}
     </div>
   );
 }
 
+const overlayStack = createOverlayStack();
+const stalePopoversByOverlay = new Map<number, Set<Element>>();
+let dialogFocusStack: number[] = [];
+
+const DIALOG_FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function snapshotOpenPopovers(): Set<Element> {
+  if (typeof document === "undefined") return new Set();
+  return new Set(document.querySelectorAll(".ui-popover[data-open]"));
+}
+
+function dismissOpenPopovers() {
+  if (typeof document === "undefined") return;
+  if (document.querySelector(".ui-popover[data-open]")) {
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  }
+  window.dispatchEvent(new CustomEvent("ds:close-popovers"));
+}
+
+function hasOpenPopover(overlayId?: number) {
+  if (typeof document === "undefined") return false;
+  const open = Array.from(document.querySelectorAll(".ui-popover[data-open]"));
+  if (!open.length) return false;
+  const stale =
+    overlayId !== undefined
+      ? stalePopoversByOverlay.get(overlayId) ?? new Set<Element>()
+      : new Set<Element>();
+  return hasActiveTopPopover(open, stale);
+}
+
+/**
+ * 抽屉与弹窗共用的关闭入口：登记到浮层栈，最上层才响应 Esc；
+ * 返回的 requestClose(source) 按 overlay-policy 决定忽略、直接关或先确认「放弃未保存的修改？」。
+ */
+export function useOverlayClose({
+  open,
+  onClose,
+  dirty = false,
+  lang,
+}: {
+  open: boolean;
+  onClose?: () => void;
+  dirty?: boolean;
+  lang?: string | null;
+}) {
+  const idRef = useRef(0);
+  const confirming = useRef(false);
+  const confirmIdRef = useRef<number | null>(null);
+  const latest = useRef({ onClose, dirty, lang });
+  latest.current = { onClose, dirty, lang };
+
+  const requestClose = useCallback(async (source: OverlayCloseSource) => {
+    const { onClose: close, dirty: isDirty, lang: l } = latest.current;
+    if (confirming.current) return;
+    const decision = decideOverlayClose(source, {
+      dirty: isDirty,
+      closable: Boolean(close),
+      isTop: overlayStack.isTop(idRef.current),
+      popoverOpen: hasOpenPopover(idRef.current),
+    });
+    if (decision === "ignore") return;
+    if (decision === "confirm") {
+      const en =
+        normalizeUiLang(
+          l ??
+            (typeof document !== "undefined"
+              ? document.documentElement.lang
+              : null),
+        ) === "en";
+      confirming.current = true;
+      const req = feedbackStore.enqueueConfirmRequest({
+        title: en ? "Discard unsaved changes?" : "放弃未保存的修改？",
+        message: en
+          ? "What you entered here will not be kept."
+          : "关闭后，刚才填写的内容不会保留。",
+        confirmLabel: en ? "Discard" : "放弃修改",
+        cancelLabel: en ? "Keep editing" : "继续编辑",
+        danger: true,
+        lang: en ? "en" : "zh-CN",
+      });
+      confirmIdRef.current = req.id;
+      const discard = await req.promise;
+      if (confirmIdRef.current === req.id) {
+        confirmIdRef.current = null;
+      }
+      confirming.current = false;
+      if (!discard) return;
+    }
+    close?.();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = overlayStack.push();
+    idRef.current = id;
+    stalePopoversByOverlay.set(id, snapshotOpenPopovers());
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !overlayStack.isTop(id) || hasOpenPopover(id))
+        return;
+      e.preventDefault();
+      void requestClose("escape");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      stalePopoversByOverlay.delete(id);
+      overlayStack.remove(id);
+      if (confirmIdRef.current !== null) {
+        const pendingId = confirmIdRef.current;
+        confirmIdRef.current = null;
+        confirming.current = false;
+        feedbackStore.cancelConfirm(pendingId);
+      }
+    };
+  }, [open, requestClose]);
+
+  return requestClose;
+}
+
 export interface DialogProps {
   open: boolean;
   title: string;
+  /** 不给就是必须先做选择的弹窗：没有 X，Esc 也不关。 */
   onClose?: () => void;
-  children: ComponentChildren;
+  /** 有未保存修改时，X 和 Esc 会先确认。 */
+  dirty?: boolean;
+  lang?: string | null;
+  /** 传函数时拿到 requestCancel，接到弹窗里的「取消」按钮上，走同一套确认。 */
+  children:
+    | ComponentChildren
+    | ((requestCancel: () => void) => ComponentChildren);
   labelledById?: string;
 }
+
+let nextDialogFocusId = 1;
 
 export function Dialog({
   open,
   title,
   onClose,
+  dirty,
+  lang,
   children,
-  labelledById = "modal-heading",
+  labelledById,
 }: DialogProps) {
+  const autoId = useId();
+  const headingId = labelledById ?? autoId;
   const cardRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const requestClose = useOverlayClose({ open, onClose, dirty, lang });
+  const en =
+    normalizeUiLang(
+      lang ??
+        (typeof document !== "undefined"
+          ? document.documentElement.lang
+          : null),
+    ) === "en";
 
   useEffect(() => {
     if (!open) return;
+    const focusId = nextDialogFocusId++;
+    dialogFocusStack = [...dialogFocusStack, focusId];
+    dismissOpenPopovers();
     previousFocus.current = document.activeElement as HTMLElement | null;
     const firstFocusable = cardRef.current?.querySelector<HTMLElement>(
-      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      '.modal-body input:not(:disabled), .modal-body select:not(:disabled), .modal-body textarea:not(:disabled), .modal-body button:not(:disabled), .modal-body [tabindex]:not([tabindex="-1"])',
     );
     firstFocusable?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) {
+      if (e.key !== "Tab") return;
+      if (dialogFocusStack[dialogFocusStack.length - 1] !== focusId) return;
+      const card = cardRef.current;
+      if (!card) return;
+      const items = Array.from(card.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)).filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+      if (!items.length) {
         e.preventDefault();
-        onClose();
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      const currentIdx = active ? items.indexOf(active) : -1;
+      const nextIdx = computeNextFocusIndex(currentIdx, items.length, e.shiftKey);
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        items[nextIdx].focus();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+      dialogFocusStack = dialogFocusStack.filter((id) => id !== focusId);
       if (previousFocus.current?.isConnected) {
         previousFocus.current.focus();
       }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
+  // 点遮罩不关：误点不该丢掉弹窗里的内容，只能用 X、取消或 Esc。
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && onClose) onClose();
-      }}
-    >
+    <div class="modal-backdrop">
       <div
         ref={cardRef}
         class="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-labelledby={labelledById}
+        aria-labelledby={headingId}
+        data-closable={onClose ? "" : undefined}
       >
-        <h2 id={labelledById}>{title}</h2>
-        {children}
+        <h2 id={headingId}>{title}</h2>
+        {onClose ? (
+          <button
+            type="button"
+            class="modal-close"
+            aria-label={en ? "Close" : "关闭"}
+            title={en ? "Close" : "关闭"}
+            onClick={() => void requestClose("close-button")}
+          >
+            <IconClose size={16} />
+          </button>
+        ) : null}
+        <div class="modal-body">
+          {typeof children === "function"
+            ? children(() => void requestClose("cancel"))
+            : children}
+        </div>
       </div>
     </div>
   );
@@ -931,7 +1287,7 @@ export function FeedbackBanner({
   scope,
   message: directMessage,
   lang,
-  inline = false,
+  inline = true,
 }: {
   scope?: string;
   message?: FeedbackMessage | null;
@@ -953,37 +1309,40 @@ export function FeedbackBanner({
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
     >
-      <div>
-        <span>{item.message}</span>
+      <div class="feedback-banner-row">
+        <div class="feedback-banner-content">
+          <span>{item.message}</span>
+          {item.actionLabel && item.actionHref ? (
+            <>
+              {" "}
+              <a href={item.actionHref} target="_blank" rel="noreferrer">
+                {item.actionLabel}
+              </a>
+            </>
+          ) : null}
+          {item.actionLabel && item.onAction ? (
+            <>
+              {" "}
+              <Button variant="ghost" size="sm" onClick={item.onAction}>
+                {item.actionLabel}
+              </Button>
+            </>
+          ) : null}
+        </div>
         {(inline || layer) && scope && !directMessage ? (
           <Button
             size="sm"
             variant="ghost"
             class="feedback-dismiss"
             aria-label={en ? "Dismiss notification" : "关闭消息"}
+            title={en ? "Dismiss notification" : "关闭消息"}
             icon={<IconClose size={14} />}
             onClick={() => store.clearBanner(scope)}
           />
         ) : null}
-        {item.actionLabel && item.actionHref ? (
-          <>
-            {" "}
-            <a href={item.actionHref} target="_blank" rel="noreferrer">
-              {item.actionLabel}
-            </a>
-          </>
-        ) : null}
-        {item.actionLabel && item.onAction ? (
-          <>
-            {" "}
-            <Button variant="ghost" size="sm" onClick={item.onAction}>
-              {item.actionLabel}
-            </Button>
-          </>
-        ) : null}
       </div>
       {item.detail ? (
-        <details style={{ marginTop: "8px" }}>
+        <details class="feedback-details">
           <summary>
             <span>{en ? "Technical details" : "展开原始原因"}</span>
             <IconChevronRight size={14} class="ds-chevron" />
@@ -998,23 +1357,123 @@ export function FeedbackBanner({
   return layer && !inline ? createPortal(banner, layer) : banner;
 }
 
-export function ToastViewport() {
+function computeToastOverlayMode(): {
+  mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
+  maxWidth?: number;
+} {
+  if (typeof document === "undefined") return { mode: "none" };
+  const hasModal = Boolean(document.querySelector(".modal-backdrop"));
+  const drawerBackdrop = document.querySelector(".ui-drawer-backdrop:not([hidden])");
+  const hasDrawer = Boolean(drawerBackdrop);
+  if (hasModal && hasDrawer) return { mode: "both" };
+  if (hasModal) return { mode: "modal" };
+  if (hasDrawer) {
+    const drawer = drawerBackdrop?.querySelector(".ui-drawer");
+    if (drawer) {
+      const rect = drawer.getBoundingClientRect();
+      const leftSpace = rect.left - 36;
+      if (leftSpace < 180) {
+        return { mode: "drawer-behind" };
+      }
+      return {
+        mode: "drawer",
+        maxWidth: Math.min(380, Math.floor(leftSpace)),
+      };
+    }
+    return { mode: "drawer" };
+  }
+  return { mode: "none" };
+}
+
+export function ToastViewport({ lang }: { lang?: string | null } = {}) {
   const store = useFeedbackStore();
   const toasts = store.getToasts();
+  const en =
+    normalizeUiLang(
+      lang ?? (typeof document !== "undefined" ? document.documentElement.lang : "zh-CN"),
+    ) === "en";
+  const [overlayState, setOverlayState] = useState<{
+    mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
+    maxWidth?: number;
+  }>(() => (toasts.length ? computeToastOverlayMode() : { mode: "none" }));
+
+  useEffect(() => {
+    if (!toasts.length || typeof document === "undefined") return;
+    const sync = () => {
+      const next = computeToastOverlayMode();
+      setOverlayState((prev) =>
+        prev.mode === next.mode && prev.maxWidth === next.maxWidth ? prev : next,
+      );
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", sync);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [toasts.length]);
+
   if (!toasts.length) return null;
 
+  const currentOverlay =
+    overlayState.mode === "none" ? computeToastOverlayMode() : overlayState;
+  const avoidAttr =
+    currentOverlay.mode !== "none" ? currentOverlay.mode : undefined;
+  const stackStyle = currentOverlay.maxWidth
+    ? { maxWidth: `${currentOverlay.maxWidth}px` }
+    : undefined;
+
   return (
-    <div class="toast-stack" aria-live="polite">
-      {toasts.map((item) => (
-        <div
-          key={item.id}
-          class="toast"
-          data-tone={item.tone}
-          role={item.tone === "error" ? "alert" : "status"}
-        >
-          {item.message}
-        </div>
-      ))}
+    <div
+      class="toast-stack"
+      data-avoid-overlay={avoidAttr}
+      style={stackStyle}
+      aria-live="polite"
+    >
+      {toasts.map((item) => {
+        const id = item.id as number;
+        const isError = item.tone === "error";
+        return (
+          <div
+            key={id}
+            class="toast"
+            data-tone={item.tone}
+            role={isError ? "alert" : "status"}
+            onMouseEnter={() => store.pauseToast(id)}
+            onMouseLeave={() => store.resumeToast(id)}
+            onFocusIn={() => store.pauseToast(id)}
+            onFocusOut={() => store.resumeToast(id)}
+          >
+            <div class="toast-body">
+              <span class="toast-message">{item.message}</span>
+              {item.actionLabel && item.onAction ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="toast-action"
+                  onClick={() => {
+                    item.onAction?.();
+                    store.dismissToast(id);
+                  }}
+                >
+                  {item.actionLabel}
+                </Button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              class="toast-close"
+              aria-label={en ? "Dismiss notification" : "关闭提示"}
+              title={en ? "Dismiss notification" : "关闭提示"}
+              onClick={() => store.dismissToast(id)}
+            >
+              <IconClose size={14} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1206,6 +1665,7 @@ export function CopyField({
   value,
   masked = false,
   copyValue,
+  resolveCopy,
   copyLabel,
   copiedMessage,
   lang,
@@ -1214,12 +1674,13 @@ export function CopyField({
   value: string;
   masked?: boolean;
   copyValue?: string;
+  resolveCopy?: () => Promise<string | undefined>;
   copyLabel?: string;
   copiedMessage?: string;
   lang?: string | null;
 }) {
   const en = normalizeUiLang(lang) === "en";
-  const actualCopy = copyValue ?? value;
+  const actualCopy = resolveCopyText({ value, masked, copyValue }) || "";
   const display =
     masked && value ? "••••••••••••••••" : value || (en ? "Unknown" : "未知");
 
@@ -1231,6 +1692,7 @@ export function CopyField({
       </div>
       <CopyButton
         text={actualCopy}
+        getText={actualCopy ? undefined : resolveCopy}
         label={copyLabel || (en ? "Copy" : "复制")}
         copiedLabel={copiedMessage ? (en ? "Copied" : "已复制") : undefined}
         size="sm"

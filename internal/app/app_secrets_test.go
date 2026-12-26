@@ -176,21 +176,29 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 		a.Close()
 		t.Fatalf("token = %q, want %q", a.token(), tokPlain)
 	}
-	if a.config.CloudAPIKey != cloudPlain {
-		a.Close()
-		t.Fatalf("cloud key = %q, want %q", a.config.CloudAPIKey, cloudPlain)
+	gotCloud, gotDeepL := "", ""
+	for _, ch := range a.config.Channels {
+		if ch.Kind == "deepl" || ch.Protocol == "deepl" {
+			gotDeepL = ch.APIKey
+		} else if ch.Kind == "llm" || ch.Kind == "cloud" {
+			gotCloud = ch.APIKey
+		}
 	}
-	if a.config.DeepLKey != deeplPlain {
+	if gotCloud != cloudPlain {
 		a.Close()
-		t.Fatalf("deepl key = %q, want %q", a.config.DeepLKey, deeplPlain)
+		t.Fatalf("cloud key = %q, want %q (channels=%+v)", gotCloud, cloudPlain, a.config.Channels)
 	}
-	if len(a.config.ExtensionTokens) != 1 || a.config.ExtensionTokens[0].Token != extPlain {
+	if gotDeepL != deeplPlain {
 		a.Close()
-		t.Fatalf("extension tokens = %+v, want token %q", a.config.ExtensionTokens, extPlain)
+		t.Fatalf("deepl key = %q, want %q (channels=%+v)", gotDeepL, deeplPlain, a.config.Channels)
+	}
+	if len(a.config.ClientTokens) != 1 || a.config.ClientTokens[0].Token != extPlain {
+		a.Close()
+		t.Fatalf("client tokens = %+v, want token %q", a.config.ClientTokens, extPlain)
 	}
 	a.Close()
 
-	// Verify secrets.json exists, has schema 2 and all 4 keys as plaintext in plugin mode.
+	// Verify secrets.json exists, has schema 2 and v0.2.12 secret keys as plaintext in plugin mode.
 	secRaw, err := os.ReadFile(secretsPath)
 	if err != nil {
 		t.Fatalf("expected secrets.json after migration: %v", err)
@@ -199,7 +207,7 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 	if err := json.Unmarshal(secRaw, &secMap); err != nil {
 		t.Fatalf("unmarshal secrets.json: %v", err)
 	}
-	for _, k := range []string{"schema", "token", "cloud_api_key", "deepl_key", "extension_tokens"} {
+	for _, k := range []string{"schema", "token", "channel_keys", "client_tokens"} {
 		if _, ok := secMap[k]; !ok {
 			t.Errorf("secrets.json missing key %q", k)
 		}
@@ -318,8 +326,8 @@ func TestSecretsCrashRecoveryPrecedenceAndBackup(t *testing.T) {
 		if a.token() != newTok {
 			t.Fatalf("token regressed to %q, want %q from secrets.json", a.token(), newTok)
 		}
-		if a.config.CloudAPIKey != "" {
-			t.Fatalf("cleared cloud_api_key resurrected from stale state.json: %q", a.config.CloudAPIKey)
+		if len(a.config.Channels) > 0 && a.config.Channels[0].APIKey != "" {
+			t.Fatalf("cleared channel api_key resurrected from stale state.json: %+v", a.config.Channels)
 		}
 		assertNoLegacySecretKeys(t, statePath)
 		assertNoLegacySecretKeys(t, bakPath)
@@ -469,9 +477,11 @@ func TestLogsRedactAllFourSecrets(t *testing.T) {
 
 	a.mu.Lock()
 	a.config.Token = "sec-mgr-token-1234"
-	a.config.CloudAPIKey = "sec-cloud-key-5678"
-	a.config.DeepLKey = "sec-deepl-key-9012:fx"
-	a.config.ExtensionTokens = []ExtensionGrant{{ID: "g1", Token: "sec-ext-token-3456"}}
+	a.config.Channels = []Channel{
+		{ID: "ch_c", Kind: "cloud", Protocol: "openai_chat", APIKey: "sec-cloud-key-5678"},
+		{ID: "ch_d", Kind: "cloud", Protocol: "deepl", APIKey: "sec-deepl-key-9012:fx"},
+	}
+	a.config.ClientTokens = []ClientGrant{{ID: "g1", Token: "sec-ext-token-3456"}}
 	a.mu.Unlock()
 
 	logContent := "mgr=sec-mgr-token-1234 cloud=sec-cloud-key-5678 deepl=sec-deepl-key-9012:fx ext=sec-ext-token-3456\n"

@@ -221,31 +221,30 @@ func (a *App) storageTemp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	for _, op := range a.operations {
-		if op.State == "running" && (op.Kind == "install" || op.Kind == "import" || op.Kind == "prepare" || op.Kind == "update") {
-			a.mu.Unlock()
-			fail(w, 409, "task_in_progress")
-			return
-		}
+	if conflict, ok := a.exclusiveTaskConflict("storage_cleanup"); ok {
+		failTaskConflict(w, conflict)
+		return
 	}
-	a.mu.Unlock()
 	var req struct {
 		IncludePartials *bool `json:"include_partials"`
 	}
-	if r.ContentLength > 0 && decode(w, r, &req) != nil {
-		fail(w, 400, "invalid_json")
-		return
+	if r.ContentLength > 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+			fail(w, status, code)
+			return
+		}
 	}
 	inc := true
 	if req.IncludePartials != nil {
 		inc = *req.IncludePartials
 	}
 	freed := cleanupTempStorage(a.dataDir, inc)
+	temp := scanTempStorage(a.dataDir)
+	a.root().setTempStorageCache(temp)
 	writeJSON(w, 200, map[string]any{
 		"ok":          true,
 		"freed_bytes": freed,
-		"temp":        scanTempStorage(a.dataDir),
+		"temp":        temp,
 	})
 }
 
@@ -296,7 +295,7 @@ func (a *App) sessionExchange(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code string `json:"code"`
 	}
-	if decode(w, r, &body) != nil || !a.consumeExchangeCode(body.Code) {
+	if status, _ := decodeStrict(w, r, 1<<20, &body); status != 0 || !a.consumeExchangeCode(body.Code) {
 		fail(w, 401, "invalid_exchange_code")
 		return
 	}

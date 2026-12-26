@@ -4,6 +4,7 @@ import type {
   TraceEvent,
   TranslationStyleConfig,
 } from "../types";
+import type { ManagerRoute } from "../manager-client";
 
 export type Theme = "system" | "light" | "dark";
 export type SectionId = "manager" | "reading" | "diagnostic";
@@ -22,8 +23,14 @@ export interface ManagerConnectionStatus {
   reachable: boolean;
   updating: boolean;
   paired: boolean;
+  connectionError?: string;
   managerVersion?: string;
+  apiVersion?: number;
+  // false when the manager's client API range excludes this extension (contract v1 §2).
+  compatible?: boolean;
+  incompatibleReason?: "manager_too_old" | "extension_too_old";
   routing?: string;
+  routes?: ManagerRoute[];
   defaultTargetLang?: string;
   cloudConfigured?: boolean;
   heartbeatError?: string;

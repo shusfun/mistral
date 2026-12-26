@@ -7,7 +7,6 @@ import {
   DataList,
   Disclosure,
   FeedbackBanner,
-  IconCopy,
   IconDownload,
   IconExternalLink,
   IconEye,
@@ -30,6 +29,14 @@ import {
 import { api, isDesktopMode, nativeCommand } from "../api";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import type { StatusResponse } from "../types";
+import { EmptyState, IconButton, PageHeader, Section, StatusDot } from "../ui/primitives";
+import { IconPlug } from "../ui/icons";
+import { ClientIcon, clientTypeLabel } from "../components/PairingDialog";
+import { getT3PowerToolsGuide } from "../connection-hints";
+import { relativeTime } from "../llm-api";
+import type { ClientType } from "../llm-types";
+
+const CLIENT_GROUPS: ClientType[] = ["t3_powertools", "browser_extension"];
 
 interface RevisionItem {
   key: string;
@@ -45,10 +52,12 @@ interface RevisionItem {
 export function ConnectionPage({
   data,
   locale,
+  active = true,
   onRefresh,
 }: {
   data: StatusResponse;
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
 }) {
   const store = useFeedbackStore();
@@ -68,11 +77,14 @@ export function ConnectionPage({
   const [revSource, setRevSource] = useState("");
   const [revTranslation, setRevTranslation] = useState("");
   const [revDomain, setRevDomain] = useState("*");
+  const [revError, setRevError] = useState<{ source?: string; translation?: string }>({});
 
-  const loadRevisions = async () => {
+  const loadRevisions = async (options?: { silent?: boolean }) => {
     try {
       const res = await api<{ revisions: RevisionItem[] }>(
         "/api/v1/revisions?limit=100",
+        undefined,
+        { silent: options?.silent },
       );
       setRevisions(res.revisions || []);
     } catch {
@@ -80,9 +92,18 @@ export function ConnectionPage({
     }
   };
 
+  const prevActiveRef = useRef(active);
+
   useEffect(() => {
-    void loadRevisions();
+    void loadRevisions({ silent: true });
   }, []);
+
+  useEffect(() => {
+    if (!prevActiveRef.current && active) {
+      void loadRevisions({ silent: true });
+    }
+    prevActiveRef.current = active;
+  }, [active]);
 
   const ensureToken = async (): Promise<string> => {
     if (tokenValue) return tokenValue;
@@ -212,14 +233,27 @@ export function ConnectionPage({
     );
   };
 
-  const handleSaveRevision = () =>
-    runTracked(
+  const handleSaveRevision = () => {
+    const src = revSource.trim();
+    const dst = revTranslation.trim();
+    if (!src || !dst) {
+      setRevError({
+        source: !src ? (en ? "Source text is required." : "请填写原文。") : undefined,
+        translation: !dst
+          ? en
+            ? "Preferred translation is required."
+            : "请填写固定译文。"
+          : undefined,
+      });
+      return;
+    }
+    setRevError({});
+    return runTracked(
       { key: "conn:save-rev", scope: "connection", lang: uiLang },
       async () => {
-        if (!revSource.trim() || !revTranslation.trim()) return;
         await api("/api/v1/revisions", {
-          source: revSource.trim(),
-          translation: revTranslation.trim(),
+          source: src,
+          translation: dst,
           source_lang: "auto",
           target_lang: data.settings.default_target_lang || "zh-CN",
           domain: revDomain.trim() || "*",
@@ -230,6 +264,7 @@ export function ConnectionPage({
         toast(en ? "Revision saved." : "已保存人工修订。", "success");
       },
     );
+  };
 
   const handleRefreshLogs = () =>
     runTracked(
@@ -260,6 +295,17 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
 
   const packs = data.translation_store?.pack_list || [];
   const ext = data.extension;
+  const grants = ext?.grants || [];
+  const pending = (ext?.pending_pairings || []).filter((p) => p.status === "pending");
+  const onlineCount = grants.filter((g) => g.connected_recent).length;
+  const openExtensionDir = () =>
+    void runTracked({ key: "conn:open-ext-dir", scope: "connection", lang: uiLang }, async () => {
+      if (isDesktopMode) {
+        await nativeCommand("open-extension-dir");
+      } else {
+        await api("/api/v1/extension/open-dir", {});
+      }
+    });
 
   return (
     <section class="panel mg-section">
@@ -271,154 +317,191 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         onChange={(e) => void handlePackFileChosen(e)}
       />
 
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navConnection")}</h1>
-          <Badge tone={ext?.paired ? "success" : "neutral"}>
-            {ext?.paired
-              ? en
-                ? "Qingyi Paired"
-                : "轻译已配对"
-              : en
-                ? "OpenAI v1"
-                : "本机服务"}
-          </Badge>
-          <span class="hint">{data.endpoint}</span>
-        </div>
-        <div class="actions" style={{ margin: 0 }}>
+      <PageHeader
+        title={t(locale, "navConnection")}
+        meta={
+          <>
+            <StatusDot tone={onlineCount ? "ok" : "off"}>
+              {en ? `${onlineCount} of ${grants.length} clients online` : `${grants.length} 个客户端，${onlineCount} 个在线`}
+            </StatusDot>
+            <span class="ui-meta-sep" aria-hidden="true">·</span>
+            <span class="ui-mono">{data.endpoint}</span>
+          </>
+        }
+        description={
+          en
+            ? "Apps that translate through mistral, the local API, dictionaries and logs."
+            : "通过 mistral 翻译的客户端、本机 API、词库和日志。"
+        }
+        actions={
           <Button
             size="sm"
-            icon={<IconDownload size={13} />}
+            icon={<IconDownload size={14} />}
             busy={store.isBusy("conn:export")}
             onClick={handleExportDiagnostics}
           >
-            {en ? "Export Diagnostics" : "导出脱敏诊断包"}
+            {en ? "Export diagnostics" : "导出诊断包"}
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       <FeedbackBanner scope="connection" lang={uiLang} />
 
-      {/* 1. Bundled Qingyi Browser Extension Setup & Pairing */}
-      <SettingGroup
-        title={
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "Clients & Extension" : "客户端与扩展"}</h2>
+        </div>
+
+      <Section
+        title={en ? "Connected clients" : "已连接的客户端"}
+        description={
           en
-            ? "Qingyi Browser Extension Setup & Pairing"
-            : "轻译浏览器扩展加载与配对"
+            ? "Each client gets its own token when you allow it. Revoking signs only that client out."
+            : "每个客户端在你点「允许」后拿到自己的凭证；撤销只影响那一个客户端。"
+        }
+        flush
+      >
+        {pending.length ? (
+          <div class="cl-group">
+            <div class="cl-group-head">{en ? "Waiting for approval" : "等待审批"}</div>
+            {pending.map((p, idx) => (
+              <div key={p.request_id} class="cl-row">
+                <span class="cl-name">
+                  <strong>{p.client_label || clientTypeLabel(p.client_type, en)}</strong>
+                  <span class="ui-muted ui-mono">
+                    {en ? "Code" : "核对码"} {p.code}
+                  </span>
+                </span>
+                <StatusDot tone="info">{en ? "Pending" : "待审批"}</StatusDot>
+                <span class="cl-cell">{p.version ? `v${p.version}` : ""}</span>
+                <Button
+                  size="sm"
+                  variant={idx === 0 ? "primary" : "secondary"}
+                  onClick={() => window.dispatchEvent(new CustomEvent("mistral:review-pairing", { detail: p.request_id }))}
+                >
+                  {en ? "Review" : "审批"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {CLIENT_GROUPS.map((type) => {
+          const items = grants.filter((g) => (g.client_type || "browser_extension") === type);
+          const guideText = type === "t3_powertools" ? getT3PowerToolsGuide(grants, en) : null;
+          if (!items.length && !guideText) return null;
+          return (
+            <div key={type} class="cl-group">
+              <div class="cl-group-head">
+                <ClientIcon type={type} size={14} />
+                <span>{clientTypeLabel(type, en)}</span>
+                {items.length ? <span class="ui-num">{items.length}</span> : null}
+              </div>
+              {guideText ? <div class="cl-hint ui-muted">{guideText}</div> : null}
+              {items.map((g) => {
+                const name = g.label || clientTypeLabel(type, en);
+                const id = g.client_id || g.extension_id || "";
+                const version = g.reported_version || g.version;
+                const outdated = type === "browser_extension" && version && ext?.bundle_version && version !== ext.bundle_version;
+                return (
+                  <div key={g.id} class="cl-row">
+                    <span class="cl-name">
+                      <strong title={name}>{name}</strong>
+                      <span class="ui-muted ui-mono ui-truncate" title={id}>
+                        {id ? `${id.slice(0, 16)}${id.length > 16 ? "…" : ""}` : ""}
+                      </span>
+                    </span>
+                    <StatusDot tone={g.connected_recent ? "ok" : "off"}>
+                      {g.connected_recent ? (en ? "Online" : "在线") : en ? "Offline" : "离线"}
+                    </StatusDot>
+                    <span class="cl-cell" title={outdated ? (en ? `Bundled: v${ext!.bundle_version}. Open your browser's Extensions page and click Reload.` : `随附版本 v${ext!.bundle_version}，请在浏览器扩展管理页点「刷新」生效`) : undefined}>
+                      {version ? `v${version}` : en ? "Unknown" : "未知"}
+                      {outdated ? (
+                        <span style={{ color: "var(--color-warning)" }}>
+                          {en ? " · update (click Reload in Extensions)" : " · 待更新（在扩展管理页点刷新）"}
+                        </span>
+                      ) : null}
+                      <br />
+                      {g.connected_recent
+                        ? en
+                          ? "Active now"
+                          : "正在使用"
+                        : g.last_seen_at
+                          ? relativeTime(g.last_seen_at, en)
+                          : en
+                            ? "Never seen"
+                            : "从未上线"}
+                    </span>
+                    <IconButton
+                      label={en ? `Revoke ${name}` : `撤销${name}的授权`}
+                      icon={<IconTrash size={15} />}
+                      tone="danger"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: en ? `Revoke ${name}?` : `撤销「${name}」的授权？`,
+                          message: en
+                            ? "It stops translating through mistral right away and has to pair again to come back."
+                            : "它会立刻停止通过 mistral 翻译，之后要重新配对才能再用。",
+                          danger: true,
+                          confirmLabel: en ? "Revoke" : "撤销",
+                          lang: uiLang,
+                        });
+                        if (!ok) return;
+                        await runTracked({ key: `conn:revoke:${g.id}`, scope: "connection", lang: uiLang }, async () => {
+                          await api("/api/v1/extension/pair/revoke", { id: g.id });
+                          await onRefresh();
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+        {!grants.length && !pending.length ? (
+          <EmptyState
+            icon={<IconPlug size={20} />}
+            title={en ? "No clients yet" : "还没有客户端连接"}
+            action={
+              <Button size="sm" variant="primary" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
+                {en ? "Open extension folder" : "打开扩展目录"}
+              </Button>
+            }
+          >
+            {en
+              ? "Click Pair in the browser extension, then allow it here. T3 PowerTools asks automatically while it is running."
+              : "在浏览器扩展里点「配对」，再回到这里允许；T3 PowerTools 开着时会自动发起。"}
+          </EmptyState>
+        ) : null}
+      </Section>
+
+      <Section
+        title={en ? "Install the browser extension" : "安装浏览器扩展"}
+        description={
+          en
+            ? "Once: in Chrome, Edge or ego, turn on Developer mode, choose Load unpacked and pick this folder. After mistral updates, click Reload on the Extensions page to apply the new extension version."
+            : "只需一次：在 Chrome、Edge 或 ego 的扩展页打开开发者模式，选「加载已解压的扩展程序」并选中这个目录。mistral 更新后，在扩展管理页点「刷新」即可应用新版本。"
         }
         actions={
-          !data.plugin_mode ? (
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<IconExternalLink size={13} />}
-              onClick={() =>
-                void runTracked(
-                  { key: "conn:open-ext-dir", scope: "connection", lang: uiLang },
-                  async () => {
-                    if (isDesktopMode) {
-                      await nativeCommand("open-extension-dir");
-                    } else {
-                      await api("/api/v1/extension/open-dir", {});
-                    }
-                  },
-                )
-              }
-            >
-              {en ? "Open Extension Folder" : "打开扩展目录"}
+          grants.length || pending.length ? (
+            <Button size="sm" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
+              {en ? "Open folder" : "打开目录"}
             </Button>
-          ) : undefined
+          ) : null
         }
-        padded
       >
         <CopyField
-          label={
-            en
-              ? "Step 1 · Load this unpacked directory once in Chrome / Edge / ego (Developer Mode)"
-              : "第一步 · 在 Chrome / Edge / ego 扩展页开启开发者模式，「加载已解压的扩展程序」选中以下目录（仅需一次，后续自动热更新）"
-          }
+          label={en ? `Extension folder · bundled v${ext?.bundle_version || "?"}` : `扩展目录 · 随附 v${ext?.bundle_version || "?"}`}
           value={ext?.directory || ""}
           lang={uiLang}
         />
+      </Section>
+      </div>
 
-        {(ext?.pending_pairings?.length || 0) > 0
-          ? ext!.pending_pairings.map((p) => (
-              <SettingRow
-                key={p.request_id}
-                title={
-                  en
-                    ? `Pending Pairing Request · Code ${p.code}`
-                    : `待批准配对请求 · 核对码 ${p.code}`
-                }
-                description={`${p.extension_id}${p.version ? ` · v${p.version}` : ""}`}
-              >
-                <div class="actions" style={{ margin: 0 }}>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() =>
-                      void api("/api/v1/extension/pair/approve", {
-                        request_id: p.request_id,
-                      }).then(() => onRefresh())
-                    }
-                  >
-                    {en ? "Allow" : "允许连接"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      void api("/api/v1/extension/pair/reject", {
-                        request_id: p.request_id,
-                      }).then(() => onRefresh())
-                    }
-                  >
-                    {en ? "Decline" : "拒绝"}
-                  </Button>
-                </div>
-              </SettingRow>
-            ))
-          : null}
-
-        {(ext?.grants?.length || 0) > 0 ? (
-          <DataList
-            items={ext!.grants}
-            getKey={(g) => g.id}
-            emptyMessage=""
-            renderItem={(g) => (
-              <SettingRow
-                title={g.label || g.extension_id}
-                description={`ID: ${g.extension_id}`}
-              >
-                <div class="actions" style={{ margin: 0 }}>
-                  <Badge tone="success">
-                    {en ? "Authorized" : "已授权专用凭证"}
-                  </Badge>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    icon={<IconTrash size={12} />}
-                    onClick={async () => {
-                      const ok = await confirmAction({
-                        message: en
-                          ? "Revoke this extension pairing token?"
-                          : "确定撤销该浏览器扩展的配对凭证吗？",
-                        danger: true,
-                        lang: uiLang,
-                      });
-                      if (!ok) return;
-                      await api("/api/v1/extension/pair/revoke", { id: g.id });
-                      await onRefresh();
-                    }}
-                  >
-                    {en ? "Revoke" : "撤销"}
-                  </Button>
-                </div>
-              </SettingRow>
-            )}
-          />
-        ) : null}
-      </SettingGroup>
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "Dictionaries & Revisions" : "词库与修订"}</h2>
+        </div>
 
       {/* 2. Dictionary Packs (qingyi-pack-v1) */}
       <SettingGroup
@@ -430,7 +513,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         actions={
           <Button
             size="sm"
-            variant="primary"
+            variant="secondary"
             icon={<IconUpload size={13} />}
             busy={store.isBusy("conn:import-pack")}
             onClick={handleImportPackDesktopOrFile}
@@ -442,6 +525,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         <DataList
           items={packs}
           getKey={(p) => p.id}
+          lang={uiLang}
           emptyMessage={
             en
               ? "No qingyi-pack-v1 dictionary packs imported yet."
@@ -458,19 +542,31 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 </Badge>
                 <Switch
                   checked={p.enabled}
+                  disabled={store.isBusy(`conn:pack-cfg:${p.id}`)}
                   onChange={(next) =>
-                    void api("/api/v1/packs/configure", {
-                      id: p.id,
-                      enabled: next,
-                    }).then(() => onRefresh())
+                    void runTracked(
+                      { key: `conn:pack-cfg:${p.id}`, scope: "connection", lang: uiLang },
+                      async () => {
+                        await api("/api/v1/packs/configure", {
+                          id: p.id,
+                          enabled: next,
+                        });
+                        await onRefresh();
+                      },
+                    )
                   }
                 />
                 {p.previous ? (
                   <Button
                     size="sm"
+                    busy={store.isBusy(`conn:pack-rb:${p.id}`)}
                     onClick={() =>
-                      void api("/api/v1/packs/rollback", { id: p.id }).then(() =>
-                        onRefresh(),
+                      void runTracked(
+                        { key: `conn:pack-rb:${p.id}`, scope: "connection", lang: uiLang },
+                        async () => {
+                          await api("/api/v1/packs/rollback", { id: p.id });
+                          await onRefresh();
+                        },
                       )
                     }
                   >
@@ -480,19 +576,25 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 {p.staging ? (
                   <Button
                     size="sm"
+                    busy={store.isBusy(`conn:pack-abort:${p.id}`)}
                     onClick={() =>
-                      void api("/api/v1/packs/abort", { id: p.id }).then(() =>
-                        onRefresh(),
+                      void runTracked(
+                        { key: `conn:pack-abort:${p.id}`, scope: "connection", lang: uiLang },
+                        async () => {
+                          await api("/api/v1/packs/abort", { id: p.id });
+                          await onRefresh();
+                        },
                       )
                     }
                   >
                     {en ? "Abort Staging" : "中止暂存"}
                   </Button>
                 ) : null}
-                <Button
-                  size="sm"
-                  variant="danger"
-                  icon={<IconTrash size={12} />}
+                <IconButton
+                  label={en ? `Delete pack ${p.id}` : `删除词库包 ${p.id}`}
+                  icon={<IconTrash size={14} />}
+                  tone="danger"
+                  busy={store.isBusy(`conn:pack-del:${p.id}`)}
                   onClick={async () => {
                     const ok = await confirmAction({
                       message: en
@@ -502,8 +604,13 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                       lang: uiLang,
                     });
                     if (!ok) return;
-                    await api("/api/v1/packs/delete", { id: p.id });
-                    await onRefresh();
+                    await runTracked(
+                      { key: `conn:pack-del:${p.id}`, scope: "connection", lang: uiLang },
+                      async () => {
+                        await api("/api/v1/packs/delete", { id: p.id });
+                        await onRefresh();
+                      },
+                    );
                   }}
                 />
               </div>
@@ -524,6 +631,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             <Button
               size="sm"
               variant="danger"
+              busy={store.isBusy("conn:rev-clear")}
               onClick={async () => {
                 const ok = await confirmAction({
                   message: en
@@ -533,8 +641,13 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                   lang: uiLang,
                 });
                 if (!ok) return;
-                await api("/api/v1/revisions/delete", { clear: true });
-                await Promise.all([loadRevisions(), onRefresh()]);
+                await runTracked(
+                  { key: "conn:rev-clear", scope: "connection", lang: uiLang },
+                  async () => {
+                    await api("/api/v1/revisions/delete", { clear: true });
+                    await Promise.all([loadRevisions(), onRefresh()]);
+                  },
+                );
               }}
             >
               {en ? "Clear All" : "清空全部"}
@@ -547,28 +660,40 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           <TextInput
             label={en ? "Source text" : "原文"}
             value={revSource}
-            onValueInput={(v) => setRevSource(v)}
+            error={revError.source}
+            onValueInput={(v) => {
+              setRevSource(v);
+              if (revError.source && v.trim()) {
+                setRevError((prev) => ({ ...prev, source: undefined }));
+              }
+            }}
           />
           <TextInput
             label={en ? "Preferred translation" : "固定译文"}
             value={revTranslation}
-            onValueInput={(v) => setRevTranslation(v)}
+            error={revError.translation}
+            onValueInput={(v) => {
+              setRevTranslation(v);
+              if (revError.translation && v.trim()) {
+                setRevError((prev) => ({ ...prev, translation: undefined }));
+              }
+            }}
           />
         </div>
-        <div class="actions">
-          <div style={{ width: "221px" }}>
+        <div class="conn-rev-bar">
+          <div class="conn-rev-domain">
             <TextInput
+              label={en ? "Site scope (* for all websites)" : "适用网站（* 表示所有网站）"}
               value={revDomain}
               onValueInput={(v) => setRevDomain(v)}
               placeholder="* / https://example.com"
             />
           </div>
           <Button
-            size="sm"
             variant="primary"
             icon={<IconPlus size={13} />}
             busy={store.isBusy("conn:save-rev")}
-            onClick={handleSaveRevision}
+            onClick={() => void handleSaveRevision()}
           >
             {en ? "Save Revision" : "添加修订"}
           </Button>
@@ -577,6 +702,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
         <DataList
           items={revisions.slice(0, 50)}
           getKey={(r) => r.key}
+          lang={uiLang}
           emptyMessage={
             en
               ? "No user revisions saved yet."
@@ -587,19 +713,41 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
               title={`${r.source} → ${r.translation}`}
               description={`${r.domain} · v${r.revision}`}
             >
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<IconTrash size={12} />}
+              <IconButton
+                label={en ? `Delete revision for ${r.source}` : `删除修订「${r.source}」`}
+                icon={<IconTrash size={14} />}
+                tone="danger"
+                busy={store.isBusy(`conn:rev-del:${r.key}`)}
                 onClick={async () => {
-                  await api("/api/v1/revisions/delete", { key: r.key });
-                  await Promise.all([loadRevisions(), onRefresh()]);
+                  const ok = await confirmAction({
+                    title: en ? "Delete this revision?" : "删除这条人工修订？",
+                    message: en
+                      ? `Remove "${r.source} → ${r.translation}" (${r.domain})?`
+                      : `确定删除「${r.source} → ${r.translation}」（${r.domain}）吗？`,
+                    danger: true,
+                    confirmLabel: en ? "Delete" : "删除",
+                    lang: uiLang,
+                  });
+                  if (!ok) return;
+                  await runTracked(
+                    { key: `conn:rev-del:${r.key}`, scope: "connection", lang: uiLang },
+                    async () => {
+                      await api("/api/v1/revisions/delete", { key: r.key });
+                      await Promise.all([loadRevisions(), onRefresh()]);
+                    },
+                  );
                 }}
               />
             </SettingRow>
           )}
         />
       </SettingGroup>
+      </div>
+
+      <div class="conn-group">
+        <div class="conn-group-head">
+          <h2 class="conn-group-title">{en ? "API & Logs" : "API 与日志"}</h2>
+        </div>
 
       {/* 4. OpenAI v1 Endpoints & CLI */}
       <SettingGroup
@@ -624,7 +772,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             label={en ? "Bearer Access Token" : "本机 API Token"}
             value={revealed ? tokenValue : "••••••••••••••••••••••••••••••••"}
             masked={!revealed}
-            copyValue={tokenValue || undefined}
+            copyValue={revealed && tokenValue ? tokenValue : undefined}
+            resolveCopy={ensureToken}
             lang={uiLang}
           />
           <div class="actions" style={{ marginBottom: 0 }}>
@@ -641,17 +790,6 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                 : en
                   ? "Reveal"
                   : "显示"}
-            </Button>
-            <Button
-              size="sm"
-              icon={<IconCopy size={13} />}
-              onClick={async () => {
-                const tok = await ensureToken();
-                await navigator.clipboard.writeText(tok);
-                toast(en ? "Token copied." : "已复制访问 Token。", "success");
-              }}
-            >
-              {en ? "Copy" : "复制"}
             </Button>
             <Button
               size="sm"
@@ -714,16 +852,25 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
       >
         <Disclosure
           open={logsOpen}
-          onToggleOpen={(next) => setLogsOpen(next)}
+          onToggleOpen={(next) => {
+            setLogsOpen(next);
+            if (next && logsContent === null && !store.isBusy("conn:logs")) {
+              void handleRefreshLogs();
+            }
+          }}
           summary={
             en ? "manager.log tail (64 KiB)" : "查看 manager.log 尾部内容（64 KiB）"
           }
         >
           {logsContent === null ? (
             <div class="muted">
-              {en
-                ? "Click 'Load Recent Logs' above to view."
-                : "点击右上角「读取最近日志」加载记录。"}
+              {store.isBusy("conn:logs")
+                ? en
+                  ? "Loading logs…"
+                  : "正在加载日志…"
+                : en
+                  ? "Expand to load recent logs."
+                  : "展开或点击「读取最近日志」加载记录。"}
             </div>
           ) : logsContent === "" ? (
             <div class="muted">
@@ -736,6 +883,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           )}
         </Disclosure>
       </SettingGroup>
+      </div>
     </section>
   );
 }

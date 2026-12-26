@@ -17,8 +17,10 @@ const DICT = {
     navTranslate: "翻译工作台",
     navInstances: "部署实例",
     navModels: "模型与运行时",
+    navChannels: "渠道",
+    navCache: "缓存",
     navDevice: "硬件与后端",
-    navConnection: "API 与诊断",
+    navConnection: "客户端与 API",
     navActivity: "任务记录",
     navUpdates: "更新与设置",
     connected: "已连接",
@@ -32,7 +34,7 @@ const DICT = {
     chooseLangDesc: "随时可在「更新与设置」中切换界面语言。",
     loginTitle: "连接到本机 mistral",
     loginHint:
-      "请从系统托盘打开（自动一次性免密登录），或粘贴本机管理器的访问 Token。",
+      "请从系统托盘选「在浏览器中打开管理台」（自动一次性免密登录），或在桌面端「客户端与 API」页复制访问 Token。",
     tokenLabel: "访问 Token",
     connectBtn: "连接管理器",
     cancelBtn: "取消",
@@ -43,37 +45,17 @@ const DICT = {
     state_loading: "加载模型中",
     state_running: "运行中",
     state_stopping: "停止中",
-    state_failed: "启动失败",
+    state_failed: "失败",
     state_cooldown: "崩溃冷却保护",
     state_uninstalled: "待安装资产",
     state_success: "已完成",
     state_cancelled: "已取消",
     state_interrupted: "重启中断",
 
-    // Operation Steps (M-12)
-    step_checking: "正在检查元数据",
-    step_switching_source: "正在切换更新来源",
-    step_retrying: "正在重试连接",
-    step_downloading: "正在下载",
-    step_verifying: "正在校验完整性",
-    step_extracting: "正在安全解压",
-    step_importing: "正在导入模型文件",
-    step_starting: "正在启动推理引擎",
-    step_update_ready: "更新包已校验，等待确认重启",
-    step_preparing: "正在准备运行时与模型",
-
     // Runtime Loading Stages (M-R1)
     stage_starting_process: "正在拉起推理子进程",
     stage_loading_weights: "正在加载模型权重到内存/显存",
     stage_warming_up: "正在建立推理服务监听",
-
-    // Operation Kinds
-    kind_install: "下载与安装资产",
-    kind_import: "本地模型导入",
-    kind_prepare: "部署准备与启动",
-    kind_fallback_cpu: "回退切换至 CPU",
-    kind_update: "管理器自更新",
-    kind_ocr_install: "安装本地 OCR 识别引擎",
 
     // Backends & Sources (M-35)
     backend_auto: "自动选择（Auto）",
@@ -99,8 +81,10 @@ const DICT = {
     navTranslate: "Translate",
     navInstances: "Deployments",
     navModels: "Models & Runtime",
+    navChannels: "Channels",
+    navCache: "Cache",
     navDevice: "Device & Backend",
-    navConnection: "API & Diagnostics",
+    navConnection: "Clients & API",
     navActivity: "Activity",
     navUpdates: "Updates & Settings",
     connected: "Connected",
@@ -114,7 +98,7 @@ const DICT = {
     chooseLangDesc: "You can switch the interface language anytime in Updates & Settings.",
     loginTitle: "Connect to Local mistral",
     loginHint:
-      "Open from the system tray for automatic sign-in, or paste your local manager access token.",
+      "Choose 'Open console in browser' from the system tray for automatic sign-in, or copy the access token from the Clients & API page in the desktop app.",
     tokenLabel: "Access Token",
     connectBtn: "Connect",
     cancelBtn: "Cancel",
@@ -131,27 +115,9 @@ const DICT = {
     state_cancelled: "Cancelled",
     state_interrupted: "Interrupted",
 
-    step_checking: "Checking metadata",
-    step_switching_source: "Switching update source",
-    step_retrying: "Retrying connection",
-    step_downloading: "Downloading",
-    step_verifying: "Verifying digest",
-    step_extracting: "Extracting archive",
-    step_importing: "Importing model files",
-    step_starting: "Starting engine",
-    step_update_ready: "Update verified, awaiting restart confirmation",
-    step_preparing: "Preparing runtime & weights",
-
     stage_starting_process: "Spawning engine process",
     stage_loading_weights: "Loading weights into RAM/VRAM",
     stage_warming_up: "Warming up HTTP server",
-
-    kind_install: "Asset Installation",
-    kind_import: "Local Model Import",
-    kind_prepare: "Deployment Prepare",
-    kind_fallback_cpu: "Fallback to CPU",
-    kind_update: "Manager Self-Update",
-    kind_ocr_install: "Local OCR Engine Install",
 
     backend_auto: "Auto",
     backend_cpu: "CPU",
@@ -183,22 +149,10 @@ export function formatRuntimeState(locale: ManagerLocale, state?: string): strin
   return k in DICT[locale] ? DICT[locale][k] : state;
 }
 
-export function formatStep(locale: ManagerLocale, step?: string): string {
-  if (!step) return "";
-  const k = `step_${step}` as DictKey;
-  return k in DICT[locale] ? DICT[locale][k] : step;
-}
-
 export function formatStage(locale: ManagerLocale, stage?: string): string {
   if (!stage) return "";
   const k = `stage_${stage}` as DictKey;
   return k in DICT[locale] ? DICT[locale][k] : stage;
-}
-
-export function formatOpKind(locale: ManagerLocale, kind?: string): string {
-  if (!kind) return "";
-  const k = `kind_${kind}` as DictKey;
-  return k in DICT[locale] ? DICT[locale][k] : kind;
 }
 
 export function formatBackend(locale: ManagerLocale, backend?: string): string {

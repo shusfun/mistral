@@ -1,12 +1,29 @@
-import { confirmAction } from "@shared/design-system";
+import { confirmAction } from "@shared/design-system/feedback";
+import { resolveExchangeHash } from "./long-task";
+import type { LiveSnapshot, StatusResponse } from "./types";
 
 export class ApiError extends Error {
   status: number;
   raw?: string;
-  constructor(code: string, status = 0, raw?: string) {
+  conflictKind?: string;
+  conflictId?: string;
+  activeRequests?: number;
+  constructor(
+    code: string,
+    status = 0,
+    raw?: string,
+    extra?: {
+      conflictKind?: string;
+      conflictId?: string;
+      activeRequests?: number;
+    },
+  ) {
     super(code);
     this.status = status;
     this.raw = raw;
+    this.conflictKind = extra?.conflictKind;
+    this.conflictId = extra?.conflictId;
+    this.activeRequests = extra?.activeRequests;
   }
 }
 
@@ -105,12 +122,17 @@ export async function api<T = any>(
     trace?: string;
     tokenOverride?: string;
     suppressAuthTrigger?: boolean;
+    /** 后台/轮询/SSE 触发的静默请求，不上报 POST /api/v1/ui-events。 */
+    silent?: boolean;
   } = {},
 ): Promise<T> {
   const rootTrace = options.trace || newTrace();
   const span = childTrace(rootTrace);
   const started = performance.now();
-  recordUiTrace(span, "request.start", "started");
+  const traceUi = (phase: string, outcome: string, durationMs = 0) => {
+    if (!options.silent) recordUiTrace(span, phase, outcome, durationMs);
+  };
+  traceUi("request.start", "started");
 
   const headers: Record<string, string> = {
     traceparent: span,
@@ -133,10 +155,10 @@ export async function api<T = any>(
     });
   } catch (err: any) {
     if (err?.name === "AbortError" || options.signal?.aborted) {
-      recordUiTrace(span, "request.end", "cancelled", performance.now() - started);
+      traceUi("request.end", "cancelled", performance.now() - started);
       throw new ApiError("cancelled", 0);
     }
-    recordUiTrace(span, "request.failed", "failed", performance.now() - started);
+    traceUi("request.failed", "failed", performance.now() - started);
     throw new ApiError("networkError", 0, err?.message);
   }
 
@@ -146,13 +168,12 @@ export async function api<T = any>(
     try {
       data = JSON.parse(text);
     } catch {
-      recordUiTrace(span, "request.end", "failed", performance.now() - started);
+      traceUi("request.end", "failed", performance.now() - started);
       throw new ApiError("invalid_response", response.status);
     }
   }
 
-  recordUiTrace(
-    span,
+  traceUi(
     "request.end",
     response.ok ? "success" : "failed",
     performance.now() - started,
@@ -161,12 +182,25 @@ export async function api<T = any>(
   if (!response.ok) {
     const code =
       (typeof data?.error === "string" ? data.error : data?.error?.code) ||
-      (response.status === 401 ? "invalid_token" : `HTTP_${response.status}`);
+      (response.status === 401 ? "invalid_token" : `local_http_${response.status}`);
     // M-04: ONLY trigger auth modal on HTTP 401, never on 500/503/network failures!
     if (response.status === 401 && !options.suppressAuthTrigger) {
       onAuthRequiredCallback?.();
     }
-    throw new ApiError(code, response.status, data?.error?.detail);
+    throw new ApiError(code, response.status, data?.error?.detail, {
+      conflictKind:
+        typeof data?.error?.conflict_kind === "string"
+          ? data.error.conflict_kind
+          : undefined,
+      conflictId:
+        typeof data?.error?.conflict_id === "string"
+          ? data.error.conflict_id
+          : undefined,
+      activeRequests:
+        typeof data?.error?.active_requests === "number"
+          ? data.error.active_requests
+          : undefined,
+    });
   }
 
   return data as T;
@@ -175,30 +209,22 @@ export async function api<T = any>(
 // M-S02: Exchange one-time #exchange=<code> fragment into HttpOnly SameSite=Strict session cookie and scrub URL
 export async function consumeUrlExchangeCode(): Promise<string | null> {
   if (typeof window === "undefined") return null;
-  const rawHash = window.location.hash.replace(/^#/, "");
-  if (!rawHash.includes("exchange=")) return null;
-
-  const params = new URLSearchParams(rawHash);
-  const code = params.get("exchange");
-  const uiTarget = params.get("ui");
-  if (!code) return null;
+  const resolved = resolveExchangeHash(window.location.hash);
+  if (!resolved) return null;
 
   // Immediately scrub code from location bar and browser history
-  const nextHash = uiTarget
-    ? `#instances/${encodeURIComponent(uiTarget)}`
-    : "#overview";
   history.replaceState(
     null,
     "",
-    window.location.pathname + window.location.search + nextHash,
+    window.location.pathname + window.location.search + resolved.nextHash,
   );
 
   await api(
     "/api/v1/session/exchange",
-    { code },
+    { code: resolved.code },
     { suppressAuthTrigger: true },
   );
-  return nextHash;
+  return resolved.nextHash;
 }
 
 // --- Wails v3 Native Bridge (M-08, M-22, M-VC) ---
@@ -262,11 +288,99 @@ export async function nativeCommand<T = any>(
   }
 }
 
+export interface DesktopTranslateStreamEvent {
+  stream_id: string;
+  type?: string;
+  payload?: unknown;
+  line?: string;
+}
+
+/** 安全解析 Wails 事件载荷（兼容对象或 JSON 字符串）。 */
+export function parseDesktopEventPayload<T = Record<string, unknown>>(raw: unknown): T | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw && typeof raw === "object") {
+    return raw as T;
+  }
+  return null;
+}
+
+/** 兼容两种 desktop:translate-stream 格式：{ stream_id, line } 与 { stream_id, type, payload }。 */
+export function decodeDesktopTranslateStreamEvent(
+  raw: unknown,
+): { stream_id: string; event: Record<string, unknown> } | null {
+  const outer = parseDesktopEventPayload<Record<string, unknown>>(raw);
+  if (!outer) return null;
+  const streamId = typeof outer.stream_id === "string" ? outer.stream_id : "";
+  if (!streamId) return null;
+
+  if (typeof outer.line === "string" && outer.line.trim()) {
+    const parsedLine = parseDesktopEventPayload<Record<string, unknown>>(outer.line);
+    if (parsedLine && typeof parsedLine.type === "string") {
+      return { stream_id: streamId, event: parsedLine };
+    }
+    return null;
+  }
+
+  let payloadObj: Record<string, unknown> | null = null;
+  if (typeof outer.payload === "string") {
+    payloadObj = parseDesktopEventPayload<Record<string, unknown>>(outer.payload);
+  } else if (outer.payload && typeof outer.payload === "object") {
+    payloadObj = outer.payload as Record<string, unknown>;
+  }
+
+  const outerType = typeof outer.type === "string" ? outer.type.trim() : "";
+  if (payloadObj && typeof payloadObj.type === "string") {
+    return { stream_id: streamId, event: payloadObj };
+  }
+  if (outerType) {
+    return {
+      stream_id: streamId,
+      event: { ...(payloadObj || {}), type: outerType },
+    };
+  }
+  return null;
+}
+
+/** 桌面原生流式命令不存在或非桌面环境时回退 HTTP fetch 流。 */
+export function shouldFallbackToFetchStream(err: unknown): boolean {
+  if (!err) return false;
+  const msg =
+    err instanceof ApiError
+      ? `${err.message} ${err.raw || ""}`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  return msg.includes("desktop_command_unknown");
+}
+
+type TranslateStreamListener = (ev: DesktopTranslateStreamEvent) => void;
+const translateStreamListeners = new Set<TranslateStreamListener>();
+
+export function subscribeDesktopTranslateStream(cb: TranslateStreamListener): () => void {
+  translateStreamListeners.add(cb);
+  return () => {
+    translateStreamListeners.delete(cb);
+  };
+}
+
 let desktopBridgeInitialized = false;
 
 export async function initDesktopBridge(
   platform: string,
   handlers: {
+    onStatusEvent?: (st: Partial<StatusResponse>) => void;
+    onLiveEvent?: (live: LiveSnapshot) => void;
+    onTranslateStreamEvent?: (ev: DesktopTranslateStreamEvent) => void;
+    onBridgeReady?: () => void;
     onUpdateChecked?: (payload: { result?: any; error?: string }) => void;
     onScreenshotCaptured?: (payload: {
       image_base64?: string;
@@ -304,6 +418,25 @@ export async function initDesktopBridge(
     handlers.onUpdateChecked?.(data);
   });
 
+  rt.Events?.On?.("desktop:status", (event: any) => {
+    const parsed = parseDesktopEventPayload<Partial<StatusResponse>>(event?.data ?? event);
+    if (parsed) handlers.onStatusEvent?.(parsed);
+  });
+
+  rt.Events?.On?.("desktop:live", (event: any) => {
+    const parsed = parseDesktopEventPayload<LiveSnapshot>(event?.data ?? event);
+    if (parsed) handlers.onLiveEvent?.(parsed);
+  });
+
+  rt.Events?.On?.("desktop:translate-stream", (event: any) => {
+    const parsed = parseDesktopEventPayload<DesktopTranslateStreamEvent>(event?.data ?? event);
+    if (!parsed || typeof parsed.stream_id !== "string") return;
+    handlers.onTranslateStreamEvent?.(parsed);
+    for (const listener of translateStreamListeners) {
+      listener(parsed);
+    }
+  });
+
   const handleScreenshot = (data: unknown) => {
     if (!data || typeof data !== "object") return;
     const { image_base64, trace, error } = data as Record<string, unknown>;
@@ -316,9 +449,16 @@ export async function initDesktopBridge(
       error: typeof error === "string" ? error : undefined,
     });
   };
+  // 桌面端按指定页面唤起窗口（POST /api/v1/manager/show 的 route），只改 hash，不整页重载，保住各页状态。
+  rt.Events?.On?.("desktop:navigate", (event: any) => {
+    const route = (event?.data || event)?.route;
+    if (typeof route === "string" && /^[a-z]+$/.test(route)) window.location.hash = route;
+  });
+
   rt.Events?.On?.("desktop:screenshot-captured", (event: any) => {
     handleScreenshot(event?.data || event);
   });
 
   await nativeCommand<unknown>("ready").then(handleScreenshot).catch(() => {});
+  handlers.onBridgeReady?.();
 }

@@ -320,47 +320,43 @@ func (a *App) startPluginCredentialMigration() {
 				resolved.Token = val
 			}
 		}
-		if mask.cloudAPIKey && isProtectedSecretRef(pending.CloudAPIKey) {
-			val, ok, err := resolveOne(pending.CloudAPIKey)
-			if errors.Is(err, contextErrClosed) {
-				return
-			}
-			if err != nil {
-				if isTransientCredentialError(err) {
-					handleTransient(err, pending.CloudAPIKey)
+		if mask.channelKeys && len(pending.ChannelKeys) > 0 {
+			for id, rawKey := range pending.ChannelKeys {
+				if !isProtectedSecretRef(rawKey) {
+					if resolved.ChannelKeys == nil {
+						resolved.ChannelKeys = map[string]string{}
+					}
+					resolved.ChannelKeys[id] = rawKey
+					continue
+				}
+				val, ok, err := resolveOne(rawKey)
+				if errors.Is(err, contextErrClosed) {
 					return
 				}
-				permFailed = true
-				if firstPermErr == nil {
-					firstPermErr = err
+				if err != nil {
+					if isTransientCredentialError(err) {
+						handleTransient(err, rawKey)
+						return
+					}
+					permFailed = true
+					if firstPermErr == nil {
+						firstPermErr = err
+					}
+					continue
 				}
-			} else if ok {
-				resolved.CloudAPIKey = val
+				if ok && val != "" {
+					if resolved.ChannelKeys == nil {
+						resolved.ChannelKeys = map[string]string{}
+					}
+					resolved.ChannelKeys[id] = val
+				}
 			}
 		}
-		if mask.deeplKey && isProtectedSecretRef(pending.DeepLKey) {
-			val, ok, err := resolveOne(pending.DeepLKey)
-			if errors.Is(err, contextErrClosed) {
-				return
-			}
-			if err != nil {
-				if isTransientCredentialError(err) {
-					handleTransient(err, pending.DeepLKey)
-					return
-				}
-				permFailed = true
-				if firstPermErr == nil {
-					firstPermErr = err
-				}
-			} else if ok {
-				resolved.DeepLKey = val
-			}
-		}
-		var resolvedExts []ExtensionGrant
-		if mask.extensionTokens {
-			for _, g := range pending.ExtensionTokens {
+		var resolvedClients []ClientGrant
+		if mask.clientTokens {
+			for _, g := range pending.ClientTokens {
 				if !isProtectedSecretRef(g.Token) {
-					resolvedExts = append(resolvedExts, g)
+					resolvedClients = append(resolvedClients, g)
 					continue
 				}
 				val, ok, err := resolveOne(g.Token)
@@ -380,7 +376,7 @@ func (a *App) startPluginCredentialMigration() {
 				}
 				if ok {
 					g.Token = val
-					resolvedExts = append(resolvedExts, g)
+					resolvedClients = append(resolvedClients, g)
 				}
 			}
 		}
@@ -411,20 +407,23 @@ func (a *App) startPluginCredentialMigration() {
 		} else if root.config.Token == "" {
 			root.config.Token = randomToken()
 		}
-		if mask.cloudAPIKey && resolved.CloudAPIKey != "" && root.config.CloudAPIKey == "" {
-			root.config.CloudAPIKey = resolved.CloudAPIKey
+		if mask.channelKeys && len(resolved.ChannelKeys) > 0 {
+			for i := range root.config.Channels {
+				if root.config.Channels[i].APIKey == "" {
+					if k, ok := resolved.ChannelKeys[root.config.Channels[i].ID]; ok {
+						root.config.Channels[i].APIKey = k
+					}
+				}
+			}
 		}
-		if mask.deeplKey && resolved.DeepLKey != "" && root.config.DeepLKey == "" {
-			root.config.DeepLKey = resolved.DeepLKey
-		}
-		if mask.extensionTokens {
+		if mask.clientTokens {
 			existingIDs := map[string]bool{}
-			for _, cur := range root.config.ExtensionTokens {
+			for _, cur := range root.config.ClientTokens {
 				existingIDs[cur.ID] = true
 			}
-			for _, g := range resolvedExts {
+			for _, g := range resolvedClients {
 				if !existingIDs[g.ID] {
-					root.config.ExtensionTokens = append(root.config.ExtensionTokens, g)
+					root.config.ClientTokens = append(root.config.ClientTokens, g)
 				}
 			}
 		}

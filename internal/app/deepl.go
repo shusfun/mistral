@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -87,7 +86,7 @@ func ResolveDeepLEndpoint(customURL, key string) (string, error) {
 		if err != nil || u.Host == "" || u.User != nil {
 			return "", errors.New("invalid_endpoint")
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")) {
+		if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHostname(u.Hostname())) {
 			return "", errors.New("invalid_endpoint")
 		}
 		p := strings.TrimRight(u.Path, "/")
@@ -98,6 +97,7 @@ func ResolveDeepLEndpoint(customURL, key string) (string, error) {
 			p += "/translate"
 		}
 		u.Path = p
+		u.RawQuery = ""
 		u.Fragment = ""
 		return u.String(), nil
 	}
@@ -107,19 +107,33 @@ func ResolveDeepLEndpoint(customURL, key string) (string, error) {
 	return "https://api.deepl.com/v2/translate", nil
 }
 
+type deepLResult struct {
+	text               string
+	detectedSourceLang string
+}
+
 func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang, trace string) (string, error) {
+	res, err := callDeepLSingleWithMeta(ctx, customURL, apiKey, source, targetLang, trace)
+	return res.text, err
+}
+
+func callDeepLSingleWithMeta(ctx context.Context, customURL, apiKey, source, targetLang, trace string) (deepLResult, error) {
+	return callDeepLSingleWithMetaTerms(ctx, customURL, apiKey, source, targetLang, trace, nil)
+}
+
+func callDeepLSingleWithMetaTerms(ctx context.Context, customURL, apiKey, source, targetLang, trace string, protectedTerms []string) (deepLResult, error) {
 	key := strings.TrimSpace(apiKey)
 	if key == "" {
-		return "", errors.New("deepl_key_required")
+		return deepLResult{}, errors.New("deepl_key_required")
 	}
 	endpoint, err := ResolveDeepLEndpoint(customURL, key)
 	if err != nil {
-		return "", err
+		return deepLResult{}, err
 	}
 	xmlText, tokens := EncodeDeepLXML(source)
 	dlLang := deeplLangMap[NormalizeRuleLang(targetLang)]
 	if dlLang == "" {
-		dlLang = "ZH-HANS"
+		return deepLResult{}, &protocolHTTPError{Code: "deepl_unsupported_lang", Permanent: true}
 	}
 	body, err := json.Marshal(map[string]any{
 		"text":         []string{xmlText},
@@ -128,50 +142,75 @@ func callDeepLSingle(ctx context.Context, customURL, apiKey, source, targetLang,
 		"ignore_tags":  []string{"x"},
 	})
 	if err != nil {
-		return "", err
+		return deepLResult{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return deepLResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "DeepL-Auth-Key "+key)
 	if trace != "" {
 		req.Header.Set("traceparent", trace)
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := newUpstreamHTTPClient(60 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", errors.New("cancelled")
-		}
-		return "", errors.New("cloud_connection_failed")
+		return deepLResult{}, classifyUpstreamTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	respBytes, err := readUpstreamBody(resp.Body)
 	if err != nil {
-		return "", errors.New("invalid_response")
+		return deepLResult{}, err
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return "", errors.New("deepl_key_required")
+		return deepLResult{}, &protocolHTTPError{
+			Code:        "deepl_auth_rejected",
+			StatusCode:  resp.StatusCode,
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			Permanent:   true,
+		}
 	}
-	if resp.StatusCode == 456 || resp.StatusCode == 429 {
-		return "", errors.New("cloud_rate_limited")
+	if resp.StatusCode == 456 {
+		return deepLResult{}, &protocolHTTPError{
+			Code:        "deepl_quota_exceeded",
+			StatusCode:  resp.StatusCode,
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			MatchText:   extractErrorMatchText(respBytes),
+			Permanent:   true,
+		}
+	}
+	if resp.StatusCode == 429 {
+		return deepLResult{}, &protocolHTTPError{
+			Code:        "cloud_rate_limited",
+			StatusCode:  resp.StatusCode,
+			RetryAfter:  parseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC()),
+			BodySnippet: formatErrorDetail(string(respBytes), key),
+			MatchText:   extractErrorMatchText(respBytes),
+			Transient:   true,
+		}
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("DEEPL_HTTP_%d", resp.StatusCode)
+		return deepLResult{}, classifyHTTPFailureWithKey(resp.StatusCode, resp.Header.Get("Retry-After"), respBytes, false, key)
 	}
 	var parsed struct {
 		Translations []struct {
-			Text string `json:"text"`
+			Text                   string `json:"text"`
+			DetectedSourceLanguage string `json:"detected_source_language"`
 		} `json:"translations"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil || len(parsed.Translations) != 1 {
-		return "", errors.New("invalid_response")
+		return deepLResult{}, errors.New("invalid_response")
 	}
 	decoded := DecodeDeepLXML(parsed.Translations[0].Text, tokens)
-	if !ValidTranslatedSegment(source, decoded) {
-		return "", errors.New("invalid_response")
+	if looksLikeNonTranslationWithTerms(source, decoded, targetLang, protectedTerms) {
+		return deepLResult{}, newNonTranslationError(source, decoded, targetLang, protectedTerms, chatUsageResult{}, false)
 	}
-	return decoded, nil
+	if !validTranslatedSegmentPlaceholders(source, decoded) {
+		return deepLResult{}, errors.New("invalid_response")
+	}
+	return deepLResult{
+		text:               decoded,
+		detectedSourceLang: strings.ToLower(strings.TrimSpace(parsed.Translations[0].DetectedSourceLanguage)),
+	}, nil
 }

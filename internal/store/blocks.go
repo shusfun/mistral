@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sync/atomic"
 )
 
 const (
@@ -26,7 +27,7 @@ type BlockRecord struct {
 type decodedBlock struct {
 	raw     []byte
 	offsets []int
-	slots   []*BlockRecord
+	slots   []atomic.Pointer[BlockRecord]
 }
 
 func encodeBlockLines[T any](items []T) ([]byte, error) {
@@ -102,15 +103,22 @@ func parseDecodedBlock(raw []byte) *decodedBlock {
 	return &decodedBlock{
 		raw:     raw,
 		offsets: offsets,
-		slots:   make([]*BlockRecord, len(offsets)),
+		slots:   make([]atomic.Pointer[BlockRecord], len(offsets)),
 	}
+}
+
+func (b *decodedBlock) estimatedBytes() int64 {
+	if b == nil {
+		return 256
+	}
+	return int64(len(b.raw))*2 + int64(len(b.offsets))*64 + 256
 }
 
 func (b *decodedBlock) readSlot(slot int) (*BlockRecord, bool) {
 	if b == nil || slot < 0 || slot >= len(b.offsets) {
 		return nil, false
 	}
-	if cached := b.slots[slot]; cached != nil {
+	if cached := b.slots[slot].Load(); cached != nil {
 		return cached, true
 	}
 	start := b.offsets[slot]
@@ -128,7 +136,7 @@ func (b *decodedBlock) readSlot(slot int) (*BlockRecord, bool) {
 	if err := json.Unmarshal(b.raw[start:end], &rec); err != nil {
 		return nil, false
 	}
-	b.slots[slot] = &rec
+	b.slots[slot].Store(&rec)
 	return &rec, true
 }
 

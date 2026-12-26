@@ -51,12 +51,27 @@ func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 	testKeychainMu.Unlock()
 
 	dir := t.TempDir()
+	seedState := map[string]any{
+		"config": map[string]any{
+			"theme": "system",
+			"channels": []map[string]any{
+				{"id": "ch_1", "label": "Cloud", "kind": "cloud", "protocol": "openai_chat"},
+			},
+		},
+		"installed":  []any{},
+		"operations": []any{},
+	}
+	sb, _ := json.Marshal(seedState)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), sb, 0600); err != nil {
+		t.Fatal(err)
+	}
 	sec := map[string]any{
-		"schema":           1,
-		"token":            "keychain:" + tokenAcct,
-		"cloud_api_key":    "keychain:" + cloudAcct,
-		"deepl_key":        "",
-		"extension_tokens": []any{},
+		"schema": 1,
+		"token":  "keychain:" + tokenAcct,
+		"channel_keys": map[string]string{
+			"ch_1": "keychain:" + cloudAcct,
+		},
+		"client_tokens": []any{},
 	}
 	raw, err := json.MarshalIndent(sec, "", "  ")
 	if err != nil {
@@ -81,9 +96,9 @@ func TestReproDarwinKeychainPluginFallback(t *testing.T) {
 		a.Close()
 		t.Fatalf("token = %q, want %q", a.token(), tokenPlain)
 	}
-	if a.config.CloudAPIKey != cloudPlain {
+	if len(a.config.Channels) != 1 || a.config.Channels[0].APIKey != cloudPlain {
 		a.Close()
-		t.Fatalf("cloud key = %q, want %q", a.config.CloudAPIKey, cloudPlain)
+		t.Fatalf("channel key mismatch: channels=%+v, want %q", a.config.Channels, cloudPlain)
 	}
 	a.Close()
 
@@ -138,14 +153,16 @@ func TestDarwinKeychainLockedPreservesSecretsWithoutWipe(t *testing.T) {
 
 	dir := t.TempDir()
 	sec := map[string]any{
-		"schema":        1,
-		"token":         "keychain:" + tokenAcct,
-		"cloud_api_key": "keychain:" + cloudAcct,
-		"deepl_key":     "",
-		"extension_tokens": []ExtensionGrant{{
-			ID:          "g1",
-			ExtensionID: "epficbaecbjclndbkkkdoliihpnbdejm",
-			Token:       "keychain:" + extAcct,
+		"schema": 1,
+		"token":  "keychain:" + tokenAcct,
+		"channel_keys": map[string]string{
+			"ch_1": "keychain:" + cloudAcct,
+		},
+		"client_tokens": []ClientGrant{{
+			ID:         "g1",
+			ClientType: clientTypeBrowserExtension,
+			ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
+			Token:      "keychain:" + extAcct,
 		}},
 	}
 	raw, err := json.MarshalIndent(sec, "", "  ")

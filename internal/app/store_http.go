@@ -3,14 +3,81 @@ package app
 import (
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/store"
+)
+
+var (
+	localPolicyPrefixRe   = regexp.MustCompile(`^qingyi-paragraph-v\d+-`)
+	localPolicyBareRe     = regexp.MustCompile(`^qingyi-paragraph-v\d+$`)
+	localPolicyTVSuffixRe = regexp.MustCompile(`-tv\d+$`)
+)
+
+func isHexHashSegment(seg string) bool {
+	if len(seg) < 16 {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexHashModel(model string) bool {
+	parts := strings.Split(strings.TrimSpace(model), ":")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if !isHexHashSegment(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatCacheModelLabel(routeID, model, scope, currentLocalModel string) string {
+	model = strings.TrimSpace(model)
+	if routeID != "local" {
+		return model
+	}
+	if model != "" && !isHexHashModel(model) {
+		return model
+	}
+	if cur := strings.TrimSpace(currentLocalModel); cur != "" {
+		return cur
+	}
+	base := store.BaseScopeWithoutGlossary(strings.TrimSpace(scope))
+	if idx := strings.LastIndexByte(base, ':'); idx >= 0 && idx+1 < len(base) {
+		policy := base[idx+1:]
+		if !localPolicyBareRe.MatchString(policy) {
+			cleaned := localPolicyPrefixRe.ReplaceAllString(policy, "")
+			cleaned = localPolicyTVSuffixRe.ReplaceAllString(cleaned, "")
+			cleaned = strings.TrimSpace(cleaned)
+			if cleaned != "" && !isHexHashModel(cleaned) {
+				return cleaned
+			}
+		}
+	}
+	return "local"
+}
+
+const (
+	storeBadCloudCachePurgeMetaKey = "cloud_bad_cache_purge_version"
+	cloudBadCachePurgeVersion      = "h1-v1"
 )
 
 func (a *App) ensureTranslationStore() *store.Store {
@@ -23,6 +90,7 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	budget := root.config.CacheBudgetBytes
 	dir := root.dataDir
+	pendingMig := root.pendingScopeMigrations
 	root.mu.Unlock()
 
 	st, err := store.Open(filepath.Join(dir, "translation.sqlite3"), ValidTranslatedSegment)
@@ -31,6 +99,18 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	if budget > 0 {
 		st.SetBudgetBytes(budget)
+	}
+	if len(pendingMig) > 0 {
+		_, _ = st.MigrateLegacyScopes(pendingMig)
+	}
+	// One-time data repair (H1): scan and delete cached cloud refusals / non-translations once per marker version.
+	customTerms := root.customProtectedTerms()
+	if deleted, ran, purgeErr := st.PurgeBadCloudCache(cloudBadCachePurgeVersion, func(source, translation, targetLang string) bool {
+		return looksLikeNonTranslationWithTerms(source, translation, targetLang, customTerms)
+	}); purgeErr != nil {
+		slog.Warn("store.bad_cloud_cache_purge_failed", "version", cloudBadCachePurgeVersion, "error", purgeErr)
+	} else if ran {
+		slog.Info("store.bad_cloud_cache_purged", "version", cloudBadCachePurgeVersion, "deleted", deleted)
 	}
 
 	root.mu.Lock()
@@ -41,6 +121,7 @@ func (a *App) ensureTranslationStore() *store.Store {
 		return existing
 	}
 	root.store = st
+	root.pendingScopeMigrations = nil
 	root.mu.Unlock()
 	return st
 }
@@ -77,7 +158,53 @@ func (a *App) cacheFlushHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
+}
+
+func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
+	root := a.root()
+	st := root.ensureTranslationStore()
+	if st == nil {
+		fail(w, 500, "storage_unavailable")
+		return
+	}
+	raw, err := st.CacheStats()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	root.mu.Lock()
+	currentLocalModel := root.config.Model
+	root.mu.Unlock()
+	scopes := make([]map[string]any, 0, len(raw.Scopes))
+	for _, sc := range raw.Scopes {
+		rid, model := store.ParseScopeRouteAndModel(sc.Scope)
+		item := map[string]any{
+			"scope":   sc.Scope,
+			"entries": sc.Entries,
+			"bytes":   sc.Bytes,
+			"hits":    sc.Hits,
+			"misses":  sc.Misses,
+		}
+		if rid != "" {
+			item["route_id"] = rid
+		}
+		if model != "" {
+			item["model"] = model
+		}
+		if label := formatCacheModelLabel(rid, model, sc.Scope, currentLocalModel); label != "" {
+			item["model_label"] = label
+		}
+		scopes = append(scopes, item)
+	}
+	writeJSON(w, 200, map[string]any{
+		"budget_bytes": raw.BudgetBytes,
+		"used_bytes":   raw.UsedBytes,
+		"scopes":       scopes,
+		"since":        raw.Since.UTC().Format("2006-01-02T15:04:05Z"),
+	})
 }
 
 func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
@@ -86,11 +213,42 @@ func (a *App) cacheClearHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "storage_unavailable")
 		return
 	}
-	if err := st.ClearModelCache(); err != nil {
+	var body struct {
+		Scope   string `json:"scope"`
+		RouteID string `json:"route_id"`
+		Model   string `json:"model"`
+		All     bool   `json:"all"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+	}
+	cleared, vacuumed, err := st.ClearCache(store.ClearCacheOpts{
+		Scope:   body.Scope,
+		RouteID: body.RouteID,
+		Model:   body.Model,
+		All:     body.All,
+	})
+	if err != nil {
+		if err.Error() == "invalid_clear_target" {
+			fail(w, 400, err.Error())
+			return
+		}
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	a.root().invalidateStoreStatusCache()
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	a.root().notifyEventSubscribers()
+	writeJSON(w, 200, map[string]any{
+		"ok":       true,
+		"cleared":  cleared,
+		"vacuumed": vacuumed,
+		"status":   ss,
+	})
 }
 
 func (a *App) usageClearHandler(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +261,9 @@ func (a *App) usageClearHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func (a *App) packsListHandler(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +295,9 @@ func (a *App) packsImportHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"manifest": m, "status": st.Status()})
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, map[string]any{"manifest": m, "status": ss})
 }
 
 func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +311,11 @@ func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
 		Enabled  *bool  `json:"enabled"`
 		Priority *int   `json:"priority"`
 	}
-	if decode(w, r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if strings.TrimSpace(body.ID) == "" {
 		fail(w, 400, "invalid_json")
 		return
 	}
@@ -157,7 +323,9 @@ func (a *App) packsConfigureHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
 func (a *App) packsActionHandler(action string) http.HandlerFunc {
@@ -170,7 +338,11 @@ func (a *App) packsActionHandler(action string) http.HandlerFunc {
 		var body struct {
 			ID string `json:"id"`
 		}
-		if decode(w, r, &body) != nil || strings.TrimSpace(body.ID) == "" {
+		if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+		if strings.TrimSpace(body.ID) == "" {
 			fail(w, 400, "invalid_json")
 			return
 		}
@@ -188,7 +360,9 @@ func (a *App) packsActionHandler(action string) http.HandlerFunc {
 			fail(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, st.Status())
+		ss := st.Status()
+		a.root().setStoreStatusCache(ss)
+		writeJSON(w, 200, ss)
 	}
 }
 
@@ -215,8 +389,17 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		TargetLang  string `json:"target_lang"`
 		Domain      string `json:"domain"`
 	}
-	if decode(w, r, &body) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	normSrc := store.NormalizeSource(body.Source)
+	if normSrc == "" {
+		fail(w, 400, "translation_input_empty")
+		return
+	}
+	if utf8.RuneCountInString(normSrc) > maxTranslationSegmentChars {
+		fail(w, 400, "translation_segment_too_long")
 		return
 	}
 	rev, unchanged, err := st.SaveRevision(store.RevisionEntry{
@@ -228,9 +411,10 @@ func (a *App) revisionsHandler(w http.ResponseWriter, r *http.Request) {
 		TraceID:     traceRoot(r.Header.Get("traceparent")),
 	})
 	if err != nil {
-		fail(w, 400, err.Error())
+		fail(w, 400, strings.ToLower(err.Error()))
 		return
 	}
+	a.root().invalidateStoreStatusCache()
 	writeJSON(w, 200, map[string]any{"revision": rev, "unchanged": unchanged})
 }
 
@@ -259,8 +443,8 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		Key   string `json:"key"`
 		Clear bool   `json:"clear"`
 	}
-	if decode(w, r, &body) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	var err error
@@ -273,61 +457,40 @@ func (a *App) revisionsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, st.Status())
+	ss := st.Status()
+	a.root().setStoreStatusCache(ss)
+	writeJSON(w, 200, ss)
 }
 
-func (a *App) cloudTestHandler(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	var override struct {
-		CloudServiceType *string `json:"cloud_service_type"`
-		CloudAPIURL      *string `json:"cloud_api_url"`
-		CloudAPIKey      *string `json:"cloud_api_key"`
-		CloudModel       *string `json:"cloud_model"`
-		DeepLURL         *string `json:"deepl_url"`
-		DeepLKey         *string `json:"deepl_key"`
-		TargetLang       *string `json:"target_lang"`
+func isStandardDataDir(currentDataDir string) bool {
+	if strings.TrimSpace(currentDataDir) == "" {
+		return false
 	}
-	if r.ContentLength > 0 && decode(w, r, &override) != nil {
-		fail(w, 400, "invalid_json")
-		return
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return false
 	}
-	root.mu.Lock()
-	cfg := root.config
-	root.mu.Unlock()
-	if override.CloudServiceType != nil && *override.CloudServiceType != "" {
-		cfg.CloudServiceType = *override.CloudServiceType
-	}
-	if override.CloudAPIURL != nil {
-		cfg.CloudAPIURL = strings.TrimSpace(*override.CloudAPIURL)
-	}
-	if override.CloudAPIKey != nil && strings.TrimSpace(*override.CloudAPIKey) != "" {
-		cfg.CloudAPIKey = strings.TrimSpace(*override.CloudAPIKey)
-	}
-	if override.CloudModel != nil {
-		cfg.CloudModel = strings.TrimSpace(*override.CloudModel)
-	}
-	if override.DeepLURL != nil {
-		cfg.DeepLURL = strings.TrimSpace(*override.DeepLURL)
-	}
-	if override.DeepLKey != nil && strings.TrimSpace(*override.DeepLKey) != "" {
-		cfg.DeepLKey = strings.TrimSpace(*override.DeepLKey)
-	}
-	tgt := cfg.DefaultTargetLang
-	if override.TargetLang != nil && strings.TrimSpace(*override.TargetLang) != "" {
-		tgt = strings.TrimSpace(*override.TargetLang)
-	}
-	if tgt == "" {
-		tgt = "zh-CN"
-	}
-	tr, err := root.translateViaCloud(r.Context(), cfg, "Hello world.", tgt, r.Header.Get("traceparent"))
+	stdDir := filepath.Join(base, "mistral")
+	absStd, err := filepath.Abs(stdDir)
 	if err != nil {
-		fail(w, 502, err.Error())
-		return
+		return false
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "sample": tr, "provider": cloudModelLabel(cfg)})
+	absCur, err := filepath.Abs(currentDataDir)
+	if err != nil {
+		return false
+	}
+	absStd = filepath.Clean(absStd)
+	absCur = filepath.Clean(absCur)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(absStd, absCur)
+	}
+	return absStd == absCur
 }
 
 func legacyManagerDirPath(currentDataDir string) (string, bool) {
+	if !isStandardDataDir(currentDataDir) {
+		return "", false
+	}
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
 		return "", false
@@ -391,10 +554,18 @@ func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request
 		fail(w, http.StatusConflict, "plugin_managed_storage")
 		return
 	}
+	if !isStandardDataDir(a.root().dataDir) {
+		fail(w, 403, "legacy_cleanup_forbidden")
+		return
+	}
 	var body struct {
 		Confirm bool `json:"confirm"`
 	}
-	if decode(w, r, &body) != nil || !body.Confirm {
+	if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if !body.Confirm {
 		fail(w, 400, "confirmation_required")
 		return
 	}

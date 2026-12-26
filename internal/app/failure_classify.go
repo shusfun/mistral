@@ -5,7 +5,7 @@ import "strings"
 func classifyEngineFailure(code, detail, logTail string) (category, summary string) {
 	combined := strings.ToLower(code + "\n" + detail + "\n" + logTail)
 	switch {
-	case containsAny(combined,
+	case failureContainsAny(combined,
 		"out of memory",
 		"cuda oom",
 		"cuda_oom",
@@ -17,7 +17,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 		"显存不足",
 	):
 		return "out_of_memory", "显存不足：请关闭占用显存的程序、降低量化档位，或改用 CPU 后端。"
-	case containsAny(combined,
+	case failureContainsAny(combined,
 		"driver version is insufficient",
 		"minimum driver",
 		"driver is too old",
@@ -29,7 +29,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 		"驱动版本过低",
 	):
 		return "driver_too_old", "显卡驱动版本过低：请更新显卡驱动，或临时切换到 CPU 后端。"
-	case containsAny(combined,
+	case failureContainsAny(combined,
 		"invalid gguf",
 		"gguf magic",
 		"bad magic",
@@ -44,7 +44,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 		"模型文件损坏",
 	):
 		return "model_corrupt", "模型文件损坏：请删除当前模型后重新下载。"
-	case containsAny(combined,
+	case failureContainsAny(combined,
 		"address already in use",
 		"only one usage of each socket address",
 		"eaddrinuse",
@@ -69,7 +69,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 	}
 }
 
-func containsAny(s string, subs ...string) bool {
+func failureContainsAny(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if strings.Contains(s, sub) {
 			return true
