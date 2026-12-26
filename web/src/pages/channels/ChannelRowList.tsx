@@ -177,7 +177,7 @@ export function ChannelRowList({
             : "";
           const lastTestInfo = !isLocal
             ? formatLastTestSummary(lastTest, { channelLabel: ch!.label, model: ch!.model, kind: ch!.kind, en, now })
-            : null;
+            : formatLastTestSummary(null, { en, now });
           const kindLabel = formatChannelRowTypeTag(isLocal, ch?.kind, en);
           const showKindTag = shouldShowKindTag(name, kindLabel);
           const modelEmpty = isLocal && !data.settings.model;
@@ -307,7 +307,7 @@ export function ChannelRowList({
                   ) : (
                     <>
                       <StatusText
-                        state={toneToStatusState(status.tone)}
+                        state={isActivePrimary ? "ok" : toneToStatusState(status.tone)}
                         label={statusLabel}
                         title={statusTitle || undefined}
                         lang={lang}
@@ -321,9 +321,7 @@ export function ChannelRowList({
                   )}
                 </div>
 
-                {isLocal ? (
-                  <span class="rt-latency ch-latency-empty">—</span>
-                ) : testingIds[row.id] ? (
+                {!isLocal && testingIds[row.id] ? (
                   <span class="rt-latency">
                     <span class="ch-cell-label" aria-hidden="true">
                       {en ? "Last test" : "最近测试"}
@@ -331,11 +329,11 @@ export function ChannelRowList({
                     <span class="ch-latency-value">{en ? "Testing…" : "测试中…"}</span>
                   </span>
                 ) : (
-                  <span class="rt-latency" title={lastTestInfo?.title}>
+                  <span class="rt-latency" title={lastTestInfo.title}>
                     <span class="ch-cell-label" aria-hidden="true">
                       {en ? "Last test" : "最近测试"}
                     </span>
-                    <span class="ch-latency-value">{lastTestInfo?.text}</span>
+                    <span class="ch-latency-value">{lastTestInfo.text}</span>
                   </span>
                 )}
               </div>

@@ -1,0 +1,12 @@
+/* 连接页局部样式：900 宽下允许客户端副行换行，完整保留程序、签名者与启动者信息。 */
+
+@media (max-width: 900px) {
+  .conn-row-sub {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.4;
+  }
+}

@@ -29,10 +29,12 @@ import { ClientDetailDrawer } from "./ClientDetailDrawer";
 import {
   buildClientColumns,
   buildClientTableRows,
+  type ClientTableRow,
+} from "./client-table";
+import {
   canOpenExtensionDir,
   getClientDisplayName,
   policyLabel,
-  type ClientTableRow,
 } from "./model";
 
 const IDLE_POLICY_OPTIONS = [30, 90, 180, 0] as const;
@@ -164,6 +166,11 @@ export function ClientsTab({
           }))
       ).filter((c) => c.client_type === "t3_powertools" && c.status === "active").length,
     [filter, clients, ext?.grants],
+  );
+
+  const onlineCount = useMemo(
+    () => clients.filter((c) => c.status === "active" && c.online).length,
+    [clients],
   );
 
   const offlineActiveCount = useMemo(
@@ -393,12 +400,12 @@ export function ClientsTab({
           <span class="ui-muted ui-num conn-filter-count">
             {filter === "active"
               ? en
-                ? `${clients.length} active`
-                : `共 ${clients.length} 个有效`
+                ? `${clients.length} active, ${onlineCount} online`
+                : `${clients.length} 个有效，${onlineCount} 个在线`
               : filter === "ended"
                 ? en
                   ? `${clients.length} ended`
-                  : `共 ${clients.length} 个已失效`
+                  : `${clients.length} 个已失效`
                 : en
                   ? `${clients.length} total`
                   : `共 ${clients.length} 个`}
