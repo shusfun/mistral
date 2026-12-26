@@ -27,6 +27,9 @@ import {
 export function useTranslateImage({
   uiLang,
   en,
+  sourceLang,
+  targetLang,
+  getDetectedSourceLang,
   ocr,
   ocrOp,
   isOcrInstallBusy,
@@ -40,6 +43,9 @@ export function useTranslateImage({
 }: {
   uiLang: "zh-CN" | "en";
   en: boolean;
+  sourceLang?: string;
+  targetLang?: string;
+  getDetectedSourceLang?: () => string | undefined;
   ocr: OCRStatus;
   ocrOp?: OperationItem;
   isOcrInstallBusy: boolean;
@@ -259,6 +265,11 @@ export function useTranslateImage({
 
   const openImagePreview = async () => {
     if (!image) return;
+    const rawSource =
+      sourceLang && sourceLang.trim().toLowerCase() !== "auto"
+        ? sourceLang.trim()
+        : getDetectedSourceLang?.()?.trim() || "";
+    const rawTarget = targetLang?.trim() || "";
     try {
       await nativeCommand(
         "open-image-preview",
@@ -268,6 +279,8 @@ export function useTranslateImage({
           view: imageView,
           theme: document.documentElement.dataset.theme || "system",
           lang: uiLang,
+          ...(rawSource ? { source_lang: rawSource } : {}),
+          ...(rawTarget ? { target_lang: rawTarget } : {}),
         }),
         newTrace(),
       );

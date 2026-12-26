@@ -110,6 +110,9 @@ export function TranslatePage({
   const imgState = useTranslateImage({
     uiLang,
     en,
+    sourceLang,
+    targetLang,
+    getDetectedSourceLang: () => streamRef.current?.detectedSourceLang,
     ocr: data.ocr,
     ocrOp,
     isOcrInstallBusy: store.isBusy("translate:ocr-install"),

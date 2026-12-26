@@ -22,6 +22,7 @@ import {
 } from "@shared/design-system";
 import { FaultBanner } from "../ui/fault-banner";
 import { EmptyState } from "../ui/primitives";
+import { formatPreviewLangDirection } from "./image-preview/lang-direction";
 
 interface PreviewSnapshot {
   src: string;
@@ -29,6 +30,20 @@ interface PreviewSnapshot {
   view: ImageView;
   theme: string;
   lang: string;
+  sourceLang?: string;
+  targetLang?: string;
+  revision: number;
+  trace: string;
+}
+
+interface PreviewSnapshotWire {
+  src: string;
+  overlays: ImageOverlay[];
+  view: ImageView;
+  theme: string;
+  lang: string;
+  source_lang?: string;
+  target_lang?: string;
   revision: number;
   trace: string;
 }
@@ -56,6 +71,8 @@ async function loadMockPreview(mockSampleId: string, params: URLSearchParams): P
     samples: {
       id: string;
       file: string;
+      detected_source_lang?: string;
+      target_lang?: string;
       segments: {
         source: string;
         raw_source: string;
@@ -92,6 +109,8 @@ async function loadMockPreview(mockSampleId: string, params: URLSearchParams): P
     view: params.get("mode") === "original" ? "original" : "translated",
     theme: params.get("theme") || "light",
     lang: params.get("lang") || "zh-CN",
+    sourceLang: found.detected_source_lang,
+    targetLang: found.target_lang,
     revision: 1,
     trace: "mock-preview",
   };
@@ -140,7 +159,18 @@ export function ImagePreviewPage() {
         if (import.meta.env.DEV && mockSampleId) {
           snapshot = await loadMockPreview(mockSampleId, new URLSearchParams(window.location.search));
         } else {
-          snapshot = await nativeCommand<PreviewSnapshot>("read-image-preview");
+          const raw = await nativeCommand<PreviewSnapshotWire>("read-image-preview");
+          snapshot = {
+            src: raw.src,
+            overlays: raw.overlays,
+            view: raw.view,
+            theme: raw.theme,
+            lang: raw.lang,
+            sourceLang: raw.source_lang,
+            targetLang: raw.target_lang,
+            revision: raw.revision,
+            trace: raw.trace,
+          };
         }
         if (disposed || request !== requested || snapshot.revision <= revision) return;
         const decoded = new Image();
@@ -328,32 +358,52 @@ function ImageViewer({ image }: { image: PreviewImage }) {
 
   const zoomOut = en ? "Zoom out" : "缩小";
   const zoomIn = en ? "Zoom in" : "放大";
+  const langDirection = formatPreviewLangDirection(
+    image.sourceLang,
+    image.targetLang,
+    en ? "en" : "zh-CN",
+  );
   const noTranslationHint = en
     ? "No translated text available for this image."
     : "当前图片暂无译文，无法切换至译图。";
   return (
     <main class="mg-viewer">
       <header class="mg-viewer-toolbar">
-        <div
-          class="mg-viewer-view-switch"
-          title={!hasOverlays ? noTranslationHint : undefined}
-        >
-          <SegmentedControl<ImageView>
-            value={view}
-            onChange={(next) => {
-              if (next === "translated" && !hasOverlays) return;
-              setView(next);
-            }}
-            ariaLabel={en ? "Image view" : "图片预览模式"}
-            options={[
-              { value: "original", label: en ? "Original" : "原图" },
-              {
-                value: "translated",
-                label: en ? "Translated" : "译图",
-                disabled: !hasOverlays,
-              },
-            ]}
-          />
+        <div class="mg-viewer-view-switch" style={{ gap: "var(--space-2)" }}>
+          <div title={!hasOverlays ? noTranslationHint : undefined}>
+            <SegmentedControl<ImageView>
+              value={view}
+              onChange={(next) => {
+                if (next === "translated" && !hasOverlays) return;
+                setView(next);
+              }}
+              ariaLabel={en ? "Image view" : "图片预览模式"}
+              options={[
+                { value: "original", label: en ? "Original" : "原图" },
+                {
+                  value: "translated",
+                  label: en ? "Translated" : "译图",
+                  disabled: !hasOverlays,
+                },
+              ]}
+            />
+          </div>
+          {langDirection && (
+            <span
+              aria-label={
+                en ? `Translation direction: ${langDirection}` : `翻译方向：${langDirection}`
+              }
+              title={langDirection}
+              style={{
+                color: "var(--color-muted)",
+                fontSize: "var(--font-xs)",
+                lineHeight: 1.2,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {langDirection}
+            </span>
+          )}
         </div>
         <div class="mg-viewer-zoom">
           <Button
