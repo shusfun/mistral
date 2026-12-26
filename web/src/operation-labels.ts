@@ -442,8 +442,8 @@ export function formatOcrFailureMessage(
   const code = raw.split(":")[0];
   if (code === "supplement_repository_required") {
     return en
-      ? "The official download source does not have a matching OCR package right now. You can retry later, switch download mirror in Settings → Advanced, or check logs."
-      : "官方下载源暂未提供适合本机的 OCR 安装包，可稍后重试、到「设置 → 高级」换下载镜像，或查看日志。";
+      ? "The official download source has no matching OCR package for this device. Switch download mirror in Settings → Advanced, or check the Logs tab."
+      : "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可到「设置 → 高级」换下载镜像，或在「运行日志」查看详情。";
   }
   if (code === "engine_exited") {
     return en

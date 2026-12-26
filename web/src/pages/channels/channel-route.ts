@@ -313,7 +313,7 @@ export function computeRouteMetrics(
   const orderLabels: Record<string, string> = {};
   let nextNum = 0;
   for (const r of rows) {
-    orderLabels[r.id] = isRouteParticipating(r, localDeployed) ? String(++nextNum) : "–";
+    orderLabels[r.id] = isRouteParticipating(r, localDeployed) ? String(++nextNum) : "—";
   }
   const disabledCount = rows.filter((r) =>
     r.id === LOCAL_ROUTE_ID ? !r.inRoute : !r.inRoute || !r.channel?.enabled,

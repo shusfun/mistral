@@ -199,7 +199,7 @@ export function buildChannelHealthRows({
         isPrimary,
         isLocal: true,
         undeployed: !ready,
-        orderLabel: orderLabels[row.id] ?? "–",
+        orderLabel: orderLabels[row.id] ?? "—",
         latencyMs,
         issueLevel,
       };
@@ -218,7 +218,9 @@ export function buildChannelHealthRows({
     let statusText = derived.text;
     let detail = "";
     if (!participating) {
-      detail = en ? "Disabled" : "已停用";
+      // 主状态已写「已停用」时不再重复附注。
+      const disabledText = en ? "Disabled" : "已停用";
+      detail = statusText === disabledText ? "" : disabledText;
     } else if (rh?.state === "cooldown") {
       const cdInfo = formatCooldownStatus(rh, now, uiLang);
       tone = "warn";
@@ -260,7 +262,7 @@ export function buildChannelHealthRows({
       isPrimary,
       isLocal: false,
       undeployed: false,
-      orderLabel: orderLabels[row.id] ?? "–",
+      orderLabel: orderLabels[row.id] ?? "—",
       latencyMs,
       issueLevel,
     };

@@ -236,15 +236,15 @@ export function ChannelRowList({
               <span
                 class="rt-order"
                 aria-label={
-                  metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "–"
+                  metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "—"
                     ? en
                       ? `Position ${metrics.orderLabels[row.id]}`
                       : `第 ${metrics.orderLabels[row.id]} 位`
                     : undefined
                 }
-                aria-hidden={metrics.orderLabels[row.id] === "–" ? "true" : undefined}
+                aria-hidden={metrics.orderLabels[row.id] === "—" ? "true" : undefined}
               >
-                {metrics.orderLabels[row.id] ?? "–"}
+                {metrics.orderLabels[row.id] ?? "—"}
               </span>
 
               <div class="ch-channel-cell">

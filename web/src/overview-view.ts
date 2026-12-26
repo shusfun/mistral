@@ -319,9 +319,9 @@ export function formatSourceKindLabel(
 
 /** 最近活动时间列（HH:MM:SS）。 */
 export function formatLiveActivityTime(tsIso: string | undefined): string {
-  if (!tsIso) return "–";
+  if (!tsIso) return "—";
   const ts = Date.parse(tsIso);
-  if (!Number.isFinite(ts)) return "–";
+  if (!Number.isFinite(ts)) return "—";
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");

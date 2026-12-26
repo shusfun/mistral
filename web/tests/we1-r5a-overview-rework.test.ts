@@ -119,7 +119,7 @@ test("WE1-R5a #2: 降级态「主」徽章跟配置主渠道走，「正在承�
   const emptyRows = buildChannelHealthRows({
     data: emptyData,
     routeRows: [{ id: "local", inRoute: true }],
-    orderLabels: { local: "–" },
+    orderLabels: { local: "—" },
     health: {},
     ready: false,
     now,

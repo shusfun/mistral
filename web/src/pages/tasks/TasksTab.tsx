@@ -231,22 +231,15 @@ export function TasksTab({
                 </Button>
               ) : null}
               {op.kind === "ocr_install" ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => onNavigate("settings", "advanced")}
-                  >
-                    {en ? "Switch mirror" : "换下载镜像"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => onNavigate("tasks", "logs")}
-                  >
-                    {en ? "View logs" : "查看日志"}
-                  </Button>
-                </>
+                // 日志就在同页「运行日志」标签，行内只留换镜像，避免操作列挤出表格。
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onNavigate("settings", "advanced")}
+                >
+                  {en ? "Switch mirror" : "换下载镜像"}
+                  <IconChevronRight size={13} />
+                </Button>
               ) : (
                 <Button
                   size="sm"
