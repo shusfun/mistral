@@ -75,7 +75,7 @@ func pack(dir, goos, arch string) error {
 		}
 		defer f.Close()
 		w := zip.NewWriter(f)
-		for _, name := range []string{"mistral.exe", "mistral-updater.exe"} {
+		for _, name := range []string{"mistral.exe", "mistral-updater.exe", "mistralctl.exe"} {
 			b, e := os.ReadFile(filepath.Join(dir, name))
 			if e != nil {
 				return e

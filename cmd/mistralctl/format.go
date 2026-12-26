@@ -159,8 +159,16 @@ func writeClientDetail(w io.Writer, v ClientView) {
 	_, _ = fmt.Fprintf(w, "迁移: %s\n", formatBoolYesNo(v.Migrated))
 }
 
-func writeOnlineStatus(w io.Writer, info statusSummary, token string) {
-	_, _ = fmt.Fprintf(w, "版本: %s\n", redactToken(info.version, token))
+func writeOnlineStatus(w io.Writer, info statusSummary, cliVersion, token string) {
+	serverVer := info.version
+	if info.serverHeaderVersion != "" {
+		serverVer = info.serverHeaderVersion
+	}
+	_, _ = fmt.Fprintf(w, "版本: %s\n", redactToken(serverVer, token))
+	_, _ = fmt.Fprintf(w, "CLI 版本: %s\n", redactToken(cliVersion, token))
+	if info.serverHeaderVersion != "" && normalizeVersionTag(info.serverHeaderVersion) != normalizeVersionTag(cliVersion) {
+		_, _ = fmt.Fprintf(w, "提示: mistralctl 版本（%s）与服务端版本（%s）不一致，建议同步更新\n", redactToken(cliVersion, token), redactToken(info.serverHeaderVersion, token))
+	}
 	_, _ = fmt.Fprintf(w, "地址: %s\n", redactToken(info.addr, token))
 	if info.hasCounts {
 		_, _ = fmt.Fprintf(w, "Active 客户端: %d\n", info.activeClients)

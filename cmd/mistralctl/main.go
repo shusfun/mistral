@@ -256,7 +256,7 @@ func handleStatus(dataDir string, pluginMode bool, args []string, d deps, active
 		return err
 	}
 	if online {
-		raw, err := oc.statusRaw()
+		raw, serverVersion, err := oc.statusRaw()
 		if err != nil {
 			return err
 		}
@@ -266,6 +266,7 @@ func handleStatus(dataDir string, pluginMode bool, args []string, d deps, active
 			return nil
 		}
 		info := parseStatusSummary(raw, oc.addr)
+		info.serverHeaderVersion = serverVersion
 		if !info.hasCounts {
 			if list, lErr := oc.listClients(false); lErr == nil {
 				info.activeClients = len(list)
@@ -273,7 +274,7 @@ func handleStatus(dataDir string, pluginMode bool, args []string, d deps, active
 				info.hasCounts = true
 			}
 		}
-		writeOnlineStatus(d.stdout, info, oc.token)
+		writeOnlineStatus(d.stdout, info, normalizeVersionTag(app.Version), oc.token)
 		return nil
 	}
 

@@ -292,42 +292,15 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			}
 			target = exe[:i+4]
 		}
-		stage := target + ".next"
-		if e = safefs.RemoveAll(stage); e != nil {
-			return e
-		}
-		unpack := filepath.Join(filepath.Dir(target), ".mistral-unpack")
-		if e = safefs.RemoveAll(unpack); e != nil {
-			return e
-		}
-		if e = archiveutil.Extract(dest, unpack, 512<<20); e != nil {
-			_ = safefs.RemoveAll(unpack)
-			return e
-		}
-		staged := filepath.Join(unpack, "mistral.exe")
-		if runtime.GOOS == "darwin" {
-			staged = filepath.Join(unpack, "mistral.app")
-		}
-		if e = safefs.Rename(staged, stage); e != nil {
-			_ = safefs.RemoveAll(unpack)
-			return e
-		}
-		helperName := "mistral-updater"
-		if runtime.GOOS == "windows" {
-			helperName += ".exe"
-		}
-		helperSrc := filepath.Join(unpack, helperName)
-		helper := filepath.Join(updatesDir, id+"-"+helperName)
-		b, e := os.ReadFile(helperSrc)
-		_ = safefs.RemoveAll(unpack)
+		stage, helper, sidecars, e := stageUpdateArchive(dest, target, updatesDir, id)
 		if e != nil {
 			return e
 		}
-		if e = os.WriteFile(helper, b, 0700); e != nil {
+		req := update.ApplyRequest{ParentPID: os.Getpid(), PreviousInstance: a.instance(), Target: target, Staged: stage, Sidecars: sidecars, Executable: exe, Args: []string{"--addr", a.addr, "--data-dir", a.dataDir, "--no-open"}, HealthURL: "http://" + a.addr + "/healthz", Version: m.Version, StateFile: filepath.Join(a.dataDir, "update-status.json"), Traceparent: a.operationTrace(id)}
+		b, e := json.Marshal(req)
+		if e != nil {
 			return e
 		}
-		req := update.ApplyRequest{ParentPID: os.Getpid(), PreviousInstance: a.instance(), Target: target, Staged: stage, Executable: exe, Args: []string{"--addr", a.addr, "--data-dir", a.dataDir, "--no-open"}, HealthURL: "http://" + a.addr + "/healthz", Version: m.Version, StateFile: filepath.Join(a.dataDir, "update-status.json"), Traceparent: a.operationTrace(id)}
-		b, _ = json.Marshal(req)
 		request := filepath.Join(updatesDir, "apply.json")
 		if e = os.WriteFile(request, b, 0600); e != nil {
 			return e
@@ -356,6 +329,76 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 	})
 	op.Step = "checking"
 	writeJSON(w, 202, op)
+}
+
+func stageUpdateArchive(dest, target, updatesDir, opID string) (stage, helper string, sidecars []string, err error) {
+	stage = target + ".next"
+	if err = safefs.RemoveAll(stage); err != nil {
+		return "", "", nil, err
+	}
+	unpack := filepath.Join(filepath.Dir(target), ".mistral-unpack")
+	if err = safefs.RemoveAll(unpack); err != nil {
+		return "", "", nil, err
+	}
+	if err = archiveutil.Extract(dest, unpack, 512<<20); err != nil {
+		_ = safefs.RemoveAll(unpack)
+		return "", "", nil, err
+	}
+	staged := filepath.Join(unpack, "mistral.exe")
+	if runtime.GOOS == "darwin" {
+		staged = filepath.Join(unpack, "mistral.app")
+	}
+	if err = safefs.Rename(staged, stage); err != nil {
+		_ = safefs.RemoveAll(unpack)
+		return "", "", nil, err
+	}
+	cleanupSidecars := func() {
+		for _, s := range sidecars {
+			_ = safefs.RemoveAll(s + ".next")
+		}
+	}
+	sidecarName := "mistralctl"
+	if runtime.GOOS == "windows" {
+		sidecarName += ".exe"
+	}
+	sidecarSrc := filepath.Join(unpack, sidecarName)
+	if info, statErr := os.Lstat(sidecarSrc); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			_ = safefs.RemoveAll(unpack)
+			return "", "", nil, fmt.Errorf("update_sidecar_invalid")
+		}
+		sidecarTarget := filepath.Join(filepath.Dir(target), sidecarName)
+		sidecarStage := sidecarTarget + ".next"
+		if err = safefs.RemoveAll(sidecarStage); err != nil {
+			_ = safefs.RemoveAll(unpack)
+			return "", "", nil, err
+		}
+		if err = safefs.Rename(sidecarSrc, sidecarStage); err != nil {
+			_ = safefs.RemoveAll(unpack)
+			return "", "", nil, err
+		}
+		sidecars = append(sidecars, sidecarTarget)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		_ = safefs.RemoveAll(unpack)
+		return "", "", nil, statErr
+	}
+	helperName := "mistral-updater"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helperSrc := filepath.Join(unpack, helperName)
+	helper = filepath.Join(updatesDir, opID+"-"+helperName)
+	b, readErr := os.ReadFile(helperSrc)
+	_ = safefs.RemoveAll(unpack)
+	if readErr != nil {
+		cleanupSidecars()
+		return "", "", nil, readErr
+	}
+	if err = os.WriteFile(helper, b, 0700); err != nil {
+		cleanupSidecars()
+		return "", "", nil, err
+	}
+	return stage, helper, sidecars, nil
 }
 
 func (a *App) updateRestart(w http.ResponseWriter, r *http.Request) {
