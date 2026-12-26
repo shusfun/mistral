@@ -311,6 +311,9 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotImplemented, "streaming_unsupported")
 		return
 	}
+	root := a.root()
+	root.activeSSE.Add(1)
+	defer root.activeSSE.Add(-1)
 	isAdmin := a.isAdminRequest(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

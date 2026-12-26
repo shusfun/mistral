@@ -49,25 +49,11 @@ type startupOutput struct {
 func (w startupOutput) Write(b []byte) (int, error) {
 	chunk := string(b)
 	w.app.mu.Lock()
-	tok := w.app.config.Token
-	secrets := make([]string, 0, len(w.app.config.Channels)+1)
-	secrets = append(secrets, tok)
-	for _, ch := range w.app.config.Channels {
-		if ch.APIKey != "" {
-			secrets = append(secrets, ch.APIKey)
-		}
-	}
+	secrets := w.app.secretValuesLocked()
 	if w.app.parent != nil {
 		w.app.mu.Unlock()
 		w.app.parent.mu.Lock()
-		tok = w.app.parent.config.Token
-		secrets = secrets[:0]
-		secrets = append(secrets, tok)
-		for _, ch := range w.app.parent.config.Channels {
-			if ch.APIKey != "" {
-				secrets = append(secrets, ch.APIKey)
-			}
-		}
+		secrets = w.app.parent.secretValuesLocked()
 		w.app.parent.mu.Unlock()
 		w.app.mu.Lock()
 	}
@@ -80,13 +66,7 @@ func (w startupOutput) Write(b []byte) (int, error) {
 		return len(b), nil
 	default:
 	}
-	redacted := w.process.startupLog + chunk
-	for _, s := range secrets {
-		if s != "" {
-			redacted = strings.ReplaceAll(redacted, s, "[redacted]")
-		}
-	}
-	w.process.startupLog = redacted
+	w.process.startupLog = redactSecretValues(w.process.startupLog+chunk, secrets)
 	if len(w.process.startupLog) > 8192 {
 		w.process.startupLog = w.process.startupLog[len(w.process.startupLog)-8192:]
 	}

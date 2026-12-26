@@ -359,6 +359,10 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) updateRestart(w http.ResponseWriter, r *http.Request) {
+	if a.isPluginMode() {
+		fail(w, 409, "plugin_managed_updates")
+		return
+	}
 	var reqBody struct {
 		Force bool `json:"force"`
 	}

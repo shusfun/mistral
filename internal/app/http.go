@@ -198,6 +198,7 @@ func (a *App) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/tasks/cancel", a.auth(a.tasksCancel))
 	mux.HandleFunc("POST /api/v1/update/check", a.auth(a.updateCheck))
 	mux.HandleFunc("POST /api/v1/update/install", a.auth(a.updateInstall))
+	mux.HandleFunc("POST /api/v1/update/restart", a.auth(a.updateRestart))
 }
 
 func (a *App) registerStorageAndPackRoutes(mux *http.ServeMux) {
