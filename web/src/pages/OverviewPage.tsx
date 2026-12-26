@@ -35,10 +35,8 @@ import { useLiveSnapshot } from "../live-context";
 import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
 import { countdown, formatCount, relativeTime } from "../llm-api";
 import { LOCAL_ROUTE_ID, type RouteHealth } from "../llm-types";
-import {
-  pickDeploymentFallbackOp,
-  resolveTaskTriggerError,
-} from "../long-task";
+import { pickDeploymentFallbackOp } from "../deployment-ops";
+import { resolveTaskTriggerError } from "../long-task";
 import { formatOperationKind } from "../operation-labels";
 import {
   classifyRouteIssue,
