@@ -334,6 +334,17 @@ func (s *Store) CountGlossaryActiveOrPending() (int, error) {
 	return n, err
 }
 
+// glossaryPendingCountSQL 只走 idx_glossary_source(source, status) 覆盖索引：
+// source 用 IN 列全三种取值，status 等值，SQLite 不回表、不扫全表，供 /api/v1/status 高频轮询。
+const glossaryPendingCountSQL = `SELECT COUNT(*) FROM glossary_entries INDEXED BY idx_glossary_source WHERE source IN ('manual', 'auto', 'seed') AND status = 'pending'`
+
+// CountGlossaryPending 返回全部目标语言里待确认的术语条数（导航角标用）。
+func (s *Store) CountGlossaryPending() (int, error) {
+	var n int
+	err := s.readDB.QueryRow(glossaryPendingCountSQL).Scan(&n)
+	return n, err
+}
+
 func (s *Store) LoadActiveGlossary(targetLang string) ([]GlossaryEntry, error) {
 	lang := NormalizeTargetLang(targetLang)
 	rows, err := s.readDB.Query(
