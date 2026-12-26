@@ -301,6 +301,52 @@ func (a *App) glossaryRejectHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "entry": entry})
 }
 
+const maxGlossaryBatchIDs = 500
+
+func (a *App) glossaryBatchHandler(w http.ResponseWriter, r *http.Request) {
+	if !a.requireGlossaryAdmin(w, r) {
+		return
+	}
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Action string  `json:"action"`
+	}
+	if status, code := decodeStrict(w, r, 1<<20, &req); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	if req.Action != "adopt" && req.Action != "reject" && req.Action != "delete" {
+		fail(w, http.StatusBadRequest, "invalid_action")
+		return
+	}
+	if len(req.IDs) == 0 {
+		fail(w, http.StatusBadRequest, "invalid_ids")
+		return
+	}
+	if len(req.IDs) > maxGlossaryBatchIDs {
+		fail(w, http.StatusBadRequest, "too_many_ids")
+		return
+	}
+	root := a.root()
+	st := root.ensureTranslationStore()
+	if st == nil {
+		fail(w, 500, "storage_unavailable")
+		return
+	}
+	done, failed, err := st.BatchGlossary(req.IDs, req.Action)
+	if err != nil {
+		fail(w, 500, "storage_unavailable")
+		return
+	}
+	if done > 0 {
+		root.invalidateGlossaryCache()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"done":   done,
+		"failed": failed,
+	})
+}
+
 func parseSeedTextLines(text string) []store.CurateItemDecision {
 	var out []store.CurateItemDecision
 	for _, rawLine := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {

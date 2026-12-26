@@ -26,6 +26,9 @@ func (a *App) install(ctx context.Context, id string, asset catalog.Asset) error
 	return a.installResource(ctx, id, asset)
 }
 func (a *App) installResource(ctx context.Context, id string, asset catalog.Asset) error {
+	if asset.Kind == "engine" && asset.Backend != "" && asset.Backend != "auto" {
+		a.changeOp(id, func(o *Operation) { o.Backend = asset.Backend })
+	}
 	if asset.Kind == "model" && len(asset.Files) > 0 {
 		return a.installModel(ctx, id, asset)
 	}

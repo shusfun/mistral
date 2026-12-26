@@ -74,6 +74,23 @@ func localTodayKey(now time.Time) string {
 	return now.Local().Format("2006-01-02")
 }
 
+// SetUsageChangedHook registers a lightweight invalidation callback invoked
+// after RecordUsage or ClearUsage succeeds. It is never called under usageMu.
+func (s *Store) SetUsageChangedHook(fn func()) {
+	if fn == nil {
+		s.usageChanged.Store(nil)
+		return
+	}
+	f := fn
+	s.usageChanged.Store(&f)
+}
+
+func (s *Store) notifyUsageChanged() {
+	if fp := s.usageChanged.Load(); fp != nil && *fp != nil {
+		(*fp)()
+	}
+}
+
 func (s *Store) RecordUsage(a UsageAttempt) error {
 	ch := a.Channel
 	if ch != "local" {
@@ -109,6 +126,7 @@ func (s *Store) RecordUsage(a UsageAttempt) error {
 	s.usagePending[k] = d
 	s.usageDirty = true
 	s.usageMu.Unlock()
+	s.notifyUsageChanged()
 	return nil
 }
 
@@ -296,5 +314,8 @@ func (s *Store) ClearUsage() error {
 	s.usageLastCleanup = ""
 	s.usageMu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM daily_usage`)
+	if err == nil {
+		s.notifyUsageChanged()
+	}
 	return err
 }

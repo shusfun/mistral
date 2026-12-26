@@ -17,6 +17,16 @@ export type RouteId =
   | "tasks"
   | "settings";
 
+export interface GlossaryBatchFailure {
+  id: number;
+  code: string;
+}
+
+export interface GlossaryBatchResult {
+  done: number;
+  failed: GlossaryBatchFailure[];
+}
+
 export interface FailureRecord {
   code: string;
   category?: string;
@@ -106,6 +116,7 @@ export interface DeploymentView {
   tuning: Tuning;
   fingerprint: string;
   status: RuntimeState;
+  port?: number;
 }
 
 export interface PrepareRequest {
@@ -139,6 +150,7 @@ export interface OperationItem {
   detail?: string;
   asset_kind?: string;
   asset_id?: string;
+  backend?: string;
   repository?: string;
   source?: string;
   deployment_id?: string;

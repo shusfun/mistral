@@ -103,6 +103,7 @@ type Operation struct {
 	Detail       string          `json:"detail,omitempty"`
 	AssetKind    string          `json:"asset_kind,omitempty"`
 	AssetID      string          `json:"asset_id,omitempty"`
+	Backend      string          `json:"backend,omitempty"`
 	Source       string          `json:"source,omitempty"`
 	ID           string          `json:"id"`
 	Kind         string          `json:"kind"`
