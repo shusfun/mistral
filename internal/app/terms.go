@@ -77,12 +77,12 @@ func cleanProtectedTerms(terms []string) []string {
 	out := make([]string, 0, len(terms))
 	for _, t := range terms {
 		t = strings.TrimSpace(t)
-		if t == "" || len(t) > 64 || strings.ContainsAny(t, "\r\n") || seen[t] {
+		if t == "" || len(t) > maxProtectedTermBytes || strings.ContainsAny(t, "\r\n") || seen[t] {
 			continue
 		}
 		seen[t] = true
 		out = append(out, t)
-		if len(out) == 500 {
+		if len(out) == maxProtectedTerms {
 			break
 		}
 	}
