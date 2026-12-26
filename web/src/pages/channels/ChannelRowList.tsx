@@ -1,0 +1,466 @@
+// 渠道路由列表渲染：表头 + 可拖动行（# / 渠道 / 模型 / 状态 / 最近测试 / 行尾操作与更多菜单）。
+import type { RefObject } from "preact";
+import { Button, IconPlay, IconRefresh, IconTrash, Switch } from "@shared/design-system";
+import { humanizeChannelKind } from "../../format";
+import { effectiveProtocol, protocolLabel } from "../../llm-api";
+import { LOCAL_ROUTE_ID, type ChannelView, type RouteHealth } from "../../llm-types";
+import type { RouteId, StatusResponse } from "../../types";
+import { IconArrowDown, IconArrowUp, IconEdit, IconGrip, IconPower } from "../../ui/icons";
+import { Menu } from "../../ui/overlays";
+import { IconButton, Tag } from "../../ui/primitives";
+import { StatusText } from "../../ui/status-text";
+import {
+  normalizeErrorDetail,
+  probeErrorMessage,
+  type ChannelRowFeedback,
+  type SessionTestOutcome,
+} from "./channel-errors";
+import {
+  formatLastTestSummary,
+  getLocalRowControls,
+  toneToStatusState,
+} from "./channel-display";
+import {
+  deriveChannelStatus,
+  deriveLocalStatus,
+  formatConcurrencyLine,
+  isLocalStandby,
+  pickLastTest,
+} from "./channel-route";
+
+export interface RouteRow {
+  id: string;
+  inRoute: boolean;
+  channel?: ChannelView;
+}
+
+export type DropTarget = { id: string; pos: "before" | "after" } | null;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+export function ChannelRowList({
+  rows,
+  data,
+  health,
+  metrics,
+  localDeployed,
+  tests,
+  rowFeedback,
+  testingIds,
+  fetchingIds,
+  editingChannelId,
+  dragId,
+  armedId,
+  drop,
+  now,
+  en,
+  lang,
+  listRef,
+  formatRuntimeState,
+  onSetDragId,
+  onSetArmedId,
+  onSetDrop,
+  onDropOn,
+  onMove,
+  onToggleRoute,
+  onTest,
+  onEdit,
+  onFetchModels,
+  onRequestDelete,
+  onNavigate,
+}: {
+  rows: RouteRow[];
+  data: StatusResponse;
+  health: Record<string, RouteHealth>;
+  metrics: { firstEnabledId: string | null; orderLabels: Record<string, string> };
+  localDeployed: boolean;
+  tests: Record<string, SessionTestOutcome>;
+  rowFeedback: Record<string, ChannelRowFeedback>;
+  testingIds: Record<string, boolean>;
+  fetchingIds: Record<string, boolean>;
+  editingChannelId?: string;
+  dragId: string | null;
+  armedId: string | null;
+  drop: DropTarget;
+  now: number;
+  en: boolean;
+  lang: "en" | "zh-CN";
+  listRef: RefObject<HTMLOListElement | null>;
+  formatRuntimeState: (state: StatusResponse["status"]["state"]) => string;
+  onSetDragId: (id: string | null) => void;
+  onSetArmedId: (id: string | null) => void;
+  onSetDrop: (next: DropTarget | ((prev: DropTarget) => DropTarget)) => void;
+  onDropOn: (targetId: string, pos: "before" | "after") => void;
+  onMove: (id: string, delta: number) => void;
+  onToggleRoute: (row: RouteRow, on: boolean) => void;
+  onTest: (ch: ChannelView) => void;
+  onEdit: (ch: ChannelView) => void;
+  onFetchModels: (ch: ChannelView) => void;
+  onRequestDelete: (ch: ChannelView) => void;
+  onNavigate: (route: RouteId, subPath?: string) => void;
+}) {
+  const inRouteLen = rows.filter((r) => r.inRoute).length;
+  const localControls = getLocalRowControls(localDeployed, en);
+
+  return (
+    <>
+      <div class="ch-list-head" aria-hidden="true">
+        <span />
+        <span>#</span>
+        <span>{en ? "Channel" : "渠道"}</span>
+        <span>{en ? "Model" : "模型"}</span>
+        <span>{en ? "Status" : "状态"}</span>
+        <span>{en ? "Last test" : "最近测试"}</span>
+        <span style={{ textAlign: "right" }}>{en ? "Actions" : "操作"}</span>
+      </div>
+      <ol class="rt-list" ref={listRef} aria-label={en ? "Route order" : "路由顺序"}>
+        {rows.map((row, index) => {
+          const isLocal = row.id === LOCAL_ROUTE_ID;
+          const ch = row.channel;
+          const h = health[row.id];
+          const lastTest = ch ? pickLastTest(ch, tests[row.id]) : null;
+          const local = isLocal
+            ? deriveLocalStatus({
+                hasModel: Boolean(data.settings.model),
+                hasEngine: Boolean(data.settings.engine),
+                autoStart: Boolean(data.settings.auto_start),
+                state: data.status.state,
+                stateLabel: formatRuntimeState(data.status.state),
+                error: data.status.error,
+                health: h,
+                backend: data.status.backend || data.selected_backend,
+                standby: row.inRoute
+                  ? isLocalStandby({
+                      rows,
+                      health,
+                      localDeployed,
+                      localState: data.status.state,
+                      primaryRoute: data.primary_route,
+                    })
+                  : false,
+                now,
+                en,
+              })
+            : undefined;
+          const status =
+            local ??
+            deriveChannelStatus({
+              channel: ch!,
+              inRoute: row.inRoute,
+              health: h,
+              lastTest,
+              now,
+              en,
+            });
+          const isActivePrimary = row.id === metrics.firstEnabledId && status.tone === "ok";
+          const statusLabel = isActivePrimary
+            ? en
+              ? "OK · active"
+              : "正常 · 正在承接"
+            : status.text;
+          const proto = ch ? effectiveProtocol(ch) : undefined;
+          const name = isLocal ? (en ? "Local model" : "本地模型") : ch!.label || hostOf(ch!.base_url);
+          const enabled = isLocal ? localDeployed && row.inRoute : Boolean(ch!.enabled && row.inRoute);
+          const isEditingRow = Boolean(!isLocal && editingChannelId === row.id);
+          const fb = !isLocal ? rowFeedback[row.id] : undefined;
+          const subError =
+            !isLocal && (h?.state === "failed" || h?.state === "cooldown" || h?.state === "half_open") && h.last_error
+              ? probeErrorMessage(h.last_error, lang, h.last_error_detail)
+              : "";
+          const fbError = fb && fb.tone !== "ok" ? fb.text : "";
+          const reasonLine = isLocal
+            ? !localDeployed
+              ? ""
+              : local?.sub || ""
+            : fbError || subError;
+          const humanHealthDetail = normalizeErrorDetail(h?.last_error_detail);
+          const statusTitle = [local?.detail || status.detail, fb?.detail || humanHealthDetail]
+            .filter(Boolean)
+            .join(" · ");
+          const hostLine = !isLocal ? hostOf(ch!.base_url) : "";
+          const concurrencyLine = !isLocal
+            ? formatConcurrencyLine(h, en, { enabled, kind: ch!.kind, now })
+            : "";
+          const lastTestInfo = !isLocal
+            ? formatLastTestSummary(lastTest, {
+                channelLabel: ch!.label,
+                model: ch!.model,
+                kind: ch!.kind,
+                en,
+                now,
+              })
+            : null;
+          const kindLabel = isLocal
+            ? humanizeChannelKind("local", lang)
+            : humanizeChannelKind(ch!.kind, lang);
+          const canMoveUp = row.inRoute && index > 0;
+          const canMoveDown = row.inRoute && index < inRouteLen - 1;
+
+          return (
+            <li
+              key={row.id}
+              data-row={row.id}
+              data-first={row.id === metrics.firstEnabledId ? "" : undefined}
+              class="rt-row ch-row"
+              data-disabled={enabled ? undefined : ""}
+              data-dragging={dragId === row.id ? "" : undefined}
+              data-drop={drop?.id === row.id ? drop.pos : undefined}
+              draggable={row.inRoute && armedId === row.id}
+              onDragStart={(e) => {
+                onSetDragId(row.id);
+                e.dataTransfer?.setData("text/plain", row.id);
+                if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+              }}
+              onDragEnd={() => {
+                onSetDragId(null);
+                onSetArmedId(null);
+                onSetDrop(null);
+              }}
+              onDragOver={(e) => {
+                if (!dragId || !row.inRoute || dragId === row.id) return;
+                e.preventDefault();
+                const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                const pos = e.clientY < r.top + r.height / 2 ? "before" : "after";
+                if (drop?.id !== row.id || drop.pos !== pos) onSetDrop({ id: row.id, pos });
+              }}
+              onDragLeave={(e) => {
+                if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) {
+                  onSetDrop((d) => (d?.id === row.id ? null : d));
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (drop) onDropOn(drop.id, drop.pos);
+                onSetDrop(null);
+              }}
+            >
+              <span
+                class="rt-grip"
+                aria-hidden="true"
+                style={row.inRoute ? undefined : { visibility: "hidden" }}
+                onPointerDown={() => onSetArmedId(row.id)}
+                onPointerUp={() => onSetArmedId(null)}
+                title={en ? "Drag to reorder" : "拖动调整顺序"}
+              >
+                <IconGrip size={16} />
+              </span>
+
+              <span
+                class="rt-order"
+                aria-label={
+                  metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "–"
+                    ? en
+                      ? `Position ${metrics.orderLabels[row.id]}`
+                      : `第 ${metrics.orderLabels[row.id]} 位`
+                    : undefined
+                }
+                aria-hidden={metrics.orderLabels[row.id] === "–" ? "true" : undefined}
+              >
+                {metrics.orderLabels[row.id] ?? "–"}
+              </span>
+
+              <div class="ch-channel-cell">
+                <div class="rt-title">
+                  <span class="rt-name" title={name}>
+                    {name}
+                  </span>
+                  <span class="rt-tags">
+                    <Tag>{kindLabel}</Tag>
+                    {proto?.protocol && proto.protocol !== "deepl" ? (
+                      <Tag
+                        tone={proto.detected ? "accent" : undefined}
+                        title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}
+                      >
+                        {protocolLabel(proto.protocol)}
+                      </Tag>
+                    ) : ch?.kind === "llm" && ch.protocol === "auto" ? (
+                      <Tag
+                        title={
+                          en
+                            ? "Not probed yet. The protocol will be remembered after the first successful request."
+                            : "还没探测成功，第一次请求成功后会记住协议"
+                        }
+                      >
+                        {en ? "Auto" : "自动探测"}
+                      </Tag>
+                    ) : null}
+                  </span>
+                </div>
+                {hostLine ? (
+                  <span class="ch-host" title={ch!.base_url}>
+                    {hostLine}
+                  </span>
+                ) : null}
+              </div>
+
+              <div class="rt-model">
+                <span class="rt-model-name" title={isLocal ? data.settings.model : ch!.model}>
+                  {isLocal
+                    ? data.settings.model || (en ? "No model" : "未选模型")
+                    : ch!.kind === "deepl"
+                      ? "DeepL API"
+                      : ch!.model}
+                </span>
+                {concurrencyLine ? <span class="rt-sub rt-concurrency">{concurrencyLine}</span> : null}
+              </div>
+
+              <div class="ch-status-cell">
+                <StatusText
+                  state={toneToStatusState(status.tone)}
+                  label={statusLabel}
+                  title={statusTitle || undefined}
+                  lang={lang}
+                />
+                {isLocal && localControls.showDeployLink ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    class="ch-deploy-link"
+                    onClick={() => onNavigate("local-models", "instances")}
+                  >
+                    {localControls.deployLabel}
+                  </Button>
+                ) : reasonLine ? (
+                  <span class="ch-status-reason" title={statusTitle || reasonLine}>
+                    {reasonLine}
+                  </span>
+                ) : null}
+              </div>
+
+              {isLocal ? (
+                <span class="rt-latency">{en ? "—" : "—"}</span>
+              ) : testingIds[row.id] ? (
+                <span class="rt-latency">{en ? "Testing…" : "测试中…"}</span>
+              ) : (
+                <span class="rt-latency" title={lastTestInfo?.title}>
+                  {lastTestInfo?.text}
+                </span>
+              )}
+
+              <div class="ch-row-actions">
+                <label class="ui-sr-only" for={`rt-switch-${row.id}`}>
+                  {en ? `Use ${name}` : `启用${name}`}
+                </label>
+                <Switch
+                  id={`rt-switch-${row.id}`}
+                  checked={enabled}
+                  disabled={isLocal && localControls.switchDisabled}
+                  onChange={(v) => void onToggleRoute(row, v)}
+                />
+                {!isLocal ? (
+                  <>
+                    <IconButton
+                      label={
+                        isEditingRow
+                          ? en
+                            ? `Test ${name} (editing)`
+                            : `测试${name}（正在编辑）`
+                          : en
+                            ? `Test ${name}`
+                            : `测试${name}`
+                      }
+                      icon={<IconPlay size={14} />}
+                      busy={Boolean(testingIds[row.id])}
+                      disabled={Boolean(testingIds[row.id]) || isEditingRow}
+                      onClick={() => onTest(ch!)}
+                    />
+                    <IconButton
+                      label={en ? `Edit ${name}` : `编辑${name}`}
+                      icon={<IconEdit size={14} />}
+                      onClick={() => onEdit(ch!)}
+                    />
+                  </>
+                ) : null}
+                {isLocal ? (
+                  <Menu
+                    label={en ? `More actions for ${name}` : `${name}的更多操作`}
+                    items={[
+                      ...(row.inRoute
+                        ? [
+                            {
+                              key: "move-up",
+                              label: en ? "Move up" : "上移",
+                              icon: <IconArrowUp size={14} />,
+                              disabled: !canMoveUp,
+                              onSelect: () => onMove(row.id, -1),
+                            },
+                            {
+                              key: "move-down",
+                              label: en ? "Move down" : "下移",
+                              icon: <IconArrowDown size={14} />,
+                              disabled: !canMoveDown,
+                              onSelect: () => onMove(row.id, 1),
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "deployments",
+                        label: localControls.deployLabel,
+                        icon: <IconEdit size={14} />,
+                        onSelect: () => onNavigate("local-models", "instances"),
+                      },
+                    ]}
+                  />
+                ) : (
+                  <Menu
+                    label={en ? `More actions for ${name}` : `${name}的更多操作`}
+                    items={[
+                      ...(ch!.kind === "llm"
+                        ? [
+                            {
+                              key: "models",
+                              label: en ? "Fetch model list" : "拉取模型列表",
+                              icon: <IconRefresh size={14} />,
+                              disabled: Boolean(fetchingIds[row.id]),
+                              onSelect: () => onFetchModels(ch!),
+                            },
+                          ]
+                        : []),
+                      ...(row.inRoute
+                        ? [
+                            {
+                              key: "move-up",
+                              label: en ? "Move up" : "上移",
+                              icon: <IconArrowUp size={14} />,
+                              disabled: !canMoveUp,
+                              onSelect: () => onMove(row.id, -1),
+                            },
+                            {
+                              key: "move-down",
+                              label: en ? "Move down" : "下移",
+                              icon: <IconArrowDown size={14} />,
+                              disabled: !canMoveDown,
+                              onSelect: () => onMove(row.id, 1),
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "toggle",
+                        label: enabled ? (en ? "Disable" : "停用") : en ? "Enable" : "启用",
+                        icon: <IconPower size={14} />,
+                        onSelect: () => void onToggleRoute(row, !enabled),
+                      },
+                      {
+                        key: "delete",
+                        label: en ? "Delete" : "删除",
+                        icon: <IconTrash size={14} />,
+                        danger: true,
+                        onSelect: () => onRequestDelete(ch!),
+                      },
+                    ]}
+                  />
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </>
+  );
+}

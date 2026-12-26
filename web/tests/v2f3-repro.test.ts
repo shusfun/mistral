@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   classifyChannelErrorTone,
-  coldStartBlockReason,
   formatAdaptationNote,
   formatChannelModelLabel,
-  isChannelDraftDirty,
-  deriveChannelStatus,
   probeErrorMessage,
-} from "../src/channel-status";
+} from "../src/pages/channels/channel-errors";
+import {
+  coldStartBlockReason,
+  deriveChannelStatus,
+} from "../src/pages/channels/channel-route";
+import { isChannelDraftDirty } from "../src/pages/channels/channel-draft";
 import { computeNavBadges, isEditableElementFocused } from "../src/nav-badges";
 import type { ChannelDraft, ChannelView } from "../src/llm-types";
 

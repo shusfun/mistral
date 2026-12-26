@@ -1,17 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { probeErrorMessage } from "../src/pages/channels/channel-errors";
 import {
-  buildTestSnapshot,
   channelPushSignature,
-  clampMaxTokens,
   computeRouteMetrics,
   deriveChannelStatus,
   deriveLocalStatus,
+} from "../src/pages/channels/channel-route";
+import {
+  buildTestSnapshot,
+  clampMaxTokens,
   getConnectionOverrides,
   isChannelDraftDirty,
   isTestSnapshotEqual,
-  probeErrorMessage,
-} from "../src/channel-status";
+} from "../src/pages/channels/channel-draft";
 import type { ChannelDraft, ChannelView } from "../src/llm-types";
 
 const baseChannel: ChannelView = {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeRouteMetrics, deriveChannelStatus, formatRouteSummary, isRouteParticipating } from "../src/channel-status";
+import { computeRouteMetrics, deriveChannelStatus, formatRouteSummary, isRouteParticipating } from "../src/pages/channels/channel-route";
 import { isTranslationStale, type TranslatedSnapshot } from "../src/translate-input";
 import type { ChannelView } from "../src/llm-types";
 

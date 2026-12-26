@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatConcurrencyLine } from "../src/channel-status";
+import { formatConcurrencyLine } from "../src/pages/channels/channel-route";
 
 test("G3: formatConcurrencyLine 格式化灰字文案与空值边界", () => {
   assert.equal(formatConcurrencyLine(undefined, false), "");

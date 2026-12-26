@@ -24,7 +24,7 @@ import {
 } from "@shared/design-system";
 import type { UiLang } from "@shared/design-system/errors";
 import { api } from "../api";
-import { probeErrorMessage } from "../channel-status";
+import { probeErrorMessage } from "../pages/channels/channel-errors";
 import {
   buildGlossaryImportPayload,
   filterGlossaryEntries,

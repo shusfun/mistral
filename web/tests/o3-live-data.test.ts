@@ -5,7 +5,7 @@ import {
   computeRouteMetrics,
   formatConcurrencyLine,
   isLocalStandby,
-} from "../src/channel-status";
+} from "../src/pages/channels/channel-route";
 import {
   createStatsRefreshController,
   createStatusSyncScheduler,

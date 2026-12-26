@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as apiMod from "../src/api";
-import * as channelStatusMod from "../src/channel-status";
+import * as channelStatusMod from "../src/pages/channels/channel-route";
 import * as glossaryViewMod from "../src/glossary-view";
 import * as liveDataMod from "../src/live-data";
 import * as longTaskMod from "../src/long-task";
