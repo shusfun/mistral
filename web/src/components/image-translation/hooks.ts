@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { PixelBuffer } from "../../image-overlay-color";
+import { compositeInpaintBuffer } from "../../image-overlay-erase";
 import {
   inpaintPatchesToBuffer,
   type InpaintPatch,
@@ -89,6 +90,7 @@ export function useImagePixelBuffer(
 
 export interface InpaintOverlayState {
   url: string | null;
+  buffer: PixelBuffer | null;
   status: AsyncBufferStatus;
 }
 
@@ -98,7 +100,11 @@ export function useInpaintOverlayUrl(
   active: boolean,
   retryKey = 0,
 ): InpaintOverlayState {
-  const [state, setState] = useState<InpaintOverlayState>({ url: null, status: "idle" });
+  const [state, setState] = useState<InpaintOverlayState>({
+    url: null,
+    buffer: null,
+    status: "idle",
+  });
   const urlRef = useRef<string | null>(null);
 
   const patchInfo = useMemo(() => {
@@ -119,12 +125,12 @@ export function useInpaintOverlayUrl(
 
     if (!active || !pixelBuffer || patchInfo.patches.length === 0) {
       revokeCurrent();
-      setState({ url: null, status: "idle" });
+      setState({ url: null, buffer: null, status: "idle" });
       return;
     }
 
     let cancelled = false;
-    setState({ url: urlRef.current, status: "loading" });
+    setState({ url: urlRef.current, buffer: null, status: "loading" });
     try {
       const w = pixelBuffer.width;
       const h = pixelBuffer.height;
@@ -134,13 +140,14 @@ export function useInpaintOverlayUrl(
         denoiseRadius: 2,
         featherPx: 2,
       });
+      const erasedBuffer = compositeInpaintBuffer(pixelBuffer, rgba);
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
         revokeCurrent();
-        setState({ url: null, status: "error" });
+        setState({ url: null, buffer: null, status: "error" });
         return;
       }
       ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
@@ -148,17 +155,17 @@ export function useInpaintOverlayUrl(
         if (cancelled) return;
         if (!blob) {
           revokeCurrent();
-          setState({ url: null, status: "error" });
+          setState({ url: null, buffer: null, status: "error" });
           return;
         }
         const nextUrl = URL.createObjectURL(blob);
         revokeCurrent();
         urlRef.current = nextUrl;
-        setState({ url: nextUrl, status: "ready" });
+        setState({ url: nextUrl, buffer: erasedBuffer, status: "ready" });
       }, "image/png");
     } catch {
       revokeCurrent();
-      if (!cancelled) setState({ url: null, status: "error" });
+      if (!cancelled) setState({ url: null, buffer: null, status: "error" });
     }
 
     return () => {

@@ -8,6 +8,7 @@ import {
 import {
   bilinearAverageColor,
   buildOverlayFillRects,
+  compositeInpaintBuffer,
   createBilinearTileCanvas,
   finalizeOverlayFrame,
   groupAdjacentEraseBlocks,
@@ -149,6 +150,8 @@ export async function renderTranslatedImageToCanvas(
     pixelBuffer = null;
   }
 
+  let erasedBuffer: PixelBuffer | null = null;
+  let originalErased = false;
   if (pixelBuffer) {
     const patches = buildInpaintPatches(overlays, pixelBuffer.width, pixelBuffer.height);
     if (patches.length > 0) {
@@ -169,6 +172,8 @@ export async function renderTranslatedImageToCanvas(
           0,
         );
         ctx.drawImage(patchCanvas, 0, 0, w, h);
+        erasedBuffer = compositeInpaintBuffer(pixelBuffer, rgba);
+        originalErased = true;
       }
     }
   }
@@ -357,21 +362,22 @@ export async function renderTranslatedImageToCanvas(
         ? grp.centerYPx - plan.finalH * 0.5
         : it.ov.box[1] * h;
 
+    const sampleBuf = erasedBuffer ?? pixelBuffer;
     if (it.oriented) {
       ctx.translate(it.oriented.cxPx, it.oriented.cyPx);
       ctx.rotate(it.oriented.angle);
-      const avoidRects = pixelBuffer
+      const avoidRects = sampleBuf
         ? it.siblingBoxes.map((b) => ({
-            x: b[0] * pixelBuffer.width,
-            y: b[1] * pixelBuffer.height,
-            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
-            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+            x: b[0] * sampleBuf.width,
+            y: b[1] * sampleBuf.height,
+            width: Math.max(0, (b[2] - b[0]) * sampleBuf.width),
+            height: Math.max(0, (b[3] - b[1]) * sampleBuf.height),
           }))
         : [];
-      const bilinearFill = pixelBuffer
+      const bilinearFill = sampleBuf
         ? sampleBilinearFillForQuad(
-            pixelBuffer,
-            lineToPixelQuad(it.ov.lines?.[0] ?? { box: it.ov.box }, pixelBuffer.width, pixelBuffer.height),
+            sampleBuf,
+            lineToPixelQuad(it.ov.lines?.[0] ?? { box: it.ov.box }, sampleBuf.width, sampleBuf.height),
             { avoidBoxes: avoidRects },
           )
         : undefined;
@@ -394,9 +400,14 @@ export async function renderTranslatedImageToCanvas(
           padX,
           padY,
           align: it.align,
+          originalErased,
         },
       ]);
-      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      const frameRect = finalizeOverlayFrame({
+        candidate: finalRect,
+        fillRect,
+        originalErased,
+      });
       paintOverlayFillRect(ctx, fillRect, bilinearFill, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
       originX = -plan.finalW * 0.5;
       originY = -plan.finalH * 0.5;
@@ -426,25 +437,26 @@ export async function renderTranslatedImageToCanvas(
           padX,
           padY,
           align: it.align,
+          originalErased,
         },
       ]);
-      const avoidRects = pixelBuffer
+      const avoidRects = sampleBuf
         ? it.siblingBoxes.map((b) => ({
-            x: b[0] * pixelBuffer.width,
-            y: b[1] * pixelBuffer.height,
-            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
-            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+            x: b[0] * sampleBuf.width,
+            y: b[1] * sampleBuf.height,
+            width: Math.max(0, (b[2] - b[0]) * sampleBuf.width),
+            height: Math.max(0, (b[3] - b[1]) * sampleBuf.height),
           }))
         : [];
       const bilinearFill =
-        pixelBuffer && prelimRect.width > 0 && prelimRect.height > 0
+        sampleBuf && prelimRect.width > 0 && prelimRect.height > 0
           ? sampleBilinearFillFromBuffer(
-              pixelBuffer,
+              sampleBuf,
               {
-                x: (prelimRect.x / w) * pixelBuffer.width,
-                y: (prelimRect.y / h) * pixelBuffer.height,
-                width: (prelimRect.width / w) * pixelBuffer.width,
-                height: (prelimRect.height / h) * pixelBuffer.height,
+                x: (prelimRect.x / w) * sampleBuf.width,
+                y: (prelimRect.y / h) * sampleBuf.height,
+                width: (prelimRect.width / w) * sampleBuf.width,
+                height: (prelimRect.height / h) * sampleBuf.height,
               },
               { avoidBoxes: avoidRects },
             )
@@ -462,9 +474,14 @@ export async function renderTranslatedImageToCanvas(
           padX,
           padY,
           align: it.align,
+          originalErased,
         },
       ]);
-      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      const frameRect = finalizeOverlayFrame({
+        candidate: finalRect,
+        fillRect,
+        originalErased,
+      });
       paintOverlayFillRect(ctx, fillRect, bilinearFill, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
       ctx.translate(originX, originY);
       originX = 0;

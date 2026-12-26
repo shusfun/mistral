@@ -94,6 +94,8 @@ export function ImageTranslation({
   index,
   siblingBoxes,
   pixelBuffer,
+  erasedBuffer,
+  originalErased = false,
   naturalWidth,
   stageSize,
   referenceScale = 1,
@@ -288,6 +290,7 @@ export function ImageTranslation({
         ? undefined
         : finalLines.length * plan.lineHeightPx;
 
+    const sampleBuf = erasedBuffer ?? pixelBuffer;
     if (paraAngle === 0) {
       const origRect = {
         x: box[0] * w,
@@ -320,25 +323,26 @@ export function ImageTranslation({
           padX,
           padY,
           align,
+          originalErased,
         },
       ]);
-      const avoidRects = pixelBuffer
+      const avoidRects = sampleBuf
         ? siblingBoxes.map((b) => ({
-            x: b[0] * pixelBuffer.width,
-            y: b[1] * pixelBuffer.height,
-            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
-            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+            x: b[0] * sampleBuf.width,
+            y: b[1] * sampleBuf.height,
+            width: Math.max(0, (b[2] - b[0]) * sampleBuf.width),
+            height: Math.max(0, (b[3] - b[1]) * sampleBuf.height),
           }))
         : [];
       const bilinearFill =
-        pixelBuffer && prelimRect.width > 0 && prelimRect.height > 0
+        sampleBuf && prelimRect.width > 0 && prelimRect.height > 0
           ? sampleBilinearFillFromBuffer(
-              pixelBuffer,
+              sampleBuf,
               {
-                x: (prelimRect.x / w) * pixelBuffer.width,
-                y: (prelimRect.y / h) * pixelBuffer.height,
-                width: (prelimRect.width / w) * pixelBuffer.width,
-                height: (prelimRect.height / h) * pixelBuffer.height,
+                x: (prelimRect.x / w) * sampleBuf.width,
+                y: (prelimRect.y / h) * sampleBuf.height,
+                width: (prelimRect.width / w) * sampleBuf.width,
+                height: (prelimRect.height / h) * sampleBuf.height,
               },
               { avoidBoxes: avoidRects },
             )
@@ -356,9 +360,14 @@ export function ImageTranslation({
           padX,
           padY,
           align,
+          originalErased,
         },
       ]);
-      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      const frameRect = finalizeOverlayFrame({
+        candidate: finalRect,
+        fillRect,
+        originalErased,
+      });
       frame.style.left = `${frameRect.x}px`;
       frame.style.top = `${frameRect.y}px`;
       frame.style.width = `${frameRect.width}px`;
@@ -367,18 +376,18 @@ export function ImageTranslation({
       frame.dataset.overflowed =
         frameRect.width > origW + 2 || frameRect.height > origH + 2 ? "true" : "false";
     } else {
-      const avoidRects = pixelBuffer
+      const avoidRects = sampleBuf
         ? siblingBoxes.map((b) => ({
-            x: b[0] * pixelBuffer.width,
-            y: b[1] * pixelBuffer.height,
-            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
-            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+            x: b[0] * sampleBuf.width,
+            y: b[1] * sampleBuf.height,
+            width: Math.max(0, (b[2] - b[0]) * sampleBuf.width),
+            height: Math.max(0, (b[3] - b[1]) * sampleBuf.height),
           }))
         : [];
-      const bilinearFill = pixelBuffer
+      const bilinearFill = sampleBuf
         ? sampleBilinearFillForQuad(
-            pixelBuffer,
-            lineToPixelQuad(effectiveLines[0] ?? { box }, pixelBuffer.width, pixelBuffer.height),
+            sampleBuf,
+            lineToPixelQuad(effectiveLines[0] ?? { box }, sampleBuf.width, sampleBuf.height),
             { avoidBoxes: avoidRects },
           )
         : undefined;
@@ -396,9 +405,14 @@ export function ImageTranslation({
           padX,
           padY,
           align,
+          originalErased,
         },
       ]);
-      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      const frameRect = finalizeOverlayFrame({
+        candidate: finalRect,
+        fillRect,
+        originalErased,
+      });
       frame.style.width = `${frameRect.width}px`;
       frame.style.height = `${frameRect.height}px`;
       applyOverlayBackground(frame, bilinearFill, fillRect.backgroundCss);
@@ -455,6 +469,8 @@ export function ImageTranslation({
     referenceScale,
     naturalWidth,
     pixelBuffer?.width,
+    erasedBuffer,
+    originalErased,
     stageSize.width,
     stageSize.height,
     paraAngle,

@@ -320,6 +320,8 @@ export function ImageOverlayLayer({
                 .filter((_, i) => i !== index)
                 .map((o) => o.box)}
               pixelBuffer={pixelState.buffer}
+              erasedBuffer={inpaintState.buffer}
+              originalErased={inpaintState.status === "ready" && Boolean(inpaintState.url)}
               naturalWidth={resolvedNaturalWidth}
               stageSize={stageSize}
               referenceScale={referenceScale}

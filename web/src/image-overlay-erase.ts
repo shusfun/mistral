@@ -96,6 +96,7 @@ export function computeFinalDrawBox(
 export function finalizeOverlayFrame(input: {
   candidate: PixelRect;
   fillRect: PixelRect;
+  originalErased?: boolean;
 }): PixelRect {
   const { fillRect } = input;
   return {
@@ -133,9 +134,9 @@ export function computeFinalDrawBoxFromExpansion(
 }
 
 /**
- * Build opaque background fill rectangles covering each overlay's original OCR box unioned with
- * its actual drawn text bounds (when textWidth is provided), or the full expanded draw box
- * otherwise. Supports solid and linear-gradient fills from sampleEraseGradient.
+ * Build opaque background fill rectangles covering each overlay's actual drawn text bounds
+ * (when originalErased is true) or unioned with its original OCR box (when false/omitted).
+ * Supports solid and linear-gradient fills from sampleEraseGradient.
  */
 export function buildOverlayFillRects(
   entries: Array<{
@@ -151,6 +152,7 @@ export function buildOverlayFillRects(
     padY?: number;
     align?: "left" | "center" | "right";
     gradient?: EraseGradientResult;
+    originalErased?: boolean;
   }>,
 ): OverlayFillRect[] {
   return entries.map((entry) => {
@@ -173,14 +175,17 @@ export function buildOverlayFillRects(
         typeof entry.textHeight === "number" && Number.isFinite(entry.textHeight)
           ? Math.max(0, entry.textHeight) + padY * 2
           : fh;
-      cover = computeFinalDrawBox(entry.origBox, {
+      const textRect: PixelRect = {
         x: tx,
         y: fy,
         width: contentW,
         height: th,
-      });
+      };
+      cover = entry.originalErased ? textRect : computeFinalDrawBox(entry.origBox, textRect);
     } else {
-      cover = computeFinalDrawBox(entry.origBox, entry.finalBox);
+      cover = entry.originalErased
+        ? computeFinalDrawBox(entry.finalBox)
+        : computeFinalDrawBox(entry.origBox, entry.finalBox);
     }
 
     const solidFill = entry.backgroundColor
@@ -483,6 +488,7 @@ export {
   bilinearAverageColor,
   bilinearColorKey,
   bilinearFillColors,
+  compositeInpaintBuffer,
   createBilinearTileCanvas,
   getBilinearDataUrl,
   getBilinearDataUrlCacheSize,

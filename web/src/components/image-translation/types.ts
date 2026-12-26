@@ -20,6 +20,8 @@ export interface OverlaySegmentProps extends ImageOverlay {
   index: number;
   siblingBoxes: [number, number, number, number][];
   pixelBuffer: PixelBuffer | null;
+  erasedBuffer?: PixelBuffer | null;
+  originalErased?: boolean;
   naturalWidth?: number;
   stageSize: { width: number; height: number };
   referenceScale: number;

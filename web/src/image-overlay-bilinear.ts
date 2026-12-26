@@ -246,6 +246,45 @@ export function sampleBilinearFillFromBuffer(
   });
 }
 
+/**
+ * Alpha-composite a transparent patch-only RGBA buffer onto the source PixelBuffer so corners
+ * outside erase patches retain original opaque background pixels during bilinear sampling.
+ */
+export function compositeInpaintBuffer(
+  src: PixelBuffer,
+  patchRgba: Uint8ClampedArray | Uint8Array,
+): PixelBuffer {
+  const out = new Uint8ClampedArray(src.data);
+  const len = Math.min(out.length, patchRgba.length);
+  for (let i = 0; i + 3 < len; i += 4) {
+    const sa = patchRgba[i + 3];
+    if (sa === 0) continue;
+    if (sa === 255) {
+      out[i] = patchRgba[i];
+      out[i + 1] = patchRgba[i + 1];
+      out[i + 2] = patchRgba[i + 2];
+      out[i + 3] = 255;
+      continue;
+    }
+    const a = sa / 255;
+    const inv = 1 - a;
+    const da = out[i + 3] / 255;
+    const outA = a + da * inv;
+    if (outA <= 0) {
+      out[i] = 0;
+      out[i + 1] = 0;
+      out[i + 2] = 0;
+      out[i + 3] = 0;
+    } else {
+      out[i] = clampByte((patchRgba[i] * a + out[i] * da * inv) / outA);
+      out[i + 1] = clampByte((patchRgba[i + 1] * a + out[i + 1] * da * inv) / outA);
+      out[i + 2] = clampByte((patchRgba[i + 2] * a + out[i + 2] * da * inv) / outA);
+      out[i + 3] = clampByte(outA * 255);
+    }
+  }
+  return { data: out, width: src.width, height: src.height };
+}
+
 function normalizeVec(x: number, y: number): [number, number] {
   const len = Math.hypot(x, y);
   return len > 1e-6 ? [x / len, y / len] : [0, 0];
