@@ -32,7 +32,7 @@ func (a *App) glossaryListHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	root.mu.Lock()
 	defLang := root.config.DefaultTargetLang
-	protected := append([]string(nil), root.config.ProtectedTerms...)
+	protected := append([]string{}, root.config.ProtectedTerms...) // 空表也要回 []，前端靠它区分「空」和「没读到」
 	root.mu.Unlock()
 	if defLang == "" {
 		defLang = "zh-CN"

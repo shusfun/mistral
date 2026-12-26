@@ -1184,7 +1184,8 @@ export function Dialog({
   if (!open) return null;
 
   // 点遮罩不关：误点不该丢掉弹窗里的内容，只能用 X、取消或 Esc。
-  return (
+  // 挂到 body：页面保活容器带进场动画 transform，留在页内会让 fixed 遮罩只盖主区、弹窗偏位。
+  const dialogNode = (
     <div class="modal-backdrop">
       <div
         ref={cardRef}
@@ -1214,6 +1215,7 @@ export function Dialog({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(dialogNode, document.body) : dialogNode;
 }
 
 export function ConfirmHost({ lang }: { lang?: string | null }) {

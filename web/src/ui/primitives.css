@@ -203,6 +203,14 @@
   text-align: end;
 }
 
+/* 固定布局表格给所有单元格 overflow:hidden，菜单按钮比 44px 列宽多出内边距时会被裁出残影。 */
+.ui-table-wrap .ui-table td.ui-table-menu-col,
+.ui-table-wrap .ui-table th.ui-table-menu-col {
+  overflow: visible;
+  text-overflow: clip;
+  padding-inline: var(--space-1);
+}
+
 .ui-table-menu-btn .ds-icon {
   transition: transform var(--motion-fast) var(--ease-out);
 }

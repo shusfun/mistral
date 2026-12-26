@@ -1783,3 +1783,17 @@ section[hidden] {
     max-width: min(100%, 220px);
   }
 }
+
+/* 弹窗里的危险确认按钮用红色实心（页面里的 danger 仍是描边，避免常用按钮旁出现大红块）。 */
+.modal-card button.danger,
+.modal-card .button.danger {
+  background: var(--color-danger);
+  border-color: transparent;
+  color: var(--palette-on-accent);
+}
+
+.modal-card button.danger:hover:not(:disabled),
+.modal-card .button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 88%, black);
+  border-color: transparent;
+}
