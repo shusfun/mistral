@@ -1,435 +1,109 @@
 import { traceparent } from "./trace";
 import type { Trace } from "./types";
+import { mapManagerErrorCode } from "./manager-errors";
 import {
-  DEFAULT_TRANSLATION_LIMITS,
-  normalizeLimits,
-  type TranslationLimits,
-} from "./segments";
+  createLinkedAbortController,
+  createWakeHandlers,
+  fetchWithTimeout,
+  readFailureCategory,
+} from "./manager-http";
+import {
+  LOOKUP_TIMEOUT_MS,
+  STREAM_CONNECT_TIMEOUT_MS,
+  STREAM_IDLE_TIMEOUT_MS,
+  normalizeRoutes,
+  pairingRequestBody,
+  type ManagerHeartbeat,
+  type ManagerLookupItem,
+  type ManagerLookupResponse,
+  type PairingPollResult,
+  type PairingStartResult,
+  type StreamEvent,
+  type StreamSegmentInput,
+} from "./manager-types";
+import { withWakeRetry, type WakeRetryOptions } from "./wake-retry";
 
-// Client API this extension speaks; the manager advertises its own range (contract v1 §2).
-export const CLIENT_API_VERSION = 1;
-export const MIN_MANAGER_API_VERSION = 1;
-
-export const LOOKUP_TIMEOUT_MS = 8_000;
-export const STREAM_CONNECT_TIMEOUT_MS = 15_000;
-export const STREAM_IDLE_TIMEOUT_MS = 60_000;
-
-// Legal management console routes mirrored from web/src/App.tsx (contract C7).
-export const ALLOWED_MANAGER_ROUTES = new Set<string>([
-  "overview",
-  "translate",
-  "instances",
-  "models",
-  "channels",
-  "cache",
-  "device",
-  "connection",
-  "activity",
-  "updates",
-]);
-
-export function sanitizeManagerRoute(raw?: string | null): string {
-  const cleaned = String(raw || "")
-    .trim()
-    .replace(/^#/, "")
-    .split("?")[0]
-    .split("/")[0]
-    .trim();
-  return ALLOWED_MANAGER_ROUTES.has(cleaned) ? cleaned : "";
-}
-
-export interface ManagerHealth {
-  reachable: boolean;
-  ok: boolean;
-  version?: string;
-  extensionVersion?: string;
-  instance?: string;
-  apiVersion?: number;
-  minClientApiVersion?: number;
-}
-
-export type ManagerRouteState =
-  | "ok"
-  | "cooldown"
-  | "half_open"
-  | "failed"
-  | "disabled";
-
-export interface ManagerRoute {
-  id: string;
-  label: string;
-  kind: "local" | "llm" | "deepl" | string;
-  model: string;
-  state: ManagerRouteState | string;
-  until?: string;
-  last_error?: string;
-  last_error_detail?: string;
-}
-
-export interface ManagerHeartbeat {
-  ok: boolean;
-  manager_version: string;
-  extension_version: string;
-  api_version?: number;
-  min_client_api_version?: number;
-  routing: string;
-  default_target_lang: string;
-  cloud_configured: boolean;
-  routes?: ManagerRoute[];
-}
-
-export interface ManagerCapabilities {
-  limits: TranslationLimits;
-  ok?: boolean;
-}
-
-export type ApiCompatibility =
-  | { compatible: true }
-  | { compatible: false; reason: "manager_too_old" | "extension_too_old" };
-
-export function checkApiCompatibility(
-  apiVersion: unknown,
-  minClientApiVersion: unknown,
-): ApiCompatibility {
-  const api = Number.isInteger(apiVersion) ? (apiVersion as number) : 0;
-  if (api < MIN_MANAGER_API_VERSION) {
-    return { compatible: false, reason: "manager_too_old" };
-  }
-  const minClient = Number.isInteger(minClientApiVersion)
-    ? (minClientApiVersion as number)
-    : 0;
-  if (CLIENT_API_VERSION < minClient) {
-    return { compatible: false, reason: "extension_too_old" };
-  }
-  return { compatible: true };
-}
-
-export function normalizeRoutes(raw: unknown): ManagerRoute[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (r): r is Record<string, unknown> =>
-        !!r && typeof r === "object" && typeof (r as any).id === "string",
-    )
-    .map((r) => {
-      const state = typeof r.state === "string" && r.state ? r.state : "ok";
-      const route: ManagerRoute = {
-        id: String(r.id),
-        label: typeof r.label === "string" && r.label ? r.label : String(r.id),
-        kind: typeof r.kind === "string" ? r.kind : "llm",
-        model: typeof r.model === "string" ? r.model : "",
-        state,
-      };
-      if (state === "cooldown" && typeof r.until === "string" && r.until) {
-        route.until = r.until;
-      }
-      if (typeof r.last_error === "string" && r.last_error) {
-        route.last_error = r.last_error;
-      }
-      if (typeof r.last_error_detail === "string" && r.last_error_detail) {
-        route.last_error_detail = r.last_error_detail;
-      }
-      return route;
-    });
-}
-
-export interface PairingStartResult {
-  requestId: string;
-  code: string;
-  status: string;
-  expiresAt?: string;
-}
-
-export interface PairingPollResult {
-  status: "pending" | "approved" | "rejected" | "expired";
-  code?: string;
-  token?: string;
-  extensionVersion?: string;
-  apiVersion?: number;
-  expiresAt?: string;
-}
-
-export interface ManagerLookupItem {
-  source: string;
-  source_lang: string;
-  target_lang: string;
-  domain: string;
-}
-
-export interface ManagerLookupResponse {
-  translations: (string | null)[];
-  // Per item: "local-cache" | "cloud-cache" | "cache_fallback" | "user" | "pack:<id>" | "term" | "miss".
-  sources: string[];
-  hits: number;
-  runtime_state: string;
-  extension_version?: string;
-}
-
-export interface StreamSegmentInput {
-  index: number;
-  source: string;
-  priority: number;
-}
-
-export type StreamEvent =
-  | {
-      type: "stage";
-      state: string;
-      stage?: string;
-      elapsed_ms?: number;
-      estimated_ms?: number;
-    }
-  | {
-      type: "segment";
-      index: number;
-      translation?: string;
-      channel?: "local" | "cloud" | "cache";
-      // "local" or a channel id (contract v1 §1.2).
-      route_id?: string;
-      model?: string;
-      // Cache provenance: "local-cache" | "cloud-cache" | "cache_fallback" | "user" | "pack:<id>" | "term".
-      source_kind?: string;
-      // Filled in by the background from the last heartbeat; not sent by the manager.
-      route_label?: string;
-      error?: string;
-      fallback_reason?: string;
-      retry_after_seconds?: number;
-    }
-  | {
-      type: "done";
-      completed: number;
-      failed: number;
-      cancelled?: boolean;
-    }
-  | {
-      type: "cancelled";
-      completed?: number;
-      failed?: number;
-      reason?: string;
-    }
-  | {
-      type: "failed";
-      completed?: number;
-      failed?: number;
-      error?: string;
-    };
-
-export interface LegacyCacheStatus {
-  hasOpfsCache: boolean;
-  opfsBytes: number;
-  legacyStorageKeys: string[];
-}
-
-const LEGACY_STORAGE_KEYS = [
-  "settings.v3",
-  "usage.v1",
-  "migration.legacy",
-  "migration.result",
-  "sync.status",
-  "pack.source",
-];
-
-// Map business error codes returned by HTTP responses or NDJSON stream events (contract C1).
-export function mapBusinessErrorCode(bodyCode?: string): string | undefined {
-  if (!bodyCode) return undefined;
-  const code = bodyCode.trim();
-  if (!code) return undefined;
-  if (code === "invalid_token") return "MANAGER_UNPAIRED";
-  if (code === "origin_rejected") return "origin_rejected";
-  if (code === "manager_updating") return "MANAGER_UPDATING";
-  if (code === "cloud_not_configured" || code === "cloud_key_required") {
-    return "KEY_REQUIRED";
-  }
-  if (code === "deepl_key_required") return "DEEPL_KEY_REQUIRED";
-  if (code === "runtime_stopped") return "LOCAL_RUNTIME_STOPPED";
-  if (code === "runtime_cooldown") return "LOCAL_RUNTIME_COOLDOWN";
-  if (
-    code === "install_engine_and_model_first" ||
-    code === "model_not_installed"
-  ) {
-    return "LOCAL_MODEL_NOT_INSTALLED";
-  }
-  if (code === "INVALID_TRANSLATION") return "invalid_translation";
-  return code;
-}
-
-export function mapManagerErrorCode(
-  status: number,
-  bodyCode?: string,
-  options?: { isHeartbeat?: boolean },
-): string {
-  // Always prioritize explicit business error codes before HTTP status fallbacks (E-04).
-  const mapped = mapBusinessErrorCode(bodyCode);
-  if (mapped) return mapped;
-  // Only clear pairing on explicit invalid_token or heartbeat 401; ordinary 401/403 must not wipe pairing.
-  if (options?.isHeartbeat && status === 401) {
-    return "MANAGER_UNPAIRED";
-  }
-  return `LOCAL_HTTP_${status}`;
-}
-
-function createLinkedAbortController(
-  timeoutMs: number,
-  externalSignal?: AbortSignal,
-) {
-  const controller = new AbortController();
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const onExternalAbort = () => {
-    controller.abort(externalSignal?.reason);
-  };
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort(externalSignal.reason);
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-
-  const resetTimer = (nextMs: number) => {
-    if (timer !== undefined) clearTimeout(timer);
-    if (nextMs > 0 && Number.isFinite(nextMs)) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, nextMs);
-    } else {
-      timer = undefined;
-    }
-  };
-
-  resetTimer(timeoutMs);
-
-  return {
-    controller,
-    didTimeout: () => timedOut,
-    resetTimer,
-    cleanup: () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      externalSignal?.removeEventListener("abort", onExternalAbort);
-    },
-  };
-}
-
-async function mapFetchError(
-  localUrl: string,
-  fetchImpl: typeof fetch,
-  err: unknown,
-  signal?: AbortSignal,
-  timedOut = false,
-): Promise<Error> {
-  if (timedOut) return new Error("TIMEOUT");
-  if (signal?.aborted) return new Error("CANCELLED");
-  if (err instanceof Error && err.message.startsWith("MANAGER_")) return err;
-  const health = await probeManagerHealth(localUrl, fetchImpl);
-  if (health.reachable && !health.ok) return new Error("MANAGER_UPDATING");
-  return new Error("MANAGER_OFFLINE");
-}
-
-export async function probeManagerHealth(
-  localUrl: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ManagerHealth> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 2500);
-  try {
-    const resp = await fetchImpl(`${localUrl}/healthz`, {
-      method: "GET",
-      cache: "no-store",
-      signal: ac.signal,
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (data?.service !== "mistral") {
-      return { reachable: false, ok: false };
-    }
-    return {
-      reachable: true,
-      ok: Boolean(data.ok),
-      version: data.version,
-      extensionVersion: data.extension_version,
-      instance: data.instance,
-      apiVersion: Number.isInteger(data.api_version)
-        ? data.api_version
-        : undefined,
-      minClientApiVersion: Number.isInteger(data.min_client_api_version)
-        ? data.min_client_api_version
-        : undefined,
-    };
-  } catch {
-    return { reachable: false, ok: false };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function fetchManagerCapabilities(
-  localUrl: string,
-  token: string,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs = 2500,
-): Promise<ManagerCapabilities> {
-  if (!token) return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const resp = await fetchImpl(`${localUrl}/api/v1/capabilities`, {
-      method: "GET",
-      cache: "no-store",
-      headers: { Authorization: `Bearer ${token}` },
-      signal: ac.signal,
-    });
-    if (!resp.ok) {
-      return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
-    }
-    const data = await resp.json().catch(() => null);
-    if (!data || typeof data !== "object") {
-      return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
-    }
-    // Compatible with O(1) lightweight response containing only { limits } (and optional empty features).
-    return { limits: normalizeLimits((data as { limits?: unknown }).limits), ok: true };
-  } catch {
-    return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export const EXTENSION_CLIENT_LABEL = "轻译浏览器扩展";
-
-export function pairingRequestBody(extensionId: string, version: string) {
-  return {
-    client_type: "browser_extension" as const,
-    client_id: extensionId,
-    client_label: EXTENSION_CLIENT_LABEL,
-    extension_id: extensionId,
-    version,
-  };
-}
+export {
+  CLIENT_API_VERSION,
+  MIN_MANAGER_API_VERSION,
+  LOOKUP_TIMEOUT_MS,
+  STREAM_CONNECT_TIMEOUT_MS,
+  STREAM_IDLE_TIMEOUT_MS,
+  ALLOWED_MANAGER_ROUTES,
+  EXTENSION_CLIENT_LABEL,
+  sanitizeManagerRoute,
+  checkApiCompatibility,
+  normalizeRoutes,
+  pairingRequestBody,
+  type ManagerHealth,
+  type ManagerRouteState,
+  type ManagerRoute,
+  type ManagerHeartbeat,
+  type ManagerCapabilities,
+  type ApiCompatibility,
+  type PairingStartResult,
+  type PairingPollResult,
+  type ManagerLookupItem,
+  type ManagerLookupResponse,
+  type StreamSegmentInput,
+  type StreamEvent,
+  type ShowManagerResult,
+} from "./manager-types";
+export {
+  mapBusinessErrorCode,
+  mapFailureCategory,
+  mapManagerErrorCode,
+  type ManagerErrorOptions,
+} from "./manager-errors";
+export {
+  inspectLegacyBrowserCache,
+  clearLegacyBrowserCache,
+  type LegacyCacheStatus,
+} from "./legacy-cache";
+export {
+  WAKE_RETRY_MAX_MS,
+  WAKE_REFUSED_MAX_MS,
+  WAKE_NOTICE_DELAY_MS,
+  isFatalWakeText,
+  parseRetryableWakeText,
+  withWakeRetry,
+  type WakeRetryDecision,
+  type WakeRetryOptions,
+} from "./wake-retry";
+export {
+  probeManagerHealth,
+  fetchManagerCapabilities,
+  showManagerDesktopOrWeb,
+} from "./manager-show";
 
 export async function requestManagerPairing(
   localUrl: string,
   extensionId: string,
   version: string,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<PairingStartResult> {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/extension/pair/request`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(pairingRequestBody(extensionId, version)),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err);
-  }
+  const resp = await withWakeRetry(
+    () =>
+      fetchWithTimeout(
+        fetchImpl,
+        `${localUrl}/api/v1/extension/pair/request`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(pairingRequestBody(extensionId, version)),
+        },
+        0,
+      ),
+    { ...retry, ...createWakeHandlers(localUrl, fetchImpl) },
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(
+      mapManagerErrorCode(resp.status, data?.error?.code, {
+        failureCategory: readFailureCategory(data),
+      }),
+    );
   }
   return {
     requestId: String(data.request_id || ""),
@@ -444,19 +118,26 @@ export async function pollManagerPairing(
   requestId: string,
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
+  retry?: WakeRetryOptions,
 ): Promise<PairingPollResult> {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(
-      `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
-      { method: "GET", cache: "no-store", signal },
-    );
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err, signal);
-  }
+  const resp = await withWakeRetry(
+    () =>
+      fetchWithTimeout(
+        fetchImpl,
+        `${localUrl}/api/v1/extension/pair/poll?request_id=${encodeURIComponent(requestId)}`,
+        { method: "GET", cache: "no-store" },
+        0,
+        signal,
+      ),
+    { ...retry, signal, ...createWakeHandlers(localUrl, fetchImpl, signal) },
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(
+      mapManagerErrorCode(resp.status, data?.error?.code, {
+        failureCategory: readFailureCategory(data),
+      }),
+    );
   }
   return {
     status: data.status || "pending",
@@ -476,25 +157,31 @@ export async function sendManagerHeartbeat(
   token: string,
   version: string,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<ManagerHeartbeat> {
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/extension/heartbeat`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ version }),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err);
-  }
+  const resp = await withWakeRetry(
+    () =>
+      fetchWithTimeout(
+        fetchImpl,
+        `${localUrl}/api/v1/extension/heartbeat`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ version }),
+        },
+        0,
+      ),
+    { ...retry, ...createWakeHandlers(localUrl, fetchImpl) },
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(
       mapManagerErrorCode(resp.status, data?.error?.code, {
         isHeartbeat: true,
+        failureCategory: readFailureCategory(data),
       }),
     );
   }
@@ -515,40 +202,50 @@ export async function lookupManagerBatch(
   },
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  options?: { signal?: AbortSignal; timeoutMs?: number } & WakeRetryOptions,
 ): Promise<ManagerLookupResponse> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
   const timeoutMs = options?.timeoutMs ?? LOOKUP_TIMEOUT_MS;
-  const linked = createLinkedAbortController(timeoutMs, options?.signal);
+  const signal = options?.signal;
+  let activeLinked: ReturnType<typeof createLinkedAbortController> | undefined;
   try {
-    let resp: Response;
-    try {
-      resp = await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
-        method: "POST",
-        signal: linked.controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          traceparent: traceparent(trace),
-        },
-        body: JSON.stringify(params),
-      });
-    } catch (err) {
-      throw await mapFetchError(
-        localUrl,
-        fetchImpl,
-        err,
-        options?.signal,
-        linked.didTimeout(),
-      );
-    }
+    const resp = await withWakeRetry(
+      async () => {
+        activeLinked?.cleanup();
+        const attemptLinked = createLinkedAbortController(timeoutMs, signal);
+        activeLinked = attemptLinked;
+        try {
+          return await fetchImpl(`${localUrl}/api/v1/translate/lookup`, {
+            method: "POST",
+            signal: attemptLinked.controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+              traceparent: traceparent(trace),
+            },
+            body: JSON.stringify(params),
+          });
+        } catch (err) {
+          attemptLinked.cleanup();
+          activeLinked = undefined;
+          if (signal?.aborted) throw new Error("CANCELLED");
+          if (attemptLinked.didTimeout()) throw new Error("TIMEOUT");
+          throw err;
+        }
+      },
+      { ...options, signal, ...createWakeHandlers(localUrl, fetchImpl, signal) },
+    );
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+      throw new Error(
+        mapManagerErrorCode(resp.status, data?.error?.code, {
+          failureCategory: readFailureCategory(data),
+        }),
+      );
     }
     return data as ManagerLookupResponse;
   } finally {
-    linked.cleanup();
+    activeLinked?.cleanup();
   }
 }
 
@@ -580,45 +277,61 @@ export async function streamManagerTranslate(
   signal: AbortSignal,
   onEvent: (ev: StreamEvent) => void,
   fetchImpl: typeof fetch = fetch,
-  options?: { connectTimeoutMs?: number; idleTimeoutMs?: number },
+  options?: {
+    connectTimeoutMs?: number;
+    idleTimeoutMs?: number;
+  } & WakeRetryOptions,
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
   const connectTimeoutMs =
     options?.connectTimeoutMs ?? STREAM_CONNECT_TIMEOUT_MS;
   const idleTimeoutMs = options?.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
-  const linked = createLinkedAbortController(connectTimeoutMs, signal);
+  let activeLinked: ReturnType<typeof createLinkedAbortController> | undefined;
 
   try {
-    let resp: Response;
-    try {
-      resp = await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
-        method: "POST",
-        signal: linked.controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          traceparent: traceparent(trace),
-        },
-        body: JSON.stringify(params),
-      });
-    } catch (err) {
-      throw await mapFetchError(
-        localUrl,
-        fetchImpl,
-        err,
-        signal,
-        linked.didTimeout(),
-      );
-    }
+    const resp = await withWakeRetry(
+      async () => {
+        activeLinked?.cleanup();
+        const attemptLinked = createLinkedAbortController(
+          connectTimeoutMs,
+          signal,
+        );
+        activeLinked = attemptLinked;
+        try {
+          return await fetchImpl(`${localUrl}/api/v1/translate/stream`, {
+            method: "POST",
+            signal: attemptLinked.controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+              traceparent: traceparent(trace),
+            },
+            body: JSON.stringify(params),
+          });
+        } catch (err) {
+          attemptLinked.cleanup();
+          activeLinked = undefined;
+          if (signal.aborted) throw new Error("CANCELLED");
+          if (attemptLinked.didTimeout()) throw new Error("TIMEOUT");
+          throw err;
+        }
+      },
+      { ...options, signal, ...createWakeHandlers(localUrl, fetchImpl, signal) },
+    );
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
-      throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+      throw new Error(
+        mapManagerErrorCode(resp.status, data?.error?.code, {
+          failureCategory: readFailureCategory(data),
+        }),
+      );
     }
     if (!resp.body) {
       throw new Error("INVALID_PROVIDER_RESPONSE");
     }
 
-    // Response headers arrived: switch timer to per-chunk idle watchdog.
+    const linked = activeLinked!;
+    // Response headers arrived: switch timer to per-chunk idle watchdog (never retried after this point).
     linked.resetTimer(idleTimeoutMs);
 
     // Dedicated TextDecoder per stream so concurrent multi-byte UTF-8 chunks never corrupt each other (E-01).
@@ -663,7 +376,7 @@ export async function streamManagerTranslate(
       reader.releaseLock();
     }
   } finally {
-    linked.cleanup();
+    activeLinked?.cleanup();
   }
 }
 
@@ -674,25 +387,34 @@ export async function updateManagerStreamPriority(
   updates: { index: number; priority: number }[],
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<void> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/translate/priority`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        traceparent: traceparent(trace),
-      },
-      body: JSON.stringify({ stream_id: streamId, updates }),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err);
-  }
+  const resp = await withWakeRetry(
+    () =>
+      fetchWithTimeout(
+        fetchImpl,
+        `${localUrl}/api/v1/translate/priority`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            traceparent: traceparent(trace),
+          },
+          body: JSON.stringify({ stream_id: streamId, updates }),
+        },
+        0,
+      ),
+    { ...retry, ...createWakeHandlers(localUrl, fetchImpl) },
+  );
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(
+      mapManagerErrorCode(resp.status, data?.error?.code, {
+        failureCategory: readFailureCategory(data),
+      }),
+    );
   }
 }
 
@@ -708,176 +430,34 @@ export async function saveRevisionToManager(
   },
   trace: Trace,
   fetchImpl: typeof fetch = fetch,
+  retry?: WakeRetryOptions,
 ): Promise<{ revision: number; unchanged: boolean }> {
   if (!token) throw new Error("MANAGER_UNPAIRED");
-  let resp: Response;
-  try {
-    resp = await fetchImpl(`${localUrl}/api/v1/revisions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        traceparent: traceparent(trace),
-      },
-      body: JSON.stringify(entry),
-    });
-  } catch (err) {
-    throw await mapFetchError(localUrl, fetchImpl, err);
-  }
+  const resp = await withWakeRetry(
+    () =>
+      fetchWithTimeout(
+        fetchImpl,
+        `${localUrl}/api/v1/revisions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            traceparent: traceparent(trace),
+          },
+          body: JSON.stringify(entry),
+        },
+        0,
+      ),
+    { ...retry, ...createWakeHandlers(localUrl, fetchImpl) },
+  );
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(mapManagerErrorCode(resp.status, data?.error?.code));
+    throw new Error(
+      mapManagerErrorCode(resp.status, data?.error?.code, {
+        failureCategory: readFailureCategory(data),
+      }),
+    );
   }
   return data;
-}
-
-export interface ShowManagerResult {
-  ok: boolean;
-  opened: "window" | "browser" | "none";
-  reachable: boolean;
-  errorCode?: string;
-}
-
-export async function showManagerDesktopOrWeb(
-  localUrl: string,
-  token: string,
-  hashRoute = "",
-  fetchImpl: typeof fetch = fetch,
-): Promise<ShowManagerResult> {
-  const cleanRoute = sanitizeManagerRoute(hashRoute);
-  const health = await probeManagerHealth(localUrl, fetchImpl);
-  if (!health.reachable) {
-    return {
-      ok: false,
-      opened: "none",
-      reachable: false,
-      errorCode: "MANAGER_OFFLINE",
-    };
-  }
-  if (token) {
-    try {
-      const r = await fetchImpl(`${localUrl}/api/v1/manager/show`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(cleanRoute ? { route: cleanRoute } : {}),
-      });
-      const data = (await r.json().catch(() => ({}))) as {
-        ok?: boolean;
-        opened?: string;
-        error?: { code?: string };
-      };
-      if (r.ok && data?.ok !== false) {
-        return {
-          ok: true,
-          opened: data?.opened === "browser" ? "browser" : "window",
-          reachable: true,
-        };
-      }
-      return {
-        ok: false,
-        opened: "none",
-        reachable: true,
-        errorCode: mapManagerErrorCode(r.status, data?.error?.code),
-      };
-    } catch {
-      return {
-        ok: false,
-        opened: "none",
-        reachable: false,
-        errorCode: "MANAGER_OFFLINE",
-      };
-    }
-  }
-  // Unpaired state has no auth token for POST /api/v1/manager/show; open the web page directly when reachable.
-  const target = `${localUrl}/manage${cleanRoute ? `#${cleanRoute}` : ""}`;
-  if (typeof chrome !== "undefined" && chrome.tabs?.create) {
-    try {
-      await chrome.tabs.create({ url: target, active: true });
-      return { ok: true, opened: "browser", reachable: true };
-    } catch {
-      return {
-        ok: false,
-        opened: "none",
-        reachable: true,
-        errorCode: "manager_window_unavailable",
-      };
-    }
-  }
-  return {
-    ok: false,
-    opened: "none",
-    reachable: true,
-    errorCode: "manager_window_unavailable",
-  };
-}
-
-export async function inspectLegacyBrowserCache(): Promise<LegacyCacheStatus> {
-  let hasOpfsCache = false;
-  let opfsBytes = 0;
-  try {
-    if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
-      const root = await navigator.storage.getDirectory();
-      const cacheDir = await root.getDirectoryHandle(".qingyi-cache-v3");
-      hasOpfsCache = true;
-      for await (const [, handle] of (cacheDir as any).entries()) {
-        if (handle.kind === "file") {
-          const f = await handle.getFile();
-          opfsBytes += f.size || 0;
-        }
-      }
-    }
-  } catch {
-    // directory does not exist or unsupported
-  }
-
-  let legacyStorageKeys: string[] = [];
-  try {
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      const stored = await chrome.storage.local.get(LEGACY_STORAGE_KEYS);
-      legacyStorageKeys = LEGACY_STORAGE_KEYS.filter(
-        (k) => stored[k] !== undefined,
-      );
-    }
-  } catch {
-    // ignore
-  }
-
-  return { hasOpfsCache, opfsBytes, legacyStorageKeys };
-}
-
-export async function clearLegacyBrowserCache(): Promise<{
-  removedOpfs: boolean;
-  removedKeys: number;
-}> {
-  let removedOpfs = false;
-  try {
-    if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
-      const root = await navigator.storage.getDirectory();
-      await root.removeEntry(".qingyi-cache-v3", { recursive: true });
-      removedOpfs = true;
-    }
-  } catch {
-    // already absent
-  }
-
-  let removedKeys = 0;
-  try {
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      const stored = await chrome.storage.local.get(LEGACY_STORAGE_KEYS);
-      const present = LEGACY_STORAGE_KEYS.filter(
-        (k) => stored[k] !== undefined,
-      );
-      if (present.length > 0) {
-        await chrome.storage.local.remove(present);
-        removedKeys = present.length;
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  return { removedOpfs, removedKeys };
 }

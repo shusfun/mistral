@@ -265,7 +265,7 @@ test("v0.2.12: lookupManagerBatch enforces hard timeout and maps to TIMEOUT", as
       },
       newTrace(),
       hangingFetch,
-      { timeoutMs: 40 },
+      { timeoutMs: 40, maxWaitMs: 0 },
     ),
     (err: unknown) => err instanceof Error && err.message === "TIMEOUT",
   );
@@ -293,7 +293,7 @@ test("v0.2.12: streamManagerTranslate enforces connect timeout, idle watchdog, a
       new AbortController().signal,
       () => {},
       hangConnect,
-      { connectTimeoutMs: 40, idleTimeoutMs: 100 },
+      { connectTimeoutMs: 40, idleTimeoutMs: 100, maxWaitMs: 0 },
     ),
     (err: unknown) => err instanceof Error && err.message === "TIMEOUT",
   );
