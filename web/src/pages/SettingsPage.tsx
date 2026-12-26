@@ -24,7 +24,6 @@ import {
 import sharedRules from "@shared/translation-rules.json";
 import { ApiError, api, isDesktopMode, nativeCommand, traceUiSave } from "../api";
 import { OperationProgress } from "../components/OperationProgress";
-import { GlossarySection } from "../components/GlossarySection";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 import {
   normalizeTempStorage,
@@ -760,14 +759,6 @@ export function SettingsPage({
           </Button>
         </SettingRow>
       </SettingGroup>
-
-      <GlossarySection
-        targetLang={savedDefaultTargetLang}
-        operations={data.operations}
-        uiLang={uiLang}
-        active={active}
-        onRefreshStatus={onRefresh}
-      />
 
       <FeedbackBanner scope="updates-prefs" lang={uiLang} />
       <SettingGroup

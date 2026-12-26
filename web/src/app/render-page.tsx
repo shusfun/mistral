@@ -1,13 +1,12 @@
 import type { ManagerLocale } from "../i18n";
-import { ActivityPage } from "../pages/ActivityPage";
 import { CachePage } from "../pages/CachePage";
 import { ChannelsPage } from "../pages/ChannelsPage";
 import { ConnectionPage } from "../pages/ConnectionPage";
-import { DeploymentsPage } from "../pages/DeploymentsPage";
-import { DevicePage } from "../pages/DevicePage";
-import { ModelsPage } from "../pages/ModelsPage";
+import { GlossaryPage } from "../pages/glossary/GlossaryPage";
+import { LocalModelsPage } from "../pages/local-models/LocalModelsPage";
 import { OverviewPage } from "../pages/OverviewPage";
 import { SettingsPage, type UpdateCheckView } from "../pages/SettingsPage";
+import { TasksPage } from "../pages/tasks/TasksPage";
 import { TranslatePage } from "../pages/TranslatePage";
 import type {
   CatalogAsset,
@@ -39,7 +38,6 @@ export interface RenderPageContext {
   onThemePreview: (th: "system" | "light" | "dark") => void;
   onManagerQuit: () => void;
   onNavigate: (route: RouteId, subPath?: string) => void;
-  onNavigateHash: (hash: string) => void;
   onReplaceHash: (hash: string) => void;
 }
 
@@ -102,55 +100,37 @@ export function renderPage(route: RouteId, active: boolean, ctx: RenderPageConte
           active={active}
         />
       );
-    case "local-models": {
-      // WC 临时映射：WD 替换为 LocalModelsPage
-      const sub = ctx.routeState.route === "local-models" ? ctx.routeState.subPath : "";
-      if (sub === "instances" || sub.startsWith("instances/")) {
-        const depSub = sub === "instances" ? "" : sub.slice("instances/".length);
-        return (
-          <DeploymentsPage
-            data={ctx.data}
-            subPath={depSub}
-            installedModels={ctx.installedModels}
-            locale={ctx.locale}
-            onRefresh={async (trace) => {
-              await ctx.onRefreshStatus(trace);
-              await ctx.onRefreshModels(trace);
-            }}
-            onNavigateHash={ctx.onNavigateHash}
-            active={active}
-          />
-        );
-      }
-      if (sub === "runtime" || sub.startsWith("runtime/")) {
-        return (
-          <DevicePage
-            deviceInfo={ctx.deviceInfo}
-            data={ctx.data}
-            locale={ctx.locale}
-            onDetect={ctx.onDetectDevice}
-            active={active}
-          />
-        );
-      }
+    case "local-models":
       return (
-        <ModelsPage
+        <LocalModelsPage
           data={ctx.data}
           installedModels={ctx.installedModels}
           deviceInfo={ctx.deviceInfo}
+          deviceDetectState={ctx.deviceDetectState}
+          subPath={ctx.routeState.route === "local-models" ? ctx.routeState.subPath : ""}
           locale={ctx.locale}
-          onNavigate={ctx.onNavigate}
-          onRefresh={async () => {
-            await ctx.onRefreshStatus();
-            await ctx.onRefreshModels();
-          }}
           active={active}
+          onRefresh={async (trace) => {
+            await ctx.onRefreshStatus(trace);
+            await ctx.onRefreshModels(trace);
+          }}
+          onDetect={() => ctx.onDetectDevice()}
+          onNavigate={ctx.onNavigate}
         />
       );
-    }
     case "glossary":
-      // WC 临时映射：WD 替换为 GlossaryPage
-      return renderSettingsPage(active, ctx);
+      return (
+        <GlossaryPage
+          data={ctx.data}
+          subPath={ctx.routeState.route === "glossary" ? ctx.routeState.subPath : ""}
+          locale={ctx.locale}
+          active={active}
+          onRefresh={async () => {
+            await ctx.onRefreshStatus();
+          }}
+          onNavigate={ctx.onNavigate}
+        />
+      );
     case "connection":
       return (
         <ConnectionPage
@@ -175,17 +155,17 @@ export function renderPage(route: RouteId, active: boolean, ctx: RenderPageConte
         />
       );
     case "tasks":
-      // WC 临时映射：WD 替换为 TasksPage
       return (
-        <ActivityPage
-          operations={ctx.data.operations || []}
-          onNavigate={ctx.onNavigate}
+        <TasksPage
+          data={ctx.data}
+          subPath={ctx.routeState.route === "tasks" ? ctx.routeState.subPath : ""}
           locale={ctx.locale}
+          active={active}
           onRefresh={async () => {
             await ctx.onRefreshStatus();
             await ctx.onRefreshModels();
           }}
-          active={active}
+          onNavigate={ctx.onNavigate}
         />
       );
     case "settings":

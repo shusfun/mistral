@@ -8,7 +8,5 @@
 686	internal/download/fetch.go
 639	internal/store/packs.go
 742	web/src/pages/ConnectionPage.tsx
-1159	web/src/pages/DeploymentsPage.tsx
-671	web/src/pages/ModelsPage.tsx
 1034	web/src/pages/SettingsPage.tsx
 1120	web/src/pages/TranslatePage.tsx

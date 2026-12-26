@@ -151,7 +151,6 @@ export function App() {
         },
         onManagerQuit: stopSession,
         onNavigate: navigateRoute,
-        onNavigateHash: navigateHash,
         onReplaceHash: replaceHash,
       }
     : null;

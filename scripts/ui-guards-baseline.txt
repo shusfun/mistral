@@ -1,6 +1,5 @@
 2	hardcoded-color	web/src/components/ImageTranslation.tsx
 3	hardcoded-color	web/src/image-overlay-color.ts
-2	page-status-color	web/src/components/GlossarySection.tsx
 2	page-status-color	web/src/pages/ChannelsPage.tsx
 1	page-status-color	web/src/pages/ConnectionPage.tsx
 1	raw-control	web/src/components/StatsCard.tsx
