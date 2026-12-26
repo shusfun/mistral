@@ -7,11 +7,17 @@ import (
 )
 
 const (
-	headerServerVersion    = "X-Mistral-Version"     // 值 vX.Y.Z
-	headerServerAPIVersion = "X-Mistral-API-Version" // 值 strconv.Itoa(clientAPIVersion)
-	headerClientType       = "X-Mistral-Client-Type"
-	headerClientVersion    = "X-Mistral-Client-Version"
-	headerClientAPIVersion = "X-Mistral-Client-API-Version"
+	HeaderServerVersion    = "X-Mistral-Version"     // 值 vX.Y.Z
+	HeaderServerAPIVersion = "X-Mistral-API-Version" // 值 strconv.Itoa(clientAPIVersion)
+	HeaderClientType       = "X-Mistral-Client-Type"
+	HeaderClientVersion    = "X-Mistral-Client-Version"
+	HeaderClientAPIVersion = "X-Mistral-Client-API-Version"
+
+	headerServerVersion    = HeaderServerVersion
+	headerServerAPIVersion = HeaderServerAPIVersion
+	headerClientType       = HeaderClientType
+	headerClientVersion    = HeaderClientVersion
+	headerClientAPIVersion = HeaderClientAPIVersion
 	corsAllowHeaders       = "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI, X-Mistral-Client-Type, X-Mistral-Client-Version, X-Mistral-Client-API-Version"
 	corsExposeHeaders      = "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After, X-Mistral-Version, X-Mistral-API-Version"
 )

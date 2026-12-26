@@ -26,7 +26,14 @@ func main() {
 	if !filepath.IsAbs(r.Target) || r.Staged != r.Target+".next" || (!strings.HasSuffix(r.Target, "mistral.exe") && !strings.HasSuffix(r.Target, "mistral.app")) {
 		os.Exit(1)
 	}
+	if e = update.ValidateSidecars(r.Target, r.Sidecars); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
 	_ = update.RecoverInterruptedTarget(r.Target)
+	for _, s := range r.Sidecars {
+		_ = update.RecoverInterruptedTarget(s)
+	}
 	if e = update.Apply(r); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)

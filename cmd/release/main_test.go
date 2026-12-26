@@ -116,18 +116,45 @@ func TestWindowsOnlyReleaseManifest(t *testing.T) {
 }
 func TestWindowsUpdateArchiveLayout(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"mistral.exe", "mistral-updater.exe"} {
-		_ = os.WriteFile(filepath.Join(dir, name), []byte(name), 0700)
+	wantFiles := []string{"mistral.exe", "mistral-updater.exe", "mistralctl.exe"}
+	for _, name := range wantFiles {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(name), 0700); e != nil {
+			t.Fatal(e)
+		}
 	}
 	if e := pack(dir, "windows", "amd64"); e != nil {
 		t.Fatal(e)
 	}
-	dest := t.TempDir()
-	if e := archiveutil.Extract(filepath.Join(dir, "mistral-windows-x64.update.zip"), dest, 1000); e != nil {
+	updateZip := filepath.Join(dir, "mistral-windows-x64.update.zip")
+	uz, e := zip.OpenReader(updateZip)
+	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e := os.Stat(filepath.Join(dest, "mistral-updater.exe")); e != nil {
+	gotNames := map[string]bool{}
+	for _, f := range uz.File {
+		gotNames[f.Name] = true
+	}
+	_ = uz.Close()
+	if len(gotNames) != len(wantFiles) {
+		t.Fatalf("update zip entries = %v, want %v", gotNames, wantFiles)
+	}
+	for _, name := range wantFiles {
+		if !gotNames[name] {
+			t.Fatalf("update zip missing %s (got %v)", name, gotNames)
+		}
+	}
+	dest := t.TempDir()
+	if e := archiveutil.Extract(updateZip, dest, 1000); e != nil {
 		t.Fatal(e)
+	}
+	for _, name := range wantFiles {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil {
+			t.Fatalf("extracted %s missing: %v", name, err)
+		}
+		if string(got) != name {
+			t.Fatalf("extracted %s = %q, want %q", name, got, name)
+		}
 	}
 	z, e := zip.OpenReader(filepath.Join(dir, "mistral-windows-x64.wails.update.zip"))
 	if e != nil {

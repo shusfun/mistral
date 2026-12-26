@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -289,15 +290,21 @@ func TestOfflineLockHeldDoesNotOpenDB(t *testing.T) {
 }
 
 type recordedReq struct {
-	method string
-	path   string
-	query  string
-	auth   string
-	body   string
+	method           string
+	path             string
+	query            string
+	auth             string
+	clientType       string
+	clientVersion    string
+	clientAPIVersion string
+	body             string
 }
 
 func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	const fakeToken = "super-secret-admin-token-9f8e7d6c5b4a"
+	wantClientType := "mistralctl"
+	wantClientVer := normalizeVersionTag(app.Version)
+	wantClientAPI := strconv.Itoa(app.ClientAPIVersion)
 	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
 	sample := ClientView{
 		ID:                "g_abc1234567",
@@ -318,6 +325,14 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	var reqs []recordedReq
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
+			if r.Header.Get(app.HeaderClientType) != wantClientType ||
+				r.Header.Get(app.HeaderClientVersion) != wantClientVer ||
+				r.Header.Get(app.HeaderClientAPIVersion) != wantClientAPI {
+				t.Errorf("/healthz missing handshake headers: type=%q ver=%q api=%q",
+					r.Header.Get(app.HeaderClientType),
+					r.Header.Get(app.HeaderClientVersion),
+					r.Header.Get(app.HeaderClientAPIVersion))
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral","instance":"inst-1"}`))
 			return
@@ -325,15 +340,19 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		reqs = append(reqs, recordedReq{
-			method: r.Method,
-			path:   r.URL.Path,
-			query:  r.URL.RawQuery,
-			auth:   r.Header.Get("Authorization"),
-			body:   strings.TrimSpace(string(b)),
+			method:           r.Method,
+			path:             r.URL.Path,
+			query:            r.URL.RawQuery,
+			auth:             r.Header.Get("Authorization"),
+			clientType:       r.Header.Get(app.HeaderClientType),
+			clientVersion:    r.Header.Get(app.HeaderClientVersion),
+			clientAPIVersion: r.Header.Get(app.HeaderClientAPIVersion),
+			body:             strings.TrimSpace(string(b)),
 		})
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(app.HeaderServerVersion, "v0.2.13")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clients":
 			_ = json.NewEncoder(w).Encode([]ClientView{sample})
@@ -403,7 +422,7 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	}
 	_ = runCmd("--data-dir", dir, "clients", "policy", "--idle", "30d")
 	outStatus := runCmd("--data-dir", dir, "status")
-	if !strings.Contains(outStatus, "0.2.13") || !strings.Contains(outStatus, "Active 客户端: 1") || !strings.Contains(outStatus, "在线客户端: 1") {
+	if !strings.Contains(outStatus, "v0.2.13") || !strings.Contains(outStatus, "CLI 版本: "+wantClientVer) || !strings.Contains(outStatus, "不一致") || !strings.Contains(outStatus, "Active 客户端: 1") || !strings.Contains(outStatus, "在线客户端: 1") {
 		t.Fatalf("unexpected status output: %q", outStatus)
 	}
 	outStatusJSON := runCmd("--data-dir", dir, "status", "--json")
@@ -412,18 +431,18 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	}
 
 	want := []recordedReq{
-		{http.MethodGet, "/api/v1/clients", "status=active", "Bearer " + fakeToken, ""},
-		{http.MethodGet, "/api/v1/clients", "status=all", "Bearer " + fakeToken, ""},
-		{http.MethodGet, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, ""},
-		{http.MethodPatch, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, `{"display_name":"Renamed"}`},
-		{http.MethodDelete, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, ""},
-		{http.MethodPost, "/api/v1/clients/revoke", "", "Bearer " + fakeToken, `{"client_type":"browser_extension"}`},
-		{http.MethodPost, "/api/v1/clients/revoke", "", "Bearer " + fakeToken, `{"all":true,"except_online":true}`},
-		{http.MethodPost, "/api/v1/clients/prune", "", "Bearer " + fakeToken, ""},
-		{http.MethodGet, "/api/v1/clients/policy", "", "Bearer " + fakeToken, ""},
-		{http.MethodPut, "/api/v1/clients/policy", "", "Bearer " + fakeToken, `{"idle_days":30}`},
-		{http.MethodGet, "/api/v1/status", "", "Bearer " + fakeToken, ""},
-		{http.MethodGet, "/api/v1/status", "", "Bearer " + fakeToken, ""},
+		{http.MethodGet, "/api/v1/clients", "status=active", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodGet, "/api/v1/clients", "status=all", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodGet, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodPatch, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, `{"display_name":"Renamed"}`},
+		{http.MethodDelete, "/api/v1/clients/g_abc1234567", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodPost, "/api/v1/clients/revoke", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, `{"client_type":"browser_extension"}`},
+		{http.MethodPost, "/api/v1/clients/revoke", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, `{"all":true,"except_online":true}`},
+		{http.MethodPost, "/api/v1/clients/prune", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodGet, "/api/v1/clients/policy", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodPut, "/api/v1/clients/policy", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, `{"idle_days":30}`},
+		{http.MethodGet, "/api/v1/status", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
+		{http.MethodGet, "/api/v1/status", "", "Bearer " + fakeToken, wantClientType, wantClientVer, wantClientAPI, ""},
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -491,5 +510,86 @@ func TestNonLoopbackAddressRejectedWithoutRequest(t *testing.T) {
 	}
 	if tokenCalled {
 		t.Fatal("adminToken should not be called for non-loopback address")
+	}
+}
+
+func TestClientAPITooOld426ExitsNonZeroWithHint(t *testing.T) {
+	origVersion := app.Version
+	app.Version = "v0.1.0"
+	defer func() { app.Version = origVersion }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral"}`))
+			return
+		}
+		if r.Header.Get(app.HeaderClientType) != "mistralctl" ||
+			r.Header.Get(app.HeaderClientVersion) != "v0.1.0" ||
+			r.Header.Get(app.HeaderClientAPIVersion) != strconv.Itoa(app.ClientAPIVersion) {
+			t.Errorf("unexpected handshake headers: type=%q ver=%q api=%q",
+				r.Header.Get(app.HeaderClientType),
+				r.Header.Get(app.HeaderClientVersion),
+				r.Header.Get(app.HeaderClientAPIVersion))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(app.HeaderServerVersion, "v0.2.15")
+		w.WriteHeader(http.StatusUpgradeRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"client_api_too_old","client_api_version":0,"server_api_version":1,"min_client_api_version":1,"server_version":"v0.2.15"}}`))
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	dir := t.TempDir()
+	d, cio := testDeps(
+		dir,
+		func(string) (string, error) { return addr, nil },
+		func(string, bool) (string, error) { return "test-token", nil },
+		false,
+		"",
+	)
+	code := run([]string{"--data-dir", dir, "status"}, d)
+	if code == exitOK {
+		t.Fatalf("expected non-zero exit code for 426 client_api_too_old, got 0 (stdout=%q stderr=%q)", cio.stdout.String(), cio.stderr.String())
+	}
+	wantHint := "mistralctl 版本过旧（v0.1.0），请随 mistral 一起更新或重新安装"
+	if !strings.Contains(cio.stderr.String(), wantHint) {
+		t.Fatalf("stderr = %q, want %q", cio.stderr.String(), wantHint)
+	}
+}
+
+func TestStatusMatchingVersionHasNoMismatchHint(t *testing.T) {
+	srvVer := normalizeVersionTag(app.Version)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(app.HeaderServerVersion, srvVer)
+		_, _ = w.Write([]byte(`{"version":"` + strings.TrimPrefix(srvVer, "v") + `","endpoint":"http://` + r.Host + `","active_clients":0,"online_clients":0}`))
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	dir := t.TempDir()
+	d, cio := testDeps(
+		dir,
+		func(string) (string, error) { return addr, nil },
+		func(string, bool) (string, error) { return "test-token", nil },
+		false,
+		"",
+	)
+	code := run([]string{"--data-dir", dir, "status"}, d)
+	if code != exitOK {
+		t.Fatalf("exit=%d stderr=%q", code, cio.stderr.String())
+	}
+	out := cio.stdout.String()
+	if !strings.Contains(out, "版本: "+srvVer) || !strings.Contains(out, "CLI 版本: "+srvVer) {
+		t.Fatalf("missing version lines in status output: %q", out)
+	}
+	if strings.Contains(out, "不一致") {
+		t.Fatalf("unexpected mismatch hint when versions match: %q", out)
 	}
 }

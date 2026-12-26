@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	clientAPIVersion           = 1
+	ClientAPIVersion           = 1
+	clientAPIVersion           = ClientAPIVersion
 	minClientAPIVersion        = 1
 	clientTypeBrowserExtension = auth.ClientTypeBrowserExtension
 	clientTypeT3PowerTools     = auth.ClientTypeT3PowerTools

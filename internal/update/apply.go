@@ -22,6 +22,7 @@ type ApplyRequest struct {
 	ParentPID        int      `json:"parent_pid"`
 	Target           string   `json:"target"`
 	Staged           string   `json:"staged"`
+	Sidecars         []string `json:"sidecars,omitempty"`
 	Executable       string   `json:"executable"`
 	Args             []string `json:"args"`
 	HealthURL        string   `json:"health_url"`
@@ -29,6 +30,19 @@ type ApplyRequest struct {
 	PreviousInstance string   `json:"previous_instance"`
 	StateFile        string   `json:"state_file"`
 	Traceparent      string   `json:"traceparent,omitempty"`
+}
+
+var allowedSidecars = map[string]bool{
+	"mistralctl.exe": true,
+	"mistralctl":     true,
+}
+
+type sidecarState struct {
+	path     string
+	staged   string
+	backup   string
+	existed  bool
+	replaced bool
 }
 
 // Apply executes from a copied helper outside the install tree.
@@ -58,10 +72,31 @@ func Apply(r ApplyRequest) error {
 		_ = os.WriteFile(r.StateFile, b, 0600)
 	}
 	result("installing", nil)
+	sidecarStates, sidecarErr := replaceSidecars(r.Sidecars)
+	if sidecarErr != nil {
+		if len(sidecarStates) > 0 {
+			result("rolled_back", sidecarErr)
+		} else {
+			result("failed", sidecarErr)
+		}
+		return sidecarErr
+	}
+	failWithRollback := func(e error) error {
+		if rbErr := restoreSidecars(sidecarStates); rbErr != nil {
+			result("rollback_failed", rbErr)
+			return rbErr
+		}
+		if len(sidecarStates) > 0 {
+			result("rolled_back", e)
+		} else {
+			result("failed", e)
+		}
+		return e
+	}
 	backup := r.Target + ".previous"
 	if _, e := os.Stat(backup); e == nil {
 		if e = safefs.RemoveAll(backup); e != nil {
-			return e
+			return failWithRollback(e)
 		}
 	}
 	var err error
@@ -69,23 +104,23 @@ func Apply(r ApplyRequest) error {
 		// Copy target to .previous first and atomically replace via MoveFileEx so target never disappears mid-update (M-S06).
 		if b, e := os.ReadFile(r.Target); e == nil {
 			if e = os.WriteFile(backup, b, 0700); e != nil {
-				result("failed", e)
-				return e
+				return failWithRollback(e)
 			}
 		} else {
-			result("failed", e)
-			return e
+			return failWithRollback(e)
 		}
 		for i := 0; i < 120; i++ {
 			err = atomicReplaceTarget(r.Staged, r.Target)
 			if err == nil {
 				break
 			}
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
 			time.Sleep(250 * time.Millisecond)
 		}
 		if err != nil {
-			result("failed", err)
-			return err
+			return failWithRollback(err)
 		}
 	} else {
 		for i := 0; i < 120; i++ {
@@ -96,16 +131,20 @@ func Apply(r ApplyRequest) error {
 			time.Sleep(250 * time.Millisecond)
 		}
 		if err != nil {
-			result("failed", err)
-			return err
+			return failWithRollback(err)
 		}
 	}
 	rollback := func(cause error) error {
+		sidecarRbErr := restoreSidecars(sidecarStates)
 		_ = safefs.RemoveAll(r.Target)
 		err := safefs.Rename(backup, r.Target)
 		if err != nil {
 			result("rollback_failed", err)
 			return err
+		}
+		if sidecarRbErr != nil {
+			result("rollback_failed", sidecarRbErr)
+			return sidecarRbErr
 		}
 		cmd := exec.Command(r.Executable, r.Args...)
 		hideWindow(cmd)
@@ -142,6 +181,9 @@ func Apply(r ApplyRequest) error {
 			resp.Body.Close()
 			if resp.StatusCode == 200 && e == nil && h.OK && h.Service == "mistral" && h.Version == r.Version && h.Instance != "" && h.Instance != r.PreviousInstance {
 				pruneTargetArtifacts(r.Target)
+				for _, s := range r.Sidecars {
+					_ = safefs.RemoveAll(s + ".next")
+				}
 				result("complete", nil)
 				return nil
 			}
@@ -173,7 +215,122 @@ func validateRequest(r ApplyRequest) error {
 			return errors.New("update_link_rejected")
 		}
 	}
+	if err := ValidateSidecars(r.Target, r.Sidecars); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ValidateSidecars ensures every sidecar sits directly beside target,
+// uses an allowed basename, has no traversal segments or duplicates, and is not a symlink.
+func ValidateSidecars(target string, sidecars []string) error {
+	targetDir := filepath.Clean(filepath.Dir(target))
+	seen := make(map[string]bool, len(sidecars))
+	for _, s := range sidecars {
+		if s == "" || !filepath.IsAbs(s) || hasPathTraversal(s) || filepath.Clean(s) != s {
+			return errors.New("invalid_update_sidecar")
+		}
+		if filepath.Dir(s) != targetDir {
+			return errors.New("invalid_update_sidecar")
+		}
+		if !allowedSidecars[filepath.Base(s)] {
+			return errors.New("invalid_update_sidecar")
+		}
+		if seen[s] {
+			return errors.New("invalid_update_sidecar")
+		}
+		seen[s] = true
+		for _, p := range []string{s, s + ".next", s + ".previous"} {
+			if info, e := os.Lstat(p); e == nil && info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("update_link_rejected")
+			}
+		}
+	}
+	return nil
+}
+
+func hasPathTraversal(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." || seg == "." {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceSidecars(sidecars []string) ([]sidecarState, error) {
+	states := make([]sidecarState, 0, len(sidecars))
+	for _, s := range sidecars {
+		st := sidecarState{
+			path:   s,
+			staged: s + ".next",
+			backup: s + ".previous",
+		}
+		if info, err := os.Lstat(st.staged); err != nil {
+			_ = restoreSidecars(states)
+			return states, err
+		} else if info.IsDir() {
+			_ = restoreSidecars(states)
+			return states, errors.New("invalid_update_sidecar")
+		}
+		if _, err := os.Stat(st.backup); err == nil {
+			if err = safefs.RemoveAll(st.backup); err != nil {
+				_ = restoreSidecars(states)
+				return states, err
+			}
+		}
+		if b, err := os.ReadFile(st.path); err == nil {
+			if err = os.WriteFile(st.backup, b, 0700); err != nil {
+				_ = restoreSidecars(states)
+				return states, err
+			}
+			st.existed = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			_ = restoreSidecars(states)
+			return states, err
+		}
+		var err error
+		for i := 0; i < 120; i++ {
+			err = atomicReplaceTarget(st.staged, st.path)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		if err != nil {
+			_ = restoreSidecars(states)
+			return states, err
+		}
+		st.replaced = true
+		states = append(states, st)
+	}
+	return states, nil
+}
+
+func restoreSidecars(states []sidecarState) error {
+	var firstErr error
+	for i := len(states) - 1; i >= 0; i-- {
+		st := states[i]
+		if !st.replaced {
+			continue
+		}
+		if st.existed {
+			if err := atomicReplaceTarget(st.backup, st.path); err != nil {
+				_ = safefs.RemoveAll(st.path)
+				if err2 := safefs.Rename(st.backup, st.path); err2 != nil && firstErr == nil {
+					firstErr = err2
+				}
+			}
+		} else {
+			if err := safefs.RemoveAll(st.path); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 func validApplyTrace(trace string) bool {

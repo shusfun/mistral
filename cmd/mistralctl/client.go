@@ -14,13 +14,30 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/app"
 )
 
 const (
 	healthzTimeout = 2 * time.Second
 	apiTimeout     = 10 * time.Second
 	maxRespBytes   = 4 << 20
+	clientTypeName = "mistralctl"
 )
+
+func normalizeVersionTag(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	return "v" + strings.TrimPrefix(v, "v")
+}
+
+func setHandshakeHeaders(req *http.Request) {
+	req.Header.Set(app.HeaderClientType, clientTypeName)
+	req.Header.Set(app.HeaderClientVersion, normalizeVersionTag(app.Version))
+	req.Header.Set(app.HeaderClientAPIVersion, strconv.Itoa(app.ClientAPIVersion))
+}
 
 var (
 	reBearerToken = regexp.MustCompile(`(?i)Bearer\s+\S+`)
@@ -107,7 +124,12 @@ func redactToken(s, token string) string {
 
 func checkHealthz(addr string) bool {
 	c := newNoRedirectClient(healthzTimeout)
-	resp, err := c.Get("http://" + addr + "/healthz")
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	setHandshakeHeaders(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return false
 	}
@@ -164,38 +186,54 @@ func tryOnline(dataDir string, pluginMode bool, d deps, activeToken *string) (*o
 }
 
 func (c *onlineClient) do(method, path string, reqBody any, acceptStatus ...int) ([]byte, error) {
+	body, _, err := c.doWithHeaders(method, path, reqBody, acceptStatus...)
+	return body, err
+}
+
+func (c *onlineClient) doWithHeaders(method, path string, reqBody any, acceptStatus ...int) ([]byte, http.Header, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
 		if err != nil {
-			return nil, errWithCode(exitRuntime, "编码请求失败: %v", err)
+			return nil, nil, errWithCode(exitRuntime, "编码请求失败: %v", err)
 		}
 		bodyReader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, "http://"+c.addr+path, bodyReader)
 	if err != nil {
-		return nil, errWithCode(exitRuntime, "构造请求失败: %s", redactToken(err.Error(), c.token))
+		return nil, nil, errWithCode(exitRuntime, "构造请求失败: %s", redactToken(err.Error(), c.token))
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	setHandshakeHeaders(req)
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, errWithCode(exitRuntime, "请求实例失败: %s", redactToken(err.Error(), c.token))
+		return nil, nil, errWithCode(exitRuntime, "请求实例失败: %s", redactToken(err.Error(), c.token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
 	if err != nil {
-		return nil, errWithCode(exitRuntime, "读取响应失败: %s", redactToken(err.Error(), c.token))
+		return nil, nil, errWithCode(exitRuntime, "读取响应失败: %s", redactToken(err.Error(), c.token))
 	}
 	if len(acceptStatus) == 0 {
 		acceptStatus = []int{http.StatusOK}
 	}
 	for _, code := range acceptStatus {
 		if resp.StatusCode == code {
-			return respBody, nil
+			return respBody, resp.Header, nil
+		}
+	}
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		var errBody struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(respBody, &errBody) == nil && errBody.Error.Code == "client_api_too_old" {
+			return nil, resp.Header, errWithCode(exitRuntime, "mistralctl 版本过旧（%s），请随 mistral 一起更新或重新安装", normalizeVersionTag(app.Version))
 		}
 	}
 	detail := redactToken(strings.TrimSpace(string(respBody)), c.token)
@@ -203,12 +241,12 @@ func (c *onlineClient) do(method, path string, reqBody any, acceptStatus ...int)
 		detail = detail[:512] + "..."
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, errWithCode(exitNotFound, "目标不存在")
+		return nil, resp.Header, errWithCode(exitNotFound, "目标不存在")
 	}
 	if detail != "" {
-		return nil, errWithCode(exitRuntime, "实例返回错误 (%d): %s", resp.StatusCode, detail)
+		return nil, resp.Header, errWithCode(exitRuntime, "实例返回错误 (%d): %s", resp.StatusCode, detail)
 	}
-	return nil, errWithCode(exitRuntime, "实例返回错误 (%d)", resp.StatusCode)
+	return nil, resp.Header, errWithCode(exitRuntime, "实例返回错误 (%d)", resp.StatusCode)
 }
 
 func (c *onlineClient) listClients(includeAll bool) ([]ClientView, error) {
@@ -328,8 +366,12 @@ func (c *onlineClient) setPolicy(days int) error {
 	return err
 }
 
-func (c *onlineClient) statusRaw() ([]byte, error) {
-	return c.do(http.MethodGet, "/api/v1/status", nil, http.StatusOK)
+func (c *onlineClient) statusRaw() ([]byte, string, error) {
+	body, headers, err := c.doWithHeaders(http.MethodGet, "/api/v1/status", nil, http.StatusOK)
+	if err != nil {
+		return nil, "", err
+	}
+	return body, strings.TrimSpace(headers.Get(app.HeaderServerVersion)), nil
 }
 
 func countOnline(list []ClientView) int {
@@ -343,11 +385,12 @@ func countOnline(list []ClientView) int {
 }
 
 type statusSummary struct {
-	version       string
-	addr          string
-	activeClients int
-	onlineClients int
-	hasCounts     bool
+	version             string
+	serverHeaderVersion string
+	addr                string
+	activeClients       int
+	onlineClients       int
+	hasCounts           bool
 }
 
 func parseStatusSummary(raw []byte, fallbackAddr string) statusSummary {
