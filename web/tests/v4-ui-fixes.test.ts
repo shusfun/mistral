@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatEngineAssetSummary } from "../src/long-task";
+import { formatEngineAssetSummary } from "../src/deployment-ops";
 import { formatOperationTitle } from "../src/operation-labels";
 import {
   applySavedChannelTest,

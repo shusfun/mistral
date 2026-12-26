@@ -46,8 +46,8 @@ import {
   getDeploymentDisplayName,
   pickDeploymentFallbackOp,
   pickDeploymentPrepareOp,
-  resolveTaskTriggerError,
-} from "../long-task";
+} from "../deployment-ops";
+import { resolveTaskTriggerError } from "../long-task";
 import {
   formatOperationKind,
   formatOperationStep,

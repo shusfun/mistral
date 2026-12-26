@@ -34,9 +34,9 @@ import {
   extractLatestInstallOp,
   formatBackendResolution,
   formatEngineAssetSummary,
-  resolveTaskTriggerError,
   type BackendResolutionView,
-} from "../long-task";
+} from "../deployment-ops";
+import { resolveTaskTriggerError } from "../long-task";
 import { formatOperationKind, pickOperation } from "../operation-labels";
 import type {
   CatalogAsset,
