@@ -80,16 +80,18 @@ func (a *App) glossaryListHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	batches, _ := st.ListGlossaryBatches(30)
 	writeJSON(w, 200, map[string]any{
-		"target_lang":     store.NormalizeTargetLang(lang),
-		"entries":         entries,
-		"counts":          counts,
-		"limit":           store.MaxGlossaryEntries,
-		"protected_terms": dedupProtected,
-		"curate_config":   root.effectiveGlossaryCurateConfig(),
-		"curate_state":    stateView,
-		"curate_schedule": curateSchedule,
-		"curate_models":   root.listCurateModelOptions(),
-		"batches":         batches,
+		"target_lang":            store.NormalizeTargetLang(lang),
+		"entries":                entries,
+		"counts":                 counts,
+		"limit":                  store.MaxGlossaryEntries,
+		"protected_terms":        dedupProtected,
+		"protected_terms_global": protected,
+		"protected_terms_limits": map[string]int{"max_items": maxProtectedTerms, "max_bytes": maxProtectedTermBytes},
+		"curate_config":          root.effectiveGlossaryCurateConfig(),
+		"curate_state":           stateView,
+		"curate_schedule":        curateSchedule,
+		"curate_models":          root.listCurateModelOptions(),
+		"batches":                batches,
 	})
 }
 
@@ -572,3 +574,9 @@ func (a *App) glossaryBatchUndoHandler(w http.ResponseWriter, r *http.Request) {
 	root.invalidateGlossaryCache()
 	writeJSON(w, 200, map[string]any{"ok": true, "reverted": reverted})
 }
+
+// 全局保护词（config.ProtectedTerms）的清洗上限，cleanProtectedTerms 与词库页编辑共用。
+const (
+	maxProtectedTerms     = 500
+	maxProtectedTermBytes = 64
+)

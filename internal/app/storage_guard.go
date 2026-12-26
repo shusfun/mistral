@@ -57,19 +57,41 @@ func AcquireDataDirLock(dir string) (*DataDirLock, error) {
 	return &DataDirLock{release: rel}, nil
 }
 
+const instanceRecordSchema = 2
+
+var (
+	instanceStartedOnce sync.Once
+	instanceStartedAt   time.Time
+)
+
+func processStartedAt() time.Time {
+	instanceStartedOnce.Do(func() {
+		instanceStartedAt = time.Now().UTC()
+	})
+	return instanceStartedAt
+}
+
 type InstanceRecord struct {
-	Addr      string    `json:"addr"`
-	Instance  string    `json:"instance"`
-	PID       int       `json:"pid"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Schema     int       `json:"schema"`
+	Addr       string    `json:"addr"`
+	Instance   string    `json:"instance"`
+	PID        int       `json:"pid"`
+	Version    string    `json:"version"`
+	APIVersion int       `json:"api_version"`
+	StartedAt  time.Time `json:"started_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func writeInstanceRecord(dir, addr, instanceID string) error {
 	rec := InstanceRecord{
-		Addr:      addr,
-		Instance:  instanceID,
-		PID:       os.Getpid(),
-		UpdatedAt: time.Now().UTC(),
+		Schema:     instanceRecordSchema,
+		Addr:       addr,
+		Instance:   instanceID,
+		PID:        os.Getpid(),
+		Version:    Version,
+		APIVersion: clientAPIVersion,
+		StartedAt:  processStartedAt(),
+		UpdatedAt:  time.Now().UTC(),
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -77,7 +99,11 @@ func writeInstanceRecord(dir, addr, instanceID string) error {
 	}
 	target := filepath.Join(dir, "instance.json")
 	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
+	if err := writeSyncedFile(tmp, b, 0600); err != nil {
+		_ = safefs.Remove(tmp)
+		return err
+	}
+	if err := restrictFileToCurrentUser(tmp); err != nil {
 		_ = safefs.Remove(tmp)
 		return err
 	}
@@ -96,6 +122,17 @@ func readInstanceRecord(dir string) (InstanceRecord, error) {
 	}
 	err = json.Unmarshal(b, &rec)
 	return rec, err
+}
+
+func removeInstanceRecordIfOwned(dir string, pid int) error {
+	rec, err := readInstanceRecord(dir)
+	if err != nil || rec.PID != pid {
+		return nil
+	}
+	if err := safefs.Remove(filepath.Join(dir, "instance.json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 const diskSafetyHeadroom = 256 << 20 // 256 MiB reserve

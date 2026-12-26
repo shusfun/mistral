@@ -588,8 +588,11 @@ func TestRegressionV029Window1mExpiry(t *testing.T) {
 			t.Fatalf("window_1m did not auto-zero on edge expiry (sawNonZero=%v)", sawNonZero)
 		}
 	}
-	if _, hasMore := stats.nextWindowExpiry(time.Now().UTC()); hasMore {
-		t.Fatal("expected no remaining window expiry edge after window_1m zeroed")
+	// U4（主人 2026-12-26 拍板「成功率看近 1 小时」）新增 window_1h：1m 窗归零后唯一剩下的边沿
+	// 必须是该段所在分钟桶离开 1 小时窗的时刻，不能残留任何 1m 级边沿。
+	wantEdge := time.Unix((seedAt.Unix()/60+liveWindowMinutes)*60, 0).UTC()
+	if rest, hasMore := stats.nextWindowExpiry(time.Now().UTC()); !hasMore || !rest.Equal(wantEdge) {
+		t.Fatalf("expected only the window_1h edge %v after window_1m zeroed, got %v (has=%v)", wantEdge, rest, hasMore)
 	}
 }
 

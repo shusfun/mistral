@@ -162,7 +162,7 @@ func (a *App) Handler() http.Handler {
 	a.registerExtensionAndOCRRoutes(mux)
 	a.registerModelAndRuntimeRoutes(mux)
 	mux.HandleFunc("/", a.auth(a.routeProxy))
-	return a.wrapMiddleware(mux)
+	return a.handshakeMiddleware(a.wrapMiddleware(a.clientAPIGate(mux)))
 }
 
 func (a *App) registerCoreRoutes(mux *http.ServeMux) {
@@ -359,9 +359,9 @@ func (a *App) wrapMiddleware(next http.Handler) http.Handler {
 				canonicalOrigin := u.Scheme + "://" + u.Host
 				w.Header().Set("Access-Control-Allow-Origin", canonicalOrigin)
 				w.Header().Set("Vary", "Origin")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
+				w.Header().Set("Access-Control-Allow-Headers", corsAllowHeaders)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
+				w.Header().Set("Access-Control-Expose-Headers", corsExposeHeaders)
 			}
 			if r.Method == "OPTIONS" {
 				if !emitCORS {

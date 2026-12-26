@@ -4,13 +4,75 @@
 
 自 `v0.2.0` 起，桌面管理器与内置轻译浏览器扩展合并于单仓库 `shusfun/mistral`，共用单一版本号，发版遵循 [0008 合并后统一版本号与 0.2.0 发布基线](decisions/0008-合并后统一版本号与发布基线.md)。默认只递增补丁号（如 `0.2.0` → `0.2.1`），跨版本须取得仓库所有者明确授权。
 
-`.github/workflows/release.yml` 在推送 `vX.Y.Z` tag 时依次构建：
-1. 管理端前端 `web/`（输出至 `internal/app/static`）；
-2. 轻译扩展 `extension/`（输出至 `extension/dist` 并同步至 `internal/app/extdist` 编入管理器二进制）；
-3. 校验 `web/package.json` 与 `extension/package.json` 版本与 tag 一致，运行 `go test ./...` 与 `go vet ./...`；
-4. 构建 Windows x64（`mistral-windows-x64-setup.exe`）、macOS Intel（`mistral-macos-x64.dmg`）和 Apple Silicon（`mistral-macos-arm64.dmg`）安装包，以及签名的 Wails 更新包（`.wails.update.zip` / `.update.tar.gz`）、`release-manifest.json` 与 `SHA256SUMS`。
+`.github/workflows/release.yml` 在推送 `vX.Y.Z` tag 时依次执行：
+1. 执行发布门禁（`go run ./cmd/release verify "$VERSION" -platforms "$RELEASE_PLATFORMS"`）并校验 `UPDATE_PUBLIC_KEY` 已配置；
+2. 构建管理端前端 `web/`（输出至 `internal/app/static`）；
+3. 构建轻译扩展 `extension/`（输出至 `extension/dist` 并同步至 `internal/app/extdist` 编入管理器二进制）；
+4. 运行 `go test ./...` 与 `go vet ./...`；
+5. 构建 Windows x64（`mistral-windows-x64-setup.exe`）、macOS Intel（`mistral-macos-x64.dmg`）和 Apple Silicon（`mistral-macos-arm64.dmg`）安装包，以及签名的 Wails 更新包（`.wails.update.zip` / `.update.tar.gz`）、`release-manifest.json`（含 `min_version` 与从本文件提取的 `notes`）与 `SHA256SUMS`。
 
 > **macOS 构建临时停用（2026-12-24 起）**：`release.yml` 的构建矩阵只保留 Windows，发布清单由 `RELEASE_PLATFORMS` 环境变量限定为 `windows/amd64`，`cmd/release -platforms` 只为列出的平台生成清单，列出的平台缺文件会直接报错。恢复时把矩阵里两个 darwin 条目取消注释，并把 `RELEASE_PLATFORMS` 改回 `windows/amd64,darwin/amd64,darwin/arm64`。停用期间已安装的 macOS 版检查更新会看不到新版本的 macOS 包。
+
+## 发布流程与门禁
+
+### 标准发版步骤
+
+1. 在 `docs/releases.md` 的「发布记录」顶部新增 `### vX.Y.Z（YYYY-MM-DD）` 小节并填写本次更新说明（同时作为 `release-manifest.json` 的 `notes` 来源）。
+2. 在干净的 `main` 分支执行版本准备命令（只改写版本文件，不自动提交、不打 tag；跨次版本或主版本须获所有者授权并显式加 `-allow-minor-bump`）：
+   ```bash
+   go run ./cmd/release prepare vX.Y.Z
+   # 跨次版本 / 主版本：
+   go run ./cmd/release prepare vX.Y.Z -allow-minor-bump
+   ```
+   `prepare` 会改写 `internal/app/app.go`、`web/package.json`、`extension/package.json`，并同步存在的 `web/package-lock.json` 与 `extension/package-lock.json`（保留原格式与缩进）。
+3. 检查 `git diff`，提交并通过 PR 合入 `main`。
+4. 在 `main` 上创建附注 tag 并推送：
+   ```bash
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+5. 可在本地提前跑与 CI 相同的发布门禁预检：
+   ```bash
+   go run ./cmd/release verify vX.Y.Z -platforms windows/amd64
+   ```
+
+### 9 项发布门禁
+
+`go run ./cmd/release verify vX.Y.Z [-allow-minor-bump] [-remote origin] [-platforms windows/amd64]` 逐项打印 `PASS/FAIL 名称：原因`，任一失败即退出 `1`：
+
+| # | 门禁名称 | 校验内容 | 失败处理 |
+| --- | --- | --- | --- |
+| 1 | tag 格式 | 版本符合 `^v\d+\.\d+\.\d+$` | 更正为规范的 `vX.Y.Z` |
+| 2 | 附注 tag | `git cat-file -t refs/tags/<v>` 等于 `tag` | 删除轻量 tag 后改用 `git tag -a` 重建 |
+| 3 | 工作区干净 | `git status --porcelain` 为空 | 提交、清理或移除未跟踪改动后再验 |
+| 4 | 祖先校验 | tag 指向的提交是 `<remote>/main` 的祖先 | 确保发布提交已合入 `main` 且远端已同步 |
+| 5 | 远端 tag 一致 | `git ls-remote --tags <remote> refs/tags/<v>` 对象 ID 与本地 `git rev-parse refs/tags/<v>` 相同 | 推送附注 tag 并确认远端未被篡改 |
+| 6 | 四处版本一致 | 从 tag 指向提交读取 `internal/app/app.go`、`web/package.json`、`extension/package.json`、`docs/releases.md` 版本一致 | 修正版本并合入 `main` 后重新打 tag |
+| 7 | 严格递增 | 严格大于本地所有其他 `v*.*.*` tag 中最大者；跨次版本/主版本需 `-allow-minor-bump` | 按 ADR 0008 只递增补丁号，或经授权传参 |
+| 8 | 发布说明可生成 | tag 提交中 `docs/releases.md` 的 `### vX.Y.Z（` 小节存在且正文非空，且 `min_version` 可解析且 `<= version` | 补齐发布说明或修正 `min_version` |
+| 9 | 平台配置 | `-platforms` 均在 `knownPlatforms` 内，且与 tag 提交 `.github/workflows/release.yml` 的 `RELEASE_PLATFORMS` 一致 | 核对 `-platforms` 与 `RELEASE_PLATFORMS` |
+
+### `workflow_dispatch` 仅替换已有 Release 产物
+
+手动触发 `.github/workflows/release.yml` 仅接受 `version` 一个输入（已移除 `publish` 输入），不再用于新建 Release：
+
+- 仅当目标版本 `vX.Y.Z` 的 GitHub Release **已存在**时，使用 `gh release upload --clobber` 覆盖其资产；
+- Release 不存在时工作流直接失败，新建 Release 只能通过推送附注 `vX.Y.Z` tag 触发。
+
+### GitHub Ruleset 配置清单
+
+以下为仓库维护者在 GitHub Settings → Rules → Rulesets 中手动配置的建议清单（仅记录，不在本地/CI 自动修改）：
+
+- **Tag 规则集（目标：`refs/tags/v*`）**
+  - Restrict creations（仅维护者/管理员角色可创建 `v*` tag）；
+  - Restrict updates（禁止强推覆盖已有 `v*` tag，仅维护者紧急豁免）；
+  - Restrict deletions（禁止删除 `v*` tag）；
+  - 附注 tag 约束：若 GitHub Ruleset 当前规则类型不直接支持「禁止轻量 tag」，则由 CI 中 `cmd/release verify` 第 2 项（`附注 tag`）兜底拦截。
+- **`main` 分支保护规则集（目标：`refs/heads/main`）**
+  - Block force pushes（禁止强推）；
+  - Restrict deletions（禁止删除 `main` 分支）；
+  - Require a pull request before merging（要求经 PR 合入，禁止直推）；
+  - Require status checks to pass before merging（要求必要的 CI 状态检查通过）。
 
 ## 更新签名与安全
 

@@ -442,6 +442,8 @@ func (a *App) buildLiveSnapshot(now time.Time) LiveSnapshot {
 		PrimaryRoute:      primary,
 		RouteHealth:       health,
 		Window1m:          win,
+		SinceStart:        stats.sinceStartSnapshot(),
+		Window1h:          stats.window1hSnapshot(now),
 		RecentSegments:    recent,
 		CurateRunning:     curateRunning,
 		InflightUnique:    inflightUnique,

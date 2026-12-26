@@ -43,6 +43,7 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		"version":                Version,
 		"api_version":            clientAPIVersion,
 		"min_client_api_version": minClientAPIVersion,
+		"features":               serverFeatures(),
 		"extension_version":      a.ExtensionBundleVersion(),
 		"instance":               a.instance(),
 		"busy":                   activeOps > 0 || activeReqs > 0 || activeSSE > 0,
@@ -198,6 +199,9 @@ func (a *App) Close() {
 			_ = st.Close()
 		}
 		_ = a.save()
+		if lock != nil && !a.isPluginMode() {
+			_ = removeInstanceRecordIfOwned(a.dataDir, os.Getpid())
+		}
 		if lock != nil {
 			lock.Release()
 		}

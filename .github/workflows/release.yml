@@ -3,12 +3,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release tag (v0.1.1)
+        description: Existing release tag to replace assets (e.g. v0.2.12)
         required: true
-      publish:
-        description: Publish a new release (leave false when replacing an existing release)
-        type: boolean
-        default: false
   push:
     tags: ["v*.*.*"]
 permissions:
@@ -37,6 +33,22 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - name: Release gate
+        shell: bash
+        # 推 tag 触发时 checkout 可能把附注 tag 落成轻量 tag，先按远端原样强制取回再验。
+        run: |
+          git fetch --force origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          go run ./cmd/release verify "$VERSION" -platforms "$RELEASE_PLATFORMS"
+      - name: Validate release configuration
+        shell: bash
+        run: test -n "$UPDATE_PUBLIC_KEY"
       - uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
@@ -59,17 +71,6 @@ jobs:
           npm run check
           npm test
           npm run build
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: true
-      - name: Validate release configuration
-        shell: bash
-        run: |
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$VERSION" = "v$(node -p "require('./web/package.json').version")"
-          test "$VERSION" = "v$(node -p "require('./extension/package.json').version")"
-          test -n "$UPDATE_PUBLIC_KEY"
       - name: Test and vet
         shell: bash
         run: |
@@ -159,6 +160,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/download-artifact@v4
         with:
           name: manager-windows-amd64
@@ -178,6 +182,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-go@v5
         with:
           go-version: stable
@@ -190,16 +197,26 @@ jobs:
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY -platforms $env:RELEASE_PLATFORMS
+        run: go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY -platforms $env:RELEASE_PLATFORMS -notes-file docs/releases.md
       - name: Publish release
-        if: github.event_name == 'push' || inputs.publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          gh release view $env:VERSION --json tagName *> $null
-          if ($LASTEXITCODE -eq 0) { Write-Output 'Existing release retained for verified replacement.'; exit 0 }
-          gh release create $env:VERSION --verify-tag --generate-notes (Get-ChildItem dist -File | ForEach-Object FullName)
+          $assets = @(Get-ChildItem dist -File | ForEach-Object FullName)
+          if ($assets.Count -eq 0) { throw 'No release assets found in dist' }
+          if ($env:EVENT_NAME -eq 'push') {
+            gh release view $env:VERSION --json tagName *> $null
+            if ($LASTEXITCODE -eq 0) { Write-Output 'Existing release retained; use workflow_dispatch to replace assets.'; exit 0 }
+            gh release create $env:VERSION --verify-tag --generate-notes $assets
+            if ($LASTEXITCODE) { throw 'gh release create failed' }
+          } else {
+            gh release view $env:VERSION --json tagName *> $null
+            if ($LASTEXITCODE) { throw "Release $env:VERSION does not exist; workflow_dispatch only replaces assets on an existing release." }
+            gh release upload $env:VERSION --clobber $assets
+            if ($LASTEXITCODE) { throw 'gh release upload failed' }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: manager-release-complete

@@ -246,6 +246,35 @@ func runServer(cfg cliConfig, deps serverDeps) error {
 	return nil
 }
 
+func runQuit(cfg cliConfig, quit func(addr, dir string, plugin bool, timeout time.Duration) error, stderr io.Writer) int {
+	err := quit(cfg.addr, cfg.dataDir, cfg.pluginMode, 10*time.Second)
+	if err == nil {
+		return 0
+	}
+	slog.Error("quit_failed", "error", err)
+	msg := err.Error()
+	var (
+		code   int
+		reason string
+		netErr *net.OpError
+	)
+	switch {
+	case strings.Contains(msg, "quit_timeout"):
+		code = 4
+		reason = fmt.Sprintf("mistral -quit 失败：等待实例退出超时（%v）", err)
+	case strings.Contains(msg, "manager_connection_failed") || errors.Is(err, os.ErrNotExist) || errors.As(err, &netErr):
+		code = 3
+		reason = fmt.Sprintf("mistral -quit 失败：没有找到正在运行的实例（%v）", err)
+	default:
+		code = 1
+		reason = fmt.Sprintf("mistral -quit 失败：%v", err)
+	}
+	if stderr != nil {
+		_, _ = fmt.Fprintln(stderr, reason)
+	}
+	return code
+}
+
 func main() {
 	var hidden bool
 	if !isPluginModeArg(os.Args[1:]) {
@@ -278,11 +307,7 @@ func main() {
 	safefs.SetPluginMode(cfg.pluginMode)
 	cfg.tray = hidden || cfg.tray
 	if cfg.quit {
-		if err := app.QuitExisting(cfg.addr, cfg.dataDir, cfg.pluginMode, 10*time.Second); err != nil {
-			slog.Error("quit_failed", "error", err)
-			os.Exit(1)
-		}
-		return
+		os.Exit(runQuit(cfg, app.QuitExisting, os.Stderr))
 	}
 	if err := runServer(cfg, defaultServerDeps()); err != nil {
 		os.Exit(1)
