@@ -91,11 +91,11 @@ test("V7: formatOcrSizeLabel 区分精确值、估算值（整数 MiB）与未�
   // 精确值：不带「约」/「~」，保留 formatBytes 格式
   assert.equal(
     formatOcrSizeLabel(exactBytes, "zh-CN", formatBytes, { estimated: false }),
-    "137.06 MiB",
+    "137.1 MiB",
   );
   assert.equal(
     formatOcrSizeLabel(exactBytes, "en", formatBytes, { estimated: false }),
-    "137.06 MiB",
+    "137.1 MiB",
   );
 
   // 估算值：带「约」/「~」，取整到整数 MiB

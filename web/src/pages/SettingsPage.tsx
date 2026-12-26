@@ -542,7 +542,7 @@ export function SettingsPage({
   return (
     <section class="panel mg-section">
       <PageHeader
-        title={t(locale, "navUpdates")}
+        title={t(locale, "navSettings")}
         meta={
           <>
             <Tag>{currentVersionLabel}</Tag>

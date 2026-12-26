@@ -7,14 +7,13 @@ import { formatVersionLabel } from "./update-check";
 export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
   "overview",
   "translate",
-  "instances",
-  "models",
   "channels",
-  "cache",
-  "device",
+  "local-models",
+  "glossary",
   "connection",
-  "activity",
-  "updates",
+  "cache",
+  "tasks",
+  "settings",
 ]);
 
 /** 对齐后端 TempStorageSummary（partial/staging/total_bytes）并兼容旧字段（files/bytes）。 */
@@ -52,24 +51,17 @@ export function normalizeTempStorage(
   return { files, bytes };
 }
 
-export const ROUTE_ALIASES: Readonly<Record<string, RouteId>> = {
-  settings: "updates",
-};
-
 export function sanitizeRouteId(raw?: string | null): RouteId | null {
   if (!raw || typeof raw !== "string") return null;
   const cleaned = raw.trim().replace(/^[#/]+/, "");
   if (!cleaned) return null;
-  if (cleaned in ROUTE_ALIASES) {
-    return ROUTE_ALIASES[cleaned];
-  }
   if (VALID_ROUTE_IDS.has(cleaned as RouteId)) {
     return cleaned as RouteId;
   }
   return null;
 }
 
-/** 解析 URL hash 为规范路由与子路径；支持 `#settings` 等别名归约。 */
+/** 解析 URL hash 为规范路由与子路径。 */
 export function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
   const cleaned = (hash || "").replace(/^#/, "").split("?")[0].trim();
   if (!cleaned || cleaned.startsWith("exchange=")) {
@@ -104,31 +96,31 @@ export function resolveExchangeHash(
 
   const uiTarget = params.get("ui");
   if (uiTarget && uiTarget.trim()) {
-    return { code, nextHash: `#instances/${encodeURIComponent(uiTarget.trim())}` };
+    return { code, nextHash: `#local-models/instances/${encodeURIComponent(uiTarget.trim())}` };
   }
   const route = sanitizeRouteId(params.get("route"));
   return { code, nextHash: route ? `#${route}` : "#overview" };
 }
 
-/** 与 B2 D2 对齐的任务归属页面映射。 */
+/** 任务归属页面映射。 */
 export function routeForOperation(
   op: Pick<OperationItem, "kind" | "source">,
 ): RouteId {
   switch (op.kind) {
     case "update":
-      return "updates";
+      return "settings";
     case "install":
     case "import":
-      return "models";
+      return "local-models";
     case "prepare":
     case "start":
     case "stop":
     case "restart":
-      return "instances";
+      return "local-models";
     case "ocr_install":
-      return op.source === "translate" ? "translate" : "updates";
+      return op.source === "translate" ? "translate" : "settings";
     case "glossary_curate":
-      return "updates";
+      return "glossary";
     case "fallback_cpu":
       return "overview";
     default:

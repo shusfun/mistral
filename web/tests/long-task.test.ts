@@ -32,20 +32,21 @@ function op(overrides: Partial<OperationItem> = {}): OperationItem {
 }
 
 test("resolveExchangeHash & sanitizeRouteId: 白名单校验与非法回退", () => {
-  assert.equal(sanitizeRouteId("updates"), "updates");
+  assert.equal(sanitizeRouteId("settings"), "settings");
   assert.equal(sanitizeRouteId("#channels"), "channels");
-  assert.equal(sanitizeRouteId("/models"), "models");
+  assert.equal(sanitizeRouteId("/local-models"), "local-models");
+  assert.equal(sanitizeRouteId("updates"), null);
   assert.equal(sanitizeRouteId(""), null);
   assert.equal(sanitizeRouteId("unknown_page"), null);
-  assert.equal(sanitizeRouteId("updates/../evil"), null);
+  assert.equal(sanitizeRouteId("settings/../evil"), null);
   assert.equal(sanitizeRouteId("javascript:alert(1)"), null);
 
   assert.deepEqual(resolveExchangeHash(""), null);
   assert.deepEqual(resolveExchangeHash("#overview"), null);
   assert.deepEqual(resolveExchangeHash("#exchange="), null);
-  assert.deepEqual(resolveExchangeHash("#exchange=abc123&route=updates"), {
+  assert.deepEqual(resolveExchangeHash("#exchange=abc123&route=settings"), {
     code: "abc123",
-    nextHash: "#updates",
+    nextHash: "#settings",
   });
   assert.deepEqual(resolveExchangeHash("#exchange=abc123&route=channels"), {
     code: "abc123",
@@ -57,7 +58,7 @@ test("resolveExchangeHash & sanitizeRouteId: 白名单校验与非法回退", ()
   });
   assert.deepEqual(resolveExchangeHash("#exchange=abc123&ui=fast-1"), {
     code: "abc123",
-    nextHash: "#instances/fast-1",
+    nextHash: "#local-models/instances/fast-1",
   });
   assert.deepEqual(resolveExchangeHash("#exchange=abc123"), {
     code: "abc123",
@@ -91,16 +92,16 @@ test("parseUpdateCheck: 读取顶层与 manifest.notes", () => {
 });
 
 test("routeForOperation: 按 B2 D2 对齐各任务发起页", () => {
-  assert.equal(routeForOperation({ kind: "update" }), "updates");
-  assert.equal(routeForOperation({ kind: "install" }), "models");
-  assert.equal(routeForOperation({ kind: "import" }), "models");
-  assert.equal(routeForOperation({ kind: "prepare" }), "instances");
-  assert.equal(routeForOperation({ kind: "start" }), "instances");
-  assert.equal(routeForOperation({ kind: "stop" }), "instances");
-  assert.equal(routeForOperation({ kind: "restart" }), "instances");
+  assert.equal(routeForOperation({ kind: "update" }), "settings");
+  assert.equal(routeForOperation({ kind: "install" }), "local-models");
+  assert.equal(routeForOperation({ kind: "import" }), "local-models");
+  assert.equal(routeForOperation({ kind: "prepare" }), "local-models");
+  assert.equal(routeForOperation({ kind: "start" }), "local-models");
+  assert.equal(routeForOperation({ kind: "stop" }), "local-models");
+  assert.equal(routeForOperation({ kind: "restart" }), "local-models");
   assert.equal(routeForOperation({ kind: "ocr_install", source: "translate" }), "translate");
-  assert.equal(routeForOperation({ kind: "ocr_install", source: "settings" }), "updates");
-  assert.equal(routeForOperation({ kind: "ocr_install" }), "updates");
+  assert.equal(routeForOperation({ kind: "ocr_install", source: "settings" }), "settings");
+  assert.equal(routeForOperation({ kind: "ocr_install" }), "settings");
   assert.equal(routeForOperation({ kind: "fallback_cpu" }), "overview");
 });
 

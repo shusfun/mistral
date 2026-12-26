@@ -1,6 +1,7 @@
 /* Modern Desktop Utility Design System: Palette -> Semantics -> Elevation & Motion */
 :root,
 :host {
+  /* Layer 1: Palette */
   --palette-canvas: #f6f7f9;
   --palette-sidebar: #f0f2f5;
   --palette-sunken: #eceef2;
@@ -10,22 +11,28 @@
   --palette-muted: #5f6672;
   --palette-line: rgba(15, 23, 42, 0.08);
   --palette-line-strong: rgba(15, 23, 42, 0.15);
-  --palette-accent: #dc2626;
-  --palette-accent-soft: rgba(220, 38, 38, 0.08);
+  --palette-accent: #0284c7;
+  --palette-accent-soft: rgba(2, 132, 199, 0.09);
   --palette-on-accent: #ffffff;
   --palette-good: #16a34a;
   --palette-bad: #dc2626;
   --palette-warn: #a14906;
   --palette-info: #2563eb;
+  --palette-queued: #4f46e5;
+  --palette-unknown: #8a93a2;
+  --palette-black: #000000;
+  --palette-white: #ffffff;
 
+  /* Layer 2: Semantics */
   --color-bg: var(--palette-canvas);
   --color-sidebar: var(--palette-sidebar);
   --color-sunken: var(--palette-sunken);
+  --color-track: var(--palette-sunken);
   --color-panel: var(--palette-panel);
   --color-raised: var(--palette-raised);
   --color-text: var(--palette-ink);
   --color-muted: var(--palette-muted);
-  --color-unknown: var(--palette-muted);
+  --color-unknown: var(--palette-unknown);
   --color-border: var(--palette-line);
   --color-border-strong: var(--palette-line-strong);
   --color-accent: var(--palette-accent);
@@ -35,55 +42,64 @@
   --color-danger: var(--palette-bad);
   --color-warning: var(--palette-warn);
   --color-info: var(--palette-info);
-  --color-success-soft: color-mix(
-    in srgb,
-    var(--color-success) 11%,
-    var(--color-panel)
-  );
-  --color-danger-soft: color-mix(
-    in srgb,
-    var(--color-danger) 11%,
-    var(--color-panel)
-  );
-  --color-warning-soft: color-mix(
-    in srgb,
-    var(--color-warning) 13%,
-    var(--color-panel)
-  );
-  --color-info-soft: color-mix(
-    in srgb,
-    var(--color-info) 11%,
-    var(--color-panel)
-  );
+  --color-success-soft: color-mix(in srgb, var(--color-success) 11%, var(--color-panel));
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 11%, var(--color-panel));
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 13%, var(--color-panel));
+  --color-info-soft: color-mix(in srgb, var(--color-info) 11%, var(--color-panel));
 
-  --ring: color-mix(in srgb, var(--color-accent) 20%, transparent);
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm:
-    0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+  /* 7-state status semantics (one color per state) */
+  --status-ok: var(--palette-good);
+  --status-active: var(--palette-accent);
+  --status-queued: var(--palette-queued);
+  --status-attention: var(--palette-warn);
+  --status-fault: var(--palette-bad);
+  --status-off: var(--palette-muted);
+  --status-unknown: var(--palette-unknown);
+  --status-ok-soft: color-mix(in srgb, var(--status-ok) 11%, var(--color-panel));
+  --status-active-soft: color-mix(in srgb, var(--status-active) 11%, var(--color-panel));
+  --status-queued-soft: color-mix(in srgb, var(--status-queued) 11%, var(--color-panel));
+  --status-attention-soft: color-mix(in srgb, var(--status-attention) 13%, var(--color-panel));
+  --status-fault-soft: color-mix(in srgb, var(--status-fault) 11%, var(--color-panel));
+  --status-off-soft: color-mix(in srgb, var(--status-off) 12%, var(--color-panel));
+  --status-unknown-soft: color-mix(in srgb, var(--status-unknown) 10%, var(--color-panel));
+
+  /* Layer 3: Materials, Elevation & Scale */
+  --ring: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --focus-outline: 2px solid var(--color-accent);
+  --shadow-xs: none;
+  --shadow-sm: none;
   --material-shadow: var(--shadow-sm);
-  --material-shadow-strong:
-    0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --material-shadow-strong: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
   --material-overlay: rgba(15, 23, 42, 0.44);
 
   --space-1: 4px;
-  --space-2: 6px;
-  --space-3: 10px;
-  --space-4: 12px;
-  --space-5: 16px;
-  --space-6: 20px;
-  --space-7: 24px;
-  --space-8: 32px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
 
   --font-xs: 12px;
   --font-sm: 13px;
-  --font-md: 13.5px;
-  --font-lg: 15px;
-  --font-xl: 18px;
-  --font-display: 20px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-display: 24px;
 
-  --radius-sm: 7px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
   --radius-md: 10px;
-  --radius-lg: 12px;
+  --radius-lg: 10px;
+
+  --z-sticky: 10;
+  --z-drawer: 8900;
+  --z-toast: 8950;
+  --z-modal: 9000;
+  --z-popover: 9300;
+  --z-floating-feedback: 9400;
+  --z-titlebar: 10000;
 
   --stroke: 1px;
   --stroke-strong: 3px;
@@ -118,22 +134,23 @@
 :host([data-theme="dark"]) {
   --palette-canvas: #0d0f14;
   --palette-sidebar: #11141b;
-  --palette-sunken: #161a23;
-  --palette-panel: #171b24;
-  --palette-raised: #1e2330;
+  --palette-sunken: #11151c;
+  --palette-panel: #151922;
+  --palette-raised: #1b2029;
   --palette-ink: #f3f4f6;
   --palette-muted: #9ca3af;
-  --palette-line: rgba(255, 255, 255, 0.075);
-  --palette-line-strong: rgba(255, 255, 255, 0.14);
-  --palette-accent: #f04438;
-  --palette-accent-soft: rgba(240, 68, 56, 0.14);
-  --palette-on-accent: #ffffff;
+  --palette-line: rgba(255, 255, 255, 0.12);
+  --palette-line-strong: rgba(255, 255, 255, 0.2);
+  --palette-accent: #38bdf8;
+  --palette-accent-soft: rgba(56, 189, 248, 0.14);
+  --palette-on-accent: #071320;
   --palette-good: #4ade80;
   --palette-bad: #f87171;
   --palette-warn: #fbbf24;
   --palette-info: #60a5fa;
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.34);
+  --palette-queued: #a5b4fc;
+  --palette-unknown: #6b7280;
+  --color-track: rgba(255, 255, 255, 0.12);
   --material-shadow-strong: 0 12px 32px rgba(0, 0, 0, 0.5);
   --material-overlay: rgba(0, 0, 0, 0.62);
   color-scheme: dark;
@@ -144,22 +161,23 @@
   :host(:not([data-theme="light"]):not([data-theme="dark"])) {
     --palette-canvas: #0d0f14;
     --palette-sidebar: #11141b;
-    --palette-sunken: #161a23;
-    --palette-panel: #171b24;
-    --palette-raised: #1e2330;
+    --palette-sunken: #11151c;
+    --palette-panel: #151922;
+    --palette-raised: #1b2029;
     --palette-ink: #f3f4f6;
     --palette-muted: #9ca3af;
-    --palette-line: rgba(255, 255, 255, 0.075);
-    --palette-line-strong: rgba(255, 255, 255, 0.14);
-    --palette-accent: #f04438;
-    --palette-accent-soft: rgba(240, 68, 56, 0.14);
-    --palette-on-accent: #ffffff;
+    --palette-line: rgba(255, 255, 255, 0.12);
+    --palette-line-strong: rgba(255, 255, 255, 0.2);
+    --palette-accent: #38bdf8;
+    --palette-accent-soft: rgba(56, 189, 248, 0.14);
+    --palette-on-accent: #071320;
     --palette-good: #4ade80;
     --palette-bad: #f87171;
     --palette-warn: #fbbf24;
     --palette-info: #60a5fa;
-    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
-    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.34);
+    --palette-queued: #a5b4fc;
+    --palette-unknown: #6b7280;
+    --color-track: rgba(255, 255, 255, 0.12);
     --material-shadow-strong: 0 12px 32px rgba(0, 0, 0, 0.5);
     --material-overlay: rgba(0, 0, 0, 0.62);
     color-scheme: dark;

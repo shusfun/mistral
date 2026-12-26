@@ -20,7 +20,8 @@ import {
 } from "../stats-view";
 import { formatLiveSyncLabel } from "../overview-view";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "../types";
-import { DataTable, EmptyState, Section, Skeleton, StatusDot, Tag, type Column } from "../ui/primitives";
+import { DataTable, type Column } from "../ui/data-table";
+import { EmptyState, Section, Skeleton, StatusDot, Tag } from "../ui/primitives";
 
 export function StatsCard({
   locale,

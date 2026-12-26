@@ -1,3 +1,5 @@
+import { formatBytes as formatBytesFromFormat, formatDuration } from "./format";
+
 export type UiLang = "zh-CN" | "en";
 
 export function normalizeUiLang(lang?: string | null): UiLang {
@@ -1773,28 +1775,11 @@ export function formatUnknown(
   return value;
 }
 
-export function formatBytes(
-  bytes: number | null | undefined,
-  langInput?: string | null,
-): string {
-  return formatUnknown(bytes, langInput, (n) => {
-    if (n < 0) return normalizeUiLang(langInput) === "en" ? "Unknown" : "未知";
-    const mib = 1024 * 1024;
-    const gib = 1024 * mib;
-    if (n >= gib) return (n / gib).toFixed(2) + " GiB";
-    if (n >= mib) return (n / mib).toFixed(2) + " MiB";
-    if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
-    return Math.round(n).toLocaleString() + " B";
-  });
-}
+export { formatBytesFromFormat as formatBytes };
 
 export function formatDurationMs(
   ms: number | null | undefined,
   langInput?: string | null,
 ): string {
-  return formatUnknown(ms, langInput, (n) => {
-    if (n >= 1000) return (n / 1000).toFixed(2) + " s";
-    if (n >= 10) return Math.round(n) + " ms";
-    return Number(n.toFixed(1)) + " ms";
-  });
+  return formatDuration(ms, langInput);
 }

@@ -1357,78 +1357,58 @@ export function FeedbackBanner({
   return layer && !inline ? createPortal(banner, layer) : banner;
 }
 
-function computeToastOverlayMode(): {
-  mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
-  maxWidth?: number;
-} {
-  if (typeof document === "undefined") return { mode: "none" };
-  const hasModal = Boolean(document.querySelector(".modal-backdrop"));
+function computeToastOverlayMode(): number {
+  if (typeof document === "undefined") return 0;
   const drawerBackdrop = document.querySelector(".ui-drawer-backdrop:not([hidden])");
-  const hasDrawer = Boolean(drawerBackdrop);
-  if (hasModal && hasDrawer) return { mode: "both" };
-  if (hasModal) return { mode: "modal" };
-  if (hasDrawer) {
-    const drawer = drawerBackdrop?.querySelector(".ui-drawer");
-    if (drawer) {
-      const rect = drawer.getBoundingClientRect();
-      const leftSpace = rect.left - 36;
-      if (leftSpace < 180) {
-        return { mode: "drawer-behind" };
-      }
-      return {
-        mode: "drawer",
-        maxWidth: Math.min(380, Math.floor(leftSpace)),
-      };
-    }
-    return { mode: "drawer" };
-  }
-  return { mode: "none" };
+  const drawer = drawerBackdrop?.querySelector(".ui-drawer");
+  if (!drawer) return 0;
+  const rect = drawer.getBoundingClientRect();
+  return rect.width > 0 ? Math.ceil(rect.width) : 0;
 }
 
 export function ToastViewport({ lang }: { lang?: string | null } = {}) {
   const store = useFeedbackStore();
-  const toasts = store.getToasts();
+  const toasts = store.getVisibleToasts();
   const en =
     normalizeUiLang(
       lang ?? (typeof document !== "undefined" ? document.documentElement.lang : "zh-CN"),
     ) === "en";
-  const [overlayState, setOverlayState] = useState<{
-    mode: "none" | "drawer" | "modal" | "both" | "drawer-behind";
-    maxWidth?: number;
-  }>(() => (toasts.length ? computeToastOverlayMode() : { mode: "none" }));
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => computeToastOverlayMode());
 
   useEffect(() => {
-    if (!toasts.length || typeof document === "undefined") return;
+    if (typeof document === "undefined") return;
     const sync = () => {
-      const next = computeToastOverlayMode();
-      setOverlayState((prev) =>
-        prev.mode === next.mode && prev.maxWidth === next.maxWidth ? prev : next,
-      );
+      const hasModal = Boolean(document.querySelector(".modal-backdrop"));
+      const hasDrawer = Boolean(document.querySelector(".ui-drawer-backdrop:not([hidden])"));
+      store.setOverlayOpen("modal", hasModal, "dom");
+      store.setOverlayOpen("drawer", hasDrawer, "dom");
+      const nextWidth = computeToastOverlayMode();
+      setDrawerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
     };
     sync();
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "class"],
+    });
     window.addEventListener("resize", sync);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", sync);
+      store.setOverlayOpen("modal", false, "dom");
+      store.setOverlayOpen("drawer", false, "dom");
     };
-  }, [toasts.length]);
+  }, [store]);
 
   if (!toasts.length) return null;
 
-  const currentOverlay =
-    overlayState.mode === "none" ? computeToastOverlayMode() : overlayState;
-  const avoidAttr =
-    currentOverlay.mode !== "none" ? currentOverlay.mode : undefined;
-  const stackStyle = currentOverlay.maxWidth
-    ? { maxWidth: `${currentOverlay.maxWidth}px` }
-    : undefined;
+  const stackStyle = drawerWidth > 0 ? { right: `${drawerWidth + 18}px` } : undefined;
 
   return (
     <div
       class="toast-stack"
-      data-avoid-overlay={avoidAttr}
       style={stackStyle}
       aria-live="polite"
     >

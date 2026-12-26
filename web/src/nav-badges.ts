@@ -1,7 +1,7 @@
 // 导航徽章严重度与输入框焦点判定（纯函数，无 DOM 运行时依赖）。
 import type { RouteHealth } from "./llm-types";
 
-export type NavBadgeTone = "error" | "warn";
+export type NavBadgeTone = "fault" | "attention";
 
 export interface NavBadgeInfo {
   count: number;
@@ -10,19 +10,23 @@ export interface NavBadgeInfo {
 
 export interface NavBadgesResult {
   channels?: NavBadgeInfo;
-  connection?: NavBadgeInfo;
-  instances?: number;
-  activity?: number;
+  glossary?: NavBadgeInfo;
+  tasks?: number;
+  "local-models"?: number;
+  pending?: NavBadgeInfo;
 }
 
 /**
  * 侧栏徽章按严重度着色：
- * - 渠道：有 failed（需要用户动手）标红；仅 cooldown/half_open（会自愈）标黄；否则不标。
- * - 客户端与 API：有待审批配对（需要用户处理）标红；否则不标。
+ * - 渠道：有 failed（需要用户动手）标 fault 红；仅 cooldown/half_open（会自愈）标 attention 橙；否则不标。
+ * - 词库与术语：有待确认术语标 attention 橙；无字段或 0 不标。
+ * - 待审批配对：不挂在 connection 上，挂在底部待审批入口标 fault 红。
+ * - 任务与本地模型：中性计数。
  */
 export function computeNavBadges(input: {
   routeHealth?: Record<string, Pick<RouteHealth, "state">>;
   pendingPairings?: readonly { status: string }[];
+  pendingGlossary?: number;
   runningOps: number;
   runningDeployments: number;
 }): NavBadgesResult {
@@ -32,17 +36,22 @@ export function computeNavBadges(input: {
     (h) => h.state === "cooldown" || h.state === "half_open",
   ).length;
   const pendingCount = (input.pendingPairings || []).filter((p) => p.status === "pending").length;
+  const pendingGlossary =
+    typeof input.pendingGlossary === "number" && Number.isFinite(input.pendingGlossary) && input.pendingGlossary > 0
+      ? Math.floor(input.pendingGlossary)
+      : 0;
 
   return {
     channels:
       failedCount > 0
-        ? { count: failedCount, tone: "error" }
+        ? { count: failedCount, tone: "fault" }
         : recoveringCount > 0
-          ? { count: recoveringCount, tone: "warn" }
+          ? { count: recoveringCount, tone: "attention" }
           : undefined,
-    connection: pendingCount > 0 ? { count: pendingCount, tone: "error" } : undefined,
-    instances: input.runningDeployments > 0 ? input.runningDeployments : undefined,
-    activity: input.runningOps > 0 ? input.runningOps : undefined,
+    glossary: pendingGlossary > 0 ? { count: pendingGlossary, tone: "attention" } : undefined,
+    "local-models": input.runningDeployments > 0 ? input.runningDeployments : undefined,
+    tasks: input.runningOps > 0 ? input.runningOps : undefined,
+    pending: pendingCount > 0 ? { count: pendingCount, tone: "fault" } : undefined,
   };
 }
 

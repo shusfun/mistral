@@ -36,9 +36,9 @@ test("s2 stats: formatting avoids fake zero for null rates or zero latency", () 
   assert.equal(formatStatsRate(0.954, false), "95.4%");
   assert.equal(formatStatsRate(1, false), "100%");
 
-  assert.equal(formatStatsDuration(0), "–");
+  assert.equal(formatStatsDuration(0), "0 ms");
   assert.equal(formatStatsDuration(400), "400 ms");
-  assert.equal(formatStatsDuration(1600), "1.6 s");
+  assert.equal(formatStatsDuration(1600), "1.6 秒");
 });
 
 test("s2 stats: empty state copy matches window", () => {

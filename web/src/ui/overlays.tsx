@@ -195,7 +195,7 @@ export function Menu({
       <button
         ref={trigger}
         type="button"
-        class={triggerClass ?? (customTrigger ? "mg-nav-more-btn" : "ui-icon-btn ghost sm")}
+        class={triggerClass ?? (customTrigger ? "ui-menu-trigger" : "ui-icon-btn ghost sm")}
         aria-label={label}
         title={label}
         aria-haspopup="menu"

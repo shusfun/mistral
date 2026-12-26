@@ -70,15 +70,14 @@ import type {
   StatsWindow,
   StatusResponse,
 } from "../types";
+import { DataTable, type Column } from "../ui/data-table";
 import {
-  DataTable,
   EmptyState,
   Meter,
   PageHeader,
   Section,
   StatusDot,
   Tag,
-  type Column,
   type Tone,
 } from "../ui/primitives";
 
@@ -974,7 +973,7 @@ export function OverviewPage({
               : "尚未安装。安装后可离线推理，或作为云端故障时的备用。"
           }
         >
-          <Button size="sm" variant="secondary" onClick={() => onNavigate("models")}>
+          <Button size="sm" variant="secondary" onClick={() => onNavigate("local-models", "models")}>
             {en ? "Go to Models & Runtime" : "去下载"}
           </Button>
         </SettingRow>
@@ -1111,7 +1110,7 @@ export function OverviewPage({
               {en ? "Translate" : "翻译工作台"}
             </Button>
           ) : !ready ? (
-            <Button size="sm" variant="primary" onClick={() => onNavigate("models")}>
+            <Button size="sm" variant="primary" onClick={() => onNavigate("local-models", "models")}>
               {en ? "Go to Models & Runtime" : "去模型与运行时下载"}
             </Button>
           ) : (

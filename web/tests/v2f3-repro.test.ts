@@ -176,10 +176,10 @@ test("computeNavBadges：渠道 failed 红点、仅冷却黄点、待审批配�
     runningOps: 2,
     runningDeployments: 1,
   });
-  assert.deepEqual(b1.channels, { count: 1, tone: "error" });
-  assert.deepEqual(b1.connection, { count: 1, tone: "error" });
-  assert.equal(b1.activity, 2);
-  assert.equal(b1.instances, 1);
+  assert.deepEqual(b1.channels, { count: 1, tone: "fault" });
+  assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
+  assert.equal(b1.tasks, 2);
+  assert.equal(b1["local-models"], 1);
 
   const b2 = computeNavBadges({
     routeHealth: {
@@ -190,8 +190,8 @@ test("computeNavBadges：渠道 failed 红点、仅冷却黄点、待审批配�
     runningOps: 0,
     runningDeployments: 0,
   });
-  assert.deepEqual(b2.channels, { count: 2, tone: "warn" });
-  assert.equal(b2.connection, undefined);
+  assert.deepEqual(b2.channels, { count: 2, tone: "attention" });
+  assert.equal(b2.pending, undefined);
 
   const b3 = computeNavBadges({
     routeHealth: { ch_a: { state: "ok" } },
@@ -200,7 +200,7 @@ test("computeNavBadges：渠道 failed 红点、仅冷却黄点、待审批配�
     runningDeployments: 0,
   });
   assert.equal(b3.channels, undefined);
-  assert.equal(b3.connection, undefined);
+  assert.equal(b3.pending, undefined);
 });
 
 test("isEditableElementFocused：识别输入框与可编辑区域", () => {

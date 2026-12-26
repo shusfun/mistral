@@ -50,7 +50,8 @@ import {
 import { formatOperationKind, pickOperation } from "../operation-labels";
 import type { OperationItem } from "../types";
 import { Menu } from "../ui/overlays";
-import { DataTable, EmptyState, Tag } from "../ui/primitives";
+import { DataTable } from "../ui/data-table";
+import { EmptyState, Tag } from "../ui/primitives";
 import { OperationProgress } from "./OperationProgress";
 
 const DEFAULT_CURATE_CFG: GlossaryCurateConfigView = {

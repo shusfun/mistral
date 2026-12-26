@@ -42,7 +42,7 @@ export function ActivityPage({
   locale: ManagerLocale;
   active?: boolean;
   onRefresh: () => Promise<void>;
-  onNavigate?: (route: RouteId) => void;
+  onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
   void active;
   const store = useFeedbackStore();
@@ -121,7 +121,7 @@ export function ActivityPage({
   return (
     <section class="panel mg-section">
       <PageHeader
-        title={t(locale, "navActivity")}
+        title={t(locale, "navTasks")}
         meta={<><Badge tone={runningCount > 0 ? "info" : "neutral"}>
             {runningCount > 0
               ? en
@@ -160,8 +160,8 @@ export function ActivityPage({
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  if (onNavigate) onNavigate("models");
-                  else window.location.hash = "#models";
+                  if (onNavigate) onNavigate("local-models", "models");
+                  else window.location.hash = "#local-models/models";
                 }}
               >
                 {en ? "Browse models" : "去模型与运行时"}

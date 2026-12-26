@@ -952,7 +952,7 @@ export function DeploymentsPage({
   return (
     <section class="panel mg-section">
       <PageHeader
-        title={t(locale, "navInstances")}
+        title={en ? "Deployments" : "部署实例"}
         meta={<><Badge tone="neutral">{data.deployments.length}</Badge></>}
         actions={<><Button
             variant="primary"
