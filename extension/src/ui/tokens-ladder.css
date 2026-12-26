@@ -28,3 +28,25 @@
   --dialog-width: 400px;
   --hover-width: 360px;
 }
+
+/* 扩展沿用自己的红色品牌主色（管理台改蓝，ADR 0027）；只覆盖主色，其余变量随共享 tokens。 */
+:root,
+:host {
+  --palette-accent: #dc2626;
+  --palette-accent-soft: rgba(220, 38, 38, 0.08);
+  --palette-on-accent: #ffffff;
+}
+:root[data-theme="dark"],
+:host([data-theme="dark"]) {
+  --palette-accent: #f04438;
+  --palette-accent-soft: rgba(240, 68, 56, 0.14);
+  --palette-on-accent: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]),
+  :host(:not([data-theme="light"]):not([data-theme="dark"])) {
+    --palette-accent: #f04438;
+    --palette-accent-soft: rgba(240, 68, 56, 0.14);
+    --palette-on-accent: #ffffff;
+  }
+}
