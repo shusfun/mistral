@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RouteRowLike } from "../src/channel-status";
+import type { RouteRowLike } from "../src/pages/channels/channel-route";
 import type { ChannelView, RouteHealth } from "../src/llm-types";
 import { buildChannelHealthRows } from "../src/pages/overview/channel-health-model";
 import type { StatusResponse } from "../src/types";

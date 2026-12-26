@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   classifyChannelErrorTone,
-  coldStartBlockReason,
   formatAdaptationNote,
   formatChannelModelLabel,
-  isChannelDraftDirty,
-  deriveChannelStatus,
   probeErrorMessage,
-} from "../src/channel-status";
+} from "../src/pages/channels/channel-errors";
+import {
+  coldStartBlockReason,
+  deriveChannelStatus,
+} from "../src/pages/channels/channel-route";
+import { isChannelDraftDirty } from "../src/pages/channels/channel-draft";
 import { computeNavBadges, isEditableElementFocused } from "../src/nav-badges";
 import type { ChannelDraft, ChannelView } from "../src/llm-types";
 
@@ -154,7 +156,7 @@ test("formatAdaptationNote 与 formatChannelModelLabel 与 coldStartBlockReason"
   );
   assert.equal(
     coldStartBlockReason({ localDeployed: true, localFirst: false, hasAvailableCloud: true, en: false }),
-    "先将本地模型设为首个已启用路由",
+    "先在渠道页把本地模型排到启用渠道的第一位",
   );
   assert.equal(
     coldStartBlockReason({ localDeployed: true, localFirst: true, hasAvailableCloud: false, en: false }),

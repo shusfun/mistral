@@ -37,7 +37,7 @@ export function LanguageModal({
       labelledById="lang-modal-title"
     >
       <p class="muted">
-        请选择管理台显示语言（之后可随时在「更新与设置」中切换）。
+        请选择管理台显示语言（之后可随时在「设置」中切换）。
         <br />
         Choose your preferred interface language.
       </p>

@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { Button, IconChevronRight } from "@shared/design-system";
 import { formatDuration, formatRelative, formatRelativeTitle } from "@shared/design-system/format";
-import { classifyChannelErrorTone } from "../../channel-status";
+import { classifyChannelErrorTone } from "../channels/channel-errors";
 import type { ChannelView } from "../../llm-types";
 import { formatMergedInflightText, formatRecentClientLabel } from "../../overview-view";
 import type { LiveRecentSegment } from "../../types";

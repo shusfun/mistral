@@ -14,6 +14,7 @@ export function DangerConfirm({
   target,
   count,
   footprint,
+  detail,
   recoverable,
   confirmName,
   busy = false,
@@ -28,6 +29,8 @@ export function DangerConfirm({
   target?: string;
   count?: number;
   footprint?: string;
+  /** 给了就替换默认正文（对象、数量、占用、能否恢复），用于写清量词与保留范围。 */
+  detail?: string;
   recoverable: boolean;
   confirmName?: string;
   busy?: boolean;
@@ -103,9 +106,7 @@ export function DangerConfirm({
       {(requestCancel) => (
         <div class="ui-danger-confirm">
           <p class="ui-danger-confirm-text">
-            {subjectText}
-            {footprintText ? ` ${footprintText}` : ""}
-            {` ${recoverText}`}
+            {detail ?? `${subjectText}${footprintText ? ` ${footprintText}` : ""} ${recoverText}`}
           </p>
 
           {level === "global" ? (

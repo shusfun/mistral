@@ -8,7 +8,7 @@ import {
   formatDrawerTestResult,
   type ChannelRowFeedback,
   type SessionTestOutcome,
-} from "../src/channel-status";
+} from "../src/pages/channels/channel-errors";
 import type { ChannelView } from "../src/llm-types";
 import type { OperationItem } from "../src/types";
 

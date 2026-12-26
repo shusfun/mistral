@@ -158,18 +158,69 @@ export type CacheClearTarget =
 
 export type ClientType = "browser_extension" | "t3_powertools";
 
+export type ClientStatus = "active" | "expired" | "revoked" | "replaced";
+
+export type ClientStatusFilter = "active" | "ended" | "all";
+
+export type ClientExpiresPolicy = "idle:30d" | "idle:90d" | "idle:180d" | "never";
+
+export type ClientEventKind =
+  | "authorized"
+  | "reauthorized"
+  | "revoked"
+  | "expired"
+  | "rejected"
+  | "replaced";
+
+export interface ClientEventView {
+  at: string;
+  grant_id: string;
+  kind: ClientEventKind;
+  detail: string;
+}
+
+export interface ClientView {
+  id: string;
+  client_type: ClientType;
+  client_id: string;
+  display_name: string;
+  label: string;
+  client_version: string;
+  token_hint: string;
+  scopes: string[];
+  approved_exe: string;
+  approved_signer: string;
+  approved_signer_valid: boolean | null;
+  approved_parent: string;
+  first_authorized_at: string | null;
+  last_reauthorized_at: string | null;
+  reauthorize_count: number;
+  last_used_at: string | null;
+  last_used_exe: string;
+  expires_policy: string;
+  expires_at: string | null;
+  status: ClientStatus;
+  ended_at: string | null;
+  end_reason: string;
+  online: boolean;
+  migrated: boolean;
+}
+
 export interface ClientGrantItem {
   id: string;
   client_type?: ClientType;
-  client_id?: string;
-  /** 旧版后端只有 extension_id；新版改为 client_id。 */
-  extension_id?: string;
-  label?: string;
-  version?: string;
-  created_at: string;
-  connected_recent?: boolean;
-  last_seen_at?: string | null;
-  reported_version?: string;
+  display_name?: string;
+  client_version?: string;
+  online?: boolean;
+  last_used_at?: string | null;
+  status?: ClientStatus;
+}
+
+export interface ClientPairingRequester {
+  exe: string;
+  signer: string;
+  signer_valid: boolean | null;
+  parent_exe: string;
 }
 
 export interface ClientPairingTicket {
@@ -183,6 +234,8 @@ export interface ClientPairingTicket {
   status: string;
   /** 同一 client_type + client_id 已有授权；批准会替换旧 Token。 */
   reauthorize?: boolean;
+  requester?: ClientPairingRequester;
+  previous_last_used_at?: string | null;
   created_at: string;
   expires_at: string;
 }

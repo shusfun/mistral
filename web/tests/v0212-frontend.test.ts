@@ -3,7 +3,7 @@ import test from "node:test";
 import { ERROR_DICTIONARY, resolveError } from "@shared/design-system/errors";
 import "../src/manager-errors";
 import * as cacheViewMod from "../src/cache-view";
-import { probeErrorMessage } from "../src/channel-status";
+import { probeErrorMessage } from "../src/pages/channels/channel-errors";
 import * as glossaryViewMod from "../src/glossary-view";
 import * as longTaskMod from "../src/long-task";
 import * as opLabelsMod from "../src/operation-labels";

@@ -30,7 +30,7 @@ const DICT = {
     maximizeWindow: "最大化或还原窗口",
     closeWindow: "隐藏到托盘",
     chooseLangTitle: "选择界面语言 / Choose Interface Language",
-    chooseLangDesc: "随时可在「更新与设置」中切换界面语言。",
+    chooseLangDesc: "随时可在「设置」中切换界面语言。",
     loginTitle: "连接到本机 mistral",
     loginHint:
       "请从系统托盘选「在浏览器中打开管理台」（自动一次性免密登录），或在桌面端「客户端与 API」页复制访问 Token。",

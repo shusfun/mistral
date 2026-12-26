@@ -2,21 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
   FeedbackBanner,
+  IconDatabase,
   IconRefresh,
   IconTrash,
-  NumberStepper,
-  SettingGroup,
-  SettingRow,
-  StateBlock,
-  Switch,
-  confirmAction,
   feedbackStore,
-  formatBytes,
   resolveError,
   toast,
 } from "@shared/design-system";
+import { formatCount } from "@shared/design-system/format";
 import { api } from "../api";
-import type { ManagerLocale } from "../i18n";
 import {
   aggregateCacheScopes,
   buildCacheClearTarget,
@@ -25,24 +19,28 @@ import {
   validateCacheBudgetMiB,
   type AggregatedCacheRow,
 } from "../cache-view";
-import { formatCount, formatPercent, hitRate, llmApi, relativeTime } from "../llm-api";
+import type { ManagerLocale } from "../i18n";
+import { llmApi } from "../llm-api";
 import type { CacheStatsResponse, ChannelView } from "../llm-types";
-import type { RouteId, StatusResponse } from "../types";
-import { IconDatabase } from "@shared/design-system";
+import type { LiveSnapshot, RouteId, StatusResponse } from "../types";
+import { DangerConfirm } from "../ui/danger-confirm";
 import { DataTable, type Column } from "../ui/data-table";
+import { FaultBanner } from "../ui/fault-banner";
+import { Menu, type MenuItem } from "../ui/overlays";
+import { EmptyState, IconButton, PageHeader, Section, Skeleton, Tag } from "../ui/primitives";
+import { useSavedHint } from "../ui/saved-hint";
+import { CacheMetrics } from "./cache/CacheMetrics";
+import { CachePolicySection } from "./cache/CachePolicySection";
 import {
-  EmptyState,
-  IconButton,
-  Meter,
-  PageHeader,
-  Section,
-  Skeleton,
-  StatusDot,
-  Tag,
-} from "../ui/primitives";
+  buildClearAllConfirmCopy,
+  buildClearRowTarget,
+  cacheHitSummary,
+  formatCacheBytes,
+  formatScopeLookupText,
+} from "./cache/model";
+import "./cache/cache-page.css";
 
 const MiB = 1024 * 1024;
-const NEAR_FULL = 0.85;
 
 export function CachePage({
   data,
@@ -60,25 +58,38 @@ export function CachePage({
   const en = locale === "en-US";
   const lang = en ? "en" : "zh-CN";
   const [stats, setStats] = useState<CacheStatsResponse | null>(null);
+  const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [channels, setChannels] = useState<ChannelView[] | null>(data.channels ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState<string | null>(null);
-  const [fallback, setFallback] = useState<boolean>(data.cache_fallback_any ?? data.settings.cache_fallback_any ?? true);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [confirmAllOpen, setConfirmAllOpen] = useState(false);
+  const [confirmRow, setConfirmRow] = useState<AggregatedCacheRow | null>(null);
+  const [fallback, setFallback] = useState<boolean>(
+    data.cache_fallback_any ?? data.settings.cache_fallback_any ?? true,
+  );
   const [fallbackError, setFallbackError] = useState<string | null>(null);
-  const savedBudgetMiB = Math.round((stats?.budget_bytes || data.settings.cache_budget_bytes || 512 * MiB) / MiB);
+  const [fallbackSavedToken, markFallbackSaved] = useSavedHint();
+
+  const savedBudgetMiB = Math.round(
+    (stats?.budget_bytes || data.settings.cache_budget_bytes || 512 * MiB) / MiB,
+  );
   const [budgetMiB, setBudgetMiB] = useState<number>(savedBudgetMiB);
   const [savingBudget, setSavingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetSavedToken, markBudgetSaved] = useSavedHint();
 
   const load = async (options?: { silent?: boolean }) => {
     setRefreshing(true);
     try {
-      const [s, ch] = await Promise.all([
+      const [s, ch, liveSnap] = await Promise.all([
         llmApi.cacheStats({ silent: options?.silent }),
         llmApi.listChannels({ silent: options?.silent }).catch(() => null),
+        api<LiveSnapshot>("/api/v1/overview/live", undefined, { silent: true }).catch(() => null),
       ]);
       setStats(s);
+      setLive(liveSnap);
       if (ch) {
         setChannels(ch.channels);
         if (typeof ch.cache_fallback_any === "boolean") setFallback(ch.cache_fallback_any);
@@ -93,6 +104,7 @@ export function CachePage({
 
   const prevActiveRef = useRef(active);
   const prevSavedBudgetRef = useRef(savedBudgetMiB);
+  const savingBudgetRef = useRef(false);
 
   useEffect(() => {
     void load({ silent: true });
@@ -115,35 +127,27 @@ export function CachePage({
     return aggregateCacheScopes(stats.scopes, channels, en);
   }, [stats, channels, en]);
 
-  const totals = useMemo(() => {
-    const t = { entries: 0, hits: 0, misses: 0 };
-    for (const r of rows) {
-      t.entries += r.entries;
-      t.hits += r.hits;
-      t.misses += r.misses;
+  useEffect(() => {
+    if (expandedKey && !rows.some((r) => r.key === expandedKey)) {
+      setExpandedKey(null);
     }
-    return t;
-  }, [rows]);
+  }, [rows, expandedKey]);
 
-  const clearRow = async (row: AggregatedCacheRow) => {
+  const totalEntries = useMemo(() => rows.reduce((sum, r) => sum + r.entries, 0), [rows]);
+  const hitSummary = useMemo(() => cacheHitSummary(live), [live]);
+
+  const executeClearRow = async (row: AggregatedCacheRow) => {
     const what = row.model ? `${row.routeName} · ${row.modelLabel}` : row.routeName;
-    const ok = await confirmAction({
-      title: en ? "Clear this cache?" : "清理这部分缓存？",
-      message: en
-        ? `${formatCount(row.entries, en)} cached translations from ${what} will be removed.`
-        : `「${what}」的 ${formatCount(row.entries, en)} 条缓存译文会被删除。`,
-      danger: true,
-      confirmLabel: en ? "Clear" : "清理",
-      lang,
-    });
-    if (!ok) return;
     setClearing(row.key);
     try {
       await llmApi.clearCache(buildCacheClearTarget(row));
+      setConfirmRow(null);
+      if (expandedKey === row.key) setExpandedKey(null);
       feedbackStore.clearBanner("cache");
       await Promise.all([load(), onRefresh()]);
-      toast(en ? "Cache cleared." : "已清理。", "success", { dedupeKey: "cache:clear" });
+      toast(en ? "Cache cleared." : "已清空。", "success", { dedupeKey: "cache:clear" });
     } catch (err) {
+      setConfirmRow(null);
       feedbackStore.setBanner("cache", {
         tone: "error",
         message: `${what}：${resolveError(err, lang).message}`,
@@ -153,26 +157,19 @@ export function CachePage({
     }
   };
 
-  const clearAll = async () => {
-    const ok = await confirmAction({
-      title: en ? "Clear all cached translations?" : "清空全部缓存译文？",
-      message: en
-        ? "Every model translation is removed and disk space is reclaimed. Dictionaries and your own revisions are kept."
-        : "所有模型译文都会删除，并释放磁盘空间。词库和你的人工修订会保留。",
-      danger: true,
-      confirmLabel: en ? "Clear all" : "全部清空",
-      lang,
-    });
-    if (!ok) return;
+  const executeClearAll = async () => {
     setClearing("*");
     try {
       await llmApi.clearCache({ all: true });
+      setConfirmAllOpen(false);
+      setExpandedKey(null);
       feedbackStore.clearBanner("cache");
       await Promise.all([load(), onRefresh()]);
       toast(en ? "All cached translations cleared." : "缓存译文已全部清空。", "success", {
         dedupeKey: "cache:clear",
       });
     } catch (err) {
+      setConfirmAllOpen(false);
       feedbackStore.setBanner("cache", {
         tone: "error",
         message: resolveError(err, lang).message,
@@ -187,25 +184,16 @@ export function CachePage({
     setFallback(next);
     try {
       await llmApi.setCacheFallback(next);
-      toast(
-        next
-          ? en
-            ? "Fallback cache enabled."
-            : "已开启跨模型回退命中旧译文。"
-          : en
-            ? "Fallback cache disabled."
-            : "已关闭跨模型回退命中旧译文。",
-        "success",
-        { dedupeKey: "cache:fallback" },
-      );
+      markFallbackSaved();
     } catch (err) {
       setFallback(!next);
       setFallbackError(resolveError(err, lang).message);
     }
   };
 
-  const saveBudget = async () => {
-    const check = validateCacheBudgetMiB(budgetMiB);
+  const commitBudget = async (rawValue: number) => {
+    if (savingBudgetRef.current) return;
+    const check = validateCacheBudgetMiB(rawValue);
     if (!check.valid) {
       setBudgetError(
         en
@@ -214,37 +202,61 @@ export function CachePage({
       );
       return;
     }
+    if (check.mib === prevSavedBudgetRef.current) {
+      setBudgetError(null);
+      if (budgetMiB !== check.mib) setBudgetMiB(check.mib);
+      return;
+    }
     setBudgetError(null);
+    savingBudgetRef.current = true;
     setSavingBudget(true);
     try {
       await api("/api/v1/settings", { cache_budget_bytes: check.mib * MiB });
       prevSavedBudgetRef.current = check.mib;
       setBudgetMiB(check.mib);
-      await Promise.all([onRefresh(), load()]);
-      toast(en ? "Cache limit saved." : "缓存上限已保存。", "success", {
-        dedupeKey: "cache:budget",
-      });
+      markBudgetSaved();
+      await Promise.all([onRefresh(), load({ silent: true })]);
     } catch (err) {
       setBudgetError(resolveError(err, lang).message);
     } finally {
+      savingBudgetRef.current = false;
       setSavingBudget(false);
     }
   };
 
   const columns: Column<AggregatedCacheRow>[] = [
     {
-      key: "route",
-      header: en ? "Route / model" : "路由 / 模型",
+      key: "channel",
+      header: en ? "Channel · model" : "渠道 · 模型",
+      priority: "primary",
       render: (r) => (
         <span class="ch-scope-name">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0, maxWidth: "100%" }}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              minWidth: 0,
+              maxWidth: "100%",
+            }}
+          >
             <span class="ui-truncate" style={{ fontWeight: 500 }} title={r.routeName}>
               {r.routeName}
             </span>
-            {!r.routeKnown ? <Tag title={r.scopes.join("\n")}>{en ? "fallback only" : "仅回退"}</Tag> : null}
+            {!r.routeKnown ? (
+              <Tag title={r.scopes.join("\n")}>{en ? "fallback only" : "仅回退"}</Tag>
+            ) : null}
           </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%" }}>
-            <span class="ui-truncate ui-mono ui-muted" title={r.scopes.join("\n")}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              minWidth: 0,
+              maxWidth: "100%",
+            }}
+          >
+            <span class="ui-truncate ui-mono ui-muted" title={r.modelLabel}>
               {r.modelLabel}
             </span>
             {r.scopeCount > 1 ? (
@@ -256,49 +268,65 @@ export function CachePage({
         </span>
       ),
     },
-    { key: "entries", header: en ? "Entries" : "条目", align: "end", width: "96px", render: (r) => formatCount(r.entries, en) },
-    { key: "bytes", header: en ? "Size" : "占用", align: "end", width: "96px", render: (r) => formatBytes(r.bytes, lang) },
     {
-      key: "rate",
-      header: en ? "Hit rate" : "命中率",
+      key: "entries",
+      header: en ? "Segments" : "段数",
       align: "end",
-      width: "136px",
+      width: "88px",
+      priority: "secondary",
+      render: (r) => formatCount(r.entries, lang),
+    },
+    {
+      key: "bytes",
+      header: en ? "Size" : "占用",
+      align: "end",
+      width: "96px",
+      priority: "secondary",
+      render: (r) => formatCacheBytes(r.bytes, lang),
+    },
+    {
+      key: "hits",
+      header: en ? "Store lookup hits" : "存储查询命中",
+      align: "end",
+      width: "176px",
+      priority: "primary",
       render: (r) => {
-        const rate = hitRate(r.hits, r.misses);
+        const lookup = formatScopeLookupText(r.hits, r.misses, lang);
         return (
-          <span class="ch-rate" title={en ? `${r.hits} hits · ${r.misses} misses` : `命中 ${r.hits} · 未命中 ${r.misses}`}>
-            <span class={rate === null ? "ui-muted" : undefined}>{formatPercent(rate, en)}</span>
-            {rate !== null ? (
-              <span class="ch-rate-bar" aria-hidden="true">
-                <span style={{ width: `${Math.round(rate * 100)}%` }} />
-              </span>
-            ) : null}
+          <span class={lookup.ratio === null ? "ch-lookup-cell ui-muted" : "ch-lookup-cell"} title={lookup.title}>
+            {lookup.text}
           </span>
         );
       },
     },
+  ];
+
+  const rowMenu = (r: AggregatedCacheRow): MenuItem[] => [
     {
-      key: "actions",
-      header: <span class="ui-sr-only">{en ? "Actions" : "操作"}</span>,
-      align: "end",
-      width: "64px",
-      render: (r) => (
-        <IconButton
-          label={en ? `Clear ${r.routeName}${r.model ? ` · ${r.modelLabel}` : ""}` : `清理${r.routeName}${r.model ? ` · ${r.modelLabel}` : ""}`}
-          icon={<IconTrash size={15} />}
-          tone="danger"
-          busy={clearing === r.key}
-          disabled={Boolean(clearing)}
-          onClick={() => void clearRow(r)}
-        />
-      ),
+      key: "details",
+      label:
+        expandedKey === r.key
+          ? en
+            ? "Hide details"
+            : "收起详情"
+          : en
+            ? "View details"
+            : "查看详情",
+      onSelect: () => setExpandedKey((prev) => (prev === r.key ? null : r.key)),
+    },
+    {
+      key: "clear",
+      label: en ? "Clear this row" : "清空这一行",
+      icon: <IconTrash size={14} />,
+      danger: true,
+      disabled: Boolean(clearing),
+      onSelect: () => setConfirmRow(r),
     },
   ];
 
   const used = stats?.used_bytes ?? 0;
   const budget = stats?.budget_bytes ?? 0;
-  const ratio = budget > 0 ? used / budget : 0;
-  const overall = hitRate(totals.hits, totals.misses);
+  const clearAllCopy = buildClearAllConfirmCopy(totalEntries, used, lang);
 
   return (
     <section class="panel mg-section">
@@ -317,16 +345,19 @@ export function CachePage({
               busy={refreshing && Boolean(stats)}
               onClick={() => void load()}
             />
-            <Button
-              size="sm"
-              variant="danger"
-              icon={<IconTrash size={14} />}
-              disabled={!rows.length || Boolean(clearing)}
-              busy={clearing === "*"}
-              onClick={() => void clearAll()}
-            >
-              {en ? "Clear all" : "全部清空"}
-            </Button>
+            <Menu
+              label={en ? "More actions" : "更多操作"}
+              items={[
+                {
+                  key: "clear-all",
+                  label: en ? "Clear all cache" : "清空全部缓存",
+                  icon: <IconTrash size={14} />,
+                  danger: true,
+                  disabled: !stats || !rows.length || Boolean(clearing),
+                  onSelect: () => setConfirmAllOpen(true),
+                },
+              ]}
+            />
           </>
         }
       />
@@ -334,62 +365,34 @@ export function CachePage({
       <FeedbackBanner scope="cache" lang={lang} />
 
       {loadError && !stats ? (
-        <StateBlock kind="failed" title={en ? "Could not read the cache" : "读取缓存失败"} message={loadError} onRetry={() => void load()} lang={lang} />
+        <FaultBanner
+          reason={en ? "Could not read cache data" : "读取缓存失败"}
+          impact={loadError}
+          action={{ label: en ? "Retry" : "重试", onClick: () => void load() }}
+          lang={lang}
+        />
       ) : (
         <>
-          <Section>
-            {!stats ? (
-              <div class="ch-budget" aria-busy="true">
-                <div class="ui-skeleton-bar" style={{ width: "180px", height: "24px" }} />
-                <div class="ui-skeleton-bar" style={{ width: "100%", height: "6px" }} />
-                <div class="ui-skeleton-bar" style={{ width: "260px" }} />
-              </div>
-            ) : (
-              <div class="ch-budget">
-                <div class="ch-budget-head">
-                  <div class="ch-budget-used">
-                    {formatBytes(used, lang)}
-                    <small>
-                      {en ? "of" : "/"} {formatBytes(budget, lang)}
-                      {budget ? ` · ${Math.round(ratio * 100)}%` : ""}
-                    </small>
-                  </div>
-                  {ratio >= NEAR_FULL ? (
-                    <StatusDot tone="warn">
-                      {en ? "Nearly full: the least recently used entries go first" : "快满了：最久没用到的译文会先被淘汰"}
-                    </StatusDot>
-                  ) : used === 0 ? (
-                    <StatusDot tone="off">{en ? "Empty" : "空"}</StatusDot>
-                  ) : (
-                    <StatusDot tone="ok">{en ? "Plenty of room" : "空间充足"}</StatusDot>
-                  )}
-                </div>
-                <Meter value={used} max={budget} warnAt={NEAR_FULL} label={en ? "Cache usage" : "缓存占用"} />
-                <div class="ch-budget-stats">
-                  <span>
-                    {en ? "Entries" : "条目"}
-                    <strong>{formatCount(totals.entries, en)}</strong>
-                  </span>
-                  <span>
-                    {en ? "Hit rate" : "命中率"}
-                    <strong>{formatPercent(overall, en)}</strong>
-                  </span>
-                  <span>
-                    {en ? "Lookups" : "查询"}
-                    <strong>{formatCount(totals.hits + totals.misses, en)}</strong>
-                  </span>
-                  <span title={stats.since}>
-                    {en ? "Counting since" : "统计起点"}
-                    <strong>{relativeTime(stats.since, en)}</strong>
-                  </span>
-                </div>
-              </div>
-            )}
+          <Section bare>
+            <CacheMetrics
+              loading={!stats}
+              usedBytes={used}
+              budgetBytes={budget}
+              totalEntries={totalEntries}
+              rowCount={rows.length}
+              hitSummary={hitSummary}
+              en={en}
+              lang={lang}
+            />
           </Section>
 
           <Section
-            title={en ? "By route and model" : "按路由和模型"}
-            description={en ? "Hit counts reset when mistral restarts." : "命中次数从 mistral 本次启动开始统计。"}
+            title={en ? "By channel and model" : "按渠道和模型"}
+            description={
+              en
+                ? "Page hit rate uses translations since start. The table below shows per-channel store lookup hits."
+                : "上方命中率按自启动以来的翻译段计算；下表仅展示各渠道的存储查询命中明细。"
+            }
             flush
           >
             {!stats ? (
@@ -399,10 +402,37 @@ export function CachePage({
                 columns={columns}
                 rows={rows}
                 rowKey={(r) => r.key}
-                label={en ? "Cache by route" : "按路由的缓存"}
+                label={en ? "Cache by channel and model" : "按渠道和模型的缓存"}
                 fixedLayout
                 maxHeight="420px"
                 wrapClassName="ch-table-wrap"
+                rowMenu={rowMenu}
+                isExpanded={(r) => r.key === expandedKey}
+                renderExpanded={(r) => {
+                  const lookup = formatScopeLookupText(r.hits, r.misses, lang);
+                  return (
+                    <div class="ch-detail-panel">
+                      <div class="ch-detail-item">
+                        <span class="ch-detail-label">{en ? "Store lookup hits" : "存储查询命中"}</span>
+                        <span class="ch-detail-value" title={lookup.title}>
+                          {lookup.detail}
+                        </span>
+                      </div>
+                      <div class="ch-detail-item">
+                        <span class="ch-detail-label">{en ? "Last written" : "最近写入时间"}</span>
+                        <span class="ch-detail-value ui-muted">{en ? "Unknown" : "未知"}</span>
+                      </div>
+                      <div class="ch-detail-item ch-detail-scopes">
+                        <span class="ch-detail-label">{en ? "Cache scopes" : "缓存范围标识"}</span>
+                        <div class="ch-detail-scope-list ui-mono">
+                          {r.scopes.map((scope) => (
+                            <span key={scope}>{scope}</span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }}
               />
             ) : (
               <EmptyState
@@ -410,7 +440,7 @@ export function CachePage({
                 title={en ? "Nothing cached yet" : "还没有缓存的译文"}
                 action={
                   <Button size="sm" variant="primary" onClick={() => onNavigate("translate")}>
-                    {en ? "Translate something" : "去翻译"}
+                    {en ? "Go translate" : "去翻译"}
                   </Button>
                 }
               >
@@ -421,61 +451,67 @@ export function CachePage({
             )}
           </Section>
 
-          <SettingGroup title={en ? "Behavior" : "缓存策略"}>
-            <SettingRow
-              title={en ? "Reuse translations from other models" : "换模型时回退命中旧译文"}
-              description={
-                fallbackError ? (
-                  <span class="ui-field-note" data-tone="error" role="alert" style={{ display: "block", marginTop: "4px" }}>
-                    {fallbackError}
-                  </span>
-                ) : en ? (
-                  "When nothing in the current route has the text cached, use a translation any other model left for the same text. Turn off to only trust the current route."
-                ) : (
-                  "当前路由都没缓存时，借用其它模型或渠道对同一原文留下的译文。关掉后只认当前路由的缓存。"
-                )
-              }
-            >
-              <Switch checked={fallback} onChange={(v) => void saveFallback(v)} />
-            </SettingRow>
-            <SettingRow
-              title={en ? "Cache limit" : "缓存上限"}
-              description={
-                budgetError ? (
-                  <span class="ui-field-note" data-tone="error" role="alert" style={{ display: "block", marginTop: "4px" }}>
-                    {budgetError}
-                  </span>
-                ) : en ? (
-                  "Past this size, the least recently used model translations are removed. Dictionaries and revisions never are."
-                ) : (
-                  "超过后先淘汰最久没用到的模型译文；词库和人工修订不会被淘汰。"
-                )
-              }
-              controlWidth="medium"
-            >
-              <NumberStepper
-                en={en}
-                name={en ? "Cache limit" : "缓存上限"}
-                unit="MiB"
-                min={CACHE_BUDGET_MIN_MIB}
-                max={CACHE_BUDGET_MAX_MIB}
-                step={32}
-                value={budgetMiB}
-                onValueInput={(v) => {
-                  setBudgetError(null);
-                  const trimmed = String(v ?? "").trim();
-                  setBudgetMiB(trimmed === "" ? NaN : Number(trimmed));
-                }}
-              />
-              {budgetMiB !== savedBudgetMiB ? (
-                <Button size="sm" variant="primary" busy={savingBudget} onClick={() => void saveBudget()}>
-                  {en ? "Save" : "保存"}
-                </Button>
-              ) : null}
-            </SettingRow>
-          </SettingGroup>
+          <CachePolicySection
+            en={en}
+            lang={lang}
+            fallback={fallback}
+            fallbackError={fallbackError}
+            fallbackSavedToken={fallbackSavedToken}
+            onToggleFallback={(next) => void saveFallback(next)}
+            budgetMiB={budgetMiB}
+            budgetError={budgetError}
+            budgetSavedToken={budgetSavedToken}
+            savingBudget={savingBudget}
+            onBudgetDraftChange={(raw) => {
+              setBudgetError(null);
+              const trimmed = String(raw ?? "").trim();
+              setBudgetMiB(trimmed === "" ? NaN : Number(trimmed));
+            }}
+            onBudgetCommit={(rawValue) => void commitBudget(rawValue)}
+          />
         </>
       )}
+
+      <DangerConfirm
+        open={confirmAllOpen}
+        level="bulk"
+        title={clearAllCopy.title}
+        confirmLabel={clearAllCopy.confirmLabel}
+        count={clearAllCopy.count}
+        footprint={clearAllCopy.footprint}
+        detail={clearAllCopy.message}
+        recoverable={false}
+        busy={clearing === "*"}
+        lang={lang}
+        onCancel={() => setConfirmAllOpen(false)}
+        onConfirm={() => void executeClearAll()}
+      />
+
+      <DangerConfirm
+        open={Boolean(confirmRow)}
+        level="single"
+        title={en ? "Clear this cache row" : "清空这一行缓存"}
+        confirmLabel={en ? "Clear" : "清空"}
+        target={
+          confirmRow
+            ? buildClearRowTarget(
+                confirmRow.routeName,
+                confirmRow.model,
+                confirmRow.modelLabel,
+                confirmRow.entries,
+                lang,
+              )
+            : undefined
+        }
+        footprint={confirmRow ? formatCacheBytes(confirmRow.bytes, lang) : undefined}
+        recoverable={false}
+        busy={Boolean(confirmRow && clearing === confirmRow.key)}
+        lang={lang}
+        onCancel={() => setConfirmRow(null)}
+        onConfirm={() => {
+          if (confirmRow) void executeClearRow(confirmRow);
+        }}
+      />
     </section>
   );
 }

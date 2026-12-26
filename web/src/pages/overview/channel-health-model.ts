@@ -7,7 +7,7 @@ import {
   isRouteParticipating,
   pickLastTest,
   type RouteRowLike,
-} from "../../channel-status";
+} from "../channels/channel-route";
 import { humanizeChannelKind } from "../../format";
 import { formatRuntimeState, formatStage, type ManagerLocale } from "../../i18n";
 import { LOCAL_ROUTE_ID, type RouteHealth } from "../../llm-types";

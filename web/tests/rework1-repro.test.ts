@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeRouteMetrics, deriveChannelStatus, formatRouteSummary, isRouteParticipating } from "../src/channel-status";
+import { computeRouteMetrics, deriveChannelStatus, formatRouteSummary, isRouteParticipating } from "../src/pages/channels/channel-route";
 import { isTranslationStale, type TranslatedSnapshot } from "../src/translate-input";
 import type { ChannelView } from "../src/llm-types";
 
@@ -56,14 +56,14 @@ test("RW1 #3: 序号只给已启用且实际参与路由的行编号，顶部统
   assert.equal(metrics.firstEnabledId, "ch_1");
   assert.equal(metrics.localFirst, false);
   assert.equal(metrics.fastlaneEffective, false);
-  assert.equal(formatRouteSummary(metrics, false), "路由 3 个生效 · 共 5 个（1 个停用，本地未部署）");
+  assert.equal(formatRouteSummary(metrics, false), "3 个渠道在用 · 共 5 个（1 个停用，本地未部署）");
   assert.equal(formatRouteSummary(metrics, true), "3 active · 5 total (1 disabled, local not deployed)");
 
   const deployedMetrics = computeRouteMetrics(
     [rows[0], rows[1], rows[4]],
     { localDeployed: true },
   );
-  assert.equal(formatRouteSummary(deployedMetrics, false), "路由 2 个生效 · 共 3 个（1 个停用）");
+  assert.equal(formatRouteSummary(deployedMetrics, false), "2 个渠道在用 · 共 3 个（1 个停用）");
   assert.equal(formatRouteSummary(deployedMetrics, true), "2 active · 3 total (1 disabled)");
 });
 

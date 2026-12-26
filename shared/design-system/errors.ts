@@ -1331,7 +1331,7 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "OCR runtime is currently installing or starting.",
   },
   ocr_failed: {
-    zh: "图片文字识别（OCR）失败，请重试或在「更新与设置」中检查 OCR 运行时状态。",
+    zh: "图片文字识别（OCR）失败，请重试或在「设置 → 存储与组件」中检查 OCR 状态。",
     en: "Optical character recognition (OCR) failed. Retry or check OCR runtime status in Updates & Settings.",
   },
   ocr_image_too_large: {

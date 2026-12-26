@@ -13,7 +13,7 @@ import {
   type UiLang,
 } from "@shared/design-system";
 import { api } from "../../api";
-import { probeErrorMessage } from "../../channel-status";
+import { probeErrorMessage } from "../channels/channel-errors";
 import {
   formatCurateBatchModel,
   formatCurateModelValue,

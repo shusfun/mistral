@@ -81,7 +81,7 @@ textarea {
 }
 
 .page-enter {
-  animation: ds-page-enter 160ms var(--ease-out) both;
+  animation: ds-page-enter 160ms var(--ease-out) backwards;
 }
 
 /* Tactile Buttons */
@@ -1624,7 +1624,7 @@ button.modal-close:active .ds-icon {
   font-size: var(--font-sm);
   overflow-wrap: anywhere;
   pointer-events: auto;
-  animation: ds-page-enter 160ms var(--ease-out) both;
+  animation: ds-page-enter 160ms var(--ease-out) backwards;
 }
 
 .toast-body {

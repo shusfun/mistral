@@ -612,4 +612,12 @@
 .ui-page-tab-count[data-tone="attention"] {
   background: var(--status-attention);
   color: var(--palette-on-accent);
+
+/* 危险区：设置类页面里独立的危险操作块，用危险色细边框和标题与普通分组区分（页面里不准直接写状态色，统一走这里）。 */
+.ui-danger-zone .setting-card {
+  border-color: color-mix(in srgb, var(--color-danger) 35%, var(--color-border));
+}
+.ui-danger-zone .setting-group-title,
+.ui-danger-zone h2 {
+  color: var(--color-danger);
 }

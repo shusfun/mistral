@@ -14,7 +14,7 @@ import { formatRelative, formatRelativeTitle } from "@shared/design-system/forma
 import { api, isDesktopMode, nativeCommand } from "../api";
 import { OperationProgress } from "../components/OperationProgress";
 import { StatsCard } from "../components/StatsCard";
-import { computeRouteMetrics, type RouteRowLike } from "../channel-status";
+import { computeRouteMetrics, type RouteRowLike } from "./channels/channel-route";
 import { toUiLang, type ManagerLocale } from "../i18n";
 import { useLiveSnapshot } from "../live-context";
 import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
@@ -257,9 +257,9 @@ export function OverviewPage({
   });
 
   const grants = data.extension?.grants || [];
-  const online = grants.filter((g) => g.connected_recent);
+  const online = grants.filter((g) => g.online);
   const lastSeenIso = grants
-    .map((g) => g.last_seen_at)
+    .map((g) => g.last_used_at)
     .filter(Boolean)
     .sort()
     .pop();
@@ -389,7 +389,7 @@ export function OverviewPage({
           description={
             grants.length
               ? online.length
-                ? online.map((g) => g.label || g.client_id || g.extension_id).join("、")
+                ? online.map((g) => g.display_name || (g.client_type === "t3_powertools" ? "T3 PowerTools" : en ? "Browser extension" : "浏览器扩展")).join("、")
                 : (
                     <span title={formatRelativeTitle(lastSeenIso, uiLang)}>
                       {`${en ? "Last seen" : "最近在线"}：${formatRelative(lastSeenIso, uiLang, clampRelativeNow(now, lastSeenIso))}`}

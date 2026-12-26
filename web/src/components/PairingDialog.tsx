@@ -1,5 +1,4 @@
-// 配对审批弹窗：客户端名称和 6 位核对码放在最显眼的位置。
-// 用户正在输入时不强行全屏打断，改为页面内联提示；关闭后提示可在「客户端与 API」继续审批。
+// 配对审批弹窗：显示申请程序信息、核对码与风险提示，重新授权时明确说明旧凭证立即失效。
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Button,
@@ -12,7 +11,17 @@ import { api } from "../api";
 import type { ClientPairingTicket, ClientType } from "../llm-types";
 import { isEditableElementFocused } from "../nav-badges";
 import { IconMonitor, IconPuzzle } from "../ui/icons";
-import { pairingApproveLabel, pairingDialogTitle } from "../pairing-copy";
+import { FaultBanner } from "../ui/fault-banner";
+import { StatusText } from "../ui/status-text";
+import {
+  pairingApproveLabel,
+  pairingCodeHint,
+  pairingDialogTitle,
+  pairingExeDir,
+  pairingReauthorizeNote,
+  pairingRisk,
+  pairingSignerStatusLabel,
+} from "../pairing-copy";
 
 export function clientTypeLabel(type: ClientType | undefined, en: boolean) {
   return type === "t3_powertools" ? "T3 PowerTools" : en ? "Browser extension" : "浏览器扩展";
@@ -168,6 +177,10 @@ export function PairingDialog({
   const name = ticket.client_label || clientTypeLabel(ticket.client_type, en);
   const left = Math.max(0, Math.ceil((Date.parse(ticket.expires_at) - now) / 1000));
   const digits = (ticket.code || "").padEnd(6, " ").slice(0, 6).split("");
+  const risk = pairingRisk(ticket, en);
+  const req = ticket.requester;
+  const signerLabel = pairingSignerStatusLabel(req?.signer, req?.signer_valid, en);
+  const exeDir = pairingExeDir(req?.exe);
 
   const handleClose = () => {
     feedbackStore.clearBanner("pairing-dialog");
@@ -190,8 +203,8 @@ export function PairingDialog({
         approve
           ? ticket.reauthorize
             ? en
-              ? `${name} is reauthorized; its old token no longer works.`
-              : `已重新授权 ${name}，旧 Token 已失效。`
+              ? `${name} is reauthorized; its old credential no longer works.`
+              : `已重新授权 ${name}，旧凭证已失效。`
             : en
               ? `${name} is connected.`
               : `已允许 ${name} 连接。`
@@ -218,6 +231,14 @@ export function PairingDialog({
     >
       <div class="pair-dialog">
         <FeedbackBanner scope="pairing-dialog" lang={lang} inline />
+        {risk.warn ? (
+          <FaultBanner
+            tone="attention"
+            reason={en ? "Please verify this requester carefully" : "请仔细核对申请程序"}
+            impact={risk.reasons.join(en ? " " : " ")}
+            lang={lang}
+          />
+        ) : null}
         <div class="pair-client">
           <span class="pair-client-icon">
             <ClientIcon type={ticket.client_type} size={24} />
@@ -229,6 +250,22 @@ export function PairingDialog({
               .join(" · ")}
           </div>
         </div>
+        {ticket.reauthorize ? (
+          <p class="pair-reauth-note">{pairingReauthorizeNote(ticket.previous_last_used_at, en, now)}</p>
+        ) : null}
+        <dl class="pair-requester">
+          <dt>{en ? "Program" : "申请程序"}</dt>
+          <dd class="ui-mono conn-break">{req?.exe || (en ? "Unknown" : "未知")}</dd>
+          <dt>{en ? "Signer" : "签名者"}</dt>
+          <dd class="pair-signer-cell">
+            <span>{req?.signer || (en ? "Unknown" : "未知")}</span>
+            <StatusText state={signerLabel.state} label={signerLabel.text} lang={lang} />
+          </dd>
+          <dt>{en ? "Started by" : "启动者"}</dt>
+          <dd class="ui-mono conn-break">{req?.parent_exe || (en ? "Unknown" : "未知")}</dd>
+          <dt>{en ? "Location" : "位置"}</dt>
+          <dd class="ui-mono conn-break">{exeDir || (en ? "Unknown" : "未知")}</dd>
+        </dl>
         <div>
           <div class="pair-code" aria-label={en ? `Verification code ${ticket.code}` : `核对码 ${ticket.code}`} role="img">
             {digits.map((d, i) => (
@@ -238,17 +275,20 @@ export function PairingDialog({
             ))}
           </div>
           <p class="pair-hint">
-            {en
-              ? "Allow only if the client shows the same code."
-              : "客户端里显示的核对码和这里一致，再点允许。"}
+            {pairingCodeHint(en)}
             {left > 0 ? (en ? ` Expires in ${left}s.` : ` ${left} 秒后过期。`) : en ? " This request has expired." : " 请求已过期。"}
           </p>
         </div>
         <div class="pair-actions">
-          <Button busy={busy === "reject"} disabled={Boolean(busy)} onClick={() => void decide(false)}>
+          <Button variant="secondary" busy={busy === "reject"} disabled={Boolean(busy)} onClick={() => void decide(false)}>
             {en ? "Decline" : "拒绝"}
           </Button>
-          <Button variant="primary" busy={busy === "approve"} disabled={Boolean(busy) || left === 0} onClick={() => void decide(true)}>
+          <Button
+            variant={risk.warn ? "secondary" : "primary"}
+            busy={busy === "approve"}
+            disabled={Boolean(busy) || left === 0}
+            onClick={() => void decide(true)}
+          >
             {pairingApproveLabel(ticket.reauthorize, en)}
           </Button>
         </div>

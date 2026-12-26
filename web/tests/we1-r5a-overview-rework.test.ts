@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import type { RouteRowLike } from "../src/channel-status";
+import type { RouteRowLike } from "../src/pages/channels/channel-route";
 import type { ChannelView, RouteHealth } from "../src/llm-types";
 import { buildChannelHealthRows } from "../src/pages/overview/channel-health-model";
 import * as recentModel from "../src/pages/overview/recent-model";
