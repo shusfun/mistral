@@ -173,5 +173,5 @@ test("wd-app-notifier: computeNavBadges pendingGlossary=3 返回 glossary 角标
     runningOps: 0,
     runningDeployments: 0,
   });
-  assert.deepEqual(badges.glossary, { count: 3, tone: "attention" });
+  assert.deepEqual(badges.glossary, { count: 3, tone: "info" });
 });

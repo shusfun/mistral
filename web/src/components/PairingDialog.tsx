@@ -1,9 +1,12 @@
 // 配对审批弹窗：显示申请程序信息、核对码与风险提示，重新授权时明确说明旧凭证立即失效。
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Button,
   Dialog,
   FeedbackBanner,
+  IconCheck,
+  IconCopy,
   feedbackStore,
   toast,
 } from "@shared/design-system";
@@ -15,16 +18,33 @@ import { FaultBanner } from "../ui/fault-banner";
 import { StatusText } from "../ui/status-text";
 import {
   pairingApproveLabel,
+  pairingClientMeta,
+  pairingClientTypeLabel,
   pairingCodeHint,
   pairingDialogTitle,
-  pairingExeDir,
+  pairingFacts,
   pairingReauthorizeNote,
   pairingRisk,
-  pairingSignerStatusLabel,
 } from "../pairing-copy";
+import "../pages/connection/pairing-dialog.css";
 
 export function clientTypeLabel(type: ClientType | undefined, en: boolean) {
-  return type === "t3_powertools" ? "T3 PowerTools" : en ? "Browser extension" : "浏览器扩展";
+  return pairingClientTypeLabel(type, en);
+}
+
+/** 在目录分隔符后插入 wbr，让长目录仅在分隔符后断行。 */
+function renderBreakableDir(dir: string) {
+  const parts = dir.split(/([\\/])/);
+  return parts.map((part, idx) =>
+    part === "\\" || part === "/" ? (
+      <Fragment key={idx}>
+        {part}
+        <wbr />
+      </Fragment>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    ),
+  );
 }
 
 export function ClientIcon({ type, size = 16 }: { type?: ClientType; size?: number }) {
@@ -47,9 +67,11 @@ export function PairingDialog({
   const [deferred, setDeferred] = useState<Set<string>>(new Set());
   const [forcedOpen, setForcedOpen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
   const [now, setNow] = useState(Date.now());
   const seenRef = useRef<Set<string>>(new Set());
   const blurTimerRef = useRef<number | undefined>(undefined);
+  const copyTimerRef = useRef<number | undefined>(undefined);
 
   const ticket = pending.find((p) => p.status === "pending" && !dismissed.has(p.request_id));
   const shouldDeferSynchronously = Boolean(
@@ -172,15 +194,40 @@ export function PairingDialog({
     return () => window.removeEventListener("mistral:review-pairing", reopen);
   }, [onNotice]);
 
+  useEffect(() => {
+    setCopiedId(false);
+    return () => {
+      if (copyTimerRef.current !== undefined) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = undefined;
+      }
+    };
+  }, [ticket?.request_id]);
+
   if (!ticket || isDeferred) return null;
 
   const name = ticket.client_label || clientTypeLabel(ticket.client_type, en);
+  const clientId = (ticket.client_id || ticket.extension_id || "").trim();
+  const clientMeta = pairingClientMeta(ticket, en);
   const left = Math.max(0, Math.ceil((Date.parse(ticket.expires_at) - now) / 1000));
   const digits = (ticket.code || "").padEnd(6, " ").slice(0, 6).split("");
   const risk = pairingRisk(ticket, en);
-  const req = ticket.requester;
-  const signerLabel = pairingSignerStatusLabel(req?.signer, req?.signer_valid, en);
-  const exeDir = pairingExeDir(req?.exe);
+  const facts = pairingFacts(ticket, en);
+
+  const handleCopyClientId = async () => {
+    if (!clientId) return;
+    try {
+      await navigator.clipboard.writeText(clientId);
+      setCopiedId(true);
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = undefined;
+        setCopiedId(false);
+      }, 1500);
+    } catch {
+      toast(en ? "Failed to copy client ID." : "复制客户端 ID 失败。", "info");
+    }
+  };
 
   const handleClose = () => {
     feedbackStore.clearBanner("pairing-dialog");
@@ -245,26 +292,46 @@ export function PairingDialog({
           </span>
           <div class="pair-client-name">{name}</div>
           <div class="pair-client-meta">
-            {[clientTypeLabel(ticket.client_type, en), ticket.version ? `v${ticket.version}` : "", ticket.client_id || ticket.extension_id || ""]
-              .filter(Boolean)
-              .join(" · ")}
+            <span>{clientMeta}</span>
+            {clientId ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                class="pair-copy-id-btn"
+                aria-label={en ? "Copy client ID" : "复制客户端 ID"}
+                title={en ? `Copy client ID: ${clientId}` : `复制客户端 ID：${clientId}`}
+                icon={copiedId ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                onClick={() => void handleCopyClientId()}
+              />
+            ) : null}
           </div>
         </div>
         {ticket.reauthorize ? (
           <p class="pair-reauth-note">{pairingReauthorizeNote(ticket.previous_last_used_at, en, now)}</p>
         ) : null}
         <dl class="pair-requester">
-          <dt>{en ? "Program" : "申请程序"}</dt>
-          <dd class="ui-mono conn-break">{req?.exe || (en ? "Unknown" : "未知")}</dd>
-          <dt>{en ? "Signer" : "签名者"}</dt>
-          <dd class="pair-signer-cell">
-            <span>{req?.signer || (en ? "Unknown" : "未知")}</span>
-            <StatusText state={signerLabel.state} label={signerLabel.text} lang={lang} />
-          </dd>
-          <dt>{en ? "Started by" : "启动者"}</dt>
-          <dd class="ui-mono conn-break">{req?.parent_exe || (en ? "Unknown" : "未知")}</dd>
-          <dt>{en ? "Location" : "位置"}</dt>
-          <dd class="ui-mono conn-break">{exeDir || (en ? "Unknown" : "未知")}</dd>
+          {facts.map((fact) => (
+            <Fragment key={fact.key}>
+              <dt>{fact.label}</dt>
+              {fact.key === "program" ? (
+                fact.file ? (
+                  <dd class="ui-mono pair-path">
+                    {fact.dir ? <span class="pair-path-dir">{renderBreakableDir(fact.dir)}</span> : null}
+                    <span class="pair-path-file">{fact.file}</span>
+                  </dd>
+                ) : (
+                  <dd class="ui-mono conn-break">{fact.value}</dd>
+                )
+              ) : fact.key === "signer" && fact.signerStatus ? (
+                <dd class="pair-signer-cell">
+                  <span>{fact.value}</span>
+                  <StatusText state={fact.signerStatus.state} label={fact.signerStatus.text} lang={lang} />
+                </dd>
+              ) : (
+                <dd class="ui-mono conn-break">{fact.value}</dd>
+              )}
+            </Fragment>
+          ))}
         </dl>
         <div>
           <div class="pair-code" aria-label={en ? `Verification code ${ticket.code}` : `核对码 ${ticket.code}`} role="img">
@@ -276,7 +343,7 @@ export function PairingDialog({
           </div>
           <p class="pair-hint">
             {pairingCodeHint(en)}
-            {left > 0 ? (en ? ` Expires in ${left}s.` : ` ${left} 秒后过期。`) : en ? " This request has expired." : " 请求已过期。"}
+            {left > 0 ? (en ? ` Expires in ${left}s.` : `${left} 秒后过期。`) : en ? " This request has expired." : "请求已过期。"}
           </p>
         </div>
         <div class="pair-actions">

@@ -62,7 +62,7 @@ export function CachePolicySection({
           ) : en ? (
             "When nothing in the current channel has the text cached, use a translation any other model left for the same text. Turn off to only trust the current channel."
           ) : (
-            "当前渠道都没缓存时，借用其它模型或渠道对同一原文留下的译文。关掉后只认当前渠道的缓存。"
+            "当前渠道都没缓存时，借用其他模型或渠道对同一原文留下的译文。关掉后只认当前渠道的缓存。"
           )
         }
       >

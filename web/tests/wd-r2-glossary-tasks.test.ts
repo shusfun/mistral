@@ -265,5 +265,6 @@ test("WD-R2 #5: formatTaskTitle humanizes .gguf names and taskSummaryLine dedupl
 
   const tabSrc = fs.readFileSync(TASKS_TAB_PATH, "utf8");
   assert.match(tabSrc, /formatTaskTitle\(/);
-  assert.match(tabSrc, /taskSummaryLine\(/);
+  // WL 条目 10：任务行副行改由 formatTaskSubtitle（内部调 taskSummaryLine，并省略缺失后端）拼接。
+  assert.match(tabSrc, /formatTaskSubtitle\(/);
 });

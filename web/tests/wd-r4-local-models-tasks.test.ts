@@ -206,13 +206,14 @@ test("WD-R4 #3 & #4: formatRuntimeVersionLabel 与 formatSystemNotesLine 人话�
     mod.formatRuntimeVersionLabel({ engine: "llama-server.exe", engine_version: "b5120" }, "zh-CN"),
     "b5120",
   );
+  // WL-E3 #4 / 条目 10 业务规则变更：版本缺失统一显示「已安装 · 版本 —」（U+2014）
   assert.equal(
     mod.formatRuntimeVersionLabel({ engine: "llama-server.exe", engine_version: "   " }, "zh-CN"),
-    "已安装（版本未知）",
+    "已安装 · 版本 —",
   );
   assert.equal(
     mod.formatRuntimeVersionLabel({ engine: "llama-server.exe", engine_version: "" }, "en"),
-    "Installed (version unknown)",
+    "Installed · version —",
   );
   assert.equal(mod.formatRuntimeVersionLabel({ engine: "" }, "zh-CN"), "未安装");
   assert.equal(mod.formatRuntimeVersionLabel({ engine: "" }, "en"), "Not installed");

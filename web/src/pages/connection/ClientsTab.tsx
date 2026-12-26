@@ -29,10 +29,12 @@ import { ClientDetailDrawer } from "./ClientDetailDrawer";
 import {
   buildClientColumns,
   buildClientTableRows,
+  type ClientTableRow,
+} from "./client-table";
+import {
   canOpenExtensionDir,
   getClientDisplayName,
   policyLabel,
-  type ClientTableRow,
 } from "./model";
 
 const IDLE_POLICY_OPTIONS = [30, 90, 180, 0] as const;
@@ -164,6 +166,11 @@ export function ClientsTab({
           }))
       ).filter((c) => c.client_type === "t3_powertools" && c.status === "active").length,
     [filter, clients, ext?.grants],
+  );
+
+  const onlineCount = useMemo(
+    () => clients.filter((c) => c.status === "active" && c.online).length,
+    [clients],
   );
 
   const offlineActiveCount = useMemo(
@@ -373,6 +380,7 @@ export function ClientsTab({
             <SavedHint token={policySavedToken} lang={lang} />
             <Menu
               label={en ? "More client actions" : "更多客户端操作"}
+              text={en ? "Bulk actions" : "批量管理"}
               items={sectionMenuItems}
             />
           </div>
@@ -391,14 +399,17 @@ export function ClientsTab({
             onChange={(next) => setFilter(next)}
           />
           <span class="ui-muted ui-num conn-filter-count">
+            {/* 有效数与在线数页头已写，这里不重复；只说明列表里多出来的待审批行（WL 视觉复审 C #4）。 */}
             {filter === "active"
-              ? en
-                ? `${clients.length} active`
-                : `共 ${clients.length} 个有效`
+              ? pending.length > 0
+                ? en
+                  ? `Includes ${pending.length} pending`
+                  : `含 ${pending.length} 个待审批`
+                : null
               : filter === "ended"
                 ? en
                   ? `${clients.length} ended`
-                  : `共 ${clients.length} 个已失效`
+                  : `${clients.length} 个已失效`
                 : en
                   ? `${clients.length} total`
                   : `共 ${clients.length} 个`}

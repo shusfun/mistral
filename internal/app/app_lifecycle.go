@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -20,8 +19,6 @@ import (
 )
 
 var UpdateTransaction string
-
-var opErrorCodeRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 // health returns minimal liveness and instance identity when unauthenticated,
 // omitting PID and update_transaction unless authorized or carrying matching X-Mistral-Update-Transaction (M-S15).

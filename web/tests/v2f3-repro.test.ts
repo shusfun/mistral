@@ -179,9 +179,10 @@ test("computeNavBadges：渠道 failed 红点、仅冷却黄点、待审批配�
     runningDeployments: 1,
   });
   assert.deepEqual(b1.channels, { count: 2, tone: "attention" });
-  assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
+  // WL 视觉复审 A#4 规则变更：待审批是需操作不是故障，改用 attention。
+  assert.deepEqual(b1.pending, { count: 1, tone: "attention" });
   assert.equal(b1.tasks, 2);
-  assert.equal(b1["local-models"], 1);
+  assert.deepEqual(b1["local-models"], { count: 1, tone: "info" });
 
   const b2 = computeNavBadges({
     routeHealth: {

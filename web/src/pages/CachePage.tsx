@@ -26,7 +26,7 @@ import type { LiveSnapshot, RouteId, StatusResponse } from "../types";
 import { DangerConfirm } from "../ui/danger-confirm";
 import { DataTable, type Column } from "../ui/data-table";
 import { FaultBanner } from "../ui/fault-banner";
-import { Menu, type MenuItem } from "../ui/overlays";
+import type { MenuItem } from "../ui/overlays";
 import { EmptyState, IconButton, PageHeader, Section, Skeleton, Tag } from "../ui/primitives";
 import { useSavedHint } from "../ui/saved-hint";
 import { CacheMetrics } from "./cache/CacheMetrics";
@@ -327,7 +327,7 @@ export function CachePage({
 
   const used = stats?.used_bytes ?? 0;
   const budget = stats?.budget_bytes ?? 0;
-  const clearAllCopy = buildClearAllConfirmCopy(totalEntries, used, lang);
+  const clearAllCopy = buildClearAllConfirmCopy(totalEntries, used, lang, hitSummary.startedAt);
 
   return (
     <section class="panel mg-section">
@@ -346,19 +346,16 @@ export function CachePage({
               busy={refreshing && Boolean(stats)}
               onClick={() => void load()}
             />
-            <Menu
-              label={en ? "More actions" : "更多操作"}
-              items={[
-                {
-                  key: "clear-all",
-                  label: en ? "Clear all cache" : "清空全部缓存",
-                  icon: <IconTrash size={14} />,
-                  danger: true,
-                  disabled: !stats || !rows.length || Boolean(clearing),
-                  onSelect: () => setConfirmAllOpen(true),
-                },
-              ]}
-            />
+            <Button
+              size="sm"
+              variant="secondary"
+              class="ui-btn-danger-outline"
+              icon={<IconTrash size={14} />}
+              disabled={!stats || !rows.length || Boolean(clearing)}
+              onClick={() => setConfirmAllOpen(true)}
+            >
+              {en ? "Clear all cache" : "清空全部缓存"}
+            </Button>
           </>
         }
       />
@@ -391,8 +388,8 @@ export function CachePage({
             title={en ? "By channel and model" : "按渠道和模型"}
             description={
               en
-                ? "Page hit rate uses translations since start. The table below shows per-channel store lookup hits."
-                : "上方命中率按自启动以来的翻译段计算；下表仅展示各渠道的存储查询命中明细。"
+                ? "Page hit rate uses translated segments since start. The table below shows per-channel store lookup hits (by lookup count)."
+                : "上方命中率按自启动以来的翻译段计算；下表仅展示各渠道的存储查询命中明细（按查询次数计）。"
             }
             flush
           >
@@ -410,16 +407,9 @@ export function CachePage({
                 rowMenu={rowMenu}
                 isExpanded={(r) => r.key === expandedKey}
                 renderExpanded={(r) => {
-                  const lookup = formatScopeLookupText(r.hits, r.misses, lang);
                   const lastWritten = formatCacheLastWritten(r.last_written_at, lang);
                   return (
                     <div class="ch-detail-panel">
-                      <div class="ch-detail-item">
-                        <span class="ch-detail-label">{en ? "Store lookup hits" : "存储查询命中"}</span>
-                        <span class="ch-detail-value" title={lookup.title}>
-                          {lookup.detail}
-                        </span>
-                      </div>
                       <div class="ch-detail-item">
                         <span class="ch-detail-label">{en ? "Last written" : "最近写入"}</span>
                         <span

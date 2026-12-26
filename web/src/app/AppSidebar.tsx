@@ -77,7 +77,7 @@ export function AppSidebar({
       title: en ? "Quit mistral" : "退出 mistral",
       message: en
         ? "Stop all running models and quit mistral? Browser extensions and T3 PowerTools will fall back to their other engines."
-        : "停止所有运行中的模型并退出 mistral？浏览器扩展和 T3 PowerTools 会改用它们的其它引擎。",
+        : "停止所有运行中的模型并退出 mistral？浏览器扩展和 T3 PowerTools 会改用它们的其他引擎。",
       danger: true,
       confirmLabel: en ? "Quit" : "退出",
       lang: uiLang,
@@ -138,6 +138,8 @@ export function AppSidebar({
             }
           : null;
 
+  const headStatusLabel = routeAlert ? `${statusText} · ${routeAlert.label}` : statusText;
+
   return (
     <aside
       class="mg-sidebar"
@@ -146,12 +148,16 @@ export function AppSidebar({
     >
       <div class="mg-sidebar-head">
         <Brand />
-        <StatusDot
-          tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
-          title={isRail ? statusText : undefined}
+        <span
+          class="mg-sidebar-status"
+          role="status"
+          aria-label={headStatusLabel}
+          title={headStatusLabel}
         >
-          {statusText}
-        </StatusDot>
+          <StatusDot tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}>
+            {statusText}
+          </StatusDot>
+        </span>
       </div>
       {routeAlert ? (
         <Button
@@ -213,7 +219,7 @@ export function AppSidebar({
               <IconShield size={16} />
               <span class="mg-nav-text">{pendingText}</span>
             </span>
-            <span class="mg-nav-count" data-tone="fault">
+            <span class="mg-nav-count" data-tone="attention">
               {activePendingCount}
             </span>
           </Button>

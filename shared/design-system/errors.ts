@@ -889,16 +889,16 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Selected model is not installed on disk. Download it first.",
   },
   engine_start_failed: {
-    zh: "推理引擎进程启动失败，请检查系统运行库（如 VC++ 运行库）或防病毒拦截。",
-    en: "Failed to launch the inference engine process. Check VC++ redistributables or security software.",
+    zh: "推理引擎进程启动失败，可在运行日志查看原因，或检查防病毒软件拦截。",
+    en: "Failed to launch the inference engine process. Check the run logs for details, or check if security software blocked it.",
   },
   process_supervision_failed: {
     zh: "无法建立引擎进程守护托管，已中止启动以防残留孤儿进程。",
     en: "Failed to attach OS process supervision to the engine.",
   },
   engine_exited: {
-    zh: "引擎异常退出：可改用 CPU，或在「…」里查看日志。",
-    en: "Inference engine exited unexpectedly. Open the instance row menu to view its log, or switch to CPU.",
+    zh: "引擎异常退出，可在运行日志查看原因。",
+    en: "Inference engine exited unexpectedly. Check the run log for the cause.",
   },
   model_load_timeout: {
     zh: "模型加载超过 5 分钟仍未就绪，已自动终止；建议检查显存余量或改用量化更小/CPU 配置。",

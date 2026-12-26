@@ -1,0 +1,10 @@
+/* 连接页局部样式：客户端名与副行（程序 · 签名者 · 启动者）在任何宽度都允许换行，不截断安全相关信息（WL 视觉复审 C #3）。
+   「由 xx 启动」「核对码 123456」内部用不换行空格连接，不会被拆开。 */
+.conn-row-title,
+.conn-row-sub {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}

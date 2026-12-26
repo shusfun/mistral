@@ -111,15 +111,16 @@ test("WD-R1 #3 runtimeFailureView: 区分已装/未装影响文案与 CPU 回退
   assert.equal(freshFail.assetId, "llama-cpp-cuda-win-x64");
   assert.equal(freshFail.impact, "未安装运行时前无法启动本地模型");
 
-  // WH-E3 #9 业务规则变更：不再从 asset_id 猜后端，改为读 op.backend；显式 op.backend=cuda 时即使 settings.backend=cpu 仍可回退 CPU
+  // WH-E3 #9：不再从 asset_id 猜后端，改为读 op.backend。
+  // WL 条目 4 规则变更：用户当前已选 CPU（settings.backend=cpu）时不再建议「改用 CPU 版本安装」。
   const updateFail = runtimeFailureView(
     makeFailOp({ asset_id: "llama-cpp-cuda-win-x64", backend: "cuda" }),
     { engine: "llama-server.exe", engine_version: "1.2.3", backend: "cpu" },
     "zh-CN",
   );
   assert.ok(updateFail);
-  assert.equal(updateFail.canFallbackCpu, true);
-  assert.equal(updateFail.primaryLabel, "改用 CPU 版本安装");
+  assert.equal(updateFail.canFallbackCpu, false);
+  assert.notEqual(updateFail.primaryLabel, "改用 CPU 版本安装");
   assert.equal(updateFail.impact, "更新失败，当前版本 v1.2.3 仍可继续使用");
 
   // 已装且版本号已带 v 前缀，不能拼成 vv1.2.3

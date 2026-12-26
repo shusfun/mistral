@@ -155,10 +155,11 @@ test("WD-R3 #5: TermsTable empty button is secondary and RevisionsTab hides menu
   assert.match(revSrc, /actions=\{totalCount > 0 \? <Menu /);
 });
 
-test("WD-R3 #6: PacksTab empty state includes format explanation and priority chain", () => {
+// WL 条目 14：空态不再重复页头副标题里的优先级链路（规则变了），改为断言不重复。
+test("WD-R3 #6: PacksTab empty state includes format explanation without repeating header priority chain", () => {
   const src = readGlossaryFile("PacksTab.tsx");
   assert.match(src, /词库包是别人整理好的离线译法表（\.jsonl 或 \.gz），命中时直接返回，不调用模型。/);
-  assert.match(src, /优先级：人工修订 › 离线词库包 › 术语表 › 模型翻译。/);
+  assert.doesNotMatch(src, /优先级：人工修订 › 离线词库包 › 术语表 › 模型翻译。/);
 });
 
 test("WD-R3 #7: glossary copy normalization", () => {

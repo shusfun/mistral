@@ -6,10 +6,10 @@ import type { RouteId, StatusResponse } from "../../types";
 import { PageTabs, type PageTab } from "../../ui/page-tabs";
 import { PageHeader } from "../../ui/primitives";
 import { DiagnosticsDialog } from "./DiagnosticsDialog";
+import { parseTasksSubPath } from "./log-lines";
 import { LogsTab } from "./LogsTab";
 import { TasksTab } from "./TasksTab";
 import {
-  parseTasksTab,
   resolveTasksTabBadge,
   type TasksTabKey,
 } from "./tasks-view";
@@ -31,7 +31,7 @@ export function TasksPage({
 }): JSX.Element {
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
-  const tab = parseTasksTab(subPath);
+  const { tab, filter } = parseTasksSubPath(subPath);
   const [diagOpen, setDiagOpen] = useState(false);
   const [logsMounted, setLogsMounted] = useState(tab === "logs");
 
@@ -94,7 +94,11 @@ export function TasksPage({
 
       {logsMounted ? (
         <div hidden={tab !== "logs"}>
-          <LogsTab locale={locale} active={active && tab === "logs"} />
+          <LogsTab
+            locale={locale}
+            active={active && tab === "logs"}
+            presetFilter={filter}
+          />
         </div>
       ) : null}
 

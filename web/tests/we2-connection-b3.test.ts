@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildClientColumns } from "../src/pages/connection/model";
+import { buildClientColumns } from "../src/pages/connection/client-table";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const stylesPath = path.resolve(__dirname, "../src/styles.css");

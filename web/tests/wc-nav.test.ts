@@ -15,10 +15,11 @@ test("wc-nav: computeNavBadges 新严重度与待审批拆分到 pending", () =>
     runningDeployments: 1,
   });
   assert.deepEqual(b1.channels, { count: 2, tone: "attention" });
-  assert.deepEqual(b1.glossary, { count: 3, tone: "attention" });
-  assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
+  assert.deepEqual(b1.glossary, { count: 3, tone: "info" });
+  // WL 视觉复审 A#4 规则变更：待审批是需操作不是故障，改用 attention。
+  assert.deepEqual(b1.pending, { count: 1, tone: "attention" });
   assert.equal(b1.tasks, 2);
-  assert.equal(b1["local-models"], 1);
+  assert.deepEqual(b1["local-models"], { count: 1, tone: "info" });
   assert.equal("connection" in b1, false);
 
   const b2 = computeNavBadges({
@@ -64,8 +65,9 @@ test("wc-nav: buildNavGroups 返回 3 组 8 项且顺序与 id 精确匹配", ()
   assert.equal(allItems.find((i) => i.id === "channels")?.badge, 1);
   assert.equal(allItems.find((i) => i.id === "channels")?.tone, "attention");
   assert.equal(allItems.find((i) => i.id === "local-models")?.badge, 1);
+  assert.equal(allItems.find((i) => i.id === "local-models")?.tone, "info");
   assert.equal(allItems.find((i) => i.id === "glossary")?.badge, 4);
-  assert.equal(allItems.find((i) => i.id === "glossary")?.tone, "attention");
+  assert.equal(allItems.find((i) => i.id === "glossary")?.tone, "info");
   assert.equal(allItems.find((i) => i.id === "connection")?.badge, undefined);
   assert.equal(allItems.find((i) => i.id === "tasks")?.badge, 2);
 

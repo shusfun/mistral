@@ -37,7 +37,7 @@ import {
   formatGpuSummaryLine,
   formatRuntimeVersionLabel,
   formatSystemNotesLine,
-  getAccelSegmentedOptions,
+  resolveAccelSegmentedOptions,
   runtimeFailureView,
   type DeviceDetectState,
 } from "./device-view";
@@ -75,10 +75,21 @@ export function RuntimeTab({
   const systemNotes = formatSystemNotesLine(deviceInfo, uiLang);
   const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
   const engineDownloading = engineInstallOp?.state === "running";
-  const failureView = runtimeFailureView(engineInstallOp, data.settings, uiLang);
+  const failureView = runtimeFailureView(
+    engineInstallOp,
+    { ...data.settings, selected_backend: data.selected_backend },
+    uiLang,
+  );
   const engineInstalled = Boolean((data.settings.engine || "").trim());
-  const segOptions = getAccelSegmentedOptions(locale, osKey);
   const currentBackend = data.settings.backend || "auto";
+  const segOptions = resolveAccelSegmentedOptions(locale, osKey, {
+    deviceInfo,
+    configuredBackend: currentBackend,
+    selectedBackend: data.selected_backend,
+    engine: data.settings.engine,
+    saving: store.isBusy("runtime:save-backend"),
+  });
+  const disabledReasons = segOptions.filter((o) => o.disabled && o.reason);
 
   const handleCancelOp = (op: OperationItem) =>
     runTracked({ key: `op:cancel:${op.id}`, scope: "runtime", lang: uiLang }, async () => {
@@ -238,14 +249,26 @@ export function RuntimeTab({
           <SegmentedControl
             value={currentBackend}
             options={segOptions.map((o) => ({
-              ...o,
-              disabled: store.isBusy("runtime:save-backend"),
+              value: o.value,
+              label: o.reason ? <span title={o.reason}>{o.label}</span> : o.label,
+              disabled: o.disabled,
             }))}
             onChange={handleChangeBackend}
             ariaLabel={en ? "Acceleration mode" : "加速方式"}
           />
         </div>
       </div>
+      {disabledReasons.length > 0 ? (
+        <div class="lm-kv-row lm-kv-plain">
+          <div class="lm-cell-stack">
+            {disabledReasons.map((o) => (
+              <span key={o.value} class="lm-cell-sub">
+                {en ? `${o.label} unavailable: ${o.reason}` : `${o.label} 不可选：${o.reason}`}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {backendError ? (
         <div class="lm-inline-banner">
           <FaultBanner reason={backendError} />

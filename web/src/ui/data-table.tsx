@@ -5,9 +5,11 @@ import { normalizeUiLang } from "@shared/design-system/errors";
 import {
   applyTableQuery,
   pruneSelection,
+  resolveRowTone,
   shouldShowControls,
   toggleAllOnPage,
   toggleSelection,
+  type DataTableRowTone,
   type TableFilter,
 } from "./data-table-model";
 import { Menu, type MenuItem } from "./overlays";
@@ -46,6 +48,7 @@ export function DataTable<T>({
   renderExpanded,
   onRowClick,
   rowClassName,
+  rowTone,
   maxHeight,
   fixedLayout = false,
   wrapClassName,
@@ -69,6 +72,7 @@ export function DataTable<T>({
   renderExpanded?: (row: T) => ComponentChildren;
   onRowClick?: (row: T) => void;
   rowClassName?: (row: T) => string | undefined;
+  rowTone?: (row: T) => DataTableRowTone | undefined;
   maxHeight?: string;
   fixedLayout?: boolean;
   wrapClassName?: string;
@@ -198,7 +202,8 @@ export function DataTable<T>({
 
   const hasSecondary = columns.some((c) => c.priority === "secondary");
   const lastColIndex = columns.length - 1;
-  const hasTrailingActionCol = Boolean(rowMenu) || (lastColIndex >= 0 && columns[lastColIndex].align === "end");
+  const hasExplicitActionCol = lastColIndex >= 0 && columns[lastColIndex].align === "end" && Boolean(columns[lastColIndex].header);
+  const hasTrailingActionCol = Boolean(rowMenu) || hasExplicitActionCol;
   const colSpan = columns.length + (selectable ? 1 : 0) + (rowMenu ? 1 : 0);
 
   const hasActiveFilter = showControls && (searchText.trim().length > 0 || filterKey !== null);
@@ -280,7 +285,16 @@ export function DataTable<T>({
                   data-action-col="true"
                   scope="col"
                   aria-label={en ? "Actions" : "操作"}
-                />
+                >
+                  {/* 已有显式操作列（其表头已写「操作」）时这里只留读屏文字，避免可视「操作 操作」。 */}
+                  {hasExplicitActionCol ? (
+                    <span class="ui-sr-only">{en ? "More" : "更多"}</span>
+                  ) : en ? (
+                    "Actions"
+                  ) : (
+                    "操作"
+                  )}
+                </th>
               ) : null}
             </tr>
           </thead>
@@ -290,10 +304,13 @@ export function DataTable<T>({
               const expanded = Boolean(isExpanded?.(row) && renderExpanded);
               const menuItems = rowMenu ? rowMenu(row) : [];
               const isRowSelected = selectable && effectiveSelected.has(key);
+              const rowClass = rowClassName?.(row);
+              const tone = resolveRowTone(rowClass, rowTone?.(row));
               return (
                 <Fragment key={key}>
                   <tr
-                    class={rowClassName?.(row)}
+                    class={rowClass}
+                    data-tone={tone}
                     data-expanded={expanded ? "true" : undefined}
                     data-selected={isRowSelected ? "true" : undefined}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}

@@ -7,13 +7,10 @@ import {
   IconSquare,
 } from "@shared/design-system";
 import { formatDuration } from "@shared/design-system/format";
-import {
-  formatRouteRepairTarget,
-  selectOverviewRouteRows,
-} from "../../overview-view";
+import { selectOverviewRouteRows } from "../../overview-view";
 import type { RouteId } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
-import type { MenuItem } from "../../ui/overlays";
+import { Menu, type MenuItem } from "../../ui/overlays";
 import { Section, Tag } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import { buildChannelHealthRows, type ChannelHealthRow } from "./channel-health-model";
@@ -61,7 +58,7 @@ export function ChannelHealthSection({
     {
       key: "order",
       header: "#",
-      width: "52px",
+      width: "44px",
       render: (r) => (
         <span
           class={r.isPrimary ? "ov-order primary" : !r.participating ? "ov-order off" : "ov-order"}
@@ -93,7 +90,7 @@ export function ChannelHealthSection({
     {
       key: "kind",
       header: en ? "Type" : "类型",
-      width: "100px",
+      width: "84px",
       priority: "secondary",
       render: (r) => <span class="ui-muted">{r.kindLabel}</span>,
     },
@@ -117,7 +114,6 @@ export function ChannelHealthSection({
             </span>
           );
         }
-        const repairTarget = formatRouteRepairTarget(r.id, ready);
         return (
           <span class="ov-status-cell">
             <StatusText state={r.state} label={r.statusText} title={r.tooltip} lang={uiLang} />
@@ -125,16 +121,6 @@ export function ChannelHealthSection({
               <span class="ov-status-sub" title={r.tooltip || r.detail}>
                 {r.detail}
               </span>
-            ) : null}
-            {r.state === "fault" ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                class="ov-inline-link"
-                onClick={() => onNavigate(repairTarget.route, repairTarget.subPath)}
-              >
-                {en ? "Fix" : "修复"}
-              </Button>
             ) : null}
           </span>
         );
@@ -144,13 +130,45 @@ export function ChannelHealthSection({
       key: "latency",
       header: en ? "Recent latency" : "最近耗时",
       align: "end",
-      width: "104px",
+      width: "88px",
       priority: "secondary",
       render: (r) => (
         <span class="ui-num ui-muted">
           {r.latencyMs !== null && r.latencyMs > 0 ? formatDuration(r.latencyMs, uiLang) : "—"}
         </span>
       ),
+    },
+    {
+      key: "actions",
+      header: en ? "Actions" : "操作",
+      align: "end",
+      actions: true,
+      width: "196px",
+      render: (r) => {
+        const menuItems = getRowMenu(r);
+        if (r.actions.length === 0 && menuItems.length === 0) return null;
+        return (
+          <span class="ov-row-actions">
+            {r.actions.map((act) => (
+              <Button
+                key={act.kind}
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigate(act.route, act.subPath)}
+              >
+                {act.label}
+              </Button>
+            ))}
+            {menuItems.length > 0 ? (
+              <Menu
+                label={en ? "More actions" : "更多操作"}
+                items={menuItems}
+                triggerClass="ui-icon-btn ghost sm ui-table-menu-btn"
+              />
+            ) : null}
+          </span>
+        );
+      },
     },
   ];
 
@@ -230,7 +248,6 @@ export function ChannelHealthSection({
         label={en ? "Channel health" : "渠道健康"}
         maxHeight="360px"
         fixedLayout
-        rowMenu={getRowMenu}
         rowClassName={(r) => (!r.participating ? "ov-route-row-disabled" : undefined)}
         empty={
           <span class="ui-muted">

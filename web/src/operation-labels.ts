@@ -275,7 +275,7 @@ export function formatOperationProgress(
 
   if (isQueuedOperation(op)) {
     return {
-      stepLabel: en ? "Waiting for other tasks" : "等待其它任务完成",
+      stepLabel: en ? "Waiting for other tasks" : "等待其他任务完成",
       progressText: "",
       percent: null,
       percentLabel: "",
@@ -442,7 +442,7 @@ export function formatOcrFailureMessage(
   const code = raw.split(":")[0];
   if (code === "supplement_repository_required") {
     return en
-      ? "The official download source has no matching OCR package for this device. Switch download mirror in Settings → Advanced, or check the Logs tab."
+      ? "The official download source has no matching OCR package for this device, so retrying will not help. Switch download mirror in Settings → Advanced, or check the Logs tab."
       : "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可到「设置 → 高级」换下载镜像，或在「运行日志」查看详情。";
   }
   if (code === "engine_exited") {

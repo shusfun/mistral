@@ -220,7 +220,7 @@ export function UpdateGroup({
             {updateActions.showCheckButton ? (
               <Button
                 size="sm"
-                variant="primary"
+                variant="secondary"
                 icon={<IconRefresh size={14} />}
                 disabled={updateRunning}
                 busy={store.isBusy("updates:check")}

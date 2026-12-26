@@ -52,10 +52,10 @@ test("WE2-R1: getClientSubtitle 只输出文件名，完整路径保留在 title
   assert.equal(sub.includes("\\"), false, `第二行不应含反斜杠路径: ${sub}`);
   assert.ok(sub.includes("node.exe"), `第二行应含 node.exe: ${sub}`);
   assert.ok(sub.includes("bash.exe"), `第二行应含 bash.exe: ${sub}`);
-  assert.equal(sub, "node.exe · OpenJS Foundation · 由 bash.exe 启动");
+  assert.equal(sub, "node.exe · OpenJS Foundation · 由\u00a0bash.exe\u00a0启动" /* WL 复审 C #3：不换行空格，规则变了 */);
 
   const subEn = m.getClientSubtitle(client, true);
-  assert.equal(subEn, "node.exe · OpenJS Foundation · started by bash.exe");
+  assert.equal(subEn, "node.exe · OpenJS Foundation · started by\u00a0bash.exe" /* WL 复审 C #3 */);
 
   assert.equal(
     m.getClientSubtitle({ approved_exe: "", approved_signer: "", approved_parent: "" }, false),
@@ -81,7 +81,7 @@ test("WE2-R1: 待审批行第二行只输出文件名", () => {
     false,
   );
   assert.equal(sub.includes("\\"), false, `待审批第二行不应含反斜杠路径: ${sub}`);
-  assert.equal(sub, "node.exe · OpenJS Foundation · 核对码 868830");
+  assert.equal(sub, "node.exe · OpenJS Foundation · 核对码\u00a0868830" /* WL 复审 C #3 */);
 });
 
 test("WE2-R1: 迁移授权未记录程序时整段只显示旧版授权文案且不含未签名", () => {

@@ -17,7 +17,8 @@ import { OperationProgress } from "../../components/OperationProgress";
 import { formatOperationKind } from "../../operation-labels";
 import { formatOcrSizeLabel } from "../../translate-input";
 import type { StreamSegmentItem } from "../../translate-stream";
-import type { OCRStatus, OperationItem } from "../../types";
+import type { OCRStatus, OperationItem, RouteId } from "../../types";
+import { resolveOcrEmptyActions } from "../../fault-actions";
 import { FaultBanner } from "../../ui/fault-banner";
 import { StatusText } from "../../ui/status-text";
 import {
@@ -70,6 +71,7 @@ export function ImageTranslatePane({
   onSourceTextChange,
   onRetrySegment,
   onOverlayError,
+  onNavigate,
 }: {
   hidden: boolean;
   uiLang: "zh-CN" | "en";
@@ -110,6 +112,7 @@ export function ImageTranslatePane({
   onSourceTextChange: (value: string) => void;
   onRetrySegment: (seg: StreamSegmentItem) => void;
   onOverlayError: (message: string) => void;
+  onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
   const ocrInstalling = ocrOp?.state === "running";
   const showOcrNotice = shouldShowOcrNotice({
@@ -154,6 +157,7 @@ export function ImageTranslatePane({
         onCaptureScreen={onCaptureScreen}
         onInstallOcr={onInstallOcr}
         onCancelOcr={onCancelOcr}
+        onNavigate={onNavigate}
       />
     );
   }
@@ -183,16 +187,16 @@ export function ImageTranslatePane({
                     ? `Local OCR engine required (${ocrSizeLabel}).`
                     : `识别图片中的文字需要本地 OCR 引擎（${ocrSizeLabel}）。`
               }
-              action={{
-                label: ocrInstallError
-                  ? en
-                    ? "Retry"
-                    : "重试"
-                  : en
-                    ? "Install OCR"
-                    : "安装 OCR",
-                onClick: onInstallOcr,
-              }}
+              actions={
+                ocrInstallError
+                  ? resolveOcrEmptyActions(ocrInstallError, en).map((a) => ({
+                      label: a.label,
+                      busy: a.kind === "retry" ? ocrInstallBusy : undefined,
+                      onClick: () =>
+                        a.kind === "retry" ? onInstallOcr() : a.route && onNavigate?.(a.route, a.subPath),
+                    }))
+                  : [{ label: en ? "Install OCR" : "安装 OCR", busy: ocrInstallBusy, onClick: onInstallOcr }]
+              }
             />
           )}
         </div>

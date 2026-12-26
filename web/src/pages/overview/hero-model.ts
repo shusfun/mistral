@@ -139,3 +139,40 @@ export function resolveOverviewHero(input: {
     actionLabel: en ? "Open translate" : "打开翻译",
   };
 }
+
+export interface OverviewBannerItem {
+  key: "recovered-from-backup" | "evicted-deployments";
+  tone: "attention";
+  reason: string;
+}
+
+/**
+ * 总览页顶部横幅列表。
+ * 本地引擎故障已下沉到渠道健康表本地行（含「查看日志」与「修复」），不再在顶部重复挂横幅。
+ */
+export function selectOverviewBanners(input: {
+  recoveredFromBackup?: boolean;
+  evictedDeployments?: readonly string[];
+  en: boolean;
+}): OverviewBannerItem[] {
+  const items: OverviewBannerItem[] = [];
+  if (input.recoveredFromBackup) {
+    items.push({
+      key: "recovered-from-backup",
+      tone: "attention",
+      reason: input.en
+        ? "Settings were damaged and restored from backup."
+        : "设置文件损坏，已自动从备份恢复。",
+    });
+  }
+  if (input.evictedDeployments && input.evictedDeployments.length > 0) {
+    items.push({
+      key: "evicted-deployments",
+      tone: "attention",
+      reason: input.en
+        ? `Idle deployments stopped to free memory: ${input.evictedDeployments.join(", ")}`
+        : `为腾出内存，已停止空闲实例：${input.evictedDeployments.join("、")}`,
+    });
+  }
+  return items;
+}

@@ -21,7 +21,9 @@ import { StatusText } from "../../ui/status-text";
 import {
   buildTermsFilters,
   formatGlossaryStatusText,
+  getTermsFixedColumnWidths,
   parseSelectedIds,
+  remainingSelection,
   sortGlossaryRows,
 } from "./glossary-page-view";
 
@@ -49,8 +51,8 @@ export function TermsTable({
   onAdopt: (id: number) => Promise<void>;
   onReject: (id: number) => Promise<void>;
   onDeleteSingle: (entry: GlossaryEntryView) => void;
-  onBulkAdopt: (ids: number[]) => Promise<void>;
-  onBulkReject: (ids: number[]) => Promise<void>;
+  onBulkAdopt: (ids: number[]) => Promise<number[]>;
+  onBulkReject: (ids: number[]) => Promise<number[]>;
   onAddTerm: () => void;
   onOpenImport: () => void;
 }) {
@@ -108,7 +110,9 @@ export function TermsTable({
       onRun: (keys) => {
         const ids = parseSelectedIds(keys);
         if (ids.length === 0) return;
-        void onBulkAdopt(ids).then(() => onSelectedChange(new Set()));
+        void onBulkAdopt(ids).then((failedIds) => {
+          onSelectedChange(remainingSelection(new Set(keys), failedIds));
+        });
       },
     },
     {
@@ -117,10 +121,14 @@ export function TermsTable({
       onRun: (keys) => {
         const ids = parseSelectedIds(keys);
         if (ids.length === 0) return;
-        void onBulkReject(ids).then(() => onSelectedChange(new Set()));
+        void onBulkReject(ids).then((failedIds) => {
+          onSelectedChange(remainingSelection(new Set(keys), failedIds));
+        });
       },
     },
   ];
+
+  const colWidths = getTermsFixedColumnWidths(en);
 
   const columns: Column<GlossaryEntryView>[] = [
     {
@@ -146,7 +154,7 @@ export function TermsTable({
     {
       key: "translation",
       header: en ? "Translation" : "译文",
-      width: "210px",
+      width: `${colWidths.translation}px`,
       priority: "primary",
       render: (e) => {
         const isEditing = editingId === e.id;
@@ -203,7 +211,13 @@ export function TermsTable({
             size="sm"
             variant="ghost"
             class="glp-translation-btn"
-            title={e.translation ? `${e.translation} (${en ? "click to edit" : "点击编辑"})` : undefined}
+            title={
+              e.translation
+                ? en
+                  ? `${e.translation} (click to edit)`
+                  : `${e.translation}（点击编辑）`
+                : undefined
+            }
             onClick={() => startInlineEdit(e)}
           >
             <span class="ui-truncate">{e.translation || "—"}</span>
@@ -214,14 +228,14 @@ export function TermsTable({
     {
       key: "source",
       header: en ? "Source" : "来源",
-      width: "84px",
+      width: `${colWidths.source}px`,
       priority: "secondary",
       render: (e) => <span class="ui-muted">{formatGlossarySourceLabel(e.source, en)}</span>,
     },
     {
       key: "status",
       header: en ? "Status" : "状态",
-      width: "152px",
+      width: `${colWidths.status}px`,
       priority: "secondary",
       render: (e) => {
         const st = formatGlossaryStatusText(e, en);
@@ -232,7 +246,7 @@ export function TermsTable({
       key: "actions",
       header: en ? "Actions" : "操作",
       align: "end",
-      width: "144px",
+      width: `${colWidths.actions}px`,
       render: (e) =>
         e.status === "pending" ? (
           <div class="glp-row-actions">
@@ -300,7 +314,7 @@ export function TermsTable({
       bulkActions={bulkActions}
       rowMenu={rowMenu}
       fixedLayout
-      wrapClassName="glp-table-wrap"
+      wrapClassName="glp-table-wrap glp-terms-table"
       rowClassName={(e) => (e.status === "pending" ? "glp-row-pending" : undefined)}
       search={{
         placeholder: en ? "Search source or translation" : "搜索原词或译文",

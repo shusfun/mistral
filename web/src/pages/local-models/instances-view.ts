@@ -4,9 +4,21 @@ import { extractLatestInstallOp } from "../../deployment-ops";
 import { humanizeBackend } from "../../format";
 import { formatRuntimeState, formatStage, type ManagerLocale } from "../../i18n";
 import { formatOperationStep } from "../../operation-labels";
-import type { CatalogAsset, DeploymentView, OperationItem, StatusResponse } from "../../types";
+import type { CatalogAsset, DeploymentView, DeviceInfoResponse, OperationItem, StatusResponse } from "../../types";
 import type { StatusState } from "../../ui/status-text";
 import { humanizeModelName } from "../../model-names";
+import {
+  describeInstanceFailure,
+  type InstanceFailureAction,
+} from "./instance-failure";
+
+export {
+  describeInstanceFailure,
+  type DescribeInstanceFailureOptions,
+  type FaultActionKind,
+  type InstanceFailureAction,
+  type InstanceFailureDescription,
+} from "./instance-failure";
 
 export type InstancePrimaryAction = "start" | "stop" | "abort" | "reason" | "get-model";
 
@@ -115,6 +127,7 @@ export interface InstanceStatusView {
   label: string;
   detail: string;
   needsModelLink: boolean;
+  failureAction?: InstanceFailureAction;
 }
 
 /** 计算状态列的状态文字与第二行人话说明。 */
@@ -124,12 +137,13 @@ export function instanceStatusView(
     locale: ManagerLocale;
     runtimeReady: boolean;
     hasEngine: boolean;
+    deviceInfo?: DeviceInfoResponse | null;
     prepOp?: OperationItem;
     fallbackOp?: OperationItem;
     nowMs?: number;
   },
 ): InstanceStatusView {
-  const { locale, runtimeReady, hasEngine, prepOp, fallbackOp, nowMs = Date.now() } = opts;
+  const { locale, runtimeReady, hasEngine, deviceInfo, prepOp, fallbackOp, nowMs = Date.now() } = opts;
   const uiLang = normalizeUiLang(locale);
   const en = uiLang === "en";
   const st = dep.status.state;
@@ -179,19 +193,22 @@ export function instanceStatusView(
   }
 
   if (st === "failed" || st === "cooldown") {
-    const onCpu = (dep.status.backend || dep.backend || "").toLowerCase() === "cpu";
-    const reason = dep.status.error === "engine_exited" && onCpu
-      ? en
-        ? "Engine exited: open its log from the row menu, then start it again."
-        : "引擎异常退出：可在「…」里查看日志后重新启动。"
+    const described = describeInstanceFailure(dep.status, uiLang, {
+      deviceInfo,
+      backend: dep.backend,
+    });
+    const reason = described
+      ? described.message
       : dep.status.error
         ? resolveError(dep.status.error, uiLang).message
         : formatRuntimeState(locale, st);
+    const failureAction = described?.actions.find((a) => Boolean(a.route));
     return {
       state: "fault",
       label: formatRuntimeState(locale, st),
       detail: reason,
       needsModelLink: false,
+      failureAction,
     };
   }
 

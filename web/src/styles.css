@@ -2562,15 +2562,6 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   line-height: 1.4;
 }
 
-.lm-status-detail {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .lm-instances-table .ui-table tbody td {
   height: auto;
   min-height: 44px;
@@ -2584,6 +2575,7 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 }
 
 .lm-instances-table .lm-cell-sub {
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
@@ -2609,12 +2601,16 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   white-space: nowrap;
 }
 
-.lm-inline-link {
+.lm-inline-link,
+button.lm-inline-link.sm,
+.lm-inline-link.button.sm {
   height: auto;
   min-height: 0;
-  padding: 0 2px;
+  padding: 0;
   color: var(--color-accent);
   font-size: var(--font-xs);
+  white-space: nowrap;
+  vertical-align: baseline;
 }
 
 .lm-expand-body {

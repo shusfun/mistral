@@ -7,7 +7,6 @@ import { probeErrorMessage } from "../src/pages/channels/channel-errors";
 import * as glossaryViewMod from "../src/glossary-view";
 import * as longTaskMod from "../src/long-task";
 import * as opLabelsMod from "../src/operation-labels";
-import * as overviewViewMod from "../src/overview-view";
 import * as statsViewMod from "../src/stats-view";
 import type { ClientStatsView, RouteStatsView, StatsResponse } from "../src/types";
 
@@ -403,29 +402,7 @@ test("v0212 #5: cache budget validation, overview non-segment copy & new cloud e
   assert.equal(validateBudget!(NaN).error, "invalid");
   assert.equal(validateBudget!(0).error, "range");
 
-  const ov = overviewViewMod as Record<string, unknown>;
-  const formatTodayStatsMetric = ov.formatTodayStatsMetric as
-    | ((
-        stats: { total_segments: number; total_requests?: number } | null | undefined,
-        opts: { en: boolean; curateText: string; formatNum: (n: number, en: boolean) => string; unknownText: string },
-      ) => { label: string; value: string; sub: string })
-    | undefined;
-  assert.equal(typeof formatTodayStatsMetric, "function", "formatTodayStatsMetric should be exported");
-
-  const curateOnly = formatTodayStatsMetric!(
-    { total_segments: 0, total_requests: 3 },
-    { en: false, curateText: "术语整理空闲", formatNum: (n) => String(n), unknownText: "未知" },
-  );
-  assert.equal(curateOnly.label, "今日请求");
-  assert.equal(curateOnly.value, "3 次请求");
-  assert.match(curateOnly.sub, /非翻译段落/);
-
-  const normal = formatTodayStatsMetric!(
-    { total_segments: 12, total_requests: 5 },
-    { en: false, curateText: "术语整理空闲", formatNum: (n) => String(n), unknownText: "未知" },
-  );
-  assert.equal(normal.label, "今日翻译");
-  assert.equal(normal.value, "12 段");
+  // WL 条目 16：formatTodayStatsMetric 已无调用方（总览指标改由 metrics-model.ts 生成），随函数删除其断言（功能删了）。
 
   // cloud_timeout & cloud_response_truncated registered in manager-errors
   assert.ok(ERROR_DICTIONARY.cloud_timeout?.zh && ERROR_DICTIONARY.cloud_timeout?.en);

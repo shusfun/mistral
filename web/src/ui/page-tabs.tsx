@@ -9,7 +9,7 @@ export interface PageTab<K extends string> {
   /** 计数角标；undefined 或 0 不显示。 */
   count?: number;
   /** 角标语气：fault 红、attention 橙，默认中性灰。 */
-  tone?: "fault" | "attention";
+  tone?: "fault" | "attention" | "info";
 }
 
 export function PageTabs<K extends string>({
