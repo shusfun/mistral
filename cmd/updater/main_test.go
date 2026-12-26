@@ -19,7 +19,7 @@ func TestUpdaterRejectsTamperedSidecar(t *testing.T) {
 		exeName += ".exe"
 	}
 	bin := filepath.Join(binDir, exeName)
-	build := exec.Command("go", "build", "-o", bin, ".")
+	build := exec.Command("go", "build", "-tags", "mistral_testsandbox", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build updater: %v\n%s", err, out)
 	}

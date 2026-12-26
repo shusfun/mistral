@@ -150,27 +150,145 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-func (a *App) settings(w http.ResponseWriter, r *http.Request) {
-	var v struct {
-		Theme                 *string   `json:"theme"`
-		Language              *string   `json:"language"`
-		Backend               *string   `json:"backend"`
-		Model                 *string   `json:"model"`
-		ModelVersion          *string   `json:"model_version"`
-		AutoStart             *bool     `json:"auto_start"`
-		IdleMinutes           *int      `json:"idle_minutes"`
-		Mirrors               *[]string `json:"mirrors"`
-		AllowedExtensions     *[]string `json:"allowed_extensions"`
-		MaxRunningDeployments *int      `json:"max_running_deployments"`
-		ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
-		CacheFallbackAny      *bool     `json:"cache_fallback_any"`
-		DefaultTargetLang     *string   `json:"default_target_lang"`
-		ProtectedTerms        *[]string `json:"protected_terms"`
-		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
-		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
-		LaunchAtLogin         *bool     `json:"launch_at_login"`
-		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
+type settingsPatch struct {
+	Theme                 *string   `json:"theme"`
+	Language              *string   `json:"language"`
+	Backend               *string   `json:"backend"`
+	Model                 *string   `json:"model"`
+	ModelVersion          *string   `json:"model_version"`
+	AutoStart             *bool     `json:"auto_start"`
+	IdleMinutes           *int      `json:"idle_minutes"`
+	Mirrors               *[]string `json:"mirrors"`
+	AllowedExtensions     *[]string `json:"allowed_extensions"`
+	MaxRunningDeployments *int      `json:"max_running_deployments"`
+	ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
+	CacheFallbackAny      *bool     `json:"cache_fallback_any"`
+	DefaultTargetLang     *string   `json:"default_target_lang"`
+	ProtectedTerms        *[]string `json:"protected_terms"`
+	CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
+	ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
+	LaunchAtLogin         *bool     `json:"launch_at_login"`
+	CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
+}
+
+type settingsApplyOpts struct {
+	resetWhenStopped        bool
+	clearLaunchAtLoginIfSet bool
+}
+
+func (a *App) applySettings(v settingsPatch, opts settingsApplyOpts) (int, string, Config) {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.mu.Lock()
+	if !opts.resetWhenStopped && a.engine != nil && (v.Backend != nil && *v.Backend != a.config.Backend || v.Model != nil && *v.Model != a.config.Model || v.ModelVersion != nil && *v.ModelVersion != a.config.ModelVersion) {
+		a.mu.Unlock()
+		return 409, "stop_before_switch", Config{}
 	}
+	resetCD := false
+	if v.Model != nil {
+		version := ""
+		if v.ModelVersion != nil {
+			version = *v.ModelVersion
+		}
+		selected, ok := a.modelLocked(*v.Model, version)
+		if !ok {
+			a.mu.Unlock()
+			return 400, "model_not_installed", Config{}
+		}
+		a.selectModelLocked(selected)
+		resetCD = true
+	}
+	if v.Theme != nil {
+		a.config.Theme = *v.Theme
+	}
+	if v.Language != nil {
+		a.config.Language = *v.Language
+	}
+	if v.Backend != nil && (!opts.resetWhenStopped || a.engine == nil) {
+		a.config.Backend = *v.Backend
+		a.state.DegradedCPU = false
+		resetCD = true
+	}
+	if v.AutoStart != nil {
+		a.config.AutoStart = *v.AutoStart
+	}
+	if v.IdleMinutes != nil {
+		a.config.IdleMinutes = *v.IdleMinutes
+	}
+	if v.Mirrors != nil {
+		a.config.Mirrors = *v.Mirrors
+	}
+	if v.AllowedExtensions != nil {
+		a.config.AllowedExtensions = *v.AllowedExtensions
+	}
+	if v.MaxRunningDeployments != nil {
+		a.config.MaxRunningDeployments = *v.MaxRunningDeployments
+	}
+	if v.ColdStartFastlane != nil {
+		a.config.ColdStartFastlane = *v.ColdStartFastlane
+	}
+	if v.CacheFallbackAny != nil {
+		a.config.CacheFallbackAny = *v.CacheFallbackAny
+	}
+	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
+		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
+	}
+	if v.ProtectedTerms != nil {
+		a.config.ProtectedTerms = cleanProtectedTerms(*v.ProtectedTerms)
+	}
+	var updatedBudget int64
+	if v.CacheBudgetBytes != nil {
+		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
+		updatedBudget = *v.CacheBudgetBytes
+	}
+	if v.ScreenshotHotkey != nil {
+		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
+	}
+	launchTarget := v.LaunchAtLogin
+	if launchTarget == nil && opts.clearLaunchAtLoginIfSet && a.config.LaunchAtLogin {
+		f := false
+		launchTarget = &f
+	}
+	if launchTarget != nil {
+		if err := setLaunchAtLogin(*launchTarget); err != nil {
+			a.mu.Unlock()
+			return 500, err.Error(), Config{}
+		}
+		a.config.LaunchAtLogin = *launchTarget
+	}
+	if v.CloudImageConfirmed != nil {
+		a.config.CloudImageConfirmed = *v.CloudImageConfirmed
+	}
+	c := a.config
+	c.Token = ""
+	c.Channels = nil
+	a.mu.Unlock()
+	if resetCD {
+		a.resetCooldown()
+	}
+	if updatedBudget > 0 {
+		if st := a.root().ensureTranslationStore(); st != nil {
+			st.SetBudgetBytes(updatedBudget)
+			a.root().invalidateStoreStatusCache()
+		}
+	}
+	if err := a.save(); err != nil {
+		return 500, "settings_write_failed", Config{}
+	}
+	if v.Language != nil {
+		a.mu.Lock()
+		desktop := a.desktop
+		a.mu.Unlock()
+		if desktop != nil {
+			desktop.RefreshMenus()
+		}
+	}
+	a.root().notifyEventSubscribers()
+	return 0, "", c
+}
+
+func (a *App) settings(w http.ResponseWriter, r *http.Request) {
+	var v settingsPatch
 	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
 		fail(w, status, code)
 		return
@@ -212,109 +330,10 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	a.lifecycle.Lock()
-	defer a.lifecycle.Unlock()
-	a.mu.Lock()
-	if a.engine != nil && (v.Backend != nil && *v.Backend != a.config.Backend || v.Model != nil && *v.Model != a.config.Model || v.ModelVersion != nil && *v.ModelVersion != a.config.ModelVersion) {
-		a.mu.Unlock()
-		fail(w, 409, "stop_before_switch")
+	if status, code, _ := a.applySettings(v, settingsApplyOpts{}); status != 0 {
+		fail(w, status, code)
 		return
 	}
-	resetCD := false
-	if v.Model != nil {
-		version := ""
-		if v.ModelVersion != nil {
-			version = *v.ModelVersion
-		}
-		selected, ok := a.modelLocked(*v.Model, version)
-		if !ok {
-			a.mu.Unlock()
-			fail(w, 400, "model_not_installed")
-			return
-		}
-		a.selectModelLocked(selected)
-		resetCD = true
-	}
-	if v.Theme != nil {
-		a.config.Theme = *v.Theme
-	}
-	if v.Language != nil {
-		a.config.Language = *v.Language
-	}
-	if v.Backend != nil {
-		a.config.Backend = *v.Backend
-		a.state.DegradedCPU = false
-		resetCD = true
-	}
-	if v.AutoStart != nil {
-		a.config.AutoStart = *v.AutoStart
-	}
-	if v.IdleMinutes != nil {
-		a.config.IdleMinutes = *v.IdleMinutes
-	}
-	if v.Mirrors != nil {
-		a.config.Mirrors = *v.Mirrors
-	}
-	if v.AllowedExtensions != nil {
-		a.config.AllowedExtensions = *v.AllowedExtensions
-	}
-	if v.MaxRunningDeployments != nil {
-		a.config.MaxRunningDeployments = *v.MaxRunningDeployments
-	}
-	if v.ColdStartFastlane != nil {
-		a.config.ColdStartFastlane = *v.ColdStartFastlane
-	}
-	if v.CacheFallbackAny != nil {
-		a.config.CacheFallbackAny = *v.CacheFallbackAny
-	}
-	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
-		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
-	}
-	if v.ProtectedTerms != nil {
-		a.config.ProtectedTerms = cleanProtectedTerms(*v.ProtectedTerms)
-	}
-	var updatedBudget int64
-	if v.CacheBudgetBytes != nil {
-		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
-		updatedBudget = *v.CacheBudgetBytes
-	}
-	if v.ScreenshotHotkey != nil {
-		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
-	}
-	if v.LaunchAtLogin != nil {
-		if err := setLaunchAtLogin(*v.LaunchAtLogin); err != nil {
-			a.mu.Unlock()
-			fail(w, 500, err.Error())
-			return
-		}
-		a.config.LaunchAtLogin = *v.LaunchAtLogin
-	}
-	if v.CloudImageConfirmed != nil {
-		a.config.CloudImageConfirmed = *v.CloudImageConfirmed
-	}
-	a.mu.Unlock()
-	if resetCD {
-		a.resetCooldown()
-	}
-	if updatedBudget > 0 {
-		if st := a.root().ensureTranslationStore(); st != nil {
-			st.SetBudgetBytes(updatedBudget)
-			a.root().invalidateStoreStatusCache()
-		}
-	}
-	if err := a.save(); err != nil {
-		fail(w, 500, "settings_write_failed")
-		return
-	}
-	if v.Language != nil {
-		a.mu.Lock()
-		desktop := a.desktop
-		a.mu.Unlock()
-		if desktop != nil {
-			desktop.RefreshMenus()
-		}
-	}
-	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 
@@ -345,51 +364,39 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 	if pluginMode {
 		defaultIdle = pluginDefaultIdleMinutes
 	}
-	a.lifecycle.Lock()
-	defer a.lifecycle.Unlock()
-	a.mu.Lock()
-	resetCD := false
-	if a.engine == nil {
-		a.config.Backend = "auto"
-		a.state.DegradedCPU = false
-		resetCD = true
+	theme := "system"
+	backend := "auto"
+	autoStart := true
+	var mirrors []string
+	maxRunning := 0
+	fastlane := true
+	fallbackAny := true
+	defaultLang := "zh-CN"
+	defaultBudget := int64(store.DefaultModelBudgetBytes)
+	hotkey := ""
+	cloudConfirmed := false
+	patch := settingsPatch{
+		Theme:                 &theme,
+		Backend:               &backend,
+		AutoStart:             &autoStart,
+		IdleMinutes:           &defaultIdle,
+		Mirrors:               &mirrors,
+		MaxRunningDeployments: &maxRunning,
+		ColdStartFastlane:     &fastlane,
+		CacheFallbackAny:      &fallbackAny,
+		DefaultTargetLang:     &defaultLang,
+		CacheBudgetBytes:      &defaultBudget,
+		ScreenshotHotkey:      &hotkey,
+		CloudImageConfirmed:   &cloudConfirmed,
 	}
-	a.config.Theme = "system"
-	a.config.AutoStart = true
-	a.config.IdleMinutes = defaultIdle
-	a.config.Mirrors = nil
-	a.config.MaxRunningDeployments = 0
-	a.config.ColdStartFastlane = true
-	a.config.CacheFallbackAny = true
-	a.config.DefaultTargetLang = "zh-CN"
-	a.config.CacheBudgetBytes = store.DefaultModelBudgetBytes
-	a.config.ScreenshotHotkey = ""
-	a.config.CloudImageConfirmed = false
-	if !pluginMode && a.config.LaunchAtLogin {
-		if err := setLaunchAtLogin(false); err != nil {
-			a.mu.Unlock()
-			fail(w, 500, err.Error())
-			return
-		}
-		a.config.LaunchAtLogin = false
-	}
-	c := a.config
-	c.Token = ""
-	c.Channels = nil
-	a.mu.Unlock()
-
-	if resetCD {
-		a.resetCooldown()
-	}
-	if st := a.root().ensureTranslationStore(); st != nil {
-		st.SetBudgetBytes(store.DefaultModelBudgetBytes)
-		a.root().invalidateStoreStatusCache()
-	}
-	if err := a.save(); err != nil {
-		fail(w, 500, "settings_write_failed")
+	status, code, c := a.applySettings(patch, settingsApplyOpts{
+		resetWhenStopped:        true,
+		clearLaunchAtLoginIfSet: !pluginMode,
+	})
+	if status != 0 {
+		fail(w, status, code)
 		return
 	}
-	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"settings": c})
 }
 
