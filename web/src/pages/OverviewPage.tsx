@@ -23,8 +23,10 @@ import { pickDeploymentFallbackOp } from "../deployment-ops";
 import { resolveTaskTriggerError } from "../long-task";
 import { formatOperationKind } from "../operation-labels";
 import {
+  formatBackendDecisionNote,
   hasActiveRouteCooldown,
   readRecentCollapsed,
+  resolveRuntimeFaultReason,
   writeRecentCollapsed,
 } from "../overview-view";
 import type {
@@ -228,6 +230,7 @@ export function OverviewPage({
     now,
     en,
   });
+  const backendDecisionNote = formatBackendDecisionNote(data.backend_decision, en);
 
   const routeRows: RouteRowLike[] = routeOrder
     .map((id): RouteRowLike | null => {
@@ -309,7 +312,7 @@ export function OverviewPage({
       {st.error && ready ? (
         <FaultBanner
           tone={isCooldown ? "attention" : "fault"}
-          reason={resolveError(st.error, uiLang).message}
+          reason={resolveRuntimeFaultReason(st, (code) => resolveError(code, uiLang).message)}
           action={
             (isFailed || isCooldown) && data.selected_backend !== "cpu"
               ? {
@@ -321,7 +324,7 @@ export function OverviewPage({
         />
       ) : null}
 
-      <HeroSection hero={hero} uiLang={uiLang} onNavigate={onNavigate} />
+      <HeroSection hero={hero} note={backendDecisionNote} uiLang={uiLang} onNavigate={onNavigate} />
 
       <MetricsStrip live={live} todayStats={todayStats} uiLang={uiLang} />
 

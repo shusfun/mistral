@@ -1,4 +1,5 @@
 import {
+  Badge,
   Button,
   IconDownload,
   IconRefresh,
@@ -19,7 +20,7 @@ import { formatOperationKind } from "../../operation-labels";
 import type { OperationItem, StatusResponse } from "../../types";
 import { formatVersionLabel, parseUpdateCheck, type UpdateCheckView } from "../../update-check";
 import { FaultBanner } from "../../ui/fault-banner";
-import { formatLastCheckText, type SettingsItemId } from "./model";
+import { deriveUpdateGroupActions, formatLastCheckText, type SettingsItemId } from "./model";
 
 export function UpdateGroup({
   data,
@@ -47,6 +48,7 @@ export function UpdateGroup({
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
+  const pluginMode = Boolean(data.plugin_mode);
 
   const currentVersionLabel = formatVersionLabel(data.version) || (en ? "Unknown" : "未知");
   const updateRunning = updateCard.kind === "running";
@@ -62,6 +64,12 @@ export function UpdateGroup({
     updateCard.kind === "already_current"
       ? ""
       : (freshCheck?.result.manifest?.notes || freshCheck?.result.notes || "").trim();
+  const updateActions = deriveUpdateGroupActions({
+    pluginMode,
+    hasAvailableUpdate: Boolean(availableLabel),
+    updatePendingRestart,
+    en,
+  });
 
   const handleCancelOperation = (op: OperationItem) =>
     runTracked({ key: `op:cancel:${op.id}`, scope: "updates-check", lang: uiLang }, async () => {
@@ -187,36 +195,42 @@ export function UpdateGroup({
     <SettingGroup
       title={en ? "Updates" : "更新"}
       actions={
-        <div class="st-update-actions">
-          {availableLabel && !updatePendingRestart ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<IconDownload size={14} />}
-              disabled={updateRunning}
-              busy={store.isBusy("updates:install")}
-              onClick={() => void handleInstallUpdate(false)}
-            >
-              {updateRunning
-                ? en
-                  ? "Updating…"
-                  : "正在更新…"
-                : en
-                  ? `Update to ${availableLabel}`
-                  : `立即更新到 ${availableLabel}`}
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<IconRefresh size={14} />}
-            disabled={updateRunning}
-            busy={store.isBusy("updates:check")}
-            onClick={() => void handleCheckUpdate()}
-          >
-            {en ? "Check for updates" : "检查更新"}
-          </Button>
-        </div>
+        updateActions.managedLabel ? (
+          <Badge tone="neutral">{updateActions.managedLabel}</Badge>
+        ) : (
+          <div class="st-update-actions">
+            {updateActions.showInstallButton ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<IconDownload size={14} />}
+                disabled={updateRunning}
+                busy={store.isBusy("updates:install")}
+                onClick={() => void handleInstallUpdate(false)}
+              >
+                {updateRunning
+                  ? en
+                    ? "Updating…"
+                    : "正在更新…"
+                  : en
+                    ? `Update to ${availableLabel}`
+                    : `立即更新到 ${availableLabel}`}
+              </Button>
+            ) : null}
+            {updateActions.showCheckButton ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<IconRefresh size={14} />}
+                disabled={updateRunning}
+                busy={store.isBusy("updates:check")}
+                onClick={() => void handleCheckUpdate()}
+              >
+                {en ? "Check for updates" : "检查更新"}
+              </Button>
+            ) : null}
+          </div>
+        )
       }
     >
       {updateError ? (
@@ -272,7 +286,7 @@ export function UpdateGroup({
             kindLabel={formatOperationKind("update", uiLang)}
             lang={uiLang}
             busyRetry={store.isBusy("updates:restart")}
-            onRestart={() => void handleRestartUpdate(false)}
+            onRestart={pluginMode ? undefined : () => void handleRestartUpdate(false)}
             restartLabel={
               en ? "Restart to finish update" : "立即重启以完成更新"
             }
@@ -289,7 +303,7 @@ export function UpdateGroup({
               store.isBusy("updates:restart")
             }
             onRetry={
-              updateCard.retryable
+              !pluginMode && updateCard.retryable
                 ? () => void handleInstallUpdate(false)
                 : undefined
             }

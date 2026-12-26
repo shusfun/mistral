@@ -412,3 +412,23 @@ export function formatRouteRepairTarget(
   }
   return { route: "channels", subPath: `edit:${routeId}` };
 }
+
+/** 运行时故障横幅原因：优先使用服务端人话摘要 `last_failure.summary`，否则回退到错误码映射文案。 */
+export function resolveRuntimeFaultReason(
+  status: { error?: string; last_failure?: { summary?: string } | null },
+  resolveErrorMessage: (code: string) => string,
+): string {
+  const summary = status.last_failure?.summary?.trim();
+  if (summary) return summary;
+  return status.error ? resolveErrorMessage(status.error) : "";
+}
+
+/** 后端自动选择理由次要说明：仅在 reason 有值时返回；服务端只给中文，英文界面亦原样保留 reason。 */
+export function formatBackendDecisionNote(
+  decision: { reason?: string } | null | undefined,
+  en: boolean,
+): string | null {
+  const reason = decision?.reason?.trim();
+  if (!reason) return null;
+  return en ? `Backend: ${reason}` : `后端选择：${reason}`;
+}

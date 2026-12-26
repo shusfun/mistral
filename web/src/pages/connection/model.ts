@@ -78,6 +78,9 @@ export function isExtensionOutdated(
   return compareVersions(v, b) < 0;
 }
 
+/** 插件模式下扩展目录由宿主托管，隐藏「打开目录」动作。 */
+export function canOpenExtensionDir(opts?: { pluginMode?: boolean }): boolean { return !opts?.pluginMode; }
+
 export function clientTypeText(type: string | undefined, en: boolean): string {
   return type === "t3_powertools"
     ? "T3 PowerTools"
