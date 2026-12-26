@@ -126,9 +126,18 @@ export function SettingsPage({
   const scrollToGroup = (groupId: SettingsGroupId) => {
     setActiveGroup(groupId);
     const el = document.getElementById(`settings-group-${groupId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!el) return;
+    const behavior: ScrollBehavior =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth";
+    const scroller = el.closest(".mg-main-scroll");
+    if (searchResult.groups[0] === groupId && scroller) {
+      scroller.scrollTo({ top: 0, behavior });
+      return;
     }
+    el.scrollIntoView({ behavior, block: "start" });
   };
 
   useEffect(() => {
@@ -172,35 +181,36 @@ export function SettingsPage({
         }
       />
 
-      <div class="st-search-bar">
-        <SearchInput
-          value={searchQuery}
-          onValueInput={setSearchQuery}
-          placeholder={en ? "Search settings…" : "搜索设置"}
-          en={en}
-        />
-      </div>
-
       <div class="st-layout">
-        <nav class="st-nav" aria-label={en ? "Settings groups" : "设置分组"}>
-          {SETTINGS_GROUPS.map((group) => {
-            const matched = visibleGroups.has(group.id);
-            const isActive = activeGroup === group.id;
-            return (
-              <Button
-                key={group.id}
-                size="sm"
-                variant="ghost"
-                class="st-nav-item"
-                disabled={searchResult.isFiltering && !matched}
-                aria-current={isActive ? "true" : undefined}
-                onClick={() => scrollToGroup(group.id)}
-              >
-                {en ? group.labelEn : group.labelZh}
-              </Button>
-            );
-          })}
-        </nav>
+        <div class="st-nav">
+          <div class="st-search-bar">
+            <SearchInput
+              value={searchQuery}
+              onValueInput={setSearchQuery}
+              placeholder={en ? "Search settings…" : "搜索设置"}
+              en={en}
+            />
+          </div>
+          <nav class="st-nav-list" aria-label={en ? "Settings groups" : "设置分组"}>
+            {SETTINGS_GROUPS.map((group) => {
+              const matched = visibleGroups.has(group.id);
+              const isActive = activeGroup === group.id;
+              return (
+                <Button
+                  key={group.id}
+                  size="sm"
+                  variant="ghost"
+                  class="st-nav-item"
+                  disabled={searchResult.isFiltering && !matched}
+                  aria-current={isActive ? "true" : undefined}
+                  onClick={() => scrollToGroup(group.id)}
+                >
+                  {en ? group.labelEn : group.labelZh}
+                </Button>
+              );
+            })}
+          </nav>
+        </div>
 
         <div class="st-content">
           {searchResult.isFiltering && searchResult.groups.length === 0 ? (

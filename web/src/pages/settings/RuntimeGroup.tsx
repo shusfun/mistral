@@ -118,46 +118,46 @@ export function RuntimeGroup({
       {visibleItems.has("idle_minutes") ? (
         <SettingRow
           title={en ? "Stop idle models after" : "空闲多久后自动停止"}
+          description={
+            idleNeverStops ? (
+              <Tag tone="muted">{en ? "Keep loaded" : "不自动停止"}</Tag>
+            ) : en ? (
+              "Frees VRAM when stopped"
+            ) : (
+              "停止后释放显存"
+            )
+          }
           error={idleSave.error}
         >
           <div class="st-row-control-wrap">
             <SavedHint token={idleSave.hintToken} lang={uiLang} />
-            <div class="st-unit-stepper-wrap">
-              <div
-                class="st-unit-stepper"
-                onFocusOut={(e) => {
-                  const nextTarget = e.relatedTarget as Node | null;
-                  if (nextTarget && e.currentTarget.contains(nextTarget)) return;
+            <div
+              class="st-unit-stepper"
+              onFocusOut={(e) => {
+                const nextTarget = e.relatedTarget as Node | null;
+                if (nextTarget && e.currentTarget.contains(nextTarget)) return;
+                commitIdleMinutes();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
                   commitIdleMinutes();
+                }
+              }}
+            >
+              <NumberStepper
+                en={en}
+                name={en ? "Idle auto-stop" : "空闲自动停止"}
+                unit={en ? "min" : "分钟"}
+                min={0}
+                max={1440}
+                value={idleRaw}
+                disabled={idleSave.saving}
+                onValueInput={(v) => {
+                  setIdleRaw(v);
+                  idleSave.clearError();
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitIdleMinutes();
-                  }
-                }}
-              >
-                <NumberStepper
-                  en={en}
-                  name={en ? "Idle auto-stop" : "空闲自动停止"}
-                  unit={en ? "min" : "分钟"}
-                  min={0}
-                  max={1440}
-                  value={idleRaw}
-                  disabled={idleSave.saving}
-                  onValueInput={(v) => {
-                    setIdleRaw(v);
-                    idleSave.clearError();
-                  }}
-                />
-              </div>
-              {idleNeverStops ? (
-                <Tag tone="muted">{en ? "Keep loaded" : "不自动停止"}</Tag>
-              ) : (
-                <span class="st-side-note">
-                  {en ? "Frees VRAM when stopped" : "停止后释放显存"}
-                </span>
-              )}
+              />
             </div>
           </div>
         </SettingRow>
