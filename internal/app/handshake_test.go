@@ -245,13 +245,13 @@ func TestHandshakeHelpersAndWiringGuard(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
 	req.Header.Set(headerClientType, " t3_powertools ")
 	req.Header.Set(headerClientVersion, " 2.0.0 ")
-	ct, cv, ver, explicit := clientHandshakeFromRequest(req)
+	ct, cv, ver, explicit, _ := clientHandshakeFromRequest(req)
 	if ct != "t3_powertools" || cv != "2.0.0" || ver != 1 || explicit {
 		t.Fatalf("unexpected default clientHandshakeFromRequest: %q %q %d %v", ct, cv, ver, explicit)
 	}
 
 	req.Header.Set(headerClientAPIVersion, "3")
-	_, _, ver, explicit = clientHandshakeFromRequest(req)
+	_, _, ver, explicit, _ = clientHandshakeFromRequest(req)
 	if ver != 3 || !explicit {
 		t.Fatalf("expected ver=3 explicit=true, got %d %v", ver, explicit)
 	}

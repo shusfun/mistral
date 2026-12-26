@@ -162,7 +162,7 @@ func (a *App) Handler() http.Handler {
 	a.registerExtensionAndOCRRoutes(mux)
 	a.registerModelAndRuntimeRoutes(mux)
 	mux.HandleFunc("/", a.auth(a.routeProxy))
-	return a.handshakeMiddleware(a.wrapMiddleware(mux))
+	return a.handshakeMiddleware(a.wrapMiddleware(a.clientAPIGate(mux)))
 }
 
 func (a *App) registerCoreRoutes(mux *http.ServeMux) {
