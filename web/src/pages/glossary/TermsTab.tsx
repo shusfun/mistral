@@ -3,6 +3,7 @@ import {
   Button,
   Dialog,
   IconCheck,
+  IconTrash,
   Switch,
   TextInput,
   confirmAction,
@@ -31,6 +32,8 @@ import {
   countVisibleGlossaryRows,
   formatGlossaryExportCsv,
   formatGlossaryExportJson,
+  parseSelectedIds,
+  targetLangLabel,
 } from "./glossary-page-view";
 
 function downloadTextFile(content: string, filename: string, mime: string) {
@@ -73,12 +76,15 @@ export function TermsTab({
   const [newKeep, setNewKeep] = useState(false);
   const [addError, setAddError] = useState<{ en?: string; translation?: string }>({});
 
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [singleDel, setSingleDel] = useState<GlossaryEntryView | null>(null);
   const [bulkDelIds, setBulkDelIds] = useState<number[] | null>(null);
   const [rejectAllOpen, setRejectAllOpen] = useState(false);
 
   const entries = resp?.entries || [];
   const stats = useMemo(() => countVisibleGlossaryRows(entries), [entries]);
+  const selectedIds = useMemo(() => parseSelectedIds(selected), [selected]);
+  const langLabel = targetLangLabel(targetLang, uiLang);
   const limit = resp?.limit ?? 2000;
   const curateRunning = curateOp?.state === "running";
 
@@ -193,6 +199,7 @@ export function TermsTab({
     await runTracked({ key: "glossary:bulk-del", scope: "glossary", lang: uiLang }, async () => {
       await Promise.all(ids.map((id) => api("/api/v1/glossary/delete", { id })));
       setBulkDelIds(null);
+      setSelected(new Set());
       await Promise.all([onReload(), onRefreshStatus()]);
       toast(en ? `Deleted ${ids.length} term(s).` : `已删除 ${ids.length} 条术语。`, "info", {
         dedupeKey: "glossary:action",
@@ -326,6 +333,20 @@ export function TermsTab({
       disabled: stats.pending <= 0 || store.isBusy("glossary:adopt-all"),
       onSelect: () => void handleAdoptAll(),
     },
+    ...(selectedIds.length > 0
+      ? [
+          {
+            key: "delete-selected",
+            label: en
+              ? `Delete selected (${selectedIds.length})`
+              : `删除已选 ${selectedIds.length} 项`,
+            icon: <IconTrash size={14} />,
+            danger: true,
+            disabled: store.isBusy("glossary:bulk-del"),
+            onSelect: () => setBulkDelIds(selectedIds),
+          },
+        ]
+      : []),
     {
       key: "reject-all",
       label: en ? `Reject all pending (${stats.pending})` : `驳回全部待确认（${stats.pending}）`,
@@ -357,8 +378,8 @@ export function TermsTab({
         title={en ? "Terms" : "术语表"}
         description={
           en
-            ? `Current ${targetLang}: ${stats.total} / limit ${limit}`
-            : `当前 ${targetLang} 共 ${stats.total} / 上限 ${limit} 条`
+            ? `${langLabel} · ${stats.total} terms (limit ${limit})`
+            : `${langLabel} · 共 ${stats.total} 条（上限 ${limit}）`
         }
         actions={<Menu label={en ? "More glossary actions" : "更多术语操作"} items={menuItems} />}
         flush
@@ -369,6 +390,8 @@ export function TermsTab({
           <TermsTable
             entries={entries}
             uiLang={uiLang}
+            selected={selected}
+            onSelectedChange={setSelected}
             onSaveInline={handleSaveInline}
             onToggleKeep={handleToggleKeep}
             onAdopt={handleAdopt}
@@ -376,7 +399,6 @@ export function TermsTab({
             onDeleteSingle={(e) => setSingleDel(e)}
             onBulkAdopt={handleBulkAdopt}
             onBulkReject={handleBulkReject}
-            onBulkDelete={(ids) => setBulkDelIds(ids)}
             onAddTerm={() => onAddOpenChange(true)}
             onOpenImport={() => setImportOpen(true)}
           />

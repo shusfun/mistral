@@ -98,7 +98,7 @@ export function ProtectedTermsSection({
       description={
         en
           ? `Applies to all target languages (case-sensitive). ${currentTerms.length} / ${resolvedLimits.max_items} terms · max ${resolvedLimits.max_bytes} bytes each.`
-          : `对所有目标语言生效，区分大小写，原样保留不翻译。当前 ${currentTerms.length} / ${resolvedLimits.max_items} 个 · 单个上限 ${resolvedLimits.max_bytes} 字节。`
+          : `对所有目标语言生效，区分大小写，原样保留不翻译。当前 ${currentTerms.length} / ${resolvedLimits.max_items} 个 · 单个不超过 ${resolvedLimits.max_bytes} 字节（约 ${Math.floor(resolvedLimits.max_bytes / 3)} 个汉字）。`
       }
       actions={<SavedHint token={savedToken} lang={uiLang} />}
     >

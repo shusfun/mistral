@@ -161,7 +161,7 @@ export function RevisionsTab({
             ? `Highest priority override. ${totalCount} revision(s) total.`
             : `最高优先级覆盖译文。共 ${totalCount} 条。`
         }
-        actions={<Menu label={en ? "More revision actions" : "更多修订操作"} items={sectionMenu} />}
+        actions={totalCount > 0 ? <Menu label={en ? "More revision actions" : "更多修订操作"} items={sectionMenu} /> : undefined}
         flush
       >
         <DataTable
@@ -191,7 +191,7 @@ export function RevisionsTab({
             >
               {en
                 ? 'Revisions saved from "Fix this translation" in the browser extension appear here.'
-                : "网页里右键『修正此译文』保存的修订会显示在这里"}
+                : "网页里右键「修正此译文」保存的修订会显示在这里"}
             </EmptyState>
           }
         />

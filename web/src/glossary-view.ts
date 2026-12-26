@@ -254,7 +254,7 @@ export function formatGlossarySourceLabel(
     case "auto":
       return en ? "Auto" : "自动";
     case "seed":
-      return en ? "Seed" : "种子";
+      return en ? "Imported" : "导入";
   }
 }
 

@@ -77,6 +77,7 @@ test("sortGlossaryRows puts pending first and excludes rejected while keeping re
     keepOriginal: 0,
     manual: 2,
     auto: 1,
+    seed: 1,
     autoActive: 0,
   });
 });
@@ -88,7 +89,7 @@ test("formatGlossaryStatusText maps active -> ok and pending -> attention with p
   });
   assert.deepEqual(formatGlossaryStatusText({ status: "pending", confidence: 0.86 }, false), {
     state: "attention",
-    label: "待确认 · 把握 86%",
+    label: "待确认 · AI 把握 86%",
   });
 });
 
