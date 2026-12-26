@@ -286,11 +286,27 @@ export interface LiveStoreCache {
   hits: number;
 }
 
+/** 契约 B 补充：近 60 分钟滚动窗口（按分钟桶）。 */
+export interface LiveWindowCounts {
+  segments: number;
+  successes: number;
+  failures: number;
+  cache_hits: number;
+}
+
+/** 契约 B 补充：自本次启动起（仅内存）。命中率 = cache_hits / segments。 */
+export interface LiveSinceStart extends LiveWindowCounts {
+  started_at: string;
+}
+
 export interface LiveSnapshot {
   stats_version: number;
   primary_route: PrimaryRoute;
   route_health: Record<string, RouteHealth>;
   window_1m: LiveWindow1m;
+  /** 旧后端没有该字段时为 undefined，界面显示「暂无」。 */
+  since_start?: LiveSinceStart;
+  window_1h?: LiveWindowCounts;
   recent_segments: LiveRecentSegment[];
   curate_running: boolean;
   inflight_unique: number;
