@@ -1,7 +1,6 @@
 import { useState } from "preact/hooks";
 import {
   Button,
-  Disclosure,
   FeedbackBanner,
   IconDownload,
   IconRefresh,
@@ -14,7 +13,7 @@ import {
 import { api } from "../../api";
 import { OperationProgress } from "../../components/OperationProgress";
 import { extractLatestInstallOp } from "../../deployment-ops";
-import { humanizeBackend, humanizePlatform } from "../../format";
+import { humanizePlatform } from "../../format";
 import { toUiLang, type ManagerLocale } from "../../i18n";
 import { resolveTaskTriggerError } from "../../long-task";
 import { formatOperationKind } from "../../operation-labels";
@@ -33,11 +32,12 @@ import { IconRotateLeft } from "./local-icons";
 import type { useLocalAssets } from "./assets-cache";
 import {
   accelBadge,
+  actualBackendLabel,
   formatCpuMemoryLine,
   formatGpuSummaryLine,
   formatSystemNotesLine,
   getAccelSegmentedOptions,
-  runtimeInstallFailureView,
+  runtimeFailureView,
   type DeviceDetectState,
 } from "./device-view";
 
@@ -74,12 +74,7 @@ export function RuntimeTab({
   const systemNotes = formatSystemNotesLine(deviceInfo, uiLang);
   const engineInstallOp = extractLatestInstallOp(data.operations, "engine");
   const engineDownloading = engineInstallOp?.state === "running";
-  const failureView = runtimeInstallFailureView(
-    engineInstallOp,
-    data.platform,
-    assets.backend || data.settings.backend,
-    uiLang,
-  );
+  const failureView = runtimeFailureView(engineInstallOp, data.settings, uiLang);
   const engineInstalled = Boolean(data.settings.engine);
   const segOptions = getAccelSegmentedOptions(locale, osKey);
   const currentBackend = data.settings.backend || "auto";
@@ -115,7 +110,7 @@ export function RuntimeTab({
     );
   };
 
-  const handleInstallEngine = (backendOverride?: string) =>
+  const handleInstallEngine = (backendOverride?: string, idOverride?: string) =>
     runTracked(
       { key: "runtime:install-engine", scope: "runtime", lang: uiLang },
       async () => {
@@ -123,7 +118,7 @@ export function RuntimeTab({
           feedbackStore.clearBanner("runtime");
           await api("/api/v1/assets/install", {
             kind: "engine",
-            id: backendOverride === "cpu" ? "" : assets.engineAsset?.id || "",
+            id: idOverride ?? assets.engineAsset?.id ?? "",
             backend: backendOverride || assets.backend || currentBackend,
           });
           await onRefresh();
@@ -234,8 +229,8 @@ export function RuntimeTab({
             </span>
             <span class="lm-cell-sub">
               {en
-                ? `Active: ${humanizeBackend(currentBackend, data.selected_backend, uiLang)}`
-                : `当前实际：${humanizeBackend(currentBackend, data.selected_backend, uiLang)}`}
+                ? `Active: ${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`
+                : `当前实际：${actualBackendLabel(currentBackend, data.selected_backend, deviceInfo, deviceDetectState, uiLang)}`}
             </span>
           </div>
           <div class="lm-inline-row">
@@ -333,35 +328,33 @@ export function RuntimeTab({
           <div class="lm-inline-banner">
             <FaultBanner
               reason={failureView.reason}
-              impact={failureView.impact}
-              action={
-                failureView.canFallbackCpu
-                  ? {
-                      label: en ? "Install CPU version instead" : "改用 CPU 版本安装",
-                      onClick: () => void handleInstallEngine("cpu"),
+              impact={
+                <span class="lm-fault-impact">
+                  <span>{failureView.impact}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      failureView.detail
+                        ? setShowFailureDetail((prev) => !prev)
+                        : onNavigate("tasks", "logs")
                     }
-                  : undefined
+                  >
+                    {en ? "View detailed log" : "查看详细日志"}
+                  </Button>
+                </span>
               }
+              action={{
+                label: failureView.primaryLabel,
+                onClick: () =>
+                  failureView.canFallbackCpu
+                    ? void handleInstallEngine("cpu", failureView.assetId)
+                    : void handleInstallEngine(undefined, failureView.assetId || undefined),
+              }}
             />
-            <div class="lm-inline-row lm-failure-links">
-              {failureView.detail ? (
-                <Disclosure
-                  summary={en ? "View detailed log" : "查看详细日志"}
-                  open={showFailureDetail}
-                  onToggleOpen={setShowFailureDetail}
-                >
-                  <pre class="lm-log-pre">{failureView.detail}</pre>
-                </Disclosure>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => onNavigate("tasks", "logs")}
-                >
-                  {en ? "View detailed log" : "查看详细日志"}
-                </Button>
-              )}
-            </div>
+            {failureView.detail && showFailureDetail ? (
+              <pre class="lm-log-pre lm-failure-links">{failureView.detail}</pre>
+            ) : null}
           </div>
         ) : null}
       </Section>

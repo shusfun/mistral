@@ -10,7 +10,7 @@ import {
 import type { CatalogAsset } from "../../types";
 import { FaultBanner } from "../../ui/fault-banner";
 import type { useLocalAssets } from "./assets-cache";
-import { humanizeModelName } from "./models-view";
+import { humanizeModelName } from "../../model-names";
 
 type LocalAssetsHandle = ReturnType<typeof useLocalAssets>;
 

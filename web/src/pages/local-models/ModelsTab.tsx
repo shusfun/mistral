@@ -33,12 +33,12 @@ import { IconFileText } from "./local-icons";
 import { ActiveDownloadsSection } from "./ActiveDownloadsSection";
 import { ModelDetailDialog, ModelRepoDialog } from "./ModelsDialogs";
 import type { useLocalAssets } from "./assets-cache";
+import { humanizeModelName } from "../../model-names";
 import {
   buildRecommendReason,
   countModelUsages,
   evaluateModelFit,
   findActiveDownloadOps,
-  humanizeModelName,
   pickPrimaryDownloadId,
   summarizeInstalledModels,
 } from "./models-view";

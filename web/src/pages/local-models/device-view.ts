@@ -1,7 +1,6 @@
 import { formatBytes, normalizeUiLang, resolveError } from "@shared/design-system/errors";
 import { formatBackend, type ManagerLocale } from "../../i18n";
 import type { DeviceInfoResponse, OperationItem } from "../../types";
-import { humanizePlatform } from "../../format";
 import type { StatusState } from "../../ui/status-text";
 
 export type DeviceDetectState = "detecting" | "ready" | "failed";
@@ -160,40 +159,123 @@ export function formatSystemNotesLine(
   return notes.length > 0 ? notes.join(" · ") : null;
 }
 
-export interface RuntimeInstallFailureView {
+const KNOWN_BACKEND_LABELS: Record<string, { zh: string; en: string }> = {
+  cuda: { zh: "CUDA", en: "CUDA" },
+  metal: { zh: "Metal", en: "Metal" },
+  cpu: { zh: "仅 CPU", en: "CPU only" },
+  vulkan: { zh: "Vulkan", en: "Vulkan" },
+};
+
+/**
+ * 推理加速「当前实际」文案：
+ * - selected 是具体后端（cuda / metal / cpu / vulkan）→ 直接输出对应人话标签；
+ * - selected 为空或 auto 时按硬件检测结果推断「自动（将使用 CUDA / Metal / 仅 CPU）」；
+ * - 检测中 → 「自动（检测中…）」；检测失败或硬件未知 → 「自动（未知）」。
+ */
+export function actualBackendLabel(
+  _settingsBackend: string | undefined | null,
+  selectedBackend: string | undefined | null,
+  deviceInfo: DeviceInfoResponse | null,
+  detectState: DeviceDetectState,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  const selected = (selectedBackend || "").trim().toLowerCase();
+  const known = KNOWN_BACKEND_LABELS[selected];
+  if (known) {
+    return en ? known.en : known.zh;
+  }
+  if (!selected || selected === "auto" || selected.includes("auto")) {
+    if (!deviceInfo) {
+      if (detectState === "detecting") {
+        return en ? "Auto (detecting…)" : "自动（检测中…）";
+      }
+      return en ? "Auto (unknown)" : "自动（未知）";
+    }
+    const inferred = accelBadge(deviceInfo, detectState, lang).label;
+    if (en) {
+      return `Auto (will use ${inferred})`;
+    }
+    const sep = /^[A-Za-z0-9]/.test(inferred) ? " " : "";
+    return `自动（将使用${sep}${inferred}）`;
+  }
+  return en ? "Unknown" : "未知";
+}
+
+export interface RuntimeFailureSettings {
+  engine?: string | null;
+  engine_version?: string | null;
+  backend?: string | null;
+}
+
+export interface RuntimeFailureView {
   reason: string;
   impact: string;
+  primaryAction: "fallback-cpu" | "retry";
   canFallbackCpu: boolean;
+  primaryLabel: string;
+  assetId: string;
   detail?: string;
 }
 
-/** 运行时安装失败时的 FaultBanner 文案与是否提供「改用 CPU 版本安装」。 */
-export function runtimeInstallFailureView(
+const CPU_ASSET_RE = /(?:^|[-_.])cpu(?:[-_.]|$)/i;
+
+/** 运行时安装失败时的 FaultBanner 文案与主操作（区分已装/未装与是否已为 CPU 失败）。 */
+export function runtimeFailureView(
   op: OperationItem | undefined,
-  platform: string | undefined,
-  selectedBackend: string | undefined,
+  settings: RuntimeFailureSettings | null | undefined,
   lang?: string | null,
-): RuntimeInstallFailureView | null {
+): RuntimeFailureView | null {
   if (!op || (op.state !== "failed" && op.state !== "interrupted")) {
     return null;
   }
   const uiLang = normalizeUiLang(lang);
   const en = uiLang === "en";
-  const platformText = humanizePlatform(platform, uiLang);
-  const backendUpper = (selectedBackend || "auto").toUpperCase();
+  const assetId = (op.asset_id || "").trim();
+  const settingsBackend = (settings?.backend || "").trim().toLowerCase();
+  const failedIsCpu = assetId
+    ? CPU_ASSET_RE.test(assetId)
+    : settingsBackend === "cpu";
+  const canFallbackCpu = !failedIsCpu;
+  const installed = Boolean((settings?.engine || "").trim());
+  const rawVersion = (settings?.engine_version || "").trim();
+  const versionLabel = rawVersion
+    ? rawVersion.startsWith("v")
+      ? rawVersion
+      : `v${rawVersion}`
+    : "";
   const reason = op.error
     ? resolveError(op.error, uiLang).message
     : en
-      ? `No compatible runtime build found for ${platformText} · ${backendUpper}.`
-      : `运行时安装失败（${platformText} · ${backendUpper}）。`;
-  const impact = en
-    ? "Local models cannot start until a runtime is installed."
-    : "未安装运行时前无法启动本地模型；云端渠道不受影响。";
+      ? "Runtime installation failed."
+      : "运行时安装失败。";
+  const impact = installed
+    ? versionLabel
+      ? en
+        ? `Update failed. Current version ${versionLabel} remains usable.`
+        : `更新失败，当前版本 ${versionLabel} 仍可继续使用`
+      : en
+        ? "Update failed. Current installed version remains usable."
+        : "更新失败，当前已安装版本仍可继续使用"
+    : en
+      ? "Local models cannot start until a runtime is installed."
+      : "未安装运行时前无法启动本地模型";
+  const primaryAction = canFallbackCpu ? "fallback-cpu" : "retry";
+  const primaryLabel = canFallbackCpu
+    ? en
+      ? "Install CPU version instead"
+      : "改用 CPU 版本安装"
+    : en
+      ? "Retry"
+      : "重试";
   const detail = op.detail?.trim() || (op.error?.includes(":") ? op.error : undefined);
   return {
     reason,
     impact,
-    canFallbackCpu: selectedBackend !== "cpu",
+    primaryAction,
+    canFallbackCpu,
+    primaryLabel,
+    assetId,
     detail,
   };
 }
