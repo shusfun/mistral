@@ -75,6 +75,8 @@ export interface ManagerHeartbeat {
 export interface ManagerCapabilities {
   limits: TranslationLimits;
   ok?: boolean;
+  status?: number;
+  errorCode?: string;
 }
 
 export type ApiCompatibility =

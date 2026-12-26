@@ -99,6 +99,7 @@ func TestRequiredScopeTable(t *testing.T) {
 		{"GET", "/healthz", ScopeStatus, true},
 		{"GET", "/api/v1/status", ScopeStatus, true},
 		{"GET", "/api/v1/capabilities", ScopeStatus, true},
+		{"POST", "/api/v1/capabilities", ScopeStatus, true},
 		{"POST", "/api/v1/extension/heartbeat", ScopeStatus, true},
 		{"POST", "/api/v1/manager/show", ScopeStatus, true},
 		{"POST", "/api/v1/translate", ScopeTranslate, true},

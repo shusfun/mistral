@@ -192,6 +192,7 @@ func (a *App) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/manager/show", a.auth(a.managerShow))
 	mux.HandleFunc("GET /api/v1/recommend", a.auth(a.recommend))
 	mux.HandleFunc("GET /api/v1/capabilities", a.auth(a.capabilities))
+	mux.HandleFunc("POST /api/v1/capabilities", a.auth(a.capabilities))
 	mux.HandleFunc("POST /api/v1/settings", a.auth(a.settings))
 	mux.HandleFunc("POST /api/v1/settings/reset", a.auth(a.settingsReset))
 	mux.HandleFunc("POST /api/v1/token/rotate", a.auth(a.tokenRotate))

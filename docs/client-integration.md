@@ -148,6 +148,8 @@ handshakeMiddleware -> wrapMiddleware -> clientAPIGate -> mux
 
 客户端配对申请、核对码审批、独立 Token 签发/吊销、重新授权及客户端管理接口的完整生命周期约定由 [ADR 0026 客户端接入生命周期](decisions/0026-客户端接入生命周期.md) 统一定义，本文不重复展开。
 
+- `status` 权限清单包含 `GET /api/v1/capabilities` 与 `POST /api/v1/capabilities`（两者共用同一 handler 与响应体，POST 允许空 body 或 `{}` 并忽略其它字段；GET 保留给非扩展客户端）。**浏览器扩展必须用 POST：Chromium 扩展的 GET 请求不带 Origin，在扩展 Origin 强制下会 401。**
+
 ## 5. 统计口径
 
 `GET /api/v1/overview/live` 返回 `LiveSnapshot`（仅限管理员请求，`internal/app/http.go:213`、`internal/app/sse_hub.go:903-909,440-455`、`internal/app/stats.go:31-83`）。其中与翻译速率/比率相关的字段如下：

@@ -26,6 +26,7 @@ import { ManagerConnectionBody } from "./ManagerConnectionBody";
 import { ManagerRoutesGroup } from "./ManagerRoutesGroup";
 import {
   MANAGER_GROUP_TITLE,
+  formatManagerVersion,
   phaseOf,
   statusToneLabel,
   type PairOutcome,
@@ -393,8 +394,10 @@ export function ManagerSection({
               <span class="qy-conn-name">mistral</span>
               <span class="qy-conn-line">
                 <StatusDot tone={tone}>{toneText}</StatusDot>
-                {status?.managerVersion ? (
-                  <span class="qy-mono">v{status.managerVersion}</span>
+                {status?.managerVersion && formatManagerVersion(status.managerVersion) ? (
+                  <span class="qy-mono">
+                    v{formatManagerVersion(status.managerVersion)}
+                  </span>
                 ) : null}
                 <span class="qy-mono">
                   {config.localUrl.replace(/^https?:\/\//, "")}
