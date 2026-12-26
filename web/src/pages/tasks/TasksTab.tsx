@@ -134,7 +134,7 @@ export function TasksTab({
       key: "status",
       header: en ? "Status" : "状态",
       priority: "primary",
-      width: "148px",
+      width: "100px",
       render: (op) => {
         const view = taskStatusView(op, uiLang);
         return <StatusText state={view.state} label={view.label} lang={uiLang} />;
@@ -144,7 +144,7 @@ export function TasksTab({
       key: "started",
       header: en ? "Started" : "开始",
       priority: "secondary",
-      width: "112px",
+      width: "84px",
       render: (op) => {
         const start = formatTaskStart(op, uiLang);
         return (
@@ -158,7 +158,7 @@ export function TasksTab({
       key: "duration",
       header: en ? "Duration" : "耗时",
       priority: "secondary",
-      width: "92px",
+      width: "72px",
       render: (op) => (
         <span class="tl-muted tl-nowrap">{formatTaskDuration(op, uiLang)}</span>
       ),
@@ -167,7 +167,7 @@ export function TasksTab({
       key: "actions",
       header: en ? "Actions" : "操作",
       align: "end",
-      width: "272px",
+      width: "248px",
       render: (op) => {
         if (op.state === "success") {
           if (

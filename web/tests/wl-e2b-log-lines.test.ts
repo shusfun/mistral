@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { formatAbsolute } from "../../shared/design-system/format";
 import {
   buildReadableLogView,
+  formatLogTime,
   isErrorOrWarnLevel,
   logLevelStatus,
   parseLogLine,
@@ -38,7 +38,7 @@ test("WL-E2b #7: parseTasksSubPath 解析标签与过滤词", () => {
   });
 });
 
-test("WL-E2b #7: parseLogLine 解析 JSON 日志行并用 formatAbsolute 转本地时间", () => {
+test("WL-E2b #7: parseLogLine 解析 JSON 日志行并用 formatLogTime 转本地时间（精确到秒）", () => {
   const iso = "2026-12-27T01:02:03.456Z";
   const raw = JSON.stringify({
     time: iso,
@@ -52,7 +52,7 @@ test("WL-E2b #7: parseLogLine 解析 JSON 日志行并用 formatAbsolute 转本�
   });
 
   const parsed = parseLogLine(raw, "zh-CN");
-  assert.equal(parsed.time, formatAbsolute(iso, "zh-CN"));
+  assert.equal(parsed.time, formatLogTime(iso, "zh-CN"));
   assert.equal(parsed.level, "error");
   assert.equal(parsed.message, "engine exited unexpectedly");
   assert.deepEqual(parsed.details, {

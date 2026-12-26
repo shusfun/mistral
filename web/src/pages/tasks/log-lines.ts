@@ -1,5 +1,4 @@
 import { normalizeUiLang } from "@shared/design-system/errors";
-import { formatAbsolute } from "@shared/design-system/format";
 import type { StatusState } from "../../ui/status-text";
 import {
   MAX_LOG_LINES,
@@ -30,13 +29,21 @@ export interface ReadableLogLine {
   messageParts: LogLinePart[];
   detailEntries: Array<[string, string]>;
   matched: boolean;
+  detailHit: boolean;
 }
 
 export interface ReadableLogViewResult {
   lines: ReadableLogLine[];
   totalLines: number;
   matchCount: number;
+  unfilteredMatchCount: number;
+  hiddenByLevel: number;
   truncated: boolean;
+}
+
+export interface LogEmptyState {
+  text: string;
+  showAllAction: boolean;
 }
 
 const MISSING = "—";
@@ -96,11 +103,69 @@ function stringifyDetailValue(value: unknown): string {
   }
 }
 
-function formatLogTime(raw: unknown, lang?: string | null): string {
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function isSameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+/**
+ * 日志时间格式化（本地时间精确到秒）：与 now 同一本地自然日显示 HH:MM:SS，跨天时带 YYYY-MM-DD。
+ */
+export function formatLogTime(raw: unknown, _lang?: string | null, nowMs = Date.now()): string {
   if (raw === null || raw === undefined) return MISSING;
   if (typeof raw === "string" && !raw.trim()) return MISSING;
   if (typeof raw !== "string" && typeof raw !== "number") return MISSING;
-  return formatAbsolute(raw, lang);
+  const ms = typeof raw === "number" ? raw : Date.parse(raw.trim());
+  if (!Number.isFinite(ms)) return MISSING;
+  const date = new Date(ms);
+  const timePart = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const ref = Number.isFinite(nowMs) ? new Date(nowMs) : null;
+  if (ref && isSameLocalDay(date, ref)) {
+    return timePart;
+  }
+  const datePart = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  return `${datePart} ${timePart}`;
+}
+
+/**
+ * 将后端内部结构化事件名翻译为面向用户的文案；未知事件原样返回。
+ */
+export function humanizeLogEvent(
+  eventName: string,
+  rawError: unknown,
+  lang?: string | null,
+): { text: string; mapped: boolean } {
+  const en = normalizeUiLang(lang) === "en";
+  const hasError =
+    rawError !== undefined &&
+    rawError !== null &&
+    !(typeof rawError === "string" && rawError.trim() === "");
+  switch (eventName) {
+    case "operation.start":
+      return { text: en ? "Task started" : "任务开始", mapped: true };
+    case "operation.end":
+      return {
+        text: hasError ? (en ? "Task failed" : "任务失败") : en ? "Task finished" : "任务结束",
+        mapped: true,
+      };
+    case "runtime.start":
+      return { text: en ? "Engine started" : "引擎启动", mapped: true };
+    case "runtime.exit":
+      return { text: en ? "Engine exited" : "引擎退出", mapped: true };
+    case "runtime.ready":
+      return { text: en ? "Engine ready" : "引擎就绪", mapped: true };
+    case "runtime.first_probe":
+      return { text: en ? "Engine first probe" : "引擎首次探测", mapped: true };
+    default:
+      return { text: eventName, mapped: false };
+  }
 }
 
 /**
@@ -133,14 +198,21 @@ export function parseLogLine(raw: string, lang?: string | null): ParsedLogLine {
   const hasMessageFallback =
     !hasMsg && Object.prototype.hasOwnProperty.call(record, "message");
   const rawMessage = hasMsg ? record.msg : hasMessageFallback ? record.message : undefined;
-  const message =
+  const rawMsgText =
     rawMessage === null || rawMessage === undefined
       ? ""
       : typeof rawMessage === "string"
         ? rawMessage
         : stringifyDetailValue(rawMessage);
+  const humanized = rawMsgText
+    ? humanizeLogEvent(rawMsgText, record.error, lang)
+    : { text: "", mapped: false };
+  const message = humanized.text;
 
   const details: Record<string, string> = {};
+  if (humanized.mapped && !Object.prototype.hasOwnProperty.call(record, "event")) {
+    details.event = rawMsgText;
+  }
   for (const [key, value] of Object.entries(record)) {
     if (key === "time" || key === "msg" || key === "__proto__") continue;
     if (key === "message" && hasMessageFallback) continue;
@@ -180,7 +252,7 @@ export function logLevelStatus(
   }
 }
 
-function buildHighlightParts(text: string, needle: string): { parts: LogLinePart[]; hit: boolean } {
+export function buildHighlightParts(text: string, needle: string): { parts: LogLinePart[]; hit: boolean } {
   if (!needle) {
     return { parts: [{ text, hit: false }], hit: false };
   }
@@ -235,6 +307,55 @@ function extractRawTime(raw: string): string | undefined {
   return undefined;
 }
 
+export function describeLogEmptyState({
+  total,
+  matched,
+  levelFiltered,
+  query,
+  lang,
+}: {
+  total: number;
+  matched: number;
+  levelFiltered: boolean;
+  query: string;
+  lang?: string | null;
+}): LogEmptyState {
+  const en = normalizeUiLang(lang) === "en";
+  const q = query.trim();
+  if (total <= 0) {
+    return {
+      text: en ? "No log entries recorded yet." : "暂无日志记录",
+      showAllAction: false,
+    };
+  }
+  if (q) {
+    if (levelFiltered && matched > 0) {
+      return {
+        text: en
+          ? `Search "${q}" matched ${matched} line(s), 0 are errors or warnings.`
+          : `搜索「${q}」命中 ${matched} 行，其中 0 行是错误或警告`,
+        showAllAction: true,
+      };
+    }
+    return {
+      text: en ? `No log lines match "${q}".` : `没有匹配「${q}」的日志行`,
+      showAllAction: false,
+    };
+  }
+  if (levelFiltered) {
+    return {
+      text: en
+        ? `No errors or warnings. ${total} line(s) hidden by "Errors & warnings only".`
+        : `暂无错误或警告日志，有 ${total} 行被「只看错误和警告」隐藏`,
+      showAllAction: true,
+    };
+  }
+  return {
+    text: en ? "No log entries recorded yet." : "暂无日志记录",
+    showAllAction: false,
+  };
+}
+
 export function buildReadableLogView(
   rawText: string,
   opts: {
@@ -249,15 +370,13 @@ export function buildReadableLogView(
   const query = opts.query.trim();
   const lowerQuery = query.toLowerCase();
   let matchCount = 0;
+  let unfilteredMatchCount = 0;
+  let hiddenByLevel = 0;
   const filtered: ReadableLogLine[] = [];
 
   for (let i = 0; i < allLines.length; i += 1) {
     const raw = allLines[i];
     const parsed = parseLogLine(raw, opts.lang);
-    if (opts.onlyErrorWarn && !isErrorOrWarnLevel(parsed.level)) {
-      continue;
-    }
-
     const detailEntries = Object.entries(parsed.details);
     const { parts: messageParts, hit: msgHit } = buildHighlightParts(parsed.message, query);
     const rawHit = lowerQuery.length > 0 && raw.toLowerCase().includes(lowerQuery);
@@ -268,6 +387,12 @@ export function buildReadableLogView(
       );
     const matched = query.length > 0 && (msgHit || rawHit || detailHit);
 
+    if (matched) unfilteredMatchCount += 1;
+    if (opts.onlyErrorWarn && !isErrorOrWarnLevel(parsed.level)) {
+      hiddenByLevel += 1;
+      continue;
+    }
+
     if (!query) {
       filtered.push({
         lineNo: i + 1,
@@ -277,6 +402,7 @@ export function buildReadableLogView(
         messageParts,
         detailEntries,
         matched: false,
+        detailHit: false,
       });
       continue;
     }
@@ -291,6 +417,7 @@ export function buildReadableLogView(
         messageParts,
         detailEntries,
         matched,
+        detailHit,
       });
     }
   }
@@ -303,6 +430,8 @@ export function buildReadableLogView(
     lines: visible,
     totalLines: allLines.length,
     matchCount: query ? matchCount : 0,
+    unfilteredMatchCount: query ? unfilteredMatchCount : 0,
+    hiddenByLevel,
     truncated,
   };
 }
