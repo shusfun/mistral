@@ -11,7 +11,7 @@ import {
   TextInput,
   confirmAction,
   formatBytes,
-  formatDurationMs,
+  formatDuration,
   runTracked,
   toast,
   useFeedbackStore,
@@ -337,7 +337,7 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
                 ? `trace ${ev.traceId.slice(0, 12)}`
                 : `追踪 ${ev.traceId.slice(0, 12)}`,
               ev.durationMs !== undefined
-                ? formatDurationMs(ev.durationMs, lang)
+                ? formatDuration(ev.durationMs, lang)
                 : "",
               ev.items !== undefined
                 ? en

@@ -18,7 +18,7 @@
   --palette-bad: #dc2626;
   --palette-warn: #a14906;
   --palette-info: #2563eb;
-  --palette-queued: #4f46e5;
+  --palette-queued: #6e7681;
   --palette-unknown: #8a93a2;
   --palette-black: #000000;
   --palette-white: #ffffff;
@@ -120,6 +120,7 @@
   --motion-normal: 220ms;
   --weight-medium: 500;
   --weight-bold: 600;
+  --opacity-disabled: 0.5;
   --font-body:
     -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
@@ -148,7 +149,7 @@
   --palette-bad: #f87171;
   --palette-warn: #fbbf24;
   --palette-info: #60a5fa;
-  --palette-queued: #a5b4fc;
+  --palette-queued: #8f96a0;
   --palette-unknown: #6b7280;
   --color-track: rgba(255, 255, 255, 0.12);
   --material-shadow-strong: 0 12px 32px rgba(0, 0, 0, 0.5);
@@ -175,7 +176,7 @@
     --palette-bad: #f87171;
     --palette-warn: #fbbf24;
     --palette-info: #60a5fa;
-    --palette-queued: #a5b4fc;
+    --palette-queued: #8f96a0;
     --palette-unknown: #6b7280;
     --color-track: rgba(255, 255, 255, 0.12);
     --material-shadow-strong: 0 12px 32px rgba(0, 0, 0, 0.5);

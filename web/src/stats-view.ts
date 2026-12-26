@@ -92,10 +92,6 @@ export function formatStatsRate(rate: number | null | undefined, en: boolean): s
   return `${pct.toFixed(1)}%`;
 }
 
-export function formatStatsDuration(ms: number | null | undefined): string {
-  return formatDuration(ms);
-}
-
 /** 翻译统计耗时：请求数为 0 或 p50 为 0/空/非有限值时显示「—」。 */
 export function formatStatsLatency(
   row: { request_count?: number; p50_ms?: number | null },

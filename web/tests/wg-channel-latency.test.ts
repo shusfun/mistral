@@ -51,11 +51,6 @@ test("WG: 渠道健康表最近耗时只读 RouteHealth.last_latency_ms，缺失
     now: Date.parse("2026-12-27T01:00:05Z"),
     locale: "zh-CN",
     uiLang: "zh-CN",
-    // 即使旧 latencyMap 里有值，缺失 last_latency_ms 也应返回 null。
-    latencyMap: new Map([
-      ["ch_a", 999],
-      ["ch_b", 42],
-    ]),
   });
 
   assert.equal(rows.find((r) => r.id === "ch_a")?.latencyMs, 185);

@@ -1,5 +1,5 @@
 /* WE1-E4 / WE1-R3: OperationProgress 组件专用样式
- * 注意：仅引用中性色、accent 与 info 语义变量；failed/interrupted/success 左侧竖条保留在 styles.css，此处仅覆盖背景为中性面板底。
+ * 左侧 3px 状态竖条统一走 web/src/ui/primitives.css 的 .ui-status-accent[data-state=...]。
  */
 
 @keyframes op-progress-slide {
@@ -89,10 +89,6 @@
   border-inline-end-color: var(--color-border-strong);
 }
 
-:root[data-theme="dark"] .op-progress:not(.compact)[data-state="running"] {
-  border-inline-start-color: var(--color-border-strong);
-}
-
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) .mg-progress-track {
     background: color-mix(in srgb, var(--color-text) 24%, transparent);
@@ -105,10 +101,6 @@
   :root:not([data-theme="light"]):not([data-theme="dark"]) .op-progress:not(.compact) {
     border-block-color: var(--color-border-strong);
     border-inline-end-color: var(--color-border-strong);
-  }
-
-  :root:not([data-theme="light"]):not([data-theme="dark"]) .op-progress:not(.compact)[data-state="running"] {
-    border-inline-start-color: var(--color-border-strong);
   }
 }
 
@@ -145,43 +137,14 @@
   font-size: var(--font-sm);
 }
 
-/* 常规模式：统一中性面板底 + 左侧 3px 状态色竖条（failed/interrupted/success 竖条色继承自 styles.css） */
-div.op-progress[data-state="pending_restart"] {
-  border-inline-start: 3px solid var(--color-info);
-  background: var(--color-panel);
-}
-
-div.op-progress[data-state="queued"] {
-  border-inline-start: 3px solid color-mix(in srgb, var(--color-muted) 45%, var(--color-border));
-  background: var(--color-panel);
-}
-
-div.op-progress[data-state="cancelled"] {
-  border-inline-start: 3px solid var(--color-border-strong);
-  background: var(--color-panel);
-}
-
-div.op-progress[data-state="skipped"] {
-  border-inline-start: 3px solid var(--color-muted);
-  background: var(--color-panel);
-}
-
-div.op-progress[data-state="success"],
-div.op-progress[data-state="failed"],
-div.op-progress[data-state="interrupted"] {
+/* 常规模式：统一中性面板底，左侧 3px 状态竖条由 .ui-status-accent[data-state=...] 提供 */
+div.op-progress:not(.compact) {
   background: var(--color-panel);
 }
 
 /* 紧凑模式：所有状态统一无内框、无整块底色、无缩进，仅靠圆点与文字区分 */
 div.op-progress.compact,
-div.op-progress.compact[data-state="queued"],
-div.op-progress.compact[data-state="running"],
-div.op-progress.compact[data-state="pending_restart"],
-div.op-progress.compact[data-state="success"],
-div.op-progress.compact[data-state="skipped"],
-div.op-progress.compact[data-state="cancelled"],
-div.op-progress.compact[data-state="failed"],
-div.op-progress.compact[data-state="interrupted"] {
+div.op-progress.compact[data-state] {
   padding: 6px 0 0;
   margin-top: 0;
   border: 0;
