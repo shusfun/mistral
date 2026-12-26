@@ -128,7 +128,7 @@ export function ManagerSection({
       });
       await refreshStatus(localUrl);
       toast(
-        en ? "Manager loopback address saved." : "本地管理器回环地址已保存。",
+        en ? "Manager loopback address saved." : "mistral 地址已保存。",
         "success",
       );
     });
