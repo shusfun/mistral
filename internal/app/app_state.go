@@ -107,7 +107,7 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 				}
 			}
 		}
-		if sum, sumErr := a.stateDigest(d.Config, d.Installed, d.Operations); sumErr == nil {
+		if sum, sumErr := a.stateDigest(d.Config, d.Installed, d.Operations, d.LastCheckedAt, d.LastCheckedVersion); sumErr == nil {
 			res.stateHash = sum
 			res.hasStateHash = true
 		}
@@ -118,6 +118,8 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 		a.config = d.Config
 		a.installed = d.Installed
 		a.operations = d.Operations
+		a.lastCheckedAt = d.LastCheckedAt
+		a.lastCheckedVersion = d.LastCheckedVersion
 	case os.IsNotExist(loadErr):
 		a.freshState = true
 	default:
@@ -147,6 +149,8 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 		a.config = bak.Config
 		a.installed = bak.Installed
 		a.operations = bak.Operations
+		a.lastCheckedAt = bak.LastCheckedAt
+		a.lastCheckedVersion = bak.LastCheckedVersion
 		a.recoveredFromBackup = true
 	}
 
@@ -289,13 +293,15 @@ func stripConfigSecrets(cfg Config) Config {
 	return cfg
 }
 
-func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation) ([32]byte, error) {
+func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation, lastCheckedAt, lastCheckedVersion string) ([32]byte, error) {
 	installedCopy := append([]Installed(nil), installed...)
 	opsCopy := append([]Operation(nil), ops...)
 	payload := persistedState{
-		Config:     stripConfigSecrets(cfg),
-		Installed:  installedCopy,
-		Operations: opsCopy,
+		Config:             stripConfigSecrets(cfg),
+		Installed:          installedCopy,
+		Operations:         opsCopy,
+		LastCheckedAt:      lastCheckedAt,
+		LastCheckedVersion: lastCheckedVersion,
 	}
 	relativizePersistedPaths(&payload, a.dataDir)
 	b, err := json.Marshal(payload)
@@ -337,9 +343,11 @@ func (a *App) saveStateForLocked(cfgCopy Config, installedCopy []Installed, opsC
 	a.mu.Lock()
 	prevHash := a.lastStateHash
 	hasPrevHash := a.hasStateHash
+	checkedAt := a.lastCheckedAt
+	checkedVer := a.lastCheckedVersion
 	a.mu.Unlock()
 
-	plainSum, err := a.stateDigest(cfgCopy, installedCopy, opsCopy)
+	plainSum, err := a.stateDigest(cfgCopy, installedCopy, opsCopy, checkedAt, checkedVer)
 	if err != nil {
 		return err
 	}
@@ -350,9 +358,11 @@ func (a *App) saveStateForLocked(cfgCopy Config, installedCopy []Installed, opsC
 	}
 
 	payload := persistedState{
-		Config:     stripConfigSecrets(cfgCopy),
-		Installed:  installedCopy,
-		Operations: opsCopy,
+		Config:             stripConfigSecrets(cfgCopy),
+		Installed:          installedCopy,
+		Operations:         opsCopy,
+		LastCheckedAt:      checkedAt,
+		LastCheckedVersion: checkedVer,
 	}
 	relativizePersistedPaths(&payload, a.dataDir)
 	b, err := json.MarshalIndent(payload, "", "  ")

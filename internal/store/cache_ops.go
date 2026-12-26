@@ -20,11 +20,12 @@ type scopeCounter struct {
 }
 
 type CacheScopeStat struct {
-	Scope   string `json:"scope"`
-	Entries int64  `json:"entries"`
-	Bytes   int64  `json:"bytes"`
-	Hits    int64  `json:"hits"`
-	Misses  int64  `json:"misses"`
+	Scope         string     `json:"scope"`
+	Entries       int64      `json:"entries"`
+	Bytes         int64      `json:"bytes"`
+	Hits          int64      `json:"hits"`
+	Misses        int64      `json:"misses"`
+	LastWrittenAt *time.Time `json:"last_written_at,omitempty"`
 }
 
 type CacheStats struct {
@@ -241,8 +242,9 @@ func (s *Store) CacheStats() (CacheStats, error) {
 
 	byScope := make(map[string]*CacheScopeStat)
 	rawBytesByBase := make(map[string]float64)
+	lastWrittenByBase := make(map[string]int64)
 	rows, err := s.readDB.Query(`
-		SELECT mc.scope, COUNT(*), COALESCE(SUM(mb.bytes * 1.0 / bc.cnt), 0)
+		SELECT mc.scope, COUNT(*), COALESCE(SUM(mb.bytes * 1.0 / bc.cnt), 0), COALESCE(MAX(mc.created_at), 0)
 		FROM model_cache mc
 		JOIN model_blocks mb ON mb.block_id = mc.block_id
 		JOIN (SELECT block_id, COUNT(*) AS cnt FROM model_cache GROUP BY block_id) bc ON bc.block_id = mc.block_id
@@ -256,7 +258,8 @@ func (s *Store) CacheStats() (CacheStats, error) {
 		var sc string
 		var entries int64
 		var b float64
-		if err := rows.Scan(&sc, &entries, &b); err == nil {
+		var maxCreatedMs int64
+		if err := rows.Scan(&sc, &entries, &b, &maxCreatedMs); err == nil {
 			base := BaseScopeWithoutGlossary(sc)
 			st := byScope[base]
 			if st == nil {
@@ -265,12 +268,19 @@ func (s *Store) CacheStats() (CacheStats, error) {
 			}
 			st.Entries += entries
 			rawBytesByBase[base] += b
+			if maxCreatedMs > lastWrittenByBase[base] {
+				lastWrittenByBase[base] = maxCreatedMs
+			}
 		}
 	}
 	_ = rows.Close()
 	for base, b := range rawBytesByBase {
 		if st := byScope[base]; st != nil {
 			st.Bytes = int64(math.Round(b))
+			if ms := lastWrittenByBase[base]; ms > 0 {
+				t := time.UnixMilli(ms).UTC()
+				st.LastWrittenAt = &t
+			}
 		}
 	}
 

@@ -121,9 +121,11 @@ type Installed struct {
 }
 
 type persistedState struct {
-	Config     Config      `json:"config"`
-	Installed  []Installed `json:"installed"`
-	Operations []Operation `json:"operations"`
+	Config             Config      `json:"config"`
+	Installed          []Installed `json:"installed"`
+	Operations         []Operation `json:"operations"`
+	LastCheckedAt      string      `json:"last_checked_at,omitempty"`
+	LastCheckedVersion string      `json:"last_checked_version,omitempty"`
 }
 
 type App struct {
@@ -174,6 +176,8 @@ type App struct {
 	hasStateHash             bool
 	lastSecretsHash          [32]byte
 	hasSecretsHash           bool
+	lastCheckedAt            string
+	lastCheckedVersion       string
 	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
@@ -370,7 +374,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 
 	// Step 2: Atomically rewrite sanitized state.json (never carrying secret keys).
 	// If the previous state.json on disk still holds legacy secret keys, skip copying it to state.json.bak.
-	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations)
+	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations, a.lastCheckedAt, a.lastCheckedVersion)
 	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged || loaded.legacyStateHadSecrets ||
 		loaded.stateMigrated || needsSave || !loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
 	if stateNeedsSave {

@@ -138,7 +138,7 @@ func clientPresenceKey(clientType, clientID string) string {
 func (a *App) prunePairingsLocked() {
 	now := time.Now().UTC()
 	for id, t := range a.pendingPairings {
-		if now.After(t.ExpiresAt) {
+		if !now.Before(t.ExpiresAt) {
 			delete(a.pendingPairings, id)
 		}
 	}

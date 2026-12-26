@@ -114,6 +114,20 @@ func (a *App) classifyUpdateCheckError(err error) (code, detail string) {
 	return "update_check_failed", a.sanitizeDetail(raw)
 }
 
+func (a *App) recordUpdateCheck(version string) string {
+	root := a.root()
+	checkedAt := time.Now().UTC().Format(time.RFC3339)
+	checkedVer := strings.TrimSpace(version)
+	root.mu.Lock()
+	root.lastCheckedAt = checkedAt
+	root.lastCheckedVersion = checkedVer
+	root.mu.Unlock()
+	_ = root.save()
+	root.invalidateUpdateStatusCache()
+	root.notifyEventSubscribers()
+	return checkedAt
+}
+
 func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if a.isPluginMode() {
 		fail(w, 409, "plugin_managed_updates")
@@ -129,6 +143,7 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if desktop != nil {
 		v, e := desktop.CheckUpdate(r.Context())
 		if e != nil {
+			a.recordUpdateCheck("")
 			code, detail := a.classifyUpdateCheckError(e)
 			failDetail(w, 502, code, detail)
 			return
@@ -143,19 +158,50 @@ func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
 				}
 				m["notes"] = notes
 			}
+			checkedVer := ""
+			if mf, ok := m["manifest"].(map[string]any); ok {
+				if ver, ok := mf["version"].(string); ok {
+					checkedVer = strings.TrimSpace(ver)
+				}
+			}
+			if checkedVer == "" {
+				if avail, ok := m["available"].(bool); ok && !avail {
+					if cur, ok := m["current"].(string); ok {
+						checkedVer = strings.TrimSpace(cur)
+					}
+				}
+			}
+			checkedAt := a.recordUpdateCheck(checkedVer)
+			m["last_checked_at"] = checkedAt
+			if checkedVer != "" {
+				m["last_checked_version"] = checkedVer
+			}
 			writeJSON(w, 200, m)
 			return
 		}
+		a.recordUpdateCheck("")
 		writeJSON(w, 200, v)
 		return
 	}
 	m, e := a.manifest(r.Context())
 	if e != nil {
+		a.recordUpdateCheck("")
 		code, detail := a.classifyUpdateCheckError(e)
 		failDetail(w, 502, code, detail)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"current": Version, "available": update.IsNewer(Version, m.Version), "notes": m.Notes, "manifest": m})
+	checkedAt := a.recordUpdateCheck(m.Version)
+	resp := map[string]any{
+		"current":         Version,
+		"available":       update.IsNewer(Version, m.Version),
+		"notes":           m.Notes,
+		"manifest":        m,
+		"last_checked_at": checkedAt,
+	}
+	if strings.TrimSpace(m.Version) != "" {
+		resp["last_checked_version"] = strings.TrimSpace(m.Version)
+	}
+	writeJSON(w, 200, resp)
 }
 
 func pruneOldUpdatePackages(updatesDir, keepFile string) {

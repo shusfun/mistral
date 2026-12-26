@@ -956,7 +956,22 @@ func (a *App) cachedUpdateStatus() map[string]any {
 	v, _ := root.updateStatusCache.get(statusCacheTTL, func() (map[string]any, bool) {
 		return updateStatusReader(root.dataDir), true
 	})
-	return v
+	root.mu.Lock()
+	checkedAt := root.lastCheckedAt
+	checkedVer := root.lastCheckedVersion
+	root.mu.Unlock()
+	if checkedAt == "" {
+		return v
+	}
+	merged := make(map[string]any, len(v)+2)
+	for k, val := range v {
+		merged[k] = val
+	}
+	merged["last_checked_at"] = checkedAt
+	if checkedVer != "" {
+		merged["last_checked_version"] = checkedVer
+	}
+	return merged
 }
 
 func (a *App) invalidateUpdateStatusCache() {

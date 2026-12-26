@@ -232,8 +232,9 @@ func (a *App) PendingPairing(requestID string) (PairingTicket, bool) {
 	root := a.root()
 	root.pairingMu.Lock()
 	root.prunePairingsLocked()
+	now := time.Now().UTC()
 	t, ok := root.pendingPairings[requestID]
-	if !ok || t.Status != "pending" {
+	if !ok || t.Status != "pending" || !now.Before(t.ExpiresAt) {
 		root.pairingMu.Unlock()
 		return PairingTicket{}, false
 	}
@@ -259,9 +260,10 @@ func (a *App) extensionStatusSnapshotFor(includePending bool) map[string]any {
 	if includePending {
 		root.pairingMu.Lock()
 		root.prunePairingsLocked()
+		now := time.Now().UTC()
 		pending = make([]PairingTicket, 0, len(root.pendingPairings))
 		for _, t := range root.pendingPairings {
-			if t.Status == "pending" {
+			if t.Status == "pending" && now.Before(t.ExpiresAt) {
 				cp := *t
 				cp.Requester.SignerValid = cloneOptionalBool(t.Requester.SignerValid)
 				pending = append(pending, cp)

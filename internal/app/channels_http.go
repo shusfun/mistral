@@ -120,6 +120,19 @@ func sanitizeAndValidateChannelModels(in *ChannelModels) (*ChannelModels, bool) 
 	}, true
 }
 
+func insertRouteBeforeLocal(order []string, id string) []string {
+	for i, rid := range order {
+		if rid == "local" {
+			out := make([]string, 0, len(order)+1)
+			out = append(out, order[:i]...)
+			out = append(out, id)
+			out = append(out, order[i:]...)
+			return out
+		}
+	}
+	return append(append([]string(nil), order...), id)
+}
+
 func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 	root := a.root()
 	var req struct {
@@ -222,14 +235,14 @@ func (a *App) channelsSaveHandler(w http.ResponseWriter, r *http.Request) {
 				ch.APIKey = newKey
 			}
 			cfg.Channels = append(cfg.Channels, ch)
-			cfg.RouteOrder = append(cfg.RouteOrder, id)
+			cfg.RouteOrder = insertRouteBeforeLocal(cfg.RouteOrder, id)
 			saved = cloneChannel(ch)
 			orderCopy = append([]string(nil), cfg.RouteOrder...)
 			fastlane = cfg.ColdStartFastlane
 			shouldResetBreaker = false
 			commit := func(live *Config) {
 				live.Channels = append(live.Channels, cloneChannel(saved))
-				live.RouteOrder = append(live.RouteOrder, saved.ID)
+				live.RouteOrder = insertRouteBeforeLocal(live.RouteOrder, saved.ID)
 			}
 			return true, commit, nil
 		}
