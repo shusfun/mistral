@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 )
 
@@ -267,7 +268,7 @@ func TestPrepareFailuresAndBytePreservingSuccess(t *testing.T) {
 	if err := prepareRelease(f.work, "v0.2.13", false, defaultGitRunner, &out); err == nil {
 		t.Fatal("expected prepare to fail on dirty worktree")
 	}
-	_ = os.Remove(filepath.Join(f.work, "tmp.txt"))
+	_ = safefs.Remove(filepath.Join(f.work, "tmp.txt"))
 
 	// Minor bump without flag -> fail.
 	if err := prepareRelease(f.work, "v0.3.0", false, defaultGitRunner, &out); err == nil {
