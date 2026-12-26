@@ -38,6 +38,15 @@ export function isFatalPageError(code: string): boolean {
   return FATAL_PAGE_ERRORS.has(code);
 }
 
+export function isWakingStage(ev: unknown): boolean {
+  if (!ev || typeof ev !== "object") return false;
+  const e = ev as { type?: unknown; stage?: unknown; state?: unknown };
+  return (
+    e.type === "stage" &&
+    (e.stage === "berth_waking" || e.state === "waking")
+  );
+}
+
 export function disconnectBackoffMs(attempt: number): number {
   const safeAttempt = Math.max(1, Math.min(MAX_DISCONNECT_RETRIES, attempt));
   return 350 * 2 ** (safeAttempt - 1);
