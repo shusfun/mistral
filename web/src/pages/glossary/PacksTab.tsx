@@ -252,24 +252,9 @@ export function PacksTab({
                 </Button>
               }
             >
-              {en ? (
-                <>
-                  <span>
-                    Dictionary packs are prebuilt offline translation tables (.jsonl or .gz). Hits
-                    return directly without calling a model.
-                  </span>
-                  <br />
-                  <span>Priority: Revisions › Offline packs › Glossary › Model translation.</span>
-                </>
-              ) : (
-                <>
-                  <span>
-                    词库包是别人整理好的离线译法表（.jsonl 或 .gz），命中时直接返回，不调用模型。
-                  </span>
-                  <br />
-                  <span>优先级：人工修订 › 离线词库包 › 术语表 › 模型翻译。</span>
-                </>
-              )}
+              {en
+                ? "Dictionary packs are prebuilt offline translation tables (.jsonl or .gz). Hits return directly without calling a model."
+                : "词库包是别人整理好的离线译法表（.jsonl 或 .gz），命中时直接返回，不调用模型。"}
             </EmptyState>
           }
         />

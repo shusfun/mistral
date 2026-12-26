@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import {
   Button,
   Dialog,
@@ -33,6 +33,7 @@ import {
   formatGlossaryExportCsv,
   formatGlossaryExportJson,
   parseSelectedIds,
+  remainingSelection,
   targetLangLabel,
 } from "./glossary-page-view";
 
@@ -77,7 +78,6 @@ export function TermsTab({
   const [addError, setAddError] = useState<{ en?: string; translation?: string }>({});
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const preserveSelectedRef = useRef<Set<string> | null>(null);
   const [singleDel, setSingleDel] = useState<GlossaryEntryView | null>(null);
   const [bulkDelIds, setBulkDelIds] = useState<number[] | null>(null);
   const [rejectAllOpen, setRejectAllOpen] = useState(false);
@@ -165,32 +165,46 @@ export function TermsTab({
       await Promise.all([onReload(), onRefreshStatus()]);
     });
 
-  const handleTableSelectedChange = (next: Set<string>) => {
-    if (preserveSelectedRef.current !== null && next.size === 0) {
-      const keep = preserveSelectedRef.current;
-      preserveSelectedRef.current = null;
-      setSelected(keep);
-      return;
-    }
-    preserveSelectedRef.current = null;
-    setSelected(next);
-  };
-
-  const runBatchAction = (action: "adopt" | "reject" | "delete", ids: number[], key: string) =>
-    runTracked({ key, scope: "glossary", lang: uiLang }, async () => {
+  const runBatchAction = async (
+    action: "adopt" | "reject" | "delete",
+    ids: number[],
+    key: string,
+  ): Promise<number[]> => {
+    const failedIds = await runTracked({ key, scope: "glossary", lang: uiLang }, async () => {
       const res = await api<GlossaryBatchResult>("/api/v1/glossary/batch", { ids, action });
       if (action === "delete") setBulkDelIds(null);
       const failed = res.failed ?? [];
-      const keep = failed.length > 0 ? new Set(failed.map((f) => String(f.id))) : null;
-      preserveSelectedRef.current = action === "delete" ? null : keep;
-      setSelected(keep ?? new Set());
+      const nextFailedIds = failed.map((f) => f.id);
+      setSelected((prev) => remainingSelection(prev, nextFailedIds));
       await Promise.all([onReload(), onRefreshStatus()]);
-      const verb = action === "adopt" ? (en ? "Adopted" : "已采纳") : action === "reject" ? (en ? "Rejected" : "已驳回") : (en ? "Deleted" : "已删除");
-      const msg = failed.length > 0
-        ? (en ? `${verb} ${res.done} term(s), ${failed.length} failed.` : `${verb} ${res.done} 条，${failed.length} 条失败。`)
-        : (en ? `${verb} ${res.done} term(s).` : `${verb} ${res.done} 条术语。`);
-      toast(msg, failed.length > 0 ? "error" : action === "adopt" ? "success" : "info", { dedupeKey: "glossary:action" });
+      const verb =
+        action === "adopt"
+          ? en
+            ? "Adopted"
+            : "已采纳"
+          : action === "reject"
+            ? en
+              ? "Rejected"
+              : "已驳回"
+            : en
+              ? "Deleted"
+              : "已删除";
+      const msg =
+        failed.length > 0
+          ? en
+            ? `${verb} ${res.done} term(s), ${failed.length} failed.`
+            : `${verb} ${res.done} 条，${failed.length} 条失败。`
+          : en
+            ? `${verb} ${res.done} term(s).`
+            : `${verb} ${res.done} 条术语。`;
+      toast(msg, failed.length > 0 ? "error" : action === "adopt" ? "success" : "info", {
+        dedupeKey: "glossary:action",
+      });
+      return nextFailedIds;
     });
+    // 请求异常或仍在忙时 runTracked 返回 undefined，视为本次提交项全部未完成，保持勾选。
+    return failedIds ?? ids;
+  };
 
   const handleBulkAdopt = (ids: number[]) => runBatchAction("adopt", ids, "glossary:bulk-adopt");
   const handleBulkReject = (ids: number[]) => runBatchAction("reject", ids, "glossary:bulk-reject");
@@ -395,7 +409,7 @@ export function TermsTab({
             entries={entries}
             uiLang={uiLang}
             selected={selected}
-            onSelectedChange={handleTableSelectedChange}
+            onSelectedChange={setSelected}
             onSaveInline={handleSaveInline}
             onToggleKeep={handleToggleKeep}
             onAdopt={handleAdopt}

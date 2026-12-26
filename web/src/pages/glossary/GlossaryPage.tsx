@@ -28,6 +28,7 @@ import {
   type RevisionItem,
 } from "./glossary-page-view";
 import { useCurateConfig } from "./useCurateConfig";
+import "./glossary.css";
 
 export function GlossaryPage(props: {
   data: StatusResponse;
@@ -168,7 +169,9 @@ export function GlossaryPage(props: {
     setImportPackOpen(true);
   };
 
-  const headerActionLabel = resolveGlossaryHeaderAction(tab, en);
+  const headerActionLabel = resolveGlossaryHeaderAction(tab, en, {
+    packsEmpty: packs.length === 0,
+  });
   const handleHeaderAction = () => {
     if (tab === "terms") {
       setAddTermOpen(true);

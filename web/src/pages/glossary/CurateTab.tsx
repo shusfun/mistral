@@ -76,10 +76,11 @@ export function CurateTab({
       formatCurateScheduleLine({
         enabled: curateCfg.enabled,
         frequency: curateCfg.frequency,
+        intervalHours: curateCfg.interval_hours,
         nextRunAt,
         en,
       }),
-    [curateCfg.enabled, curateCfg.frequency, nextRunAt, en],
+    [curateCfg.enabled, curateCfg.frequency, curateCfg.interval_hours, nextRunAt, en],
   );
 
   const lastResult = useMemo(
@@ -297,17 +298,19 @@ export function CurateTab({
 
           {curateCfg.frequency === "interval" ? (
             <SettingRow title={en ? "Interval (hours)" : "间隔小时"} controlWidth="narrow">
-              <NumberStepper
-                en={en}
-                name={en ? "Interval hours" : "间隔小时"}
-                unit={en ? "h" : "小时"}
-                min={1}
-                max={168}
-                value={curateCfg.interval_hours}
-                onValueInput={(v) =>
-                  onUpdateConfig((prev) => ({ ...prev, interval_hours: Number(v) || 1 }), 500)
-                }
-              />
+              <div class="glp-unit-stepper">
+                <NumberStepper
+                  en={en}
+                  name={en ? "Interval hours" : "间隔小时"}
+                  unit={en ? "h" : "小时"}
+                  min={1}
+                  max={168}
+                  value={curateCfg.interval_hours}
+                  onValueInput={(v) =>
+                    onUpdateConfig((prev) => ({ ...prev, interval_hours: Number(v) || 1 }), 500)
+                  }
+                />
+              </div>
             </SettingRow>
           ) : null}
 
@@ -352,17 +355,19 @@ export function CurateTab({
             description={dailyUsageNote}
             controlWidth="narrow"
           >
-            <NumberStepper
-              en={en}
-              name={en ? "Daily call limit" : "每日调用上限"}
-              unit={en ? "calls" : "次"}
-              min={0}
-              max={500}
-              value={curateCfg.daily_call_limit}
-              onValueInput={(v) =>
-                onUpdateConfig((prev) => ({ ...prev, daily_call_limit: Number(v) }), 500)
-              }
-            />
+            <div class="glp-unit-stepper">
+              <NumberStepper
+                en={en}
+                name={en ? "Daily call limit" : "每日调用上限"}
+                unit={en ? "calls" : "次"}
+                min={0}
+                max={500}
+                value={curateCfg.daily_call_limit}
+                onValueInput={(v) =>
+                  onUpdateConfig((prev) => ({ ...prev, daily_call_limit: Number(v) }), 500)
+                }
+              />
+            </div>
           </SettingRow>
 
           <SettingRow title={en ? "Auto-adopt rule" : "自动生效门槛"} controlWidth="wide">
