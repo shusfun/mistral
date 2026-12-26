@@ -144,6 +144,7 @@ export interface OperationItem {
   deployment_id?: string;
   prepare?: PrepareRequest;
   trace_id: string;
+  started_at?: string;
   updated_at: string;
 }
 
