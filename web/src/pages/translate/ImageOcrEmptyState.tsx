@@ -52,12 +52,12 @@ export function ImageOcrEmptyState({
     if (actions.length === 0) return null;
     return (
       <div class="mg-image-empty-actions">
-        {actions.map((act) =>
+        {actions.map((act, index) =>
           act.kind === "retry" ? (
             <Button
               key={act.kind}
               size={compact ? "sm" : undefined}
-              variant="secondary"
+              variant={index === 0 ? "primary" : "secondary"}
               busy={ocrInstallBusy}
               disabled={ocrInstalling}
               onClick={onInstallOcr}
@@ -68,7 +68,7 @@ export function ImageOcrEmptyState({
             <Button
               key={act.kind}
               size={compact ? "sm" : undefined}
-              variant="secondary"
+              variant={index === 0 ? "primary" : "secondary"}
               onClick={() => act.route && onNavigate?.(act.route, act.subPath)}
             >
               {act.label}

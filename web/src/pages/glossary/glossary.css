@@ -5,12 +5,14 @@
   padding-inline: var(--space-2);
 }
 
-.glp-row-pending .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate) {
+.glp-row-pending .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate),
+.glp-terms-table thead .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate) {
   border-color: color-mix(in srgb, var(--color-text) 55%, var(--color-border-strong));
   background: var(--color-panel);
 }
 
-.glp-row-pending .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate):hover {
+.glp-row-pending .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate):hover,
+.glp-terms-table thead .ds-check-box input[type="checkbox"]:not(:checked):not(:indeterminate):hover {
   border-color: var(--color-text);
 }
 

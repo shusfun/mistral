@@ -216,7 +216,7 @@ export function ChannelsPage({
           />
           <StatusText
             state="fault"
-            label={en ? "Key, access, quota or setup problem — fix and test again" : "Key、权限、额度或配置有问题，改好后重新测试"}
+            label={en ? "Key, access, quota, setup, or local engine problem — fix and test again" : "Key、权限、额度、配置或本地引擎有问题，改好后重新测试"}
             lang={lang}
           />
           <StatusText state="off" label={en ? "Disabled" : "停用"} lang={lang} />

@@ -1,6 +1,6 @@
 // 渠道路由列表渲染：表头 + 可拖动行（# / 渠道 / 模型 / 状态 / 最近测试 / 行尾操作与更多菜单）。
 import type { RefObject } from "preact";
-import { Button, IconPlay, IconRefresh, IconTrash, Switch } from "@shared/design-system";
+import { Button, IconActivity, IconRefresh, IconTrash, Switch } from "@shared/design-system";
 import { LOCAL_ROUTE_ID, type ChannelView, type RouteHealth } from "../../llm-types";
 import type { RouteId, StatusResponse } from "../../types";
 import { IconArrowDown, IconArrowUp, IconEdit, IconGrip, IconPower } from "../../ui/icons";
@@ -140,10 +140,13 @@ export function ChannelRowList({
   const statusById: Record<string, { tone: ChannelTone }> = {};
   for (const entry of rowEntries) statusById[entry.row.id] = entry.status;
   const activeServingId = servingRouteId(rows, statusById, { localDeployed });
+  const hasLocalFault = rowEntries.some(
+    (entry) => entry.isLocal && localDeployed && toneToStatusState(entry.status.tone) === "fault",
+  );
 
   return (
     <>
-      <div class="ch-list-head" aria-hidden="true">
+      <div class={hasLocalFault ? "ch-list-head ch-list-has-local-fault" : "ch-list-head"} aria-hidden="true">
         <span />
         <span class="ch-head-order">#</span>
         <span>{en ? "Channel" : "渠道"}</span>
@@ -181,6 +184,7 @@ export function ChannelRowList({
           const kindLabel = formatChannelRowTypeTag(isLocal, ch?.kind, en);
           const showKindTag = shouldShowKindTag(name, kindLabel);
           const modelEmpty = isLocal && !data.settings.model;
+          const localFailed = isLocal && localDeployed && toneToStatusState(status.tone) === "fault";
           const canMoveUp = row.inRoute && index > 0;
           const canMoveDown = row.inRoute && index < inRouteLen - 1;
 
@@ -189,7 +193,7 @@ export function ChannelRowList({
               key={row.id}
               data-row={row.id}
               data-first={row.id === metrics.firstEnabledId ? "" : undefined}
-              class="rt-row ch-row"
+              class={hasLocalFault ? "rt-row ch-row ch-row-has-local-fault" : "rt-row ch-row"}
               data-disabled={enabled ? undefined : ""}
               data-dragging={dragId === row.id ? "" : undefined}
               data-drop={drop?.id === row.id ? drop.pos : undefined}
@@ -338,7 +342,7 @@ export function ChannelRowList({
                 )}
               </div>
 
-              <div class="ch-row-actions">
+              <div class={localFailed ? "ch-row-actions ch-row-actions-fault" : "ch-row-actions"}>
                 <label class="ui-sr-only" for={`rt-switch-${row.id}`}>
                   {en ? `Use ${name}` : `启用${name}`}
                 </label>
@@ -354,13 +358,13 @@ export function ChannelRowList({
                       label={
                         isEditingRow
                           ? en
-                            ? `Test ${name} (editing)`
-                            : `测试${name}（正在编辑）`
+                            ? `Test connection: ${name} (editing)`
+                            : `测试连接：${name}（正在编辑）`
                           : en
-                            ? `Test ${name}`
-                            : `测试${name}`
+                            ? `Test connection: ${name}`
+                            : `测试连接：${name}`
                       }
-                      icon={<IconPlay size={14} />}
+                      icon={<IconActivity size={14} />}
                       busy={Boolean(testingIds[row.id])}
                       disabled={Boolean(testingIds[row.id]) || isEditingRow}
                       onClick={() => onTest(ch!)}
@@ -371,6 +375,23 @@ export function ChannelRowList({
                       onClick={() => onEdit(ch!)}
                     />
                   </>
+                ) : localFailed ? (
+                  <div class="ch-local-fault-actions">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => onNavigate("tasks", "logs/engine")}
+                    >
+                      {en ? "View logs" : "查看日志"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => onNavigate("local-models", "instances")}
+                    >
+                      {en ? "Fix" : "修复"}
+                    </Button>
+                  </div>
                 ) : (
                   <>
                     <span class="ch-action-spacer" aria-hidden="true" />
