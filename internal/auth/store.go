@@ -108,6 +108,7 @@ type Store struct {
 	onEnd  func(g Grant)
 
 	mu                sync.Mutex
+	closed            bool
 	byID              map[string]*Grant
 	byHash            map[string]*Grant
 	activeByKey       map[clientKey]*Grant
@@ -118,8 +119,9 @@ type Store struct {
 	grantWrites atomic.Int64
 }
 
-// Open opens <dataDir>/auth.db, runs migrations, loads all grants into memory,
-// and runs one startup Prune (zero-write when nothing needs cleanup).
+// Open initializes a Store for <dataDir>/auth.db. If auth.db does not exist yet,
+// Open leaves it uncreated (s.db == nil, zero disk writes) until the first write.
+// When auth.db already exists, Open opens it, runs migrations, loads grants, and prunes once.
 func Open(dataDir string, opts Options) (*Store, error) {
 	absDir, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -128,30 +130,10 @@ func Open(dataDir string, opts Options) (*Store, error) {
 	if err := safefs.ValidatePath(absDir); err != nil {
 		return nil, err
 	}
-	dirExisted := true
-	if _, statErr := os.Stat(absDir); os.IsNotExist(statErr) {
-		dirExisted = false
-	}
-	if err := os.MkdirAll(absDir, 0700); err != nil {
-		return nil, err
-	}
-	if !dirExisted {
-		if err := restrictDirToCurrentUser(absDir); err != nil {
-			return nil, err
-		}
-	}
-
 	dbPath := filepath.Join(absDir, "auth.db")
 	if err := safefs.ValidatePath(dbPath); err != nil {
 		return nil, err
 	}
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
 
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -163,7 +145,6 @@ func Open(dataDir string, opts Options) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                db,
 		dbPath:            dbPath,
 		nowFn:             nowFn,
 		random:            rnd,
@@ -176,36 +157,87 @@ func Open(dataDir string, opts Options) (*Store, error) {
 		idleDays:          defaultIdleDays,
 	}
 
+	if _, statErr := os.Stat(dbPath); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return s, nil
+		}
+		return nil, statErr
+	}
+	if err := s.ensureDBLocked(); err != nil {
+		return nil, err
+	}
+	if err := s.loadAll(); err != nil {
+		_ = s.db.Close()
+		s.db = nil
+		return nil, err
+	}
+	if _, err := s.Prune(); err != nil {
+		_ = s.db.Close()
+		s.db = nil
+		return nil, err
+	}
+	return s, nil
+}
+
+// ensureDBLocked lazily creates the data directory (restricted to current user),
+// opens auth.db in WAL mode, and runs migrations. Callers must hold s.mu (or own s in Open).
+func (s *Store) ensureDBLocked() error {
+	if s.closed {
+		return sql.ErrConnDone
+	}
+	if s.db != nil {
+		return nil
+	}
+	absDir := filepath.Dir(s.dbPath)
+	dirExisted := true
+	if _, statErr := os.Stat(absDir); os.IsNotExist(statErr) {
+		dirExisted = false
+	}
+	if err := os.MkdirAll(absDir, 0700); err != nil {
+		return err
+	}
+	if !dirExisted {
+		if err := restrictDirToCurrentUser(absDir); err != nil {
+			return err
+		}
+	}
+	dsn := s.dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	s.db = db
 	applied, err := s.runMigrations()
 	if err != nil {
 		_ = db.Close()
-		return nil, err
+		s.db = nil
+		return err
 	}
 	if applied {
 		// Flush initial schema pages into auth.db so a subsequent idle Open+Close performs zero writes.
 		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	}
-	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+	for _, p := range []string{s.dbPath, s.dbPath + "-wal", s.dbPath + "-shm"} {
 		if err := restrictFileToCurrentUser(p); err != nil {
 			_ = db.Close()
-			return nil, err
+			s.db = nil
+			return err
 		}
 	}
-	if err := s.loadAll(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := s.Prune(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return s, nil
+	return nil
 }
 
 // Close flushes any dirty in-memory last_used values (zero-write if clean) and closes auth.db.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
+	if s.db == nil {
+		return nil
+	}
 
 	var flushErr error
 	if len(s.dirtyLastUsed) > 0 {

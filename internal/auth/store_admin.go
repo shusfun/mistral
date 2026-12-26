@@ -22,6 +22,10 @@ func (s *Store) Revoke(id, reason string) (Grant, error) {
 	}
 
 	now := s.now()
+	if err := s.ensureDBLocked(); err != nil {
+		s.mu.Unlock()
+		return Grant{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		s.mu.Unlock()
@@ -82,6 +86,10 @@ func (s *Store) RevokeWhere(match func(Grant) bool, reason string) ([]Grant, err
 	sort.Slice(targets, func(i, j int) bool { return targets[i].ID < targets[j].ID })
 
 	now := s.now()
+	if err := s.ensureDBLocked(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		s.mu.Unlock()
@@ -144,6 +152,9 @@ func (s *Store) LogEvent(grantID, kind, detail string) error {
 	defer s.mu.Unlock()
 
 	now := s.now()
+	if err := s.ensureDBLocked(); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -165,6 +176,9 @@ func (s *Store) Events(limit int) []Event {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
 
 	rows, err := s.db.Query(
 		`SELECT at, grant_id, kind, detail FROM client_grant_events ORDER BY id DESC LIMIT ?`,
@@ -204,6 +218,9 @@ func (s *Store) SetIdleDays(days int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureDBLocked(); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -238,6 +255,9 @@ func (s *Store) SetIdleDays(days int) error {
 func (s *Store) Prune() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return 0, nil
+	}
 
 	cutoff := s.now().Add(-EndedRetention).UnixMilli()
 	var expiredCount int
@@ -393,6 +413,9 @@ func (s *Store) ImportLegacy(grants []LegacyGrant) (int, error) {
 		})
 	}
 
+	if err := s.ensureDBLocked(); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err

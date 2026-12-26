@@ -256,6 +256,16 @@ func TestLastUsedThrottle(t *testing.T) {
 func TestIdleZeroWrite(t *testing.T) {
 	dir := t.TempDir()
 	clk := &fakeClock{now: time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)}
+	seed, err := Open(dir, Options{Now: clk.Now})
+	if err != nil {
+		t.Fatalf("seed Open: %v", err)
+	}
+	if _, _, err := seed.Issue(IssueRequest{ClientType: ClientTypeBrowserExtension, ClientID: "seed"}); err != nil {
+		t.Fatalf("seed Issue: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("seed Close: %v", err)
+	}
 	s, err := Open(dir, Options{Now: clk.Now})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

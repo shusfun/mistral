@@ -88,6 +88,26 @@ func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 	defer srv.Close()
 	client := srv.Client()
 
+	sendHeartbeat := func(label string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/extension/heartbeat", bytes.NewReader([]byte(`{"version":"0.2.0"}`)))
+		req.Header.Set("Authorization", "Bearer "+extToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "chrome-extension://epficbaecbjclndbkkkdoliihpnbdejm")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/v1/extension/heartbeat %s failed: %v", label, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/v1/extension/heartbeat %s status = %d, want 200", label, resp.StatusCode)
+		}
+	}
+
+	// Warm up once so ADR 0026's first-use last_used write settles before taking the baseline snapshot.
+	sendHeartbeat("warmup")
+
 	// Ensure any previous writes settle before taking baseline snapshot.
 	before := snapshotDirFiles(t, dir)
 
@@ -104,18 +124,7 @@ func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 	}
 
 	for i := range 10 {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/extension/heartbeat", bytes.NewReader([]byte(`{"version":"0.2.0"}`)))
-		req.Header.Set("Authorization", "Bearer "+extToken)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("POST /api/v1/extension/heartbeat #%d failed: %v", i, err)
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("POST /api/v1/extension/heartbeat #%d status = %d, want 200", i, resp.StatusCode)
-		}
+		sendHeartbeat("#" + string(rune('0'+i)))
 	}
 
 	after := snapshotDirFiles(t, dir)

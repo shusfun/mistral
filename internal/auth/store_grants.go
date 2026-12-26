@@ -154,6 +154,10 @@ func (s *Store) Issue(req IssueRequest) (string, Grant, error) {
 		eventKind = EventReauthorized
 	}
 
+	if err := s.ensureDBLocked(); err != nil {
+		s.mu.Unlock()
+		return "", Grant{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		s.mu.Unlock()
@@ -291,6 +295,9 @@ func (s *Store) Update(id string, displayName *string, expiresPolicy *string) (G
 	}
 	if nextDisplay == g.DisplayName && nextPolicy == g.ExpiresPolicy {
 		return cloneGrant(g), nil
+	}
+	if err := s.ensureDBLocked(); err != nil {
+		return Grant{}, err
 	}
 	if _, err := s.db.Exec(
 		`UPDATE client_grants SET display_name = ?, expires_policy = ? WHERE id = ?`,
