@@ -309,7 +309,7 @@ export function TermsTab({
     },
     {
       key: "import-seed",
-      label: en ? "Import seed lines" : "导入种子词条",
+      label: en ? "Import seed lines" : "按行导入词条",
       onSelect: () => setSeedOpen(true),
     },
     {

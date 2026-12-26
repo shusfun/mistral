@@ -326,7 +326,7 @@ export function TermsTable({
         >
           {en
             ? "Add terms manually, import CSV/JSON or seed lines, or run curation."
-            : "可以手动新增术语、导入 CSV/JSON 或种子词条，或在「自动整理」中运行提取。"}
+            : "可以手动新增术语、导入 CSV/JSON 或按行导入，或在「自动整理」中运行提取。"}
         </EmptyState>
       }
     />

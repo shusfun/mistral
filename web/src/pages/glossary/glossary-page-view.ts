@@ -84,7 +84,7 @@ export function targetLangLabel(code: string, lang: string = "zh-CN"): string {
 export function buildTermsFilters(en: boolean): TableFilter<GlossaryEntryView>[] {
   return [
     { key: "pending", label: en ? "Pending" : "待确认", test: (e) => e.status === "pending" },
-    { key: "keep_original", label: en ? "Keep original" : "保留原文", test: (e) => e.keep_original },
+    { key: "keep_original", label: en ? "Keep original" : "保留原文", title: en ? "Can overlap with sources" : "可与来源重叠", test: (e) => e.keep_original },
     { key: "manual", label: en ? "Manual" : "手动", test: (e) => e.source === "manual" },
     { key: "auto", label: en ? "Auto" : "自动", test: (e) => e.source === "auto" },
     { key: "seed", label: en ? "Imported" : "导入", test: (e) => e.source === "seed" },

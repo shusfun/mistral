@@ -3,6 +3,8 @@
 export interface TableFilter<T> {
   key: string;
   label: string;
+  /** 悬停说明，例如「可与来源重叠」。 */
+  title?: string;
   test: (row: T) => boolean;
 }
 

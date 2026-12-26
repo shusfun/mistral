@@ -389,6 +389,7 @@ export function DataTable<T>({
                     key={f.key}
                     type="button"
                     class="ui-table-filter-chip"
+                    title={f.title}
                     data-active={active ? "true" : undefined}
                     aria-pressed={active ? "true" : "false"}
                     onClick={() => {

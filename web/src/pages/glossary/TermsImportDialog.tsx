@@ -183,7 +183,7 @@ export function TermsSeedImportDialog({
 
   const handleSubmit = async () => {
     if (!text.trim()) {
-      setError(en ? "Import content is empty." : "请输入要导入的种子词条。");
+      setError(en ? "Import content is empty." : "请输入要导入的词条。");
       return;
     }
     setError(null);
@@ -194,7 +194,7 @@ export function TermsSeedImportDialog({
   return (
     <Dialog
       open={open}
-      title={en ? "Import seed terms" : "导入种子词条"}
+      title={en ? "Import seed terms" : "按行导入词条"}
       dirty={Boolean(text.trim())}
       lang={uiLang}
       onClose={reset}
@@ -206,7 +206,7 @@ export function TermsSeedImportDialog({
             description={
               en
                 ? "Imported as pending seed terms; manual entries are never overwritten."
-                : "导入为待确认种子词条；已有手动词条不会被覆盖。"
+                : "导入为待确认词条；已有手动词条不会被覆盖。"
             }
             vertical
           >
