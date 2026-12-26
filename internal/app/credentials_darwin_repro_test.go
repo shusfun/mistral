@@ -158,7 +158,7 @@ func TestDarwinKeychainLockedPreservesSecretsWithoutWipe(t *testing.T) {
 		"channel_keys": map[string]string{
 			"ch_1": "keychain:" + cloudAcct,
 		},
-		"client_tokens": []ClientGrant{{
+		"client_tokens": []legacyClientGrant{{
 			ID:         "g1",
 			ClientType: clientTypeBrowserExtension,
 			ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",

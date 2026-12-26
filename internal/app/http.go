@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/auth"
 )
 
 var validManagerRoutes = map[string]bool{
@@ -78,7 +80,7 @@ func (a *App) requestLogAuthMeta(r *http.Request) (authKind, clientType string) 
 		return "admin", "api"
 	}
 	if !usedCookie {
-		if g, ok := a.findClientGrantByBearer(r, token); ok {
+		if g, ok := a.clientGrantFromRequest(r); ok {
 			return "extension", g.ClientType
 		}
 	}
@@ -150,8 +152,13 @@ func parseStrictOrigin(raw string) (*url.URL, bool) {
 }
 
 func extensionCORSAllowedPath(path string) bool {
-	return extensionAllowedRoutes[path] ||
-		path == "/api/v1/extension/pair/request" ||
+	if _, ok := auth.RequiredScope("GET", path); ok {
+		return true
+	}
+	if _, ok := auth.RequiredScope("POST", path); ok {
+		return true
+	}
+	return path == "/api/v1/extension/pair/request" ||
 		path == "/api/v1/extension/pair/poll"
 }
 
@@ -245,7 +252,6 @@ func (a *App) registerExtensionAndOCRRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/extension/pair/poll", a.extensionPairPoll)
 	mux.HandleFunc("POST /api/v1/extension/pair/approve", a.auth(a.extensionPairApprove))
 	mux.HandleFunc("POST /api/v1/extension/pair/reject", a.auth(a.extensionPairReject))
-	mux.HandleFunc("POST /api/v1/extension/pair/revoke", a.auth(a.extensionPairRevoke))
 	mux.HandleFunc("POST /api/v1/extension/heartbeat", a.auth(a.extensionHeartbeat))
 	mux.HandleFunc("POST /api/v1/extension/open-dir", a.auth(a.extensionOpenDir))
 	mux.HandleFunc("GET /api/v1/ocr/status", a.auth(a.ocrStatus))
@@ -255,6 +261,7 @@ func (a *App) registerExtensionAndOCRRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/translate/lookup", a.auth(a.translateLookup))
 	mux.HandleFunc("POST /api/v1/translate/stream", a.auth(a.translateStream))
 	mux.HandleFunc("POST /api/v1/translate/priority", a.auth(a.translatePriority))
+	a.registerClientAdminRoutes(mux)
 }
 
 func (a *App) registerModelAndRuntimeRoutes(mux *http.ServeMux) {
@@ -281,6 +288,7 @@ func (a *App) registerModelAndRuntimeRoutes(mux *http.ServeMux) {
 
 func (a *App) wrapMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(withRequestAuthSlot(r.Context()))
 		trace := r.Header.Get("traceparent")
 		if !validTraceparent(trace) {
 			trace = "00-" + randomToken()[:32] + "-" + randomToken()[:16] + "-01"
@@ -413,9 +421,14 @@ func (a *App) allowedExtensionID(extID string) bool {
 }
 
 func (a *App) authIdentity(r *http.Request) (kind string, callerID string) {
+	kind, callerID, _ = a.authIdentityWithError(r)
+	return kind, callerID
+}
+
+func (a *App) authIdentityWithError(r *http.Request) (kind string, callerID string, err error) {
 	expected := a.token()
 	if expected == "" {
-		return "", ""
+		return "", "", auth.ErrInvalidToken
 	}
 	token := ""
 	usedCookie := false
@@ -429,29 +442,31 @@ func (a *App) authIdentity(r *http.Request) (kind string, callerID string) {
 		}
 	}
 	if token == "" {
-		return "", ""
+		return "", "", auth.ErrInvalidToken
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
 		if !usedCookie {
-			if g, ok := a.authorizedExtensionGrant(r, token); ok {
-				return "client", "grant:" + g.ID
+			g, authErr := a.authenticateClientBearer(r, token)
+			if authErr == nil {
+				return "client", "grant:" + g.ID, nil
 			}
+			return "", "", authErr
 		}
-		return "", ""
+		return "", "", auth.ErrInvalidToken
 	}
 	// Protect Cookie-authenticated state-changing requests against cross-port localhost CSRF (M-S13).
 	if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 		if r.Header.Get("X-Mistral-UI") == "1" || r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			return "admin", "admin"
+			return "admin", "admin", nil
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if u, ok := parseStrictOrigin(origin); ok && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
-				return "admin", "admin"
+				return "admin", "admin", nil
 			}
 		}
-		return "", ""
+		return "", "", auth.ErrInvalidToken
 	}
-	return "admin", "admin"
+	return "admin", "admin", nil
 }
 
 func (a *App) authorized(r *http.Request) bool {
@@ -471,9 +486,30 @@ func (a *App) callerIdentity(r *http.Request) string {
 
 func (a *App) auth(f http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.authorized(r) {
-			fail(w, 401, "invalid_token")
+		kind, _, err := a.authIdentityWithError(r)
+		if kind == "" {
+			code := "invalid_token"
+			switch {
+			case errors.Is(err, auth.ErrTokenExpired):
+				code = "token_expired"
+			case errors.Is(err, auth.ErrTokenRevoked):
+				code = "token_revoked"
+			}
+			fail(w, 401, code)
 			return
+		}
+		if kind == "client" {
+			g, ok := a.clientGrantFromRequest(r)
+			if !ok {
+				fail(w, 401, "invalid_token")
+				return
+			}
+			scope, found := auth.RequiredScope(r.Method, r.URL.Path)
+			if !found || !auth.HasScope(g, scope) {
+				fail(w, 403, "insufficient_scope")
+				return
+			}
+			a.recordClientSeen(g.ID, "")
 		}
 		f(w, r)
 	}

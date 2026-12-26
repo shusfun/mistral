@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -352,7 +353,7 @@ func (a *App) startPluginCredentialMigration() {
 				}
 			}
 		}
-		var resolvedClients []ClientGrant
+		var resolvedClients []legacyClientGrant
 		if mask.clientTokens {
 			for _, g := range pending.ClientTokens {
 				if !isProtectedSecretRef(g.Token) {
@@ -416,17 +417,18 @@ func (a *App) startPluginCredentialMigration() {
 				}
 			}
 		}
-		if mask.clientTokens {
-			existingIDs := map[string]bool{}
-			for _, cur := range root.config.ClientTokens {
-				existingIDs[cur.ID] = true
-			}
-			for _, g := range resolvedClients {
-				if !existingIDs[g.ID] {
-					root.config.ClientTokens = append(root.config.ClientTokens, g)
-				}
+		root.mu.Unlock()
+		if mask.clientTokens && len(resolvedClients) > 0 {
+			if err := root.importLegacyClientGrants(resolvedClients); err != nil {
+				slog.Warn("auth.import_legacy_background_failed", "reason", err.Error())
+				root.mu.Lock()
+				root.credentialsPending = credentialsPendingUnavailable
+				root.secretsReadOnly = true
+				root.mu.Unlock()
+				return
 			}
 		}
+		root.mu.Lock()
 		if permFailed {
 			root.reauthRequired = true
 			root.reauthReason = firstPermErr.Error()

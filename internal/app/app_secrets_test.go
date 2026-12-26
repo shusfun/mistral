@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/auth"
 )
 
 func fileSHA256Hex(t *testing.T, path string) string {
@@ -192,13 +194,17 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 		a.Close()
 		t.Fatalf("deepl key = %q, want %q (channels=%+v)", gotDeepL, deeplPlain, a.config.Channels)
 	}
-	if len(a.config.ClientTokens) != 1 || a.config.ClientTokens[0].Token != extPlain {
+	if grants := a.authStore.List("active"); len(grants) != 1 || grants[0].TokenHint == "" {
 		a.Close()
-		t.Fatalf("client tokens = %+v, want token %q", a.config.ClientTokens, extPlain)
+		t.Fatalf("auth store grants = %+v, want 1 migrated grant", grants)
+	}
+	if _, err := a.authStore.Authenticate(extPlain, ""); err != nil {
+		a.Close()
+		t.Fatalf("migrated ext token authenticate failed: %v", err)
 	}
 	a.Close()
 
-	// Verify secrets.json exists, has schema 2 and v0.2.12 secret keys as plaintext in plugin mode.
+	// Verify secrets.json exists, has schema 2 and plaintext token/channel_keys (client_tokens migrated to auth.db).
 	secRaw, err := os.ReadFile(secretsPath)
 	if err != nil {
 		t.Fatalf("expected secrets.json after migration: %v", err)
@@ -207,10 +213,13 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 	if err := json.Unmarshal(secRaw, &secMap); err != nil {
 		t.Fatalf("unmarshal secrets.json: %v", err)
 	}
-	for _, k := range []string{"schema", "token", "channel_keys", "client_tokens"} {
+	for _, k := range []string{"schema", "token", "channel_keys"} {
 		if _, ok := secMap[k]; !ok {
 			t.Errorf("secrets.json missing key %q", k)
 		}
+	}
+	if _, hasClientTokens := secMap["client_tokens"]; hasClientTokens {
+		t.Errorf("secrets.json must not retain client_tokens after migration: %s", secRaw)
 	}
 	var secObj persistedSecrets
 	if err := json.Unmarshal(secRaw, &secObj); err != nil {
@@ -219,10 +228,13 @@ func TestSecretsMigrationSanitizesLegacyStateAndBakThenZeroWrites(t *testing.T) 
 	if secObj.Schema != secretsSchemaVersionPlugin {
 		t.Errorf("plugin mode secrets.json schema = %d, want %d", secObj.Schema, secretsSchemaVersionPlugin)
 	}
-	for _, plain := range []string{tokPlain, cloudPlain, deeplPlain, extPlain} {
+	for _, plain := range []string{tokPlain, cloudPlain, deeplPlain} {
 		if !strings.Contains(string(secRaw), plain) {
 			t.Errorf("plugin mode secrets.json missing plaintext secret %q", plain)
 		}
+	}
+	if strings.Contains(string(secRaw), extPlain) {
+		t.Errorf("plugin mode secrets.json must not contain migrated client token %q", extPlain)
 	}
 	for _, prefix := range []string{"keychain:", "dpapi:"} {
 		if strings.Contains(string(secRaw), prefix) {
@@ -418,10 +430,12 @@ func TestDualDigestWriteIsolation(t *testing.T) {
 			stateBeforeInfo.ModTime(), stateAfterInfo.ModTime(), stateAfterHash != stateBeforeHash)
 	}
 
-	// 3. Approving an extension grant writes ONLY secrets.json, never state.json.
+	// 3. Approving an extension grant writes ONLY auth.db, never state.json or secrets.json.
 	backdateDirFiles(t, dir, past.Add(2*time.Second))
 	stateBeforeInfo, _ = os.Stat(statePath)
 	stateBeforeHash = fileSHA256Hex(t, statePath)
+	secBeforeInfo, _ = os.Stat(secretsPath)
+	secBeforeHash = fileSHA256Hex(t, secretsPath)
 
 	a.pairingMu.Lock()
 	if a.pendingPairings == nil {
@@ -439,31 +453,17 @@ func TestDualDigestWriteIsolation(t *testing.T) {
 	if approveW.Code != 200 {
 		t.Fatalf("approve pairing failed: %d %s", approveW.Code, approveW.Body.String())
 	}
-	var approveResp struct {
-		GrantID string `json:"grant_id"`
-	}
-	_ = json.Unmarshal(approveW.Body.Bytes(), &approveResp)
 	stateAfterInfo, _ = os.Stat(statePath)
 	stateAfterHash = fileSHA256Hex(t, statePath)
 	if !stateAfterInfo.ModTime().Equal(stateBeforeInfo.ModTime()) || stateAfterHash != stateBeforeHash {
 		t.Fatalf("pair approve modified state.json (mtime %v -> %v, hash changed=%v)",
 			stateBeforeInfo.ModTime(), stateAfterInfo.ModTime(), stateAfterHash != stateBeforeHash)
 	}
-
-	// 4. Revoking the extension grant writes ONLY secrets.json, never state.json.
-	backdateDirFiles(t, dir, past.Add(3*time.Second))
-	stateBeforeInfo, _ = os.Stat(statePath)
-	stateBeforeHash = fileSHA256Hex(t, statePath)
-
-	revokeW := request(t, a, "POST", "/api/v1/extension/pair/revoke", `{"id":"`+approveResp.GrantID+`"}`, true)
-	if revokeW.Code != 200 {
-		t.Fatalf("revoke pairing failed: %d %s", revokeW.Code, revokeW.Body.String())
-	}
-	stateAfterInfo, _ = os.Stat(statePath)
-	stateAfterHash = fileSHA256Hex(t, statePath)
-	if !stateAfterInfo.ModTime().Equal(stateBeforeInfo.ModTime()) || stateAfterHash != stateBeforeHash {
-		t.Fatalf("pair revoke modified state.json (mtime %v -> %v, hash changed=%v)",
-			stateBeforeInfo.ModTime(), stateAfterInfo.ModTime(), stateAfterHash != stateBeforeHash)
+	secAfterInfo, _ = os.Stat(secretsPath)
+	secAfterHash = fileSHA256Hex(t, secretsPath)
+	if !secAfterInfo.ModTime().Equal(secBeforeInfo.ModTime()) || secAfterHash != secBeforeHash {
+		t.Fatalf("pair approve modified secrets.json (mtime %v -> %v, hash changed=%v)",
+			secBeforeInfo.ModTime(), secAfterInfo.ModTime(), secAfterHash != secBeforeHash)
 	}
 }
 
@@ -475,16 +475,23 @@ func TestLogsRedactAllFourSecrets(t *testing.T) {
 	}
 	defer a.Close()
 
+	extTok, _, err := a.authStore.Issue(auth.IssueRequest{
+		ClientType: auth.ClientTypeBrowserExtension,
+		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
+		Label:      "Ext",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.mu.Lock()
 	a.config.Token = "sec-mgr-token-1234"
 	a.config.Channels = []Channel{
 		{ID: "ch_c", Kind: "cloud", Protocol: "openai_chat", APIKey: "sec-cloud-key-5678"},
 		{ID: "ch_d", Kind: "cloud", Protocol: "deepl", APIKey: "sec-deepl-key-9012:fx"},
 	}
-	a.config.ClientTokens = []ClientGrant{{ID: "g1", Token: "sec-ext-token-3456"}}
 	a.mu.Unlock()
 
-	logContent := "mgr=sec-mgr-token-1234 cloud=sec-cloud-key-5678 deepl=sec-deepl-key-9012:fx ext=sec-ext-token-3456\n"
+	logContent := "mgr=sec-mgr-token-1234 cloud=sec-cloud-key-5678 deepl=sec-deepl-key-9012:fx ext=" + extTok + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "manager.log"), []byte(logContent), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +503,7 @@ func TestLogsRedactAllFourSecrets(t *testing.T) {
 		t.Fatalf("managerLogs status = %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, s := range []string{"sec-mgr-token-1234", "sec-cloud-key-5678", "sec-deepl-key-9012:fx", "sec-ext-token-3456"} {
+	for _, s := range []string{"sec-mgr-token-1234", "sec-cloud-key-5678", "sec-deepl-key-9012:fx", extTok} {
 		if strings.Contains(body, s) {
 			t.Errorf("managerLogs leaked secret %q: %s", s, body)
 		}
@@ -508,7 +515,7 @@ func TestLogsRedactAllFourSecrets(t *testing.T) {
 	if _, err := sw.Write([]byte(logContent)); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"sec-mgr-token-1234", "sec-cloud-key-5678", "sec-deepl-key-9012:fx", "sec-ext-token-3456"} {
+	for _, s := range []string{"sec-mgr-token-1234", "sec-cloud-key-5678", "sec-deepl-key-9012:fx", extTok} {
 		if strings.Contains(p.startupLog, s) {
 			t.Errorf("startupOutput.startupLog leaked secret %q: %s", s, p.startupLog)
 		}

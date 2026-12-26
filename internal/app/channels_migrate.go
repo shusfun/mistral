@@ -38,10 +38,11 @@ type legacyConfigEnvelope struct {
 }
 
 func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.LegacyScopeMapping, bool, error) {
-	return migratePersistedConfigForMode(rawConfig, cfg, false)
+	sm, _, mig, err := migratePersistedConfigForMode(rawConfig, cfg, false)
+	return sm, mig, err
 }
 
-func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, pluginMode bool) ([]store.LegacyScopeMapping, bool, error) {
+func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, pluginMode bool) ([]store.LegacyScopeMapping, []legacyClientGrant, bool, error) {
 	unprotectMig := func(stored string) (string, error) {
 		if pluginMode && isProtectedSecretRef(stored) {
 			return stored, nil
@@ -52,11 +53,11 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 	if len(rawConfig) == 0 {
 		cfg.ColdStartFastlane = true
 		cfg.CacheFallbackAny = true
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	var env legacyConfigEnvelope
 	if err := json.Unmarshal(rawConfig, &env); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 
 	if env.ColdStartFastlane == nil {
@@ -82,13 +83,11 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 		}
 	}
 
-	// Migrate legacy extension_tokens -> client_tokens (browser_extension).
+	// Migrate legacy extension_tokens -> legacyClientGrant (imported into auth.db).
+	var migratedClients []legacyClientGrant
 	if len(env.ExtensionTokens) > 0 {
 		migrated = true
-		seen := make(map[string]bool, len(cfg.ClientTokens))
-		for _, g := range cfg.ClientTokens {
-			seen[g.ClientType+":"+strings.ToLower(g.ClientID)] = true
-		}
+		seen := make(map[string]bool, len(env.ExtensionTokens))
 		for _, old := range env.ExtensionTokens {
 			cid := strings.ToLower(strings.TrimSpace(old.ExtensionID))
 			key := clientTypeBrowserExtension + ":" + cid
@@ -97,13 +96,13 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 			}
 			tok, err := unprotectMig(old.Token)
 			if err != nil {
-				return nil, false, err
+				return nil, nil, false, err
 			}
 			var raw struct {
 				CreatedAt json.RawMessage `json:"created_at"`
 			}
 			_ = json.Unmarshal([]byte(`{"created_at":"`+old.CreatedAt+`"}`), &raw)
-			g := ClientGrant{
+			g := legacyClientGrant{
 				ID:         old.ID,
 				ClientType: clientTypeBrowserExtension,
 				ClientID:   cid,
@@ -114,7 +113,7 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 				g.ID = randomToken()[:12]
 			}
 			_ = json.Unmarshal(raw.CreatedAt, &g.CreatedAt)
-			cfg.ClientTokens = append(cfg.ClientTokens, g)
+			migratedClients = append(migratedClients, g)
 			seen[key] = true
 		}
 	}
@@ -128,13 +127,13 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 		env.TranslateRouting != nil
 
 	if !hasLegacyCloudFields {
-		return scopeMappings, migrated, nil
+		return scopeMappings, migratedClients, migrated, nil
 	}
 	migrated = true
 
 	// If channels/route_order already exist, just drop legacy keys on next save.
 	if len(cfg.Channels) > 0 || len(cfg.RouteOrder) > 0 {
-		return scopeMappings, migrated, nil
+		return scopeMappings, migratedClients, migrated, nil
 	}
 
 	val := func(p *string) string {
@@ -155,7 +154,7 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 	if cloudURL != "" || cloudModel != "" || cloudKeyRaw != "" {
 		ck, err := unprotectMig(cloudKeyRaw)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		normBase := cloudURL
 		legacyHost := ""
@@ -198,7 +197,7 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 	if deeplKeyRaw != "" || deeplURL != "" {
 		dk, err := unprotectMig(deeplKeyRaw)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		dk = strings.TrimSpace(dk)
 		normURL := deeplURL
@@ -258,5 +257,5 @@ func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, plugi
 		cfg.RouteOrder = append([]string{"local"}, orderedIDs...)
 	}
 
-	return scopeMappings, true, nil
+	return scopeMappings, migratedClients, true, nil
 }

@@ -9,10 +9,22 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/shusfun/mistral/internal/safefs"
 )
+
+type legacyClientGrant struct {
+	ID         string    `json:"id"`
+	ClientType string    `json:"client_type"`
+	ClientID   string    `json:"client_id"`
+	Token      string    `json:"token"`
+	Label      string    `json:"label,omitempty"`
+	Version    string    `json:"version,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
 
 const (
 	secretsFileName                = "secrets.json"
@@ -22,10 +34,10 @@ const (
 )
 
 type persistedSecrets struct {
-	Schema       int               `json:"schema"`
-	Token        string            `json:"token"`
-	ChannelKeys  map[string]string `json:"channel_keys,omitempty"`
-	ClientTokens []ClientGrant     `json:"client_tokens"`
+	Schema       int                 `json:"schema"`
+	Token        string              `json:"token"`
+	ChannelKeys  map[string]string   `json:"channel_keys,omitempty"`
+	ClientTokens []legacyClientGrant `json:"client_tokens,omitempty"`
 }
 
 type secretFieldPresence struct {
@@ -119,11 +131,18 @@ func unprotectSecretFields(in persistedSecrets, presence secretFieldPresence, pl
 		}
 	}
 	if presence.clientTokens {
-		kept := make([]ClientGrant, 0, len(in.ClientTokens))
+		kept := make([]legacyClientGrant, 0, len(in.ClientTokens))
 		for i := range in.ClientTokens {
-			et, keep := unprotectOne("client_token", in.ClientTokens[i].Token)
+			rawTok := in.ClientTokens[i].Token
+			et, keep := unprotectOne("client_token", rawTok)
 			if !keep {
 				continue
+			}
+			if !pluginMode && strings.HasPrefix(rawTok, "keychain:") && !isProtectedSecretRef(et) {
+				acct := strings.TrimPrefix(rawTok, "keychain:")
+				if acct != "" {
+					oldRefs = append(oldRefs, legacyKeychainRef{svc: standaloneKeychainService, account: acct})
+				}
 			}
 			g := in.ClientTokens[i]
 			g.Token = et
@@ -178,7 +197,7 @@ func loadSecretsFileDetailed(path string, pluginMode bool) (loadedSecrets, error
 			}
 		}
 		if presence.clientTokens {
-			kept := make([]ClientGrant, 0, len(parsed.ClientTokens))
+			kept := make([]legacyClientGrant, 0, len(parsed.ClientTokens))
 			for _, g := range parsed.ClientTokens {
 				if !isProtectedSecretRef(g.Token) {
 					kept = append(kept, g)
@@ -346,8 +365,6 @@ func mergeSecretsWithLegacy(sec loadedSecrets, hasSec bool, legacy rawLegacySecr
 }
 
 func secretsFromConfig(cfg Config) persistedSecrets {
-	grants := make([]ClientGrant, len(cfg.ClientTokens))
-	copy(grants, cfg.ClientTokens)
 	var chanKeys map[string]string
 	for _, ch := range cfg.Channels {
 		if ch.ID != "" && ch.APIKey != "" {
@@ -358,10 +375,9 @@ func secretsFromConfig(cfg Config) persistedSecrets {
 		}
 	}
 	return persistedSecrets{
-		Schema:       secretsSchemaVersion,
-		Token:        cfg.Token,
-		ChannelKeys:  chanKeys,
-		ClientTokens: grants,
+		Schema:      secretsSchemaVersion,
+		Token:       cfg.Token,
+		ChannelKeys: chanKeys,
 	}
 }
 
@@ -370,9 +386,7 @@ func secretsDigest(sec persistedSecrets) ([32]byte, error) {
 }
 
 func secretsDigestForSchema(sec persistedSecrets, schema int) ([32]byte, error) {
-	if sec.ClientTokens == nil {
-		sec.ClientTokens = []ClientGrant{}
-	}
+	sec.ClientTokens = nil
 	if len(sec.ChannelKeys) == 0 {
 		sec.ChannelKeys = nil
 	}
@@ -445,15 +459,10 @@ func (a *App) saveSecretsForLocked(sec persistedSecrets) error {
 	if pluginMode {
 		// Plugin mode persists plaintext fields protected by restrictive file permissions
 		// and Berth ADR 0115 declarative destruction — zero keychain or DPAPI calls.
-		grants := sec.ClientTokens
-		if grants == nil {
-			grants = []ClientGrant{}
-		}
 		payload = persistedSecrets{
-			Schema:       secretsSchemaVersionPlugin,
-			Token:        sec.Token,
-			ChannelKeys:  sec.ChannelKeys,
-			ClientTokens: grants,
+			Schema:      secretsSchemaVersionPlugin,
+			Token:       sec.Token,
+			ChannelKeys: sec.ChannelKeys,
 		}
 	} else {
 		hooks := getCredentialHooks()
@@ -472,20 +481,10 @@ func (a *App) saveSecretsForLocked(sec persistedSecrets) error {
 				protChanKeys[id] = pk
 			}
 		}
-		protGrants := make([]ClientGrant, len(sec.ClientTokens))
-		for i := range sec.ClientTokens {
-			pt, err := protectSecretForAccount(sec.ClientTokens[i].Token, fixedKeychainAccountExt(sec.ClientTokens[i].ID), false, hooks)
-			if err != nil {
-				return err
-			}
-			protGrants[i] = sec.ClientTokens[i]
-			protGrants[i].Token = pt
-		}
 		payload = persistedSecrets{
-			Schema:       secretsSchemaVersionStandalone,
-			Token:        protTok,
-			ChannelKeys:  protChanKeys,
-			ClientTokens: protGrants,
+			Schema:      secretsSchemaVersionStandalone,
+			Token:       protTok,
+			ChannelKeys: protChanKeys,
 		}
 	}
 
@@ -513,13 +512,10 @@ func (a *App) secretValuesLocked() []string {
 			out = append(out, ch.APIKey)
 		}
 	}
-	for _, g := range a.config.ClientTokens {
-		if g.Token != "" {
-			out = append(out, g.Token)
-		}
-	}
 	return out
 }
+
+var clientTokenRe = regexp.MustCompile(`mst_[0-9A-Za-z]{43}`)
 
 func redactSecretValues(s string, secrets []string) string {
 	for _, sec := range secrets {
@@ -527,7 +523,7 @@ func redactSecretValues(s string, secrets []string) string {
 			s = strings.ReplaceAll(s, sec, "[redacted]")
 		}
 	}
-	return s
+	return clientTokenRe.ReplaceAllString(s, "[redacted]")
 }
 
 func (a *App) redactSecretsLocked(s string) string {

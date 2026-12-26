@@ -64,10 +64,8 @@ func TestPairingReauthorizeFlagFirstVsExistingGrant(t *testing.T) {
 		return false
 	}
 	grantCount := func(clientID string) int {
-		a.mu.Lock()
-		defer a.mu.Unlock()
 		n := 0
-		for _, g := range a.config.ClientTokens {
+		for _, g := range a.authStore.List("active") {
 			if g.ClientType == clientTypeT3PowerTools && g.ClientID == clientID {
 				n++
 			}
