@@ -2,23 +2,25 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_TRANSLATE_LIMITS,
-  applyStreamEvent,
-  computeSegmentPlan,
   countCodePoints,
-  createStreamId,
   evaluateTranslateInput,
   formatDetectedSourceLabel,
   isTranslationStale,
   normalizeDetectedSourceLang,
   normalizeLimits,
   normalizeSwappableLang,
-  parseNdjsonChunk,
   pushTranslationHistory,
   resolveDetectedSourceLang,
-  type StreamSegmentItem,
   type TranslatedSnapshot,
   type TranslationHistoryEntry,
 } from "../src/translate-input";
+import {
+  applyStreamEvent,
+  computeSegmentPlan,
+  createStreamId,
+  parseNdjsonChunk,
+  type StreamSegmentItem,
+} from "../src/translate-stream";
 
 test("normalizeLimits 使用契约默认值并过滤零值、负数和空值", () => {
   assert.deepEqual(normalizeLimits(undefined), DEFAULT_TRANSLATE_LIMITS);

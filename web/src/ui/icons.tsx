@@ -149,3 +149,17 @@ export const IconPower = (p: Props) => (
     <path d="M6.4 6.6a8 8 0 1 0 11.2 0" />
   </Svg>
 );
+
+export const IconSwap = (p: Props) => (
+  <Svg {...p}>
+    <path d="M4 8h16l-4-4" />
+    <path d="M20 16H4l4 4" />
+  </Svg>
+);
+
+export const IconClock = (p: Props) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </Svg>
+);
