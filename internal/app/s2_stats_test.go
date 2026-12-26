@@ -167,11 +167,17 @@ func TestS2StatsByClientAndFallbackAndCacheVerbatim(t *testing.T) {
 	if t3 == nil || ext == nil {
 		t.Fatalf("expected both clients in stats, got %+v", resp.Clients)
 	}
-	if t3.SuccessCount != 1 || t3.FallbackCount != 1 || t3.FailureCount != 1 || t3.VerbatimCount != 1 {
+	// Per Contract B ("segments = 走到终态的全部翻译段"): fallback success counts as terminal success on client,
+	// while the failed attempt remains recorded under the primary route (ch_s2fail).
+	if t3.SuccessCount != 1 || t3.FallbackCount != 1 || t3.FailureCount != 0 || t3.VerbatimCount != 1 || t3.TotalSegments != 2 {
 		t.Fatalf("unexpected t3 stats: %+v", *t3)
 	}
-	if t3.Errors["cloud_rate_limited"] != 1 {
-		t.Fatalf("expected cloud_rate_limited=1 on t3, got %+v", t3.Errors)
+	if len(t3.Errors) != 0 {
+		t.Fatalf("expected no terminal errors on t3, got %+v", t3.Errors)
+	}
+	cloudRoute := findRouteStat(t3, "ch_s2fail")
+	if cloudRoute == nil || cloudRoute.FailureCount != 1 || cloudRoute.Errors["cloud_rate_limited"] != 1 {
+		t.Fatalf("expected cloud_rate_limited=1 on ch_s2fail route, got %+v", cloudRoute)
 	}
 	if ext.CacheHits < 1 || ext.SuccessCount < 1 {
 		t.Fatalf("unexpected ext stats (need cache hit + success): %+v", *ext)

@@ -278,6 +278,8 @@ export interface LiveRecentSegment {
     | (string & {});
   duration_ms: number;
   fallback: boolean;
+  fallback_from_route?: string;
+  fallback_from_error?: string;
   error: string;
 }
 

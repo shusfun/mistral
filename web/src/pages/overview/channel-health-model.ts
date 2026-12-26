@@ -95,7 +95,6 @@ export function buildChannelHealthRows({
   now,
   locale,
   uiLang,
-  latencyMap,
 }: {
   data: StatusResponse;
   routeRows: readonly RouteRowLike[];
@@ -105,7 +104,7 @@ export function buildChannelHealthRows({
   now: number;
   locale: ManagerLocale;
   uiLang: "zh-CN" | "en";
-  latencyMap: ReadonlyMap<string, number>;
+  latencyMap?: ReadonlyMap<string, number>;
 }): ChannelHealthRow[] {
   const en = uiLang === "en";
   const st = data.status;
@@ -128,7 +127,12 @@ export function buildChannelHealthRows({
     const isPrimary = Boolean(primaryId) && row.id === primaryId && participating;
     const isServing = Boolean(servingId) && row.id === servingId && participating;
     const throttledText = formatThrottleText(rh?.limit_cooldown_until, now, en);
-    const latencyMs = latencyMap.get(row.id) ?? null;
+    const latencyMs =
+      typeof rh?.last_latency_ms === "number" &&
+      Number.isFinite(rh.last_latency_ms) &&
+      rh.last_latency_ms > 0
+        ? rh.last_latency_ms
+        : null;
 
     if (row.id === LOCAL_ROUTE_ID) {
       const local = deriveLocalStatus({

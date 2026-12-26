@@ -1276,7 +1276,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			}
 			chSem.release()
 		}()
+		callStarted := time.Now()
 		tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(ctx, rt.channel, "", seg.Source, tgtLang, trace, matchedGlossary)
+		callElapsed := time.Since(callStarted)
 		if segStat != nil && callsMade > 0 {
 			segStat.req(rt.id, rt.model, callsMade)
 		}
@@ -1293,7 +1295,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			}
 			return "", "", err
 		}
-		br.recordSuccess(rt.id)
+		br.recordSuccessLatency(rt.id, callElapsed)
 		if chLim.recordSuccess() {
 			root.notifyEventSubscribers()
 		}
@@ -1443,6 +1445,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 		if segStat != nil {
 			segStat.req("local", modelName, 1)
 		}
+		localStarted := time.Now()
 		out, err := root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
 		if err != nil && err.Error() == "engine_inference_failed" {
 			// The runtime restarts its engine after an internal fault and fails everything in flight; one retry rides that out.
@@ -1455,19 +1458,24 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			if segStat != nil {
 				segStat.req("local", modelName, 1)
 			}
+			localStarted = time.Now()
 			out, err = root.translateChatWithSplit(ctx, "local", proc.target+"/v1/chat/completions", "", proc.modelID, modelName, seg.Source, tgtLang, trace)
+		}
+		if err == nil {
+			br.recordSuccessLatency("local", time.Since(localStarted))
 		}
 		return out, modelName, err
 	}
 
-	executeGroupFrom := func(ctx context.Context, g *segGroup, startRouteIdx, prio int, place **priorityWaiter, rw *routeWaiter, segStat *segmentStatTracker, matchedGlossary []store.GlossaryEntry, segSuffix string, initErr error, initChannel, initRouteID, initFallback string) streamTranslateResult {
+	executeGroupFrom := func(ctx context.Context, g *segGroup, startRouteIdx, prio int, place **priorityWaiter, rw *routeWaiter, segStat *segmentStatTracker, matchedGlossary []store.GlossaryEntry, segSuffix string, initErr error, initChannel, initRouteID, initModel, initFallback string) streamTranslateResult {
 		seg := g.leader
 		res := streamTranslateResult{fallbackReason: initFallback}
 		bestErr := initErr
 		bestChannel := initChannel
 		bestRouteID := initRouteID
+		bestModel := initModel
 		triedFastlaneIdx := -1
-		recordCandidate := func(ch, routeID string, err error) {
+		recordCandidate := func(ch, routeID, model string, err error) {
 			if err == nil {
 				return
 			}
@@ -1475,6 +1483,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				bestErr = err
 				bestChannel = ch
 				bestRouteID = routeID
+				bestModel = model
 			}
 		}
 
@@ -1521,7 +1530,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					}
 					segStat.fail(rt.id, rt.model, cErr)
 					triedFastlaneIdx = ci
-					recordCandidate("cloud", rt.id, cErr)
+					recordCandidate("cloud", rt.id, rt.model, cErr)
 					if cErr.Error() != "route_unavailable" {
 						break
 					}
@@ -1558,7 +1567,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 				if res.fallbackReason == "" && ri == 0 {
 					res.fallbackReason = lErr.Error()
 				}
-				recordCandidate("local", "local", lErr)
+				recordCandidate("local", "local", rt.model, lErr)
 				continue
 			}
 			cTr, cDetected, cErr := runCloudRoute(ctx, rt, seg, prio, rw, matchedGlossary, segStat)
@@ -1588,11 +1597,12 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 			if res.fallbackReason == "" && ri == 0 {
 				res.fallbackReason = cErr.Error()
 			}
-			recordCandidate("cloud", rt.id, cErr)
+			recordCandidate("cloud", rt.id, rt.model, cErr)
 		}
 		if bestErr == nil {
 			bestErr = errors.New("no_available_route")
 		}
+		segStat.giveUp(bestRouteID, bestModel, bestErr)
 		res.err = bestErr
 		res.channel = bestChannel
 		res.routeID = bestRouteID
@@ -1603,7 +1613,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 	executeGroup := func(ctx context.Context, g *segGroup, place **priorityWaiter, rw *routeWaiter) streamTranslateResult {
 		segStat := root.newSegmentStat(r, g.leader.Source, len(g.members))
 		meta := metaByIndex[g.leader.Index]
-		return executeGroupFrom(ctx, g, 0, g.leader.Priority, place, rw, segStat, meta.glossaryMatches, meta.glossaryDigest, nil, "", "", "")
+		return executeGroupFrom(ctx, g, 0, g.leader.Priority, place, rw, segStat, meta.glossaryMatches, meta.glossaryDigest, nil, "", "", "", "")
 	}
 
 	inflightTbl := getAppInflight(root)
@@ -1923,10 +1933,14 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					var res streamTranslateResult
 					select {
 					case <-m.detachCh:
-						res = executeGroupFrom(m.flight.flightCtx, m.g, 0, m.detachedPrio, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, nil, "", "", "")
+						res = executeGroupFrom(m.flight.flightCtx, m.g, 0, m.detachedPrio, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, nil, "", "", "", "")
 					case res = <-m.doneCh:
-						if res.err != nil && m.flight.flightCtx.Err() == nil && batchRouteIdx+1 < len(routes) {
-							res = executeGroupFrom(m.flight.flightCtx, m.g, batchRouteIdx+1, m.g.leader.Priority, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, res.err, res.channel, res.routeID, res.err.Error())
+						if res.err != nil && m.flight.flightCtx.Err() == nil {
+							if batchRouteIdx+1 < len(routes) {
+								res = executeGroupFrom(m.flight.flightCtx, m.g, batchRouteIdx+1, m.g.leader.Priority, &places[m.gi], m.rw, m.segStat, m.matchedGlossary, m.segSuffix, res.err, res.channel, res.routeID, rt.model, res.err.Error())
+							} else {
+								m.segStat.giveUp(res.routeID, rt.model, res.err)
+							}
 						}
 					case <-m.flight.flightCtx.Done():
 						cancelMember(job, m)
@@ -1985,7 +1999,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 
 				if len(active) == 1 {
 					m := active[0]
+					callStarted := time.Now()
 					tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(bj.ctx, rt.channel, "", m.g.leader.Source, tgtLang, trace, m.matchedGlossary)
+					callElapsed := time.Since(callStarted)
 					if callsMade > 0 {
 						m.segStat.req(rt.id, rt.model, callsMade)
 					}
@@ -2005,7 +2021,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 						m.doneCh <- streamTranslateResult{err: err, channel: "cloud", routeID: rt.id, retryAfterSecs: routeRetryAfterSeconds(root, rt.id, err)}
 						return
 					}
-					br.recordSuccess(rt.id)
+					br.recordSuccessLatency(rt.id, callElapsed)
 					if bj.chLim.recordSuccess() {
 						root.notifyEventSubscribers()
 					}
@@ -2037,7 +2053,9 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 					sources[k] = m.g.leader.Source
 					glossaryLists[k] = m.matchedGlossary
 				}
+				batchStarted := time.Now()
 				bRes := root.translateCloudBatchOpts(bj.ctx, rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
+				batchElapsed := time.Since(batchStarted)
 				active[0].segStat.req(rt.id, rt.model, bRes.calls)
 				if bRes.err != nil {
 					if isPermanentRouteError(bRes.err) {
@@ -2071,7 +2089,7 @@ func (a *App) runTranslateStream(reqCtx context.Context, r *http.Request, req St
 							validCount++
 						}
 					}
-					br.recordSuccess(rt.id)
+					br.recordSuccessLatency(rt.id, batchElapsed)
 					if bj.chLim.recordSuccessWeight(validCount) {
 						root.notifyEventSubscribers()
 					}

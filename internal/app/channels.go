@@ -830,16 +830,16 @@ func localRouteHealth(root *App, br *breakerRegistry, localInOrder bool) RouteHe
 			detail := formatErrorDetail(st.Detail, "")
 			if now.Before(*st.CooldownUntil) {
 				u := st.CooldownUntil.UTC()
-				return RouteHealth{State: "cooldown", Until: &u, LastError: st.Error, LastErrorDetail: detail}
+				return br.attachLastSuccess("local", RouteHealth{State: "cooldown", Until: &u, LastError: st.Error, LastErrorDetail: detail})
 			}
-			return RouteHealth{State: "half_open", LastError: st.Error, LastErrorDetail: detail}
+			return br.attachLastSuccess("local", RouteHealth{State: "half_open", LastError: st.Error, LastErrorDetail: detail})
 		}
 	case "failed":
 		detail := formatErrorDetail(st.Detail, "")
 		if isLocalNotInstalledCode(st.Error) {
-			return RouteHealth{State: "disabled", LastError: st.Error, LastErrorDetail: detail}
+			return br.attachLastSuccess("local", RouteHealth{State: "disabled", LastError: st.Error, LastErrorDetail: detail})
 		}
-		return RouteHealth{State: "failed", LastError: st.Error, LastErrorDetail: detail}
+		return br.attachLastSuccess("local", RouteHealth{State: "failed", LastError: st.Error, LastErrorDetail: detail})
 	case "running", "loading":
 		return br.snapshot("local", true)
 	}

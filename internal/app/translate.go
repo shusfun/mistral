@@ -333,7 +333,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return "", "", errors.New("cancelled")
 		}
 		defer chSem.release()
+		callStarted := time.Now()
 		tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
+		callElapsed := time.Since(callStarted)
 		if segStat != nil && callsMade > 0 {
 			segStat.req(rt.id, rt.model, callsMade)
 		}
@@ -350,7 +352,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			return "", "", err
 		}
-		br.recordSuccess(rt.id)
+		br.recordSuccessLatency(rt.id, callElapsed)
 		if chLim.recordSuccess() {
 			root.notifyEventSubscribers()
 		}
@@ -778,7 +780,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				sources[j] = pending[pk].seg
 				glossaryLists[j] = pending[pk].matchedGlossary
 			}
+			batchStarted := time.Now()
 			bRes := root.translateCloudBatchOpts(r.Context(), rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
+			batchElapsed := time.Since(batchStarted)
 			pending[groups[pb[0]].leaderPendingIdx].segStat.req(rt.id, rt.model, bRes.calls)
 			if bRes.err != nil {
 				if isPermanentRouteError(bRes.err) {
@@ -817,7 +821,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			br.recordSuccess(rt.id)
+			br.recordSuccessLatency(rt.id, batchElapsed)
 			if chLim.recordSuccessWeight(validCount) {
 				root.notifyEventSubscribers()
 			}
@@ -841,10 +845,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 		var firstFail string
 		var bestErr error
-		var bestCh, bestRouteID string
+		var bestCh, bestRouteID, bestModel string
 		var gotTr, gotCh, gotModel, gotScope, gotDetectedLang string
 		needCloudConfirm := false
-		recordCandidate := func(ch, routeID string, err error) {
+		recordCandidate := func(ch, routeID, model string, err error) {
 			if err == nil {
 				return
 			}
@@ -852,6 +856,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				bestErr = err
 				bestCh = ch
 				bestRouteID = routeID
+				bestModel = model
 			}
 		}
 		for rIdx, rt := range routes {
@@ -873,13 +878,16 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			if rIdx == batchRouteIdx && p.prefilledErr != nil {
 				firstFail = p.prefilledErr.Error()
-				recordCandidate("cloud", rt.id, p.prefilledErr)
+				recordCandidate("cloud", rt.id, rt.model, p.prefilledErr)
 				continue
 			}
 			if rt.kind == "local" {
 				segStat.req("local", rt.model, 1)
+				localStarted := time.Now()
 				tr, mUsed, err := translateLocal(seg, i)
+				localElapsed := time.Since(localStarted)
 				if err == nil {
+					brAll.recordSuccessLatency("local", localElapsed)
 					segStat.ok("local", mUsed)
 					gotTr = tr
 					gotCh = "local"
@@ -892,12 +900,12 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				if firstFail == "" && rIdx == 0 {
 					firstFail = err.Error()
 				}
-				recordCandidate("local", "local", err)
+				recordCandidate("local", "local", rt.model, err)
 				continue
 			}
 			if !canSendCloud() {
 				needCloudConfirm = true
-				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
+				recordCandidate("cloud", rt.id, rt.model, errors.New("cloud_image_confirmation_required"))
 				continue
 			}
 			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang, matchedGlossary, segStat)
@@ -922,7 +930,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			if firstFail == "" && rIdx == 0 {
 				firstFail = err.Error()
 			}
-			recordCandidate("cloud", rt.id, err)
+			recordCandidate("cloud", rt.id, rt.model, err)
 		}
 
 		if gotTr != "" {
@@ -944,6 +952,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			errCode := "no_available_route"
 			if bestErr != nil {
 				errCode = bestErr.Error()
+			}
+			if !(needCloudConfirm && cloudConfigured) {
+				segStat.giveUp(bestRouteID, bestModel, errors.New(errCode))
 			}
 			if firstFailErrObj == nil || routeErrorPriority(bestErr) > routeErrorPriority(firstFailErrObj) {
 				firstFailChannel = bestCh
