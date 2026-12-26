@@ -316,15 +316,15 @@ func (a *App) glossaryBatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action != "adopt" && req.Action != "reject" && req.Action != "delete" {
-		fail(w, http.StatusBadRequest, "invalid_action")
+		fail(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
 	if len(req.IDs) == 0 {
-		fail(w, http.StatusBadRequest, "invalid_ids")
+		fail(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
 	if len(req.IDs) > maxGlossaryBatchIDs {
-		fail(w, http.StatusBadRequest, "too_many_ids")
+		fail(w, http.StatusBadRequest, "glossary_batch_too_large")
 		return
 	}
 	root := a.root()

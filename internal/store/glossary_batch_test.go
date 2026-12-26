@@ -40,7 +40,7 @@ func TestGlossaryBatchActionsAndRollback(t *testing.T) {
 		if done != 2 {
 			t.Fatalf("done = %d, want 2", done)
 		}
-		if len(failed) != 1 || failed[0].ID != 999999 || failed[0].Code != "glossary_not_found" {
+		if len(failed) != 1 || failed[0].ID != 999999 || failed[0].Code != "glossary_entry_not_found" {
 			t.Fatalf("failed = %+v, want [{999999 glossary_not_found}]", failed)
 		}
 		entries, _, err := st.ListGlossary(GlossaryFilter{TargetLang: "zh-CN"})
@@ -65,7 +65,7 @@ func TestGlossaryBatchActionsAndRollback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BatchGlossary reject error: %v", err)
 		}
-		if done != 2 || len(failed) != 1 || failed[0].ID != 888888 || failed[0].Code != "glossary_not_found" {
+		if done != 2 || len(failed) != 1 || failed[0].ID != 888888 || failed[0].Code != "glossary_entry_not_found" {
 			t.Fatalf("done=%d failed=%+v, want done=2 failed=[{888888 glossary_not_found}]", done, failed)
 		}
 		entries, _, err := st.ListGlossary(GlossaryFilter{TargetLang: "zh-CN", Source: "rejected"})
@@ -88,7 +88,7 @@ func TestGlossaryBatchActionsAndRollback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BatchGlossary delete error: %v", err)
 		}
-		if done != 1 || len(failed) != 1 || failed[0].ID != 777777 || failed[0].Code != "glossary_not_found" {
+		if done != 1 || len(failed) != 1 || failed[0].ID != 777777 || failed[0].Code != "glossary_entry_not_found" {
 			t.Fatalf("done=%d failed=%+v, want done=1 failed=[{777777 glossary_not_found}]", done, failed)
 		}
 		entries, _, err := st.ListGlossary(GlossaryFilter{TargetLang: "zh-CN"})

@@ -46,12 +46,12 @@ func TestGlossaryBatchHTTP(t *testing.T) {
 		a := fixtureApp(t)
 		// invalid action
 		w := request(t, a, "POST", "/api/v1/glossary/batch", `{"ids":[1],"action":"unknown"}`, true)
-		if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_action") {
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_json") {
 			t.Fatalf("invalid_action: %d %s", w.Code, w.Body.String())
 		}
 		// empty ids
 		w = request(t, a, "POST", "/api/v1/glossary/batch", `{"ids":[],"action":"adopt"}`, true)
-		if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_ids") {
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_json") {
 			t.Fatalf("invalid_ids: %d %s", w.Code, w.Body.String())
 		}
 		// too many ids (>500)
@@ -60,7 +60,7 @@ func TestGlossaryBatchHTTP(t *testing.T) {
 			many[i] = fmt.Sprintf("%d", i+1)
 		}
 		w = request(t, a, "POST", "/api/v1/glossary/batch", `{"ids":[`+strings.Join(many, ",")+`],"action":"adopt"}`, true)
-		if w.Code != 400 || !strings.Contains(w.Body.String(), "too_many_ids") {
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "glossary_batch_too_large") {
 			t.Fatalf("too_many_ids: %d %s", w.Code, w.Body.String())
 		}
 	})
@@ -94,7 +94,7 @@ func TestGlossaryBatchHTTP(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		if out.Done != 2 || len(out.Failed) != 1 || out.Failed[0].ID != 999999 || out.Failed[0].Code != "glossary_not_found" {
+		if out.Done != 2 || len(out.Failed) != 1 || out.Failed[0].ID != 999999 || out.Failed[0].Code != "glossary_entry_not_found" {
 			t.Fatalf("unexpected response: %+v", out)
 		}
 		// Cache must have been invalidated so newly adopted entries are visible.

@@ -925,6 +925,11 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Glossary entry not found.",
     action: ACTION_MANAGER,
   },
+  glossary_batch_too_large: {
+    zh: "一次最多批量处理 500 条术语，请分批操作。",
+    en: "Up to 500 glossary entries can be processed at once.",
+    action: ACTION_MANAGER,
+  },
   glossary_term_exists: {
     zh: "该目标语言下已存在相同术语，请在术语表中编辑现有词条。",
     en: "This term already exists in the target language glossary.",

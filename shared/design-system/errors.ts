@@ -1444,6 +1444,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "找不到对应的术语词条，请刷新列表后重试。",
     en: "Glossary entry not found. Refresh the list and try again.",
   },
+  glossary_batch_too_large: {
+    zh: "一次最多批量处理 500 条术语，请分批操作。",
+    en: "Up to 500 glossary entries can be processed at once. Split the selection.",
+  },
   glossary_term_exists: {
     zh: "该目标语言下已存在相同术语，请直接编辑现有词条。",
     en: "A glossary entry for this term already exists in the target language. Edit the existing entry instead.",

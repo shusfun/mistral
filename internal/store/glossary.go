@@ -758,7 +758,7 @@ type BatchFailure struct {
 }
 
 // BatchGlossary applies adopt/reject/delete to ids inside a single SQLite transaction.
-// Missing entries are recorded in failed ("glossary_not_found") without rolling back others.
+// Missing entries are recorded in failed ("glossary_entry_not_found") without rolling back others.
 // If every entry fails (done == 0), the transaction is rolled back and no write is committed.
 func (s *Store) BatchGlossary(ids []int64, action string) (done int, failed []BatchFailure, err error) {
 	failed = make([]BatchFailure, 0)
@@ -790,7 +790,7 @@ func (s *Store) BatchGlossary(ids []int64, action string) (done int, failed []Ba
 			continue
 		}
 		if errors.Is(opErr, ErrGlossaryNotFound) {
-			failed = append(failed, BatchFailure{ID: id, Code: "glossary_not_found"})
+			failed = append(failed, BatchFailure{ID: id, Code: "glossary_entry_not_found"})
 			continue
 		}
 		if errors.Is(opErr, ErrGlossaryLimitReached) {
