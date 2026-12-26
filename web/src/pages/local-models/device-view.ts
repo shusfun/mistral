@@ -145,11 +145,11 @@ export function formatSystemNotesLine(
     notes.push(
       deviceInfo.vc_runtime
         ? en
-          ? "VC++ runtime (vcruntime140): installed"
-          : "VC++ 运行库（vcruntime140）：已安装"
+          ? "Windows runtime: installed"
+          : "Windows 运行库：已安装"
         : en
-          ? "VC++ runtime (vcruntime140): missing — install Microsoft VC++ x64 Redistributable if startup fails"
-          : "VC++ 运行库（vcruntime140）：缺失，若启动失败请安装微软 VC++ x64 运行库",
+          ? "Windows runtime: missing (engine may fail to start; install Microsoft VC++ x64 Redistributable)"
+          : "Windows 运行库：缺失（引擎可能无法启动，需安装微软 VC++ x64 运行库）",
     );
   }
   if (deviceInfo.os !== "darwin" && !deviceInfo.cuda && deviceInfo.cuda_reason) {
@@ -206,6 +206,20 @@ export interface RuntimeFailureSettings {
   engine?: string | null;
   engine_version?: string | null;
   backend?: string | null;
+}
+
+/** 运行时当前版本文案：已装有版本显示版本；已装无版本写「已安装（版本未知）」；未装写「未安装」。 */
+export function formatRuntimeVersionLabel(
+  settings: Pick<RuntimeFailureSettings, "engine" | "engine_version"> | null | undefined,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  if (!(settings?.engine || "").trim()) {
+    return en ? "Not installed" : "未安装";
+  }
+  const version = (settings?.engine_version || "").trim();
+  if (version) return version;
+  return en ? "Installed (version unknown)" : "已安装（版本未知）";
 }
 
 export interface RuntimeFailureView {

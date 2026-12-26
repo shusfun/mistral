@@ -38,6 +38,7 @@ import { StatusText } from "../../ui/status-text";
 import { InstanceExpandedRow } from "./InstanceExpandedRow";
 import {
   formatInstanceFootprint,
+  formatInstancePort,
   formatInstanceSubtitle,
   instancePrimaryAction,
   instancePrimaryActionLabel,
@@ -299,7 +300,7 @@ export function InstancesTab({
       key: "footprint",
       header: en ? "Footprint" : "占用",
       priority: "secondary",
-      width: "110px",
+      width: "156px",
       render: (d) => (
         <span class="ui-num">{formatInstanceFootprint(d, installedModels, uiLang)}</span>
       ),
@@ -308,8 +309,12 @@ export function InstancesTab({
       key: "port",
       header: en ? "Port" : "端口",
       priority: "secondary",
-      width: "68px",
-      render: () => <span class="ui-mono ui-muted">—</span>,
+      width: "76px",
+      render: (d) => (
+        <span class={d.status.state === "running" ? "ui-muted" : "ui-mono ui-muted"}>
+          {formatInstancePort(d, uiLang)}
+        </span>
+      ),
     },
     {
       key: "actions",

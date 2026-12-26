@@ -1,5 +1,6 @@
 import {
   Button,
+  IconChevronRight,
   IconListChecks,
   IconRefresh,
   IconSquare,
@@ -36,11 +37,13 @@ import {
 
 export function TasksTab({
   operations,
+  defaultModel,
   locale,
   onRefresh,
   onNavigate,
 }: {
   operations: readonly OperationItem[];
+  defaultModel?: string | null;
   locale: ManagerLocale;
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId, subPath?: string) => void;
@@ -116,7 +119,7 @@ export function TasksTab({
         const summary = taskSummaryLine(op, view.label, uiLang);
         return (
           <div class="tl-task-cell">
-            <div class="tl-task-title">{formatTaskTitle(op, uiLang)}</div>
+            <div class="tl-task-title">{formatTaskTitle(op, uiLang, defaultModel)}</div>
             {summary ? <div class="tl-task-sub">{summary}</div> : null}
           </div>
         );
@@ -159,9 +162,29 @@ export function TasksTab({
       key: "actions",
       header: en ? "Actions" : "操作",
       align: "end",
-      width: "212px",
+      width: "224px",
       render: (op) => {
-        if (op.state === "success") return null;
+        if (op.state === "success") {
+          if (
+            op.kind === "glossary_curate" &&
+            op.step === "curate_model_unavailable"
+          ) {
+            const target = taskTargetDestination(op, uiLang);
+            return (
+              <div class="tl-row-actions">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onNavigate(target.route, target.subPath)}
+                >
+                  {target.label}
+                  <IconChevronRight size={13} />
+                </Button>
+              </div>
+            );
+          }
+          return null;
+        }
         if (op.state === "running") {
           return (
             <div class="tl-row-actions">
@@ -200,10 +223,11 @@ export function TasksTab({
               ) : null}
               <Button
                 size="sm"
-                variant="ghost"
+                variant="secondary"
                 onClick={() => onNavigate(target.route, target.subPath)}
               >
                 {target.label}
+                <IconChevronRight size={13} />
               </Button>
             </div>
           );
@@ -214,10 +238,11 @@ export function TasksTab({
             <div class="tl-row-actions">
               <Button
                 size="sm"
-                variant="ghost"
+                variant="secondary"
                 onClick={() => onNavigate(target.route, target.subPath)}
               >
                 {target.label}
+                <IconChevronRight size={13} />
               </Button>
             </div>
           );
@@ -238,7 +263,7 @@ export function TasksTab({
       filters={filters}
       search={{
         placeholder: en ? "Search tasks" : "搜索任务名称",
-        match: (op, needle) => matchesTaskSearch(op, needle, uiLang),
+        match: (op, needle) => matchesTaskSearch(op, needle, uiLang, defaultModel),
       }}
       pageSize={20}
       rowClassName={(op) => (isFailedTaskState(op.state) ? "tl-row-fault" : undefined)}

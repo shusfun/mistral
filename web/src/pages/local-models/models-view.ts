@@ -88,10 +88,10 @@ export function evaluateModelFit(
   };
 }
 
-/** 推荐模型的理由文案。 */
+/** 推荐模型的理由文案（统一使用质量 / 速度维度，不与「适配」列重复）。 */
 export function buildRecommendReason(
   asset: Pick<CatalogAsset, "id" | "recommended">,
-  fit: ModelFitView | null,
+  _fit: ModelFitView | null,
   lang?: string | null,
 ): string {
   const en = normalizeUiLang(lang) === "en";
@@ -104,9 +104,15 @@ export function buildRecommendReason(
     return en ? "Higher quality, slightly slower" : "质量更好，速度稍慢";
   }
   if (/q6/i.test(asset.id)) {
-    return en ? "Balanced high precision" : "更高精度，速度适中";
+    return en ? "Higher quality, moderate speed" : "质量较高，速度适中";
   }
-  return fit?.reason || "";
+  if (/q4|q5|int4/i.test(asset.id)) {
+    return en ? "Faster speed, balanced quality" : "速度较快，质量均衡";
+  }
+  if (/q2|q3/i.test(asset.id)) {
+    return en ? "Fastest speed, lower quality" : "速度最快，质量略低";
+  }
+  return en ? "Balanced quality and speed" : "质量与速度均衡";
 }
 
 /** 统计已安装模型数量与总占用字节数。 */

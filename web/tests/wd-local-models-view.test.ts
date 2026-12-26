@@ -239,7 +239,7 @@ test("device-view: 选项、硬件摘要与失败提示", () => {
   assert.match(formatGpuSummaryLine(dev, "zh-CN"), /RTX 3070/);
   assert.match(formatGpuSummaryLine(dev, "zh-CN"), /621\.47/);
   assert.equal(formatCpuMemoryLine(dev, "zh-CN"), "24 核 · 63.75 GiB");
-  assert.match(formatSystemNotesLine(dev, "zh-CN") || "", /vcruntime140/);
+  assert.equal(formatSystemNotesLine(dev, "zh-CN"), "Windows 运行库：已安装");
   assert.equal(formatGpuSummaryLine(makeDevice({ gpu_details: [], gpus: [] }), "zh-CN"), "未检测到独立显卡");
 
   const failOp: OperationItem = {

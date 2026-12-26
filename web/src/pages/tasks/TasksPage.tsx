@@ -81,6 +81,11 @@ export function TasksPage({
       <div hidden={tab !== "tasks"}>
         <TasksTab
           operations={data.operations || []}
+          defaultModel={
+            data.settings?.model ||
+            data.deployments?.find((d) => d.default)?.model ||
+            data.deployments?.find((d) => d.default)?.id
+          }
           locale={locale}
           onRefresh={onRefresh}
           onNavigate={onNavigate}
