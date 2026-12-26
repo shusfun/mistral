@@ -12,7 +12,6 @@ import { api, isDesktopMode, nativeCommand } from "../../api";
 import { OperationProgress } from "../../components/OperationProgress";
 import { toUiLang, type ManagerLocale } from "../../i18n";
 import {
-  canRetryOperation,
   findConflictingRunningOp,
   formatConflictMessage,
   resolveTaskTriggerError,
@@ -24,16 +23,15 @@ import { EmptyState } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import {
   buildTaskFilters,
-  formatTaskBackend,
+  buildTaskRowFaultView,
   formatTaskDuration,
   formatTaskStart,
+  formatTaskSubtitle,
   formatTaskTitle,
   isFailedTaskState,
   matchesTaskSearch,
-  shouldShowTaskBackend,
   sortOperationsByStartDesc,
   taskStatusView,
-  taskSummaryLine,
   taskTargetDestination,
 } from "./tasks-view";
 
@@ -73,6 +71,11 @@ export function TasksTab({
           feedbackStore.clearBanner("tasks");
           if (op.kind === "prepare" && op.prepare) {
             await api("/api/v1/deployments/prepare", op.prepare);
+          } else if (op.kind === "start") {
+            await api("/api/v1/runtime/start", {
+              id: op.deployment_id || "",
+              model: op.asset_id || "",
+            });
           } else if (op.kind === "fallback_cpu") {
             await api("/api/v1/runtime/fallback-cpu", {
               id: op.deployment_id || "",
@@ -118,18 +121,11 @@ export function TasksTab({
       priority: "primary",
       render: (op) => {
         const view = taskStatusView(op, uiLang);
-        const summary = taskSummaryLine(op, view.label, uiLang);
-        const backendLabel = shouldShowTaskBackend(op)
-          ? `${en ? "Backend" : "后端"}：${formatTaskBackend(op, uiLang)}`
-          : "";
+        const subtitle = formatTaskSubtitle(op, view.label, uiLang);
         return (
           <div class="tl-task-cell">
             <div class="tl-task-title">{formatTaskTitle(op, uiLang, defaultModel)}</div>
-            {summary || backendLabel ? (
-              <div class="tl-task-sub">
-                {[summary, backendLabel].filter(Boolean).join(" · ")}
-              </div>
-            ) : null}
+            {subtitle ? <div class="tl-task-sub">{subtitle}</div> : null}
           </div>
         );
       },
@@ -171,7 +167,7 @@ export function TasksTab({
       key: "actions",
       header: en ? "Actions" : "操作",
       align: "end",
-      width: "224px",
+      width: "272px",
       render: (op) => {
         if (op.state === "success") {
           if (
@@ -210,45 +206,40 @@ export function TasksTab({
           );
         }
         if (op.state === "failed" || op.state === "interrupted") {
-          const retryable = canRetryOperation(op);
-          const conflict = retryable ? findConflictingRunningOp(op, sorted) : undefined;
-          const target = taskTargetDestination(op, uiLang);
+          const view = taskStatusView(op, uiLang);
+          const faultView = buildTaskRowFaultView(op, view.label, uiLang);
+          const conflict = faultView.retryable
+            ? findConflictingRunningOp(op, sorted)
+            : undefined;
           return (
             <div class="tl-row-actions">
-              {retryable ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<IconRefresh size={13} />}
-                  busy={store.isBusy(`op:retry:${op.id}`)}
-                  disabled={Boolean(conflict)}
-                  title={
-                    conflict ? formatConflictMessage(conflict.kind, uiLang) : undefined
-                  }
-                  onClick={() => void handleRetryOp(op)}
-                >
-                  {en ? "Retry" : "重试"}
-                </Button>
-              ) : null}
-              {op.kind === "ocr_install" ? (
-                // 日志就在同页「运行日志」标签，行内只留换镜像，避免操作列挤出表格。
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onNavigate("settings", "advanced")}
-                >
-                  {en ? "Switch mirror" : "换下载镜像"}
-                  <IconChevronRight size={13} />
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onNavigate(target.route, target.subPath)}
-                >
-                  {target.label}
-                  <IconChevronRight size={13} />
-                </Button>
+              {faultView.actions.map((action) =>
+                action.faultKind === "retry" ? (
+                  <Button
+                    key="retry"
+                    size="sm"
+                    variant="secondary"
+                    icon={<IconRefresh size={13} />}
+                    busy={store.isBusy(`op:retry:${op.id}`)}
+                    disabled={Boolean(conflict)}
+                    title={
+                      conflict ? formatConflictMessage(conflict.kind, uiLang) : undefined
+                    }
+                    onClick={() => void handleRetryOp(op)}
+                  >
+                    {action.label}
+                  </Button>
+                ) : (
+                  <Button
+                    key={`${action.faultKind || "nav"}:${action.route}:${action.subPath || ""}`}
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => action.route && onNavigate(action.route, action.subPath)}
+                  >
+                    {action.label}
+                    <IconChevronRight size={13} />
+                  </Button>
+                ),
               )}
             </div>
           );
