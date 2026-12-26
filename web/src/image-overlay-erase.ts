@@ -476,3 +476,19 @@ export function groupAdjacentEraseBlocks(
   }
   return blocks;
 }
+
+export {
+  BILINEAR_CACHE_LIMIT,
+  LruCache,
+  bilinearAverageColor,
+  bilinearColorKey,
+  bilinearFillColors,
+  createBilinearTileCanvas,
+  getBilinearDataUrl,
+  getBilinearDataUrlCacheSize,
+  sampleBilinearFillForQuad,
+  sampleBilinearFillFromBuffer,
+  type BilinearFillResult,
+  type BilinearRect,
+  type BilinearSampleOptions,
+} from "./image-overlay-bilinear";

@@ -2,13 +2,18 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   defaultSampledColors,
   sampleParagraphColors,
+  toRgbCss,
   type OverlayLineGeom,
 } from "../../image-overlay-color";
 import {
+  bilinearAverageColor,
   buildOverlayFillRects,
   finalizeOverlayFrame,
+  getBilinearDataUrl,
   resolveOpaqueOverlayBg,
-  sampleEraseGradient,
+  sampleBilinearFillForQuad,
+  sampleBilinearFillFromBuffer,
+  type BilinearFillResult,
 } from "../../image-overlay-erase";
 import {
   computeOrientedRect,
@@ -55,8 +60,30 @@ function createDomTextMeasurer(fontWeight: number, fontFamily: string) {
   };
 }
 
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
+function applyOverlayBackground(
+  frame: HTMLDivElement,
+  bilinearFill: BilinearFillResult | undefined,
+  fallbackBgCss: string,
+): void {
+  if (bilinearFill?.kind === "bilinear") {
+    const dataUrl = getBilinearDataUrl(
+      bilinearFill.tl,
+      bilinearFill.tr,
+      bilinearFill.bl,
+      bilinearFill.br,
+    );
+    frame.style.setProperty("--mg-overlay-bg", toRgbCss(bilinearAverageColor(bilinearFill)));
+    if (dataUrl) {
+      frame.style.setProperty("--mg-overlay-bg-image", `url("${dataUrl}")`);
+      return;
+    }
+  } else if (bilinearFill?.kind === "solid") {
+    frame.style.setProperty("--mg-overlay-bg", toRgbCss(bilinearFill.color));
+    frame.style.removeProperty("--mg-overlay-bg-image");
+    return;
+  }
+  frame.style.setProperty("--mg-overlay-bg", fallbackBgCss);
+  frame.style.removeProperty("--mg-overlay-bg-image");
 }
 
 export function ImageTranslation({
@@ -295,15 +322,26 @@ export function ImageTranslation({
           align,
         },
       ]);
-      const sampleBox: [number, number, number, number] = [
-        clamp01(prelimRect.x / w),
-        clamp01(prelimRect.y / h),
-        clamp01((prelimRect.x + prelimRect.width) / w),
-        clamp01((prelimRect.y + prelimRect.height) / h),
-      ];
-      const gradient =
-        pixelBuffer && sampleBox[2] > sampleBox[0] && sampleBox[3] > sampleBox[1]
-          ? sampleEraseGradient(pixelBuffer, { box: sampleBox })
+      const avoidRects = pixelBuffer
+        ? siblingBoxes.map((b) => ({
+            x: b[0] * pixelBuffer.width,
+            y: b[1] * pixelBuffer.height,
+            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
+            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+          }))
+        : [];
+      const bilinearFill =
+        pixelBuffer && prelimRect.width > 0 && prelimRect.height > 0
+          ? sampleBilinearFillFromBuffer(
+              pixelBuffer,
+              {
+                x: (prelimRect.x / w) * pixelBuffer.width,
+                y: (prelimRect.y / h) * pixelBuffer.height,
+                width: (prelimRect.width / w) * pixelBuffer.width,
+                height: (prelimRect.height / h) * pixelBuffer.height,
+              },
+              { avoidBoxes: avoidRects },
+            )
           : undefined;
       const [fillRect] = buildOverlayFillRects([
         {
@@ -318,7 +356,6 @@ export function ImageTranslation({
           padX,
           padY,
           align,
-          gradient,
         },
       ]);
       const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
@@ -326,12 +363,24 @@ export function ImageTranslation({
       frame.style.top = `${frameRect.y}px`;
       frame.style.width = `${frameRect.width}px`;
       frame.style.height = `${frameRect.height}px`;
-      frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
+      applyOverlayBackground(frame, bilinearFill, fillRect.backgroundCss);
       frame.dataset.overflowed =
         frameRect.width > origW + 2 || frameRect.height > origH + 2 ? "true" : "false";
     } else {
-      const gradient = pixelBuffer
-        ? sampleEraseGradient(pixelBuffer, effectiveLines[0] ?? { box })
+      const avoidRects = pixelBuffer
+        ? siblingBoxes.map((b) => ({
+            x: b[0] * pixelBuffer.width,
+            y: b[1] * pixelBuffer.height,
+            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
+            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+          }))
+        : [];
+      const bilinearFill = pixelBuffer
+        ? sampleBilinearFillForQuad(
+            pixelBuffer,
+            lineToPixelQuad(effectiveLines[0] ?? { box }, pixelBuffer.width, pixelBuffer.height),
+            { avoidBoxes: avoidRects },
+          )
         : undefined;
       const finalRect = { x: 0, y: 0, width: plan.finalW, height: plan.finalH };
       const [fillRect] = buildOverlayFillRects([
@@ -347,13 +396,12 @@ export function ImageTranslation({
           padX,
           padY,
           align,
-          gradient,
         },
       ]);
       const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
       frame.style.width = `${frameRect.width}px`;
       frame.style.height = `${frameRect.height}px`;
-      frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
+      applyOverlayBackground(frame, bilinearFill, fillRect.backgroundCss);
       frame.dataset.overflowed =
         frameRect.width > origW + 2 || frameRect.height > origH + 2 ? "true" : "false";
     }

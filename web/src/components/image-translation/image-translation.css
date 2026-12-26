@@ -43,6 +43,10 @@
   pointer-events: none;
   border-radius: inherit;
   background: var(--mg-overlay-bg, var(--color-panel));
+  background-image: var(--mg-overlay-bg-image, none);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  image-rendering: auto;
   -webkit-mask-image:
     linear-gradient(to right, transparent 0, black 2px, black calc(100% - 2px), transparent 100%),
     linear-gradient(to bottom, transparent 0, black 2px, black calc(100% - 2px), transparent 100%);

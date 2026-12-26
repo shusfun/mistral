@@ -6,11 +6,15 @@ import {
   type PixelBuffer,
 } from "../../image-overlay-color";
 import {
+  bilinearAverageColor,
   buildOverlayFillRects,
+  createBilinearTileCanvas,
   finalizeOverlayFrame,
   groupAdjacentEraseBlocks,
   resolveOpaqueOverlayBg,
-  sampleEraseGradient,
+  sampleBilinearFillForQuad,
+  sampleBilinearFillFromBuffer,
+  type BilinearFillResult,
   type OverlayFillRect,
   type PixelRect,
 } from "../../image-overlay-erase";
@@ -49,43 +53,35 @@ import {
   type ImageOverlay,
 } from "./types";
 
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
-function resolveCanvasFillStyle(
-  ctx: CanvasRenderingContext2D,
-  fillRect: OverlayFillRect,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): string | CanvasGradient {
-  if (fillRect.kind === "gradient" && fillRect.startColor && fillRect.endColor) {
-    const grad =
-      fillRect.gradientDirection === "vertical"
-        ? ctx.createLinearGradient(x, y, x, y + height)
-        : ctx.createLinearGradient(x, y, x + width, y);
-    grad.addColorStop(0, toRgbCss(fillRect.startColor));
-    if (fillRect.midColor && fillRect.gradientDirection !== "vertical") {
-      grad.addColorStop(0.5, toRgbCss(fillRect.midColor));
-    }
-    grad.addColorStop(1, toRgbCss(fillRect.endColor));
-    return grad;
-  }
-  return fillRect.fillColor;
-}
-
 function paintOverlayFillRect(
   ctx: CanvasRenderingContext2D,
   fillRect: OverlayFillRect,
+  bilinearFill: BilinearFillResult | undefined,
   x: number,
   y: number,
   width: number,
   height: number,
 ): void {
-  // Paint crisp opaque matched fill without a mid-color shadow rim that outlines gradient boxes.
-  ctx.fillStyle = resolveCanvasFillStyle(ctx, fillRect, x, y, width, height);
+  if (bilinearFill?.kind === "bilinear") {
+    const tile = createBilinearTileCanvas(
+      bilinearFill.tl,
+      bilinearFill.tr,
+      bilinearFill.bl,
+      bilinearFill.br,
+    );
+    if (tile) {
+      const prevSmoothing = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(tile, x, y, width, height);
+      ctx.imageSmoothingEnabled = prevSmoothing;
+      return;
+    }
+    ctx.fillStyle = toRgbCss(bilinearAverageColor(bilinearFill));
+    ctx.fillRect(x, y, width, height);
+    return;
+  }
+  ctx.fillStyle =
+    bilinearFill?.kind === "solid" ? toRgbCss(bilinearFill.color) : fillRect.fillColor;
   ctx.fillRect(x, y, width, height);
 }
 
@@ -364,8 +360,20 @@ export async function renderTranslatedImageToCanvas(
     if (it.oriented) {
       ctx.translate(it.oriented.cxPx, it.oriented.cyPx);
       ctx.rotate(it.oriented.angle);
-      const gradient = pixelBuffer
-        ? sampleEraseGradient(pixelBuffer, it.ov.lines?.[0] ?? { box: it.ov.box })
+      const avoidRects = pixelBuffer
+        ? it.siblingBoxes.map((b) => ({
+            x: b[0] * pixelBuffer.width,
+            y: b[1] * pixelBuffer.height,
+            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
+            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+          }))
+        : [];
+      const bilinearFill = pixelBuffer
+        ? sampleBilinearFillForQuad(
+            pixelBuffer,
+            lineToPixelQuad(it.ov.lines?.[0] ?? { box: it.ov.box }, pixelBuffer.width, pixelBuffer.height),
+            { avoidBoxes: avoidRects },
+          )
         : undefined;
       const finalRect: PixelRect = {
         x: -plan.finalW * 0.5,
@@ -386,11 +394,10 @@ export async function renderTranslatedImageToCanvas(
           padX,
           padY,
           align: it.align,
-          gradient,
         },
       ]);
       const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
-      paintOverlayFillRect(ctx, fillRect, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
+      paintOverlayFillRect(ctx, fillRect, bilinearFill, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
       originX = -plan.finalW * 0.5;
       originY = -plan.finalH * 0.5;
     } else {
@@ -421,15 +428,26 @@ export async function renderTranslatedImageToCanvas(
           align: it.align,
         },
       ]);
-      const sampleBox: [number, number, number, number] = [
-        clamp01(prelimRect.x / w),
-        clamp01(prelimRect.y / h),
-        clamp01((prelimRect.x + prelimRect.width) / w),
-        clamp01((prelimRect.y + prelimRect.height) / h),
-      ];
-      const gradient =
-        pixelBuffer && sampleBox[2] > sampleBox[0] && sampleBox[3] > sampleBox[1]
-          ? sampleEraseGradient(pixelBuffer, { box: sampleBox })
+      const avoidRects = pixelBuffer
+        ? it.siblingBoxes.map((b) => ({
+            x: b[0] * pixelBuffer.width,
+            y: b[1] * pixelBuffer.height,
+            width: Math.max(0, (b[2] - b[0]) * pixelBuffer.width),
+            height: Math.max(0, (b[3] - b[1]) * pixelBuffer.height),
+          }))
+        : [];
+      const bilinearFill =
+        pixelBuffer && prelimRect.width > 0 && prelimRect.height > 0
+          ? sampleBilinearFillFromBuffer(
+              pixelBuffer,
+              {
+                x: (prelimRect.x / w) * pixelBuffer.width,
+                y: (prelimRect.y / h) * pixelBuffer.height,
+                width: (prelimRect.width / w) * pixelBuffer.width,
+                height: (prelimRect.height / h) * pixelBuffer.height,
+              },
+              { avoidBoxes: avoidRects },
+            )
           : undefined;
       const [fillRect] = buildOverlayFillRects([
         {
@@ -444,11 +462,10 @@ export async function renderTranslatedImageToCanvas(
           padX,
           padY,
           align: it.align,
-          gradient,
         },
       ]);
       const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
-      paintOverlayFillRect(ctx, fillRect, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
+      paintOverlayFillRect(ctx, fillRect, bilinearFill, frameRect.x, frameRect.y, frameRect.width, frameRect.height);
       ctx.translate(originX, originY);
       originX = 0;
       originY = 0;
