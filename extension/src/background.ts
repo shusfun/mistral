@@ -158,8 +158,8 @@ function computeRouteFingerprint(): string {
 }
 
 const capabilitiesCache = createCapabilitiesCache<TranslationLimits>({
-  fetcher: (localUrl, token) => fetchManagerCapabilities(localUrl, token),
-  defaultLimits: () => ({ ...DEFAULT_TRANSLATION_LIMITS }),
+  fetcher: fetchManagerCapabilities, defaultLimits: () => ({ ...DEFAULT_TRANSLATION_LIMITS }),
+  onFailure: ({ status, errorCode }) => record(newTrace(), "capabilities.fetch", { outcome: "failed", status, reason: errorCode }),
 });
 
 const streamGate = createStreamGate(4);

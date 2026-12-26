@@ -171,6 +171,10 @@ export function routeStateText(state: string, en: boolean): [StatusTone, string]
   }
 }
 
+export function formatManagerVersion(version: string): string {
+  return version.trim().replace(/^v+/i, "");
+}
+
 export function kindText(kind: string, en: boolean) {
   if (kind === "local") return en ? "Local" : "本地";
   if (kind === "deepl") return "DeepL";

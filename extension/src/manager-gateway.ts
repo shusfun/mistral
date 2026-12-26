@@ -134,8 +134,17 @@ export const CAPABILITIES_TTL_MS = 60_000;
 export const CAPABILITIES_FAIL_BACKOFF_MS = 5_000;
 
 export interface CapabilitiesCacheOptions<L> {
-  fetcher: (localUrl: string, token: string) => Promise<{ limits: L; ok?: boolean }>;
+  fetcher: (
+    localUrl: string,
+    token: string,
+  ) => Promise<{
+    limits: L;
+    ok?: boolean;
+    status?: number;
+    errorCode?: string;
+  }>;
   defaultLimits: () => L;
+  onFailure?: (info: { status?: number; errorCode?: string }) => void;
   ttlMs?: number;
   failBackoffMs?: number;
   now?: () => number;
@@ -188,6 +197,7 @@ export function createCapabilitiesCache<L>(opts: CapabilitiesCacheOptions<L>) {
         try {
           const res = await opts.fetcher(localUrl, token);
           if (res.ok === false) {
+            opts.onFailure?.({ status: res.status, errorCode: res.errorCode });
             cachedKey = key;
             cachedLimits = opts.defaultLimits();
             cachedAt = 0;

@@ -55,13 +55,25 @@ export async function fetchManagerCapabilities(
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const resp = await fetchImpl(`${localUrl}/api/v1/capabilities`, {
-      method: "GET",
+      method: "POST",
       cache: "no-store",
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
       signal: ac.signal,
     });
     if (!resp.ok) {
-      return { limits: { ...DEFAULT_TRANSLATION_LIMITS }, ok: false };
+      const data = (await resp.json().catch(() => ({}))) as {
+        error?: { code?: string };
+      };
+      return {
+        limits: { ...DEFAULT_TRANSLATION_LIMITS },
+        ok: false,
+        status: resp.status,
+        errorCode: mapManagerErrorCode(resp.status, data?.error?.code),
+      };
     }
     const data = await resp.json().catch(() => null);
     if (!data || typeof data !== "object") {
