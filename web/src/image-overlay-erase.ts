@@ -27,6 +27,7 @@ export interface EraseGradientResult {
   endColor: RGB;
   midColor: RGB;
   complex: boolean;
+  direction?: "horizontal" | "vertical";
 }
 
 export interface EraseBlock {
@@ -47,6 +48,12 @@ export interface OverlayFillRect extends PixelRect {
   index: number;
   angle: number;
   fillColor: string;
+  kind: "solid" | "gradient";
+  backgroundCss: string;
+  startColor?: RGB;
+  endColor?: RGB;
+  midColor?: RGB;
+  gradientDirection?: "horizontal" | "vertical";
 }
 
 /**
@@ -109,8 +116,9 @@ export function computeFinalDrawBoxFromExpansion(
 }
 
 /**
- * Build opaque background fill rectangles covering each overlay's complete final draw box
- * (original box union expanded draw box) before any translated glyph is rendered.
+ * Build opaque background fill rectangles covering each overlay's original OCR box unioned with
+ * its actual drawn text bounds (when textWidth is provided), or the full expanded draw box
+ * otherwise. Supports solid and linear-gradient fills from sampleEraseGradient.
  */
 export function buildOverlayFillRects(
   entries: Array<{
@@ -120,20 +128,84 @@ export function buildOverlayFillRects(
     angle?: number;
     fillColor: string;
     backgroundColor?: RGB;
+    textWidth?: number;
+    textHeight?: number;
+    padX?: number;
+    padY?: number;
+    align?: "left" | "center" | "right";
+    gradient?: EraseGradientResult;
   }>,
 ): OverlayFillRect[] {
   return entries.map((entry) => {
-    const cover = computeFinalDrawBox(entry.origBox, entry.finalBox);
+    let cover: PixelRect;
+    if (typeof entry.textWidth === "number" && Number.isFinite(entry.textWidth)) {
+      const padX = Math.max(0, typeof entry.padX === "number" && Number.isFinite(entry.padX) ? entry.padX : 0);
+      const padY = Math.max(0, typeof entry.padY === "number" && Number.isFinite(entry.padY) ? entry.padY : 0);
+      const contentW = Math.max(0, entry.textWidth) + padX * 2;
+      const fx = Number.isFinite(entry.finalBox.x) ? entry.finalBox.x : entry.origBox.x;
+      const fy = Number.isFinite(entry.finalBox.y) ? entry.finalBox.y : entry.origBox.y;
+      const fw = Math.max(0, Number.isFinite(entry.finalBox.width) ? entry.finalBox.width : 0);
+      const fh = Math.max(0, Number.isFinite(entry.finalBox.height) ? entry.finalBox.height : 0);
+      const tx =
+        entry.align === "center"
+          ? fx + (fw - contentW) * 0.5
+          : entry.align === "right"
+            ? fx + fw - contentW
+            : fx;
+      const th =
+        typeof entry.textHeight === "number" && Number.isFinite(entry.textHeight)
+          ? Math.max(0, entry.textHeight) + padY * 2
+          : fh;
+      cover = computeFinalDrawBox(entry.origBox, {
+        x: tx,
+        y: fy,
+        width: contentW,
+        height: th,
+      });
+    } else {
+      cover = computeFinalDrawBox(entry.origBox, entry.finalBox);
+    }
+
+    const solidFill = entry.backgroundColor
+      ? resolveOpaqueOverlayBg(entry.backgroundColor)
+      : entry.fillColor;
+    const angle = typeof entry.angle === "number" && Number.isFinite(entry.angle) ? entry.angle : 0;
+
+    if (entry.gradient?.isGradient) {
+      const direction: "horizontal" | "vertical" =
+        entry.gradient.direction ??
+        (entry.gradient.backgroundCss.startsWith("linear-gradient(180deg") &&
+        !entry.gradient.backgroundCss.includes("90deg")
+          ? "vertical"
+          : "horizontal");
+      return {
+        index: entry.index,
+        x: cover.x,
+        y: cover.y,
+        width: cover.width,
+        height: cover.height,
+        angle,
+        fillColor: resolveOpaqueOverlayBg(entry.gradient.midColor),
+        kind: "gradient",
+        backgroundCss: entry.gradient.backgroundCss,
+        startColor: entry.gradient.startColor,
+        endColor: entry.gradient.endColor,
+        midColor: entry.gradient.midColor,
+        gradientDirection: direction,
+      };
+    }
+
+    const resolvedSolid = entry.gradient ? entry.gradient.backgroundCss : solidFill;
     return {
       index: entry.index,
       x: cover.x,
       y: cover.y,
       width: cover.width,
       height: cover.height,
-      angle: typeof entry.angle === "number" && Number.isFinite(entry.angle) ? entry.angle : 0,
-      fillColor: entry.backgroundColor
-        ? resolveOpaqueOverlayBg(entry.backgroundColor)
-        : entry.fillColor,
+      angle,
+      fillColor: resolvedSolid,
+      kind: "solid",
+      backgroundCss: resolvedSolid,
     };
   });
 }
@@ -302,6 +374,7 @@ export function sampleEraseGradient(
       endColor: bottomMed,
       midColor,
       complex,
+      direction: "vertical",
     };
   }
 
@@ -324,6 +397,7 @@ export function sampleEraseGradient(
     endColor,
     midColor,
     complex,
+    direction: "horizontal",
   };
 }
 

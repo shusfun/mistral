@@ -2,9 +2,14 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   defaultSampledColors,
   sampleParagraphColors,
+  toRgbaCss,
   type OverlayLineGeom,
 } from "../../image-overlay-color";
-import { resolveOpaqueOverlayBg } from "../../image-overlay-erase";
+import {
+  buildOverlayFillRects,
+  resolveOpaqueOverlayBg,
+  sampleEraseGradient,
+} from "../../image-overlay-erase";
 import {
   computeOrientedRect,
   estimateLineHeightPx,
@@ -48,6 +53,10 @@ function createDomTextMeasurer(fontWeight: number, fontFamily: string) {
     ctx.font = `${fontWeight} ${fontPx}px ${fontFamily}`;
     return (s: string) => ctx!.measureText(s).width;
   };
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
 }
 
 export function ImageTranslation({
@@ -242,29 +251,131 @@ export function ImageTranslation({
 
     const finalAvailW = Math.max(1, plan.finalW - padX * 2);
     const finalMeasure = makeMeasure(plan.finalFont);
-    const finalText = plan.renderNowrap
-      ? text
-      : wrapOverlayTextLines(text, finalAvailW, finalMeasure, lang).join("\n");
+    const finalLines = plan.renderNowrap
+      ? [text]
+      : wrapOverlayTextLines(text, finalAvailW, finalMeasure, lang);
+    const finalText = finalLines.join("\n");
+    const maxLineW = finalLines.reduce((m, ln) => Math.max(m, finalMeasure(ln)), 0);
+    const textHeight =
+      plan.centeredSingleLine && finalLines.length === 1
+        ? undefined
+        : finalLines.length * plan.lineHeightPx;
 
-    frame.style.width = `${plan.finalW}px`;
-    frame.style.height = `${plan.finalH}px`;
-    if (
-      paraAngle === 0 &&
-      plan.centeredSingleLine &&
-      typeof groupCenterYPx === "number" &&
-      Number.isFinite(groupCenterYPx)
-    ) {
-      frame.style.top = `${groupCenterYPx - plan.finalH * 0.5}px`;
-    } else if (paraAngle === 0) {
-      frame.style.top = `${box[1] * 100}%`;
+    if (paraAngle === 0) {
+      const origRect = {
+        x: box[0] * w,
+        y: box[1] * h,
+        width: origW,
+        height: origH,
+      };
+      const finalTop =
+        plan.centeredSingleLine &&
+        typeof groupCenterYPx === "number" &&
+        Number.isFinite(groupCenterYPx)
+          ? groupCenterYPx - plan.finalH * 0.5
+          : box[1] * h;
+      const finalRect = {
+        x: box[0] * w,
+        y: finalTop,
+        width: plan.finalW,
+        height: plan.finalH,
+      };
+      const [prelimRect] = buildOverlayFillRects([
+        {
+          index,
+          origBox: origRect,
+          finalBox: finalRect,
+          angle: 0,
+          fillColor: opaqueBgCss,
+          backgroundColor: sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align,
+        },
+      ]);
+      const sampleBox: [number, number, number, number] = [
+        clamp01(prelimRect.x / w),
+        clamp01(prelimRect.y / h),
+        clamp01((prelimRect.x + prelimRect.width) / w),
+        clamp01((prelimRect.y + prelimRect.height) / h),
+      ];
+      const gradient =
+        pixelBuffer && sampleBox[2] > sampleBox[0] && sampleBox[3] > sampleBox[1]
+          ? sampleEraseGradient(pixelBuffer, { box: sampleBox })
+          : undefined;
+      const [fillRect] = buildOverlayFillRects([
+        {
+          index,
+          origBox: origRect,
+          finalBox: finalRect,
+          angle: 0,
+          fillColor: opaqueBgCss,
+          backgroundColor: sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align,
+          gradient,
+        },
+      ]);
+      frame.style.left = `${fillRect.x}px`;
+      frame.style.top = `${fillRect.y}px`;
+      frame.style.width = `${fillRect.width}px`;
+      frame.style.height = `${fillRect.height}px`;
+      frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
+      frame.style.setProperty(
+        "--mg-overlay-shadow",
+        fillRect.kind === "gradient" && fillRect.midColor
+          ? toRgbaCss(fillRect.midColor, 0.55)
+          : fillRect.fillColor,
+      );
+      frame.dataset.overflowed =
+        fillRect.width > origW + 2 || fillRect.height > origH + 2 ? "true" : "false";
+    } else {
+      const coverW = Math.max(origW, maxLineW + padX * 2);
+      const coverH = Math.max(
+        origH,
+        typeof textHeight === "number" ? textHeight + padY * 2 : plan.finalH,
+      );
+      const gradient = pixelBuffer
+        ? sampleEraseGradient(pixelBuffer, effectiveLines[0] ?? { box })
+        : undefined;
+      const [fillRect] = buildOverlayFillRects([
+        {
+          index,
+          origBox: { x: 0, y: 0, width: origW, height: origH },
+          finalBox: { x: 0, y: 0, width: plan.finalW, height: plan.finalH },
+          angle: paraAngle,
+          fillColor: opaqueBgCss,
+          backgroundColor: sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align,
+          gradient,
+        },
+      ]);
+      frame.style.width = `${coverW}px`;
+      frame.style.height = `${coverH}px`;
+      frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
+      frame.style.setProperty(
+        "--mg-overlay-shadow",
+        fillRect.kind === "gradient" && fillRect.midColor
+          ? toRgbaCss(fillRect.midColor, 0.55)
+          : fillRect.fillColor,
+      );
+      frame.dataset.overflowed =
+        coverW > origW + 2 || coverH > origH + 2 ? "true" : "false";
     }
     frame.style.padding = plan.centeredSingleLine ? `0 ${padX}px` : `${padY}px ${padX}px`;
     frame.style.display = "flex";
     frame.style.alignItems = plan.centeredSingleLine ? "center" : "flex-start";
     frame.style.justifyContent =
       align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start";
-    frame.dataset.overflowed =
-      plan.finalW > origW + 2 || plan.finalH > origH + 2 ? "true" : "false";
 
     label.textContent = finalText;
     label.style.fontSize = `${plan.finalFont}px`;
@@ -343,6 +454,7 @@ export function ImageTranslation({
               color: sampled.paragraph.textCss,
               textAlign: align,
               "--mg-overlay-bg": opaqueBgCss,
+              "--mg-overlay-shadow": opaqueBgCss,
             }
           : {
               left: `${box[0] * 100}%`,
@@ -352,6 +464,7 @@ export function ImageTranslation({
               color: sampled.paragraph.textCss,
               textAlign: align,
               "--mg-overlay-bg": opaqueBgCss,
+              "--mg-overlay-shadow": opaqueBgCss,
             }
       }
       onPointerDown={(event) => onPointerDownSegment?.(index, event)}

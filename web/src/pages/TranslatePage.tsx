@@ -8,7 +8,9 @@ import {
 import { rebuildParagraphs } from "@shared/paragraph-rebuild";
 import { api } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
+import { LOCAL_ROUTE_ID } from "../llm-types";
 import { pickOperation } from "../operation-labels";
+import { resolveRouteDegradation } from "../route-degradation";
 import {
   DEFAULT_TRANSLATE_LIMITS,
   evaluateTranslateInput,
@@ -303,18 +305,28 @@ export function TranslatePage({
   const noSourceDisplayError =
     stream.noSourceError || (isNoSourceAllFailed ? firstFailedError || null : null);
 
-  const primaryRoute = data.primary_route;
-  const primaryHealth = primaryRoute ? data.route_health?.[primaryRoute.id] : undefined;
-  const primaryFault =
-    primaryRoute &&
-    primaryRoute.id !== "none" &&
-    primaryHealth &&
-    (primaryHealth.state === "failed" || primaryHealth.state === "cooldown")
-      ? {
-          tone: primaryHealth.state === "failed" ? ("fault" as const) : ("attention" as const),
-          label: primaryRoute.label || primaryRoute.id,
-        }
-      : null;
+  const routeOrder = data.route_order || [LOCAL_ROUTE_ID];
+  const channels = data.channels || [];
+  const routeHealth = data.route_health || {};
+  const degradation = useMemo(
+    () =>
+      resolveRouteDegradation({
+        routeOrder,
+        channels,
+        health: routeHealth,
+        localLabel: en ? "Local model" : "本地模型",
+      }),
+    [routeOrder, channels, routeHealth, en],
+  );
+  const hasActiveCooldown =
+    degradation.problem === "cooldown" && Boolean(degradation.retryAt);
+  const [bannerNow, setBannerNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    setBannerNow(Date.now());
+    const id = window.setInterval(() => setBannerNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveCooldown, degradation.retryAt]);
 
   const hasTopFault = Boolean(noSourceDisplayError || (allSegmentsFailed && !isNoSourceAllFailed));
   const fontSizeMode =
@@ -410,7 +422,10 @@ export function TranslatePage({
         noSourceDisplayError={noSourceDisplayError}
         hasCloudChannel={hasCloudChannel}
         routing={routing}
-        primaryFault={primaryFault}
+        routeOrder={routeOrder}
+        channels={channels}
+        routeHealth={routeHealth}
+        nowMs={bannerNow}
         pendingCloudConfirm={Boolean(stream.pendingCloudConfirm)}
         allSegmentsFailed={allSegmentsFailed}
         isNoSourceAllFailed={isNoSourceAllFailed}

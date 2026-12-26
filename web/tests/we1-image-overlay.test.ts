@@ -73,8 +73,11 @@ describe("V02-1: word-aware CJK/Latin line wrapping with kinsoku", () => {
   it("does not split Chinese word 十二 across lines", () => {
     const lines = wrapOverlayTextLines("今天是十二月二十六日", 40, charMeasure, "zh-CN");
     assert.ok(lines.length >= 2);
-    for (const line of lines) {
-      assert.ok(!line.startsWith("二"), `line should not start with 二: ${JSON.stringify(lines)}`);
+    for (let i = 1; i < lines.length; i++) {
+      assert.ok(
+        !(lines[i - 1].endsWith("十") && lines[i].startsWith("二")),
+        `word 十二 was split across lines: ${JSON.stringify(lines)}`,
+      );
     }
     assert.ok(
       lines.some((line) => line.includes("十二")),

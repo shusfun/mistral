@@ -24,6 +24,7 @@
   align-items: center;
   box-sizing: border-box;
   background: var(--mg-overlay-bg, var(--color-panel));
+  box-shadow: 0 0 2px 1px var(--mg-overlay-shadow, transparent);
   line-height: 1.25;
   overflow: visible;
   overflow-wrap: break-word;
@@ -165,11 +166,25 @@
   background: var(--color-panel);
 }
 
-.mg-viewer-zoom button[aria-pressed="true"] {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-  border-color: color-mix(in srgb, var(--color-accent) 35%, transparent);
+.mg-viewer-zoom button[aria-pressed] {
+  min-height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--color-muted);
+  font-size: var(--font-xs);
   font-weight: var(--weight-medium);
+}
+
+.mg-viewer-zoom button[aria-pressed]:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.mg-viewer-zoom button[aria-pressed="true"] {
+  background: var(--color-raised);
+  border-color: var(--color-border);
+  color: var(--color-text);
+  font-weight: var(--weight-bold);
+  box-shadow: var(--shadow-xs);
 }
 
 .mg-viewer-zoom output {

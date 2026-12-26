@@ -41,6 +41,16 @@ function isNoLineEndToken(token: string): boolean {
   return chars.length === 1 && NO_LINE_END.has(chars[0]);
 }
 
+function isSingleCjkToken(token: string): boolean {
+  const chars = Array.from(token);
+  return chars.length === 1 && CJK_RE.test(chars[0]);
+}
+
+function startsWithCjk(token: string): boolean {
+  const first = Array.from(token)[0];
+  return Boolean(first && CJK_RE.test(first));
+}
+
 function segmentParagraphTokens(paragraph: string, lang?: string | null): string[] {
   if (!paragraph) return [];
   const locale = lang && lang.trim() ? lang.trim() : "zh-CN";
@@ -201,9 +211,31 @@ export function wrapOverlayTextLines(
         continue;
       }
 
-      // Kinsoku: pull trailing opening bracket/quote down with the next token.
+      // Kinsoku: pull trailing opening bracket/quote down with the next token,
+      // and avoid stranding a single CJK character word before another CJK word at line end.
       const trimmedCur = trimTrailingSpaces(currentTokens);
       let carriedOpen: string[] = [];
+      if (
+        trimmedCur.length >= 2 &&
+        isSingleCjkToken(trimmedCur[trimmedCur.length - 1]) &&
+        startsWithCjk(tok)
+      ) {
+        const last = trimmedCur[trimmedCur.length - 1];
+        let keepCount = trimmedCur.length - 1;
+        while (keepCount > 0 && isNoLineEndToken(trimmedCur[keepCount - 1])) {
+          keepCount--;
+        }
+        const prefixLen = trimmedCur.length - 1 - keepCount;
+        const candidateCarry =
+          trimmedCur.slice(keepCount, trimmedCur.length).join("") + tok;
+        if (keepCount > 0 && measure(candidateCarry) <= safeMaxW) {
+          carriedOpen.unshift(last);
+          trimmedCur.pop();
+          for (let p = 0; p < prefixLen; p++) {
+            carriedOpen.unshift(trimmedCur.pop()!);
+          }
+        }
+      }
       while (
         trimmedCur.length > 0 &&
         isNoLineEndToken(trimmedCur[trimmedCur.length - 1])

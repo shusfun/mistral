@@ -1,11 +1,8 @@
 import { FeedbackBanner, resolveError } from "@shared/design-system";
+import type { ChannelView, RouteHealth } from "../../llm-types";
 import type { RouteId } from "../../types";
 import { FaultBanner } from "../../ui/fault-banner";
-
-export interface PrimaryRouteFault {
-  tone: "fault" | "attention";
-  label: string;
-}
+import { pickTranslateBanner } from "./translate-banners";
 
 export function TranslateFaultBanners({
   uiLang,
@@ -13,7 +10,10 @@ export function TranslateFaultBanners({
   noSourceDisplayError,
   hasCloudChannel,
   routing,
-  primaryFault,
+  routeOrder,
+  channels,
+  routeHealth,
+  nowMs,
   pendingCloudConfirm,
   allSegmentsFailed,
   isNoSourceAllFailed,
@@ -27,7 +27,10 @@ export function TranslateFaultBanners({
   noSourceDisplayError: string | null;
   hasCloudChannel: boolean;
   routing: string;
-  primaryFault: PrimaryRouteFault | null;
+  routeOrder: readonly string[];
+  channels: readonly ChannelView[];
+  routeHealth: Record<string, RouteHealth | undefined>;
+  nowMs?: number;
   pendingCloudConfirm: boolean;
   allSegmentsFailed: boolean;
   isNoSourceAllFailed: boolean;
@@ -36,60 +39,33 @@ export function TranslateFaultBanners({
   onConfirmCloud: () => void;
   onRetryAllFailed: () => void;
 }) {
+  const banner = pickTranslateBanner({
+    en,
+    noSourceDisplayError,
+    noSourceResolvedMessage: noSourceDisplayError
+      ? resolveError(noSourceDisplayError, uiLang).message
+      : undefined,
+    hasCloudChannel,
+    routing,
+    routeOrder,
+    channels,
+    routeHealth,
+    nowMs,
+  });
+
   return (
     <div class="mg-translate-banner-slot">
-      {noSourceDisplayError ? (
+      {banner ? (
         <FaultBanner
-          tone="fault"
-          reason={
-            !hasCloudChannel && noSourceDisplayError === "install_engine_and_model_first"
-              ? en
-                ? "No translation source is available yet: local model is not installed and no cloud channel is configured."
-                : "还没有可用的翻译来源：本地模型尚未安装，也没有配置云端渠道。"
-              : resolveError(noSourceDisplayError, uiLang).message
-          }
+          tone={banner.tone}
+          reason={banner.reason}
+          impact={banner.impact}
           action={{
-            label: hasCloudChannel
-              ? en
-                ? "View channels"
-                : "查看渠道"
-              : en
-                ? "Add channel"
-                : "添加渠道",
+            label: banner.action.label,
             onClick: () =>
-              hasCloudChannel
-                ? onNavigate("channels")
-                : onNavigate("channels", "new"),
-          }}
-        />
-      ) : primaryFault ? (
-        <FaultBanner
-          tone={primaryFault.tone}
-          reason={
-            primaryFault.tone === "fault"
-              ? en
-                ? `Primary channel "${primaryFault.label}" is currently unavailable.`
-                : `主渠道「${primaryFault.label}」当前不可用。`
-              : en
-                ? `Primary channel "${primaryFault.label}" is cooling down after errors.`
-                : `主渠道「${primaryFault.label}」暂处于冷却中。`
-          }
-          action={{
-            label: en ? "View channels" : "查看渠道",
-            onClick: () => onNavigate("channels"),
-          }}
-        />
-      ) : !hasCloudChannel && routing !== "local-only" ? (
-        <FaultBanner
-          tone="attention"
-          reason={
-            en
-              ? "No cloud channel configured. Translations use the local model only."
-              : "尚未配置云端渠道，当前仅使用本地模型翻译。"
-          }
-          action={{
-            label: en ? "Add channel" : "添加渠道",
-            onClick: () => onNavigate("channels", "new"),
+              banner.action.target === "channels:new"
+                ? onNavigate("channels", "new")
+                : onNavigate("channels"),
           }}
         />
       ) : null}

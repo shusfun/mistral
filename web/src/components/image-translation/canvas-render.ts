@@ -1,6 +1,8 @@
 import {
   defaultSampledColors,
   sampleParagraphColors,
+  toRgbCss,
+  toRgbaCss,
   type OverlayLineGeom,
   type PixelBuffer,
 } from "../../image-overlay-color";
@@ -8,6 +10,8 @@ import {
   buildOverlayFillRects,
   groupAdjacentEraseBlocks,
   resolveOpaqueOverlayBg,
+  sampleEraseGradient,
+  type OverlayFillRect,
   type PixelRect,
 } from "../../image-overlay-erase";
 import {
@@ -44,6 +48,57 @@ import {
   SOURCE_FONT_SCALE,
   type ImageOverlay,
 } from "./types";
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function resolveCanvasFillStyle(
+  ctx: CanvasRenderingContext2D,
+  fillRect: OverlayFillRect,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): string | CanvasGradient {
+  if (fillRect.kind === "gradient" && fillRect.startColor && fillRect.endColor) {
+    const grad =
+      fillRect.gradientDirection === "vertical"
+        ? ctx.createLinearGradient(x, y, x, y + height)
+        : ctx.createLinearGradient(x, y, x + width, y);
+    grad.addColorStop(0, toRgbCss(fillRect.startColor));
+    if (fillRect.midColor && fillRect.gradientDirection !== "vertical") {
+      grad.addColorStop(0.5, toRgbCss(fillRect.midColor));
+    }
+    grad.addColorStop(1, toRgbCss(fillRect.endColor));
+    return grad;
+  }
+  return fillRect.fillColor;
+}
+
+function paintFeatheredFillRect(
+  ctx: CanvasRenderingContext2D,
+  fillRect: OverlayFillRect,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
+  const fillStyle = resolveCanvasFillStyle(ctx, fillRect, x, y, width, height);
+  const featherColor =
+    fillRect.kind === "gradient" && fillRect.midColor
+      ? toRgbaCss(fillRect.midColor, 0.55)
+      : fillRect.fillColor;
+  // Soft 1-2px outer feather, followed by crisp opaque pass so source glyphs cannot bleed through.
+  ctx.save();
+  ctx.shadowColor = featherColor;
+  ctx.shadowBlur = 3;
+  ctx.fillStyle = fillStyle;
+  ctx.fillRect(x, y, width, height);
+  ctx.restore();
+  ctx.fillStyle = fillStyle;
+  ctx.fillRect(x, y, width, height);
+}
 
 export function buildInpaintPatches(
   overlays: ImageOverlay[],
@@ -305,6 +360,11 @@ export async function renderTranslatedImageToCanvas(
     }
 
     const opaqueBg = resolveOpaqueOverlayBg(it.sampled.paragraph.background);
+    const maxLineW = linesToDraw.reduce((m, ln) => Math.max(m, measureText(ln)), 0);
+    const textHeight =
+      plan.centeredSingleLine && linesToDraw.length === 1
+        ? undefined
+        : linesToDraw.length * plan.lineHeightPx;
     ctx.save();
     let originX = it.ov.box[0] * w;
     let originY =
@@ -315,10 +375,31 @@ export async function renderTranslatedImageToCanvas(
     if (it.oriented) {
       ctx.translate(it.oriented.cxPx, it.oriented.cyPx);
       ctx.rotate(it.oriented.angle);
-      const coverW = Math.max(it.origW, plan.finalW);
-      const coverH = Math.max(it.origH, plan.finalH);
-      ctx.fillStyle = opaqueBg;
-      ctx.fillRect(-coverW * 0.5, -coverH * 0.5, coverW, coverH);
+      const coverW = Math.max(it.origW, maxLineW + padX * 2);
+      const coverH = Math.max(
+        it.origH,
+        typeof textHeight === "number" ? textHeight + padY * 2 : plan.finalH,
+      );
+      const gradient = pixelBuffer
+        ? sampleEraseGradient(pixelBuffer, it.ov.lines?.[0] ?? { box: it.ov.box })
+        : undefined;
+      const [fillRect] = buildOverlayFillRects([
+        {
+          index: it.index,
+          origBox: { x: -it.origW * 0.5, y: -it.origH * 0.5, width: it.origW, height: it.origH },
+          finalBox: { x: -plan.finalW * 0.5, y: -plan.finalH * 0.5, width: plan.finalW, height: plan.finalH },
+          angle: it.angle,
+          fillColor: opaqueBg,
+          backgroundColor: it.sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align: it.align,
+          gradient,
+        },
+      ]);
+      paintFeatheredFillRect(ctx, fillRect, -coverW * 0.5, -coverH * 0.5, coverW, coverH);
       originX = -plan.finalW * 0.5;
       originY = -plan.finalH * 0.5;
     } else {
@@ -334,6 +415,31 @@ export async function renderTranslatedImageToCanvas(
         width: plan.finalW,
         height: plan.finalH,
       };
+      const [prelimRect] = buildOverlayFillRects([
+        {
+          index: it.index,
+          origBox: origRect,
+          finalBox: finalRect,
+          angle: it.angle,
+          fillColor: opaqueBg,
+          backgroundColor: it.sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align: it.align,
+        },
+      ]);
+      const sampleBox: [number, number, number, number] = [
+        clamp01(prelimRect.x / w),
+        clamp01(prelimRect.y / h),
+        clamp01((prelimRect.x + prelimRect.width) / w),
+        clamp01((prelimRect.y + prelimRect.height) / h),
+      ];
+      const gradient =
+        pixelBuffer && sampleBox[2] > sampleBox[0] && sampleBox[3] > sampleBox[1]
+          ? sampleEraseGradient(pixelBuffer, { box: sampleBox })
+          : undefined;
       const [fillRect] = buildOverlayFillRects([
         {
           index: it.index,
@@ -342,10 +448,15 @@ export async function renderTranslatedImageToCanvas(
           angle: it.angle,
           fillColor: opaqueBg,
           backgroundColor: it.sampled.paragraph.background,
+          textWidth: maxLineW,
+          textHeight,
+          padX,
+          padY,
+          align: it.align,
+          gradient,
         },
       ]);
-      ctx.fillStyle = fillRect.fillColor;
-      ctx.fillRect(fillRect.x, fillRect.y, fillRect.width, fillRect.height);
+      paintFeatheredFillRect(ctx, fillRect, fillRect.x, fillRect.y, fillRect.width, fillRect.height);
       ctx.translate(originX, originY);
       originX = 0;
       originY = 0;
