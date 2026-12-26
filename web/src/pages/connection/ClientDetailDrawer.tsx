@@ -20,10 +20,12 @@ import { SavedHint, useSavedHint } from "../../ui/saved-hint";
 import { StatusText } from "../../ui/status-text";
 import {
   formatIdleExpiry,
+  getAuthorizedProgramNotice,
   getClientDisplayName,
   getClientStatusPresentation,
   humanizeClientEventKind,
   humanizeEndReason,
+  humanizeEventDetail,
   humanizeScopes,
 } from "./model";
 
@@ -114,9 +116,12 @@ export function ClientDetailDrawer({
   };
 
   const statusPres = client ? getClientStatusPresentation(client, en) : null;
-  const signerStatus = client
-    ? pairingSignerStatusLabel(client.approved_signer, client.approved_signer_valid, en)
-    : null;
+  const programNotice = client ? getAuthorizedProgramNotice(client, en) : null;
+  const hasApprovedExe = Boolean(client?.approved_exe?.trim());
+  const signerStatus =
+    client && hasApprovedExe
+      ? pairingSignerStatusLabel(client.approved_signer, client.approved_signer_valid, en)
+      : null;
   const scopes = client ? humanizeScopes(client.scopes, en) : [];
   const isActive = client?.status === "active";
 
@@ -261,19 +266,23 @@ export function ClientDetailDrawer({
 
           <section class="conn-detail-section">
             <h3>{en ? "Authorized program" : "授权给的程序"}</h3>
-            <dl class="conn-kv">
-              <dt>{en ? "Executable" : "程序路径"}</dt>
-              <dd class="ui-mono conn-break">{client.approved_exe || (en ? "Unknown" : "未知")}</dd>
-              <dt>{en ? "Signer" : "签名者"}</dt>
-              <dd class="conn-signer-cell">
-                <span>{client.approved_signer || (en ? "Unknown" : "未知")}</span>
-                {signerStatus ? (
-                  <StatusText state={signerStatus.state} label={signerStatus.text} lang={lang} />
-                ) : null}
-              </dd>
-              <dt>{en ? "Started by" : "启动者"}</dt>
-              <dd class="ui-mono conn-break">{client.approved_parent || (en ? "Unknown" : "未知")}</dd>
-            </dl>
+            {programNotice ? (
+              <p class="conn-detail-notice ui-muted">{programNotice}</p>
+            ) : (
+              <dl class="conn-kv">
+                <dt>{en ? "Executable" : "程序路径"}</dt>
+                <dd class="ui-mono conn-break">{client.approved_exe}</dd>
+                <dt>{en ? "Signer" : "签名者"}</dt>
+                <dd class="conn-signer-cell">
+                  <span>{client.approved_signer || (en ? "Unknown" : "未知")}</span>
+                  {signerStatus ? (
+                    <StatusText state={signerStatus.state} label={signerStatus.text} lang={lang} />
+                  ) : null}
+                </dd>
+                <dt>{en ? "Started by" : "启动者"}</dt>
+                <dd class="ui-mono conn-break">{client.approved_parent || (en ? "Unknown" : "未知")}</dd>
+              </dl>
+            )}
           </section>
 
           <section class="conn-detail-section">
@@ -314,7 +323,12 @@ export function ClientDetailDrawer({
               <dd class="ui-num">{client.reauthorize_count}</dd>
               <dt>{en ? "Client ID" : "客户端 ID"}</dt>
               <dd class="conn-copy-inline">
-                <span class="ui-mono conn-break">{client.client_id || (en ? "Unknown" : "未知")}</span>
+                <span
+                  class="ui-mono conn-copy-value"
+                  title={client.client_id || undefined}
+                >
+                  {client.client_id || (en ? "Unknown" : "未知")}
+                </span>
                 {client.client_id ? (
                   <CopyButton text={client.client_id} size="sm" variant="ghost" lang={lang} />
                 ) : null}
@@ -354,15 +368,18 @@ export function ClientDetailDrawer({
               <div class="ui-muted">{en ? "No events recorded yet." : "暂无记录。"}</div>
             ) : (
               <ul class="conn-events">
-                {events.map((ev, idx) => (
-                  <li key={`${ev.at}-${ev.kind}-${idx}`} class="conn-event-item">
-                    <span class="conn-event-kind">{humanizeClientEventKind(ev.kind, en)}</span>
-                    <span class="ui-muted ui-num" title={formatRelativeTitle(ev.at, lang)}>
-                      {formatRelative(ev.at, lang)}
-                    </span>
-                    {ev.detail ? <span class="conn-event-detail ui-muted">{ev.detail}</span> : null}
-                  </li>
-                ))}
+                {events.map((ev, idx) => {
+                  const detailText = humanizeEventDetail(ev.detail, en);
+                  return (
+                    <li key={`${ev.at}-${ev.kind}-${idx}`} class="conn-event-item">
+                      <span class="conn-event-kind">{humanizeClientEventKind(ev.kind, en)}</span>
+                      <span class="ui-muted ui-num" title={formatRelativeTitle(ev.at, lang)}>
+                        {formatRelative(ev.at, lang)}
+                      </span>
+                      {detailText ? <span class="conn-event-detail ui-muted">{detailText}</span> : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

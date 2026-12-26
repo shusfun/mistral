@@ -27,7 +27,7 @@ const KNOWN_BROWSER_EXES = new Set([
 
 export function pairingDialogTitle(reauthorize: boolean | undefined, en: boolean): string {
   if (reauthorize) {
-    return en ? "Reauthorize an existing client (approving replaces its old token)" : "重新授权已有客户端（批准后会替换旧 Token）";
+    return en ? "Reauthorize this client?" : "重新授权这个客户端？";
   }
   return en ? "Allow this client to connect?" : "允许这个客户端连接吗？";
 }
@@ -119,8 +119,8 @@ export function pairingReauthorizeNote(
 ): string {
   if (!previousLastUsedAt || !previousLastUsedAt.trim()) {
     return en
-      ? "Never used before. Approving issues a new credential and immediately revokes the old one."
-      : "从未使用，批准后换发新凭证，旧凭证立即失效。";
+      ? "This client's previous credential was never used. Approving issues a new credential and immediately revokes the old one."
+      : "这个客户端的旧凭证从未使用过。批准后换发新凭证，旧凭证立即失效。";
   }
   const parsed = Date.parse(previousLastUsedAt);
   if (!Number.isFinite(parsed) || !Number.isFinite(now)) {

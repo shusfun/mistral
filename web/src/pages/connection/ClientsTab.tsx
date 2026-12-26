@@ -422,6 +422,8 @@ export function ClientsTab({
             rows={rows}
             rowKey={(row) => row.key}
             label={en ? "Clients list" : "客户端列表"}
+            fixedLayout
+            wrapClassName="conn-table-wrap"
             rowMenu={rowMenu}
             narrowAt={720}
             empty={

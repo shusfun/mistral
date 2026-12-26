@@ -203,8 +203,8 @@ export function PairingDialog({
         approve
           ? ticket.reauthorize
             ? en
-              ? `${name} is reauthorized; its old token no longer works.`
-              : `已重新授权 ${name}，旧 Token 已失效。`
+              ? `${name} is reauthorized; its old credential no longer works.`
+              : `已重新授权 ${name}，旧凭证已失效。`
             : en
               ? `${name} is connected.`
               : `已允许 ${name} 连接。`

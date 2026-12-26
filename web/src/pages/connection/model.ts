@@ -97,21 +97,86 @@ export function getClientDisplayName(
   return clientTypeText(client.client_type, en);
 }
 
+export function exeBaseName(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const normalized = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return "";
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function joinSubtitleParts(
+  exe: string,
+  signer: string | undefined,
+  parent: string | undefined,
+  en: boolean,
+): string {
+  const parts: string[] = [];
+  if (exe) parts.push(exe);
+  if (signer?.trim()) parts.push(signer.trim());
+  if (parent) parts.push(en ? `started by ${parent}` : `由 ${parent} 启动`);
+  return parts.length > 0 ? parts.join(" · ") : en ? "Unknown program" : "未知程序";
+}
+
 export function getClientSubtitle(
   client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent">,
   en: boolean,
 ): string {
-  const parts: string[] = [];
-  if (client.approved_exe?.trim()) parts.push(client.approved_exe.trim());
-  if (client.approved_signer?.trim()) parts.push(client.approved_signer.trim());
-  if (client.approved_parent?.trim()) {
-    parts.push(
-      en
-        ? `parent ${client.approved_parent.trim()}`
-        : `父进程 ${client.approved_parent.trim()}`,
-    );
+  return joinSubtitleParts(
+    exeBaseName(client.approved_exe),
+    client.approved_signer,
+    exeBaseName(client.approved_parent),
+    en,
+  );
+}
+
+export function getClientSubtitleTitle(
+  client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent">,
+  en: boolean,
+): string {
+  return joinSubtitleParts(
+    client.approved_exe?.trim() ?? "",
+    client.approved_signer,
+    client.approved_parent?.trim() ?? "",
+    en,
+  );
+}
+
+function formatPendingSubtitle(
+  ticket: Pick<ClientPairingTicket, "code" | "requester">,
+  en: boolean,
+  fullPath: boolean,
+): string {
+  const exe = fullPath ? ticket.requester?.exe?.trim() ?? "" : exeBaseName(ticket.requester?.exe);
+  const reqText = joinSubtitleParts(exe, ticket.requester?.signer, undefined, en);
+  const codeText = en ? `Code ${ticket.code}` : `核对码 ${ticket.code}`;
+  return `${reqText} · ${codeText}`;
+}
+
+export function getPendingSubtitle(
+  ticket: Pick<ClientPairingTicket, "code" | "requester">,
+  en: boolean,
+): string {
+  return formatPendingSubtitle(ticket, en, false);
+}
+
+export function getPendingSubtitleTitle(
+  ticket: Pick<ClientPairingTicket, "code" | "requester">,
+  en: boolean,
+): string {
+  return formatPendingSubtitle(ticket, en, true);
+}
+
+export function getAuthorizedProgramNotice(
+  client: Pick<ClientView, "migrated" | "approved_exe">,
+  en: boolean,
+): string | null {
+  if (!client.approved_exe?.trim()) {
+    return en
+      ? "Legacy authorization — requesting program was not recorded. It will be recorded next time it reauthorizes."
+      : "旧版授权，没有记录申请程序。下次重新授权时会记录。";
   }
-  return parts.length > 0 ? parts.join(" · ") : en ? "Unknown program" : "未知程序";
+  return null;
 }
 
 export function isMigratedUnused(
@@ -122,20 +187,13 @@ export function isMigratedUnused(
 
 export function humanizeEndReason(reason: string | null | undefined, en: boolean): string {
   switch (reason) {
-    case "user":
-      return en ? "Revoked by you" : "手动撤销";
-    case "cli":
-      return en ? "Revoked via CLI" : "通过命令行撤销";
-    case "client_logout":
-      return en ? "Signed out by client" : "客户端自行退出";
-    case "idle":
-      return en ? "Expired after being idle" : "长时间未使用已过期";
-    case "replaced":
-      return en ? "Replaced by reauthorization" : "已被重新授权替换";
-    case "revoke_all":
-      return en ? "Revoked in bulk" : "批量撤销";
-    default:
-      return reason?.trim() ? reason.trim() : en ? "Unknown reason" : "原因未知";
+    case "user": return en ? "Revoked by you" : "手动撤销";
+    case "cli": return en ? "Revoked via CLI" : "通过命令行撤销";
+    case "client_logout": return en ? "Signed out by client" : "客户端自行退出";
+    case "idle": return en ? "Expired after being idle" : "长时间未使用已过期";
+    case "replaced": return en ? "Replaced by reauthorization" : "已被重新授权替换";
+    case "revoke_all": return en ? "Revoked in bulk" : "批量撤销";
+    default: return reason?.trim() ? reason.trim() : en ? "Unknown reason" : "原因未知";
   }
 }
 
@@ -180,18 +238,12 @@ export function getClientStatusPresentation(
 
 export function humanizeScope(scope: string, en: boolean): string {
   switch (scope) {
-    case "status":
-      return en ? "Check status" : "查看状态";
-    case "translate":
-      return en ? "Translate" : "翻译";
-    case "events":
-      return en ? "Receive live progress" : "接收实时进度";
-    case "revise":
-      return en ? "Submit revisions" : "提交人工修订";
-    case "self":
-      return en ? "Sign out itself" : "自行退出";
-    default:
-      return scope || (en ? "Unknown" : "未知");
+    case "status": return en ? "Check status" : "查看状态";
+    case "translate": return en ? "Translate" : "翻译";
+    case "events": return en ? "Receive live progress" : "接收实时进度";
+    case "revise": return en ? "Submit revisions" : "提交人工修订";
+    case "self": return en ? "Sign out itself" : "自行退出";
+    default: return scope || (en ? "Unknown" : "未知");
   }
 }
 
@@ -200,26 +252,35 @@ export function humanizeScopes(scopes: readonly string[] | undefined, en: boolea
   return scopes.map((s) => humanizeScope(s, en));
 }
 
-export function humanizeClientEventKind(
-  kind: ClientEventKind | string,
-  en: boolean,
-): string {
+export function humanizeClientEventKind(kind: ClientEventKind | string, en: boolean): string {
   switch (kind) {
-    case "authorized":
-      return en ? "Authorized" : "授权";
-    case "reauthorized":
-      return en ? "Reauthorized" : "重新授权";
-    case "revoked":
-      return en ? "Revoked" : "撤销";
-    case "expired":
-      return en ? "Expired" : "过期失效";
-    case "rejected":
-      return en ? "Declined" : "拒绝";
-    case "replaced":
-      return en ? "Replaced" : "被替换";
-    default:
-      return kind || (en ? "Unknown" : "未知");
+    case "authorized": return en ? "Authorized" : "授权";
+    case "reauthorized": return en ? "Reauthorized" : "重新授权";
+    case "revoked": return en ? "Revoked" : "撤销";
+    case "expired": return en ? "Expired" : "过期失效";
+    case "rejected": return en ? "Declined" : "拒绝";
+    case "replaced": return en ? "Replaced" : "被替换";
+    default: return kind || (en ? "Unknown" : "未知");
   }
+}
+
+const EVENT_DETAIL_END_REASONS = new Set([
+  "user",
+  "cli",
+  "client_logout",
+  "idle",
+  "replaced",
+  "revoke_all",
+]);
+
+export function humanizeEventDetail(
+  detail: string | null | undefined,
+  en = false,
+): string {
+  const key = detail?.trim();
+  if (!key) return "";
+  if (key === "migrated") return en ? "Migrated from legacy version" : "从旧版迁移";
+  return EVENT_DETAIL_END_REASONS.has(key) ? humanizeEndReason(key, en) : "";
 }
 
 export function formatIdleExpiry(
@@ -296,12 +357,11 @@ export interface BuildClientColumnsOptions {
 }
 
 function renderPendingSubtitle(ticket: ClientPairingTicket, en: boolean): ComponentChildren {
-  const reqParts: string[] = [];
-  if (ticket.requester?.exe?.trim()) reqParts.push(ticket.requester.exe.trim());
-  if (ticket.requester?.signer?.trim()) reqParts.push(ticket.requester.signer.trim());
-  const codeText = en ? `Code ${ticket.code}` : `核对码 ${ticket.code}`;
-  const reqText = reqParts.length > 0 ? reqParts.join(" · ") : en ? "Unknown program" : "未知程序";
-  return h("span", { class: "conn-row-sub ui-muted" }, `${reqText} · ${codeText}`);
+  return h(
+    "span",
+    { class: "conn-row-sub ui-muted", title: getPendingSubtitleTitle(ticket, en) },
+    getPendingSubtitle(ticket, en),
+  );
 }
 
 export function buildClientColumns(opts: BuildClientColumnsOptions): Column<ClientTableRow>[] {
@@ -330,17 +390,19 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
         }
         const title = getClientDisplayName(row.client, en);
         const sub = getClientSubtitle(row.client, en);
+        const fullTitle = getClientSubtitleTitle(row.client, en);
         return h(
           "div",
           { class: "conn-row-name" },
           h("strong", { class: "conn-row-title", title }, title),
-          h("span", { class: "conn-row-sub ui-muted", title: sub }, sub),
+          h("span", { class: "conn-row-sub ui-muted", title: fullTitle }, sub),
         );
       },
     },
     {
       key: "version",
       header: en ? "Version" : "版本",
+      width: "140px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -375,6 +437,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "status",
       header: en ? "Status" : "状态",
+      width: "124px",
       priority: "primary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -398,6 +461,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "first_authorized",
       header: en ? "First authorized" : "首次授权",
+      width: "84px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -424,6 +488,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "idle_expiry",
       header: en ? "Idle expiry" : "闲置失效",
+      width: "88px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") return "—";
@@ -439,6 +504,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
       key: "actions",
       header: h("span", { class: "ui-sr-only" }, en ? "Actions" : "操作"),
       align: "end",
+      width: "128px",
       priority: "primary",
       render: (row) => {
         if (row.kind === "pending") {

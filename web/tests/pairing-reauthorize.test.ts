@@ -11,8 +11,8 @@ test("配对弹窗：首次连接显示原文案", () => {
 });
 
 test("配对弹窗：已授权客户端再申请显示重新授权文案", () => {
-  assert.equal(pairingDialogTitle(true, false), "重新授权已有客户端（批准后会替换旧 Token）");
-  assert.equal(pairingDialogTitle(true, true), "Reauthorize an existing client (approving replaces its old token)");
+  assert.equal(pairingDialogTitle(true, false), "重新授权这个客户端？");
+  assert.equal(pairingDialogTitle(true, true), "Reauthorize this client?");
   assert.equal(pairingApproveLabel(true, false), "重新授权");
   assert.equal(pairingPendingStatus(true, false), "待重新授权");
   assert.notEqual(pairingDialogTitle(true, false), pairingDialogTitle(false, false));

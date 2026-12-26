@@ -110,7 +110,7 @@ test("显示名、第二行程序信息与闲置失效文案", () => {
 
   assert.equal(
     getClientSubtitle(makeClient(), false),
-    "C:\\Apps\\t3.exe · Example Corp · 父进程 explorer.exe",
+    "t3.exe · Example Corp · 由 explorer.exe 启动",
   );
   assert.equal(
     getClientSubtitle({ approved_exe: "", approved_signer: "", approved_parent: "" }, false),
