@@ -58,26 +58,23 @@ func (a *App) authenticateClientBearer(r *http.Request, bearer string) (auth.Gra
 		return auth.Grant{}, auth.ErrInvalidToken
 	}
 	clientAuthenticateCallsForTest.Add(1)
-	g, err := st.Authenticate(bearer, peerExe(r))
-	if err == nil {
-		rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
-		extID, hasExtOrigin := parseExtensionOriginID(r)
+	rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+	extID, hasExtOrigin := parseExtensionOriginID(r)
+	// Origin 校验放进 accept：在刷新 last_used 之前执行，被拒请求不续期。
+	g, err := st.Authenticate(bearer, peerExe(r), func(g auth.Grant) error {
 		if g.ClientType == clientTypeT3PowerTools {
 			if rawOrigin != "" {
-				err = auth.ErrInvalidToken
+				return auth.ErrInvalidToken
 			}
-		} else {
-			if enforceExtensionOrigin {
-				if !hasExtOrigin || !a.allowedExtensionID(extID) || !strings.EqualFold(g.ClientID, extID) {
-					err = auth.ErrInvalidToken
-				}
-			} else if rawOrigin != "" {
-				if !hasExtOrigin || !a.allowedExtensionID(extID) || !strings.EqualFold(g.ClientID, extID) {
-					err = auth.ErrInvalidToken
-				}
+			return nil
+		}
+		if enforceExtensionOrigin || rawOrigin != "" {
+			if !hasExtOrigin || !a.allowedExtensionID(extID) || !strings.EqualFold(g.ClientID, extID) {
+				return auth.ErrInvalidToken
 			}
 		}
-	}
+		return nil
+	})
 	if slot := requestAuthSlotFromRequest(r); slot != nil {
 		slot.checked = true
 		if err != nil {
@@ -484,5 +481,6 @@ func (a *App) extensionHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"default_target_lang":    targetLang,
 		"cloud_configured":       hasAnyEnabledCloudChannel(cfg),
 		"routes":                 root.routeSummaryList(),
+		"features":               serverFeatures(),
 	})
 }

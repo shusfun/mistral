@@ -334,7 +334,9 @@ func (a *App) closeSSESubscribers(match func(*sseSubscriber) bool) {
 		h.wake()
 	}
 }
-func (a *App) closeHTTPSSE() { a.closeSSESubscribers(func(s *sseSubscriber) bool { return !s.inProcess }) }
+func (a *App) closeHTTPSSE() {
+	a.closeSSESubscribers(func(s *sseSubscriber) bool { return !s.inProcess })
+}
 func (a *App) closeGrantSSE(grantID string) {
 	if grantID != "" {
 		a.closeSSESubscribers(func(s *sseSubscriber) bool { return s.grantID == grantID })

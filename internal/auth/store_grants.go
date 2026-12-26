@@ -7,7 +7,9 @@ import (
 )
 
 // Authenticate validates token using the in-memory hash index and constant-time hash comparison.
-func (s *Store) Authenticate(token, exe string) (Grant, error) {
+// Authenticate 校验 token；accept（可选）在过期判定之后、刷新 last_used 之前执行，
+// 返回错误则整次鉴权失败且不续期（被拒的请求不得让授权保持活跃）。
+func (s *Store) Authenticate(token, exe string, accept ...func(Grant) error) (Grant, error) {
 	if token == "" {
 		return Grant{}, ErrInvalidToken
 	}
@@ -70,6 +72,16 @@ func (s *Store) Authenticate(token, exe string) (Grant, error) {
 			onEnd(endedClone)
 		}
 		return Grant{}, ErrTokenExpired
+	}
+
+	for _, fn := range accept {
+		if fn == nil {
+			continue
+		}
+		if err := fn(cloneGrant(g)); err != nil {
+			s.mu.Unlock()
+			return Grant{}, err
+		}
 	}
 
 	nextExe := g.LastUsedExe

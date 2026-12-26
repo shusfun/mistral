@@ -93,6 +93,7 @@ jobs:
           flags="-s -w $gui -X github.com/shusfun/mistral/internal/app.Version=$VERSION -X github.com/shusfun/mistral/internal/app.UpdateRepository=$GITHUB_REPOSITORY -X github.com/shusfun/mistral/internal/app.SupplementRepository=$SUPPLEMENT_REPOSITORY -X github.com/shusfun/mistral/internal/app.UpdatePublicKey=$UPDATE_PUBLIC_KEY"
           go build -tags production -trimpath -ldflags="$flags" -o "dist/mistral$ext" ./cmd/mistral
           go build -trimpath -ldflags="-s -w $gui" -o "dist/mistral-updater$ext" ./cmd/updater
+          go build -trimpath -ldflags="-s -w -X github.com/shusfun/mistral/internal/app.Version=$VERSION" -o "dist/mistralctl$ext" ./cmd/mistralctl
       - name: Install Windows packaging tools
         if: matrix.goos == 'windows'
         shell: pwsh

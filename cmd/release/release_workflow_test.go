@@ -249,6 +249,25 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		t.Fatal("manager job must retain UPDATE_PUBLIC_KEY non-empty check")
 	}
 
+	hasMistralctlBuild := false
+	for _, s := range mgrSteps {
+		for _, line := range strings.Split(s.run, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.Contains(trimmed, "go build") && strings.Contains(trimmed, "dist/mistralctl") && strings.Contains(trimmed, "./cmd/mistralctl") {
+				hasMistralctlBuild = true
+				if strings.Contains(trimmed, "windowsgui") || strings.Contains(trimmed, "$gui") {
+					t.Fatalf("mistralctl build command must not use windowsgui/$gui: %q", trimmed)
+				}
+				if !strings.Contains(trimmed, "internal/app.Version=$VERSION") {
+					t.Fatalf("mistralctl build command must inject internal/app.Version=$VERSION: %q", trimmed)
+				}
+			}
+		}
+	}
+	if !hasMistralctlBuild {
+		t.Fatal("manager job missing go build step for dist/mistralctl from ./cmd/mistralctl")
+	}
+
 	metaSteps := jobs["metadata"]
 	hasNotesFlag := false
 	hasClobberUpload := false
