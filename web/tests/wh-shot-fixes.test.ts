@@ -103,3 +103,10 @@ test("WH 审核 B 回修：重置确认按「将被重置 / 会保留」分组�
   const dc = readFileSync(resolve(import.meta.dirname, "../src/ui/danger-confirm.tsx"), "utf8");
   assert.match(dc, /ui-danger-confirm-section-title/);
 });
+
+test("WH 补拍回修：任务说明单元格允许折行，不把任务表撑出横向滚动", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(import.meta.dirname, "../src/styles.css"), "utf8");
+  assert.match(css, /\.tl-task-cell\s*\{[^}]*white-space:\s*normal;/);
+});

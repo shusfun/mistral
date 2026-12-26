@@ -3039,6 +3039,8 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  /* 表格单元默认不换行；任务说明较长时必须能折行，否则整表被撑出横向滚动。 */
+  white-space: normal;
   padding: var(--space-1) 0;
 }
 
