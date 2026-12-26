@@ -1,9 +1,12 @@
+import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
+  Disclosure,
   IconRefresh,
   SearchInput,
   SegmentedControl,
+  Switch,
   formatBytes,
   resolveError,
 } from "@shared/design-system";
@@ -11,24 +14,36 @@ import { api } from "../../api";
 import { toUiLang, type ManagerLocale } from "../../i18n";
 import { FaultBanner } from "../../ui/fault-banner";
 import { Skeleton } from "../../ui/primitives";
-import { buildLogView, MAX_LOG_LINES, type LogFilterMode } from "./tasks-view";
+import { StatusText } from "../../ui/status-text";
+import { buildReadableLogView, logLevelStatus } from "./log-lines";
+import { MAX_LOG_LINES, type LogFilterMode } from "./tasks-view";
 
 export function LogsTab({
   locale,
   active,
+  presetFilter = "",
 }: {
   locale: ManagerLocale;
   active: boolean;
+  presetFilter?: string;
 }) {
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
   const [rawLogs, setRawLogs] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [searchText, setSearchText] = useState("");
+  const [searchText, setSearchText] = useState(presetFilter);
   const [mode, setMode] = useState<LogFilterMode>("matched");
+  const [onlyErrorWarn, setOnlyErrorWarn] = useState(false);
   const reqIdRef = useRef(0);
   const loadedOnceRef = useRef(false);
+  const logBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (presetFilter) {
+      setSearchText(presetFilter);
+    }
+  }, [presetFilter]);
 
   const loadLogs = async () => {
     const reqId = ++reqIdRef.current;
@@ -55,9 +70,22 @@ export function LogsTab({
     }
   }, [active]);
 
+  const jumpToLatest = () => {
+    const el = logBoxRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  };
+
   const view = useMemo(
-    () => buildLogView(rawLogs ?? "", searchText, mode, MAX_LOG_LINES),
-    [rawLogs, searchText, mode],
+    () =>
+      buildReadableLogView(rawLogs ?? "", {
+        query: searchText,
+        mode,
+        onlyErrorWarn,
+        lang: uiLang,
+        maxLines: MAX_LOG_LINES,
+      }),
+    [rawLogs, searchText, mode, onlyErrorWarn, uiLang],
   );
   const hasQuery = searchText.trim().length > 0;
 
@@ -73,6 +101,11 @@ export function LogsTab({
           />
         </div>
         <div class="tl-logs-controls">
+          <Switch
+            checked={onlyErrorWarn}
+            onChange={setOnlyErrorWarn}
+            label={en ? "Errors & warnings only" : "只看错误和警告"}
+          />
           <SegmentedControl<LogFilterMode>
             value={mode}
             ariaLabel={en ? "Log filter mode" : "日志筛选模式"}
@@ -82,6 +115,14 @@ export function LogsTab({
               { value: "all", label: en ? "Show all" : "显示全部并高亮" },
             ]}
           />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={view.lines.length === 0}
+            onClick={jumpToLatest}
+          >
+            {en ? "Jump to latest" : "跳到最新"}
+          </Button>
           <Button
             size="sm"
             variant="secondary"
@@ -123,9 +164,13 @@ export function LogsTab({
                 ? en
                   ? `${view.matchCount} matching line(s)`
                   : `${view.matchCount} 行匹配`
-                : en
-                  ? `Showing ${view.lines.length} of ${view.totalLines} lines (recent ${formatBytes(64 * 1024, uiLang)} of logs, redacted)`
-                  : `共 ${view.totalLines} 行（最近 ${formatBytes(64 * 1024, uiLang)} 日志，已脱敏）`}
+                : onlyErrorWarn
+                  ? en
+                    ? `Showing ${view.lines.length} error/warning line(s) of ${view.totalLines}`
+                    : `共 ${view.totalLines} 行，显示 ${view.lines.length} 行错误和警告`
+                  : en
+                    ? `Showing ${view.lines.length} of ${view.totalLines} lines (recent ${formatBytes(64 * 1024, uiLang)} of logs, redacted)`
+                    : `共 ${view.totalLines} 行（最近 ${formatBytes(64 * 1024, uiLang)} 日志，已脱敏）`}
             </span>
             {view.truncated ? (
               <span class="tl-log-trunc">
@@ -138,28 +183,128 @@ export function LogsTab({
 
           {view.lines.length === 0 ? (
             <div class="tl-log-empty" role="status">
-              {en ? "No lines match the current filter." : "没有匹配的日志行"}
+              {onlyErrorWarn && !hasQuery
+                ? en
+                  ? "No error or warning log lines."
+                  : "暂无错误或警告日志"
+                : en
+                  ? "No lines match the current filter."
+                  : "没有匹配的日志行"}
             </div>
           ) : (
-            <div class="tl-log" role="region" aria-label={en ? "Manager logs" : "运行日志"}>
-              {view.lines.map((line) => (
-                <div key={line.lineNo} class="tl-log-line">
-                  <span class="tl-log-no" aria-hidden="true">
-                    {line.lineNo}
-                  </span>
-                  <span class="tl-log-text">
-                    {line.parts.map((part, idx) =>
-                      part.hit ? (
-                        <mark key={idx} class="tl-mark">
-                          {part.text}
-                        </mark>
-                      ) : (
-                        part.text
-                      ),
-                    )}
-                  </span>
-                </div>
-              ))}
+            <div
+              ref={logBoxRef}
+              class="tl-log"
+              role="region"
+              aria-label={en ? "Manager logs" : "运行日志"}
+            >
+              {view.lines.map((line) => {
+                const levelStatus = logLevelStatus(line.parsed.level, uiLang);
+                return (
+                  <div key={line.lineNo} class="tl-log-line">
+                    <span class="tl-log-no" aria-hidden="true">
+                      {line.lineNo}
+                    </span>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "var(--space-1)",
+                        minWidth: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "baseline",
+                          gap: "var(--space-2)",
+                          flexWrap: "wrap",
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          title={line.rawTime}
+                          style={{
+                            flex: "none",
+                            whiteSpace: "nowrap",
+                            color: "var(--color-muted)",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {line.parsed.time}
+                        </span>
+                        <span style={{ flex: "none", whiteSpace: "nowrap" }}>
+                          <StatusText
+                            state={levelStatus.state}
+                            label={levelStatus.label}
+                            lang={uiLang}
+                          />
+                        </span>
+                        <span
+                          style={{
+                            flex: "1 1 200px",
+                            minWidth: 0,
+                            whiteSpace: "pre-wrap",
+                            overflowWrap: "break-word",
+                            wordBreak: "normal",
+                            color: "var(--color-text)",
+                          }}
+                        >
+                          {line.parsed.message === ""
+                            ? "—"
+                            : line.messageParts.map((part, idx) =>
+                                part.hit ? (
+                                  <mark key={idx} class="tl-mark">
+                                    {part.text}
+                                  </mark>
+                                ) : (
+                                  part.text
+                                ),
+                              )}
+                        </span>
+                      </div>
+                      {line.detailEntries.length > 0 ? (
+                        <div style={{ maxWidth: "100%", minWidth: 0 }}>
+                          <Disclosure summary={en ? "Details" : "详情"}>
+                            <dl
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "auto minmax(0, 1fr)",
+                                gap: "var(--space-1) var(--space-3)",
+                                margin: 0,
+                                fontSize: "var(--font-xs)",
+                              }}
+                            >
+                              {line.detailEntries.map(([key, value]) => (
+                                <Fragment key={key}>
+                                  <dt
+                                    style={{
+                                      color: "var(--color-muted)",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {key}
+                                  </dt>
+                                  <dd
+                                    style={{
+                                      margin: 0,
+                                      color: "var(--color-text)",
+                                      overflowWrap: "anywhere",
+                                      whiteSpace: "pre-wrap",
+                                    }}
+                                  >
+                                    {value}
+                                  </dd>
+                                </Fragment>
+                              ))}
+                            </dl>
+                          </Disclosure>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
