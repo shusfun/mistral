@@ -447,3 +447,34 @@ export function deriveOcrStatusView(
     description: engineName ? `${engineName} · ${runLabel}` : runLabel,
   };
 }
+
+export interface UpdateGroupActionsView {
+  pluginMode: boolean;
+  showCheckButton: boolean;
+  showInstallButton: boolean;
+  managedLabel: string | null;
+}
+
+/** 更新组操作区视图模型：插件模式下隐藏检查与安装按钮，改显示 Berth 托管标识。 */
+export function deriveUpdateGroupActions(opts: {
+  pluginMode?: boolean;
+  hasAvailableUpdate: boolean;
+  updatePendingRestart: boolean;
+  en: boolean;
+}): UpdateGroupActionsView {
+  const pluginMode = Boolean(opts.pluginMode);
+  if (pluginMode) {
+    return {
+      pluginMode: true,
+      showCheckButton: false,
+      showInstallButton: false,
+      managedLabel: opts.en ? "Updates managed by Berth" : "由 Berth 托管更新",
+    };
+  }
+  return {
+    pluginMode: false,
+    showCheckButton: true,
+    showInstallButton: opts.hasAvailableUpdate && !opts.updatePendingRestart,
+    managedLabel: null,
+  };
+}
