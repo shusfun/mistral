@@ -379,13 +379,13 @@ test("v0212 #4: operation toast detail, model refresh filter & #settings route a
     | ((hash: string) => { route: string; subPath: string })
     | undefined;
   assert.equal(typeof parseHashRoute, "function", "parseHashRoute should be exported");
-  assert.equal(longTaskMod.sanitizeRouteId("settings"), "updates");
-  assert.equal(longTaskMod.sanitizeRouteId("#settings"), "updates");
-  assert.deepEqual(parseHashRoute!("#settings"), { route: "updates", subPath: "" });
-  assert.deepEqual(parseHashRoute!("#settings/sub"), { route: "updates", subPath: "sub" });
+  assert.equal(longTaskMod.sanitizeRouteId("settings"), "settings");
+  assert.equal(longTaskMod.sanitizeRouteId("#settings"), "settings");
+  assert.deepEqual(parseHashRoute!("#settings"), { route: "settings", subPath: "" });
+  assert.deepEqual(parseHashRoute!("#settings/sub"), { route: "settings", subPath: "sub" });
   assert.deepEqual(longTaskMod.resolveExchangeHash("#exchange=abc&route=settings"), {
     code: "abc",
-    nextHash: "#updates",
+    nextHash: "#settings",
   });
 });
 

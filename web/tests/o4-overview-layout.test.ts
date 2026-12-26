@@ -256,8 +256,8 @@ test("O4: 实时标签不带 stats_version 数字，旧术语全部替换为新�
   assert.equal(formatRecentClientLabel({ client_type: "extension", client_label: "Chrome" }, false), "Chrome");
 
   assert.deepEqual(formatRouteRepairTarget("ch_c", true), { route: "channels", subPath: "edit:ch_c" });
-  assert.deepEqual(formatRouteRepairTarget("local", false), { route: "models" });
-  assert.deepEqual(formatRouteRepairTarget("local", true), { route: "instances" });
+  assert.deepEqual(formatRouteRepairTarget("local", false), { route: "local-models", subPath: "models" });
+  assert.deepEqual(formatRouteRepairTarget("local", true), { route: "local-models", subPath: "instances" });
 
   // 源码静态护栏：概览与统计文件里不得出现被替换的旧词或内部说明
   const root = resolve(import.meta.dirname, "..");

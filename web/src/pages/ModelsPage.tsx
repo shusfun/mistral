@@ -115,7 +115,7 @@ export function ModelsPage({
   locale: ManagerLocale;
   active?: boolean;
   onRefresh: () => Promise<void>;
-  onNavigate?: (route: RouteId) => void;
+  onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
   void active;
   const store = useFeedbackStore();
@@ -290,8 +290,8 @@ export function ModelsPage({
   const importRunning = importOp?.state === "running";
 
   const goToInstances = () => {
-    if (onNavigate) onNavigate("instances");
-    else window.location.hash = "#instances";
+    if (onNavigate) onNavigate("local-models", "instances");
+    else window.location.hash = "#local-models/instances";
   };
 
   const handleCancelOp = (op: OperationItem) =>
@@ -472,7 +472,7 @@ export function ModelsPage({
   return (
     <section class="panel mg-section">
       <PageHeader
-        title={t(locale, "navModels")}
+        title={en ? "Models & Runtime" : "模型与运行时"}
         meta={<><Badge tone={data.settings.engine ? "success" : "neutral"}>
             {data.settings.engine
               ? `${en ? "Engine" : "引擎"}: ${data.settings.engine_version || (en ? "Ready" : "已安装")}`

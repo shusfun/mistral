@@ -1857,7 +1857,7 @@ export function TranslatePage({
           <Button
             size="sm"
             variant={primaryNoSourceAction === "models" ? "primary" : "secondary"}
-            onClick={() => onNavigate("models")}
+            onClick={() => onNavigate("local-models", "models")}
           >
             {en ? "Download local model" : "去下载本地模型"}
           </Button>

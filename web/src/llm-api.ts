@@ -1,5 +1,6 @@
 // 渠道、缓存与客户端授权接口的有类型客户端（contract.md 第 1.4、2、3.3 节）。
 import { api } from "./api";
+import { formatPercent as formatPercentUnified, formatRelative } from "./format";
 import type {
   CacheClearTarget,
   CacheStatsResponse,
@@ -96,18 +97,7 @@ export function effectiveProtocol(ch: ChannelView): { protocol?: string; detecte
 }
 
 export function relativeTime(iso: string | null | undefined, en: boolean, now = Date.now()): string {
-  if (!iso) return en ? "Never" : "从未";
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return en ? "Unknown" : "未知";
-  const s = Math.round((now - t) / 1000);
-  if (s < 45) return en ? "Just now" : "刚刚";
-  const m = Math.round(s / 60);
-  if (m < 60) return en ? `${m} min ago` : `${m} 分钟前`;
-  const h = Math.round(m / 60);
-  if (h < 24) return en ? `${h} h ago` : `${h} 小时前`;
-  const d = Math.round(h / 24);
-  if (d < 30) return en ? `${d} d ago` : `${d} 天前`;
-  return new Date(t).toLocaleDateString(en ? "en-US" : "zh-CN");
+  return formatRelative(iso, en ? "en" : "zh", now);
 }
 
 export function countdown(untilIso: string | undefined, now = Date.now()): string {
@@ -124,7 +114,7 @@ export function hitRate(hits: number, misses: number): number | null {
 
 export function formatPercent(ratio: number | null, en: boolean): string {
   if (ratio === null) return en ? "No lookups" : "暂无查询";
-  return `${(ratio * 100).toFixed(ratio >= 0.995 || ratio === 0 ? 0 : 1)}%`;
+  return formatPercentUnified(ratio, en ? "en" : "zh");
 }
 
 export function formatCount(n: number, en: boolean): string {

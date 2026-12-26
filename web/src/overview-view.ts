@@ -402,7 +402,7 @@ export function formatRouteRepairTarget(
   localReady: boolean,
 ): { route: RouteId; subPath?: string } {
   if (routeId === "local") {
-    return { route: localReady ? "instances" : "models" };
+    return { route: "local-models", subPath: localReady ? "instances" : "models" };
   }
   return { route: "channels", subPath: `edit:${routeId}` };
 }

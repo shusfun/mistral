@@ -1,24 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  Badge,
   Button,
   ConfirmHost,
+  IconBookOpen,
   IconBox,
-  IconChevronDown,
   IconClose,
   IconDatabase,
-  IconCpu,
   IconLayoutGrid,
   IconListChecks,
-  IconServer,
   IconSettings,
   IconTerminal,
   IconTranslate,
   StateBlock,
   ToastViewport,
   applyTheme,
+  confirmAction,
   feedbackStore,
   resolveError,
+  runTracked,
   toast,
 } from "@shared/design-system";
 import {
@@ -70,10 +69,10 @@ import { TranslatePage } from "./pages/TranslatePage";
 import { ChannelsPage } from "./pages/ChannelsPage";
 import { CachePage } from "./pages/CachePage";
 import { PairingDialog } from "./components/PairingDialog";
-import { computeNavBadges, type NavBadgeTone } from "./nav-badges";
-import { IconRoute } from "./ui/icons";
-import { Menu } from "./ui/overlays";
-import { StatusDot } from "./ui/primitives";
+import { computeNavBadges } from "./nav-badges";
+import { buildNavGroups, redirectLegacyHash } from "./routes";
+import { IconRoute, IconShield } from "./ui/icons";
+import { IconButton, StatusDot } from "./ui/primitives";
 import type {
   CatalogAsset,
   DeviceInfoResponse,
@@ -87,14 +86,13 @@ const GLOBAL_BANNER_SCOPES = ["lang-modal", "login-modal", "pairing-dialog"] as 
 const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
   overview: ["overview"],
   translate: ["translate"],
-  instances: ["deployments", "dep-editor"],
-  models: ["models"],
   channels: ["channels"],
-  cache: ["cache"],
-  device: ["device"],
+  "local-models": ["models", "deployments", "dep-editor", "device"],
+  glossary: ["glossary", "glossary-curate"],
   connection: ["connection"],
-  activity: ["activity"],
-  updates: [
+  cache: ["cache"],
+  tasks: ["activity"],
+  settings: [
     "updates",
     "updates-check",
     "updates-translate",
@@ -104,10 +102,17 @@ const ROUTE_BANNER_SCOPES: Record<RouteId, readonly string[]> = {
   ],
 };
 
+function readInitialRouteState() {
+  const redirected = redirectLegacyHash(window.location.hash);
+  if (redirected) {
+    window.history.replaceState(null, "", redirected);
+    return parseHashRoute(redirected);
+  }
+  return parseHashRoute(window.location.hash);
+}
+
 export function App() {
-  const [routeState, setRouteState] = useState(() =>
-    parseHashRoute(window.location.hash),
-  );
+  const [routeState, setRouteState] = useState(readInitialRouteState);
   const [data, setData] = useState<StatusResponse | null>(null);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -131,17 +136,9 @@ export function App() {
   const [pendingScreenshot, setPendingScreenshot] = useState<{ src: string; trace?: string } | null>(
     null,
   );
-  const [pairingNotice, setPairingNotice] = useState<{
-    requestId: string;
-    name: string;
-    code: string;
-    mode: "deferred" | "dismissed";
-  } | null>(null);
-  const [isTopNav, setIsTopNav] = useState(() =>
+  const [isRail, setIsRail] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(max-width: 900px)").matches : false,
   );
-  const [visibleNavCount, setVisibleNavCount] = useState<number>(99);
-  const measureNavRef = useRef<HTMLDivElement | null>(null);
 
   // M-39: Keep user's optimistic theme preview in App state until settings reload confirms it
   const [themePreview, setThemePreview] = useState<"system" | "light" | "dark" | null>(null);
@@ -224,13 +221,15 @@ export function App() {
   }, [routeState.route]);
 
   const navigateHash = (hash: string) => {
-    window.location.hash = hash;
-    setRouteState(parseHashRoute(hash));
+    const target = redirectLegacyHash(hash) ?? hash;
+    window.location.hash = target;
+    setRouteState(parseHashRoute(target));
   };
 
   const replaceHash = (hash: string) => {
-    window.history.replaceState(null, "", hash);
-    setRouteState(parseHashRoute(hash));
+    const target = redirectLegacyHash(hash) ?? hash;
+    window.history.replaceState(null, "", target);
+    setRouteState(parseHashRoute(target));
   };
 
   const navigateRoute = (route: RouteId, subPath?: string) => {
@@ -471,7 +470,7 @@ export function App() {
             void loadLiveSnapshot();
           },
           onUpdateChecked: (payload) => {
-            setRouteState({ route: "updates", subPath: "" });
+            setRouteState({ route: "settings", subPath: "" });
             setTrayUpdateCheck({ ...payload });
           },
           onScreenshotCaptured: (payload) => {
@@ -513,10 +512,18 @@ export function App() {
     }
     const stopListeningForAuth = onAuthRequired(requestLogin);
 
-    const onHash = () => setRouteState(parseHashRoute(window.location.hash));
+    const onHash = () => {
+      const redirected = redirectLegacyHash(window.location.hash);
+      if (redirected) {
+        window.history.replaceState(null, "", redirected);
+        setRouteState(parseHashRoute(redirected));
+        return;
+      }
+      setRouteState(parseHashRoute(window.location.hash));
+    };
     window.addEventListener("hashchange", onHash);
     const mq = window.matchMedia("(max-width: 900px)");
-    const onMq = () => setIsTopNav(mq.matches);
+    const onMq = () => setIsRail(mq.matches);
     mq.addEventListener?.("change", onMq);
     void initializeSession();
 
@@ -613,61 +620,37 @@ export function App() {
     [data?.route_health, data?.extension?.pending_pairings, runningOps, runningDeployments],
   );
 
-  // 窄屏顶栏：精确测量可容纳的导航项数，溢出项收进「更多」下拉菜单，绝不无提示裁切。
-  const navMeasureKey = [
-    locale,
-    badges.instances ?? 0,
-    badges.channels?.count ?? 0,
-    badges.channels?.tone ?? "",
-    badges.connection?.count ?? 0,
-    badges.connection?.tone ?? "",
-    badges.activity ?? 0,
-  ].join("|");
+  const stopSession = () => {
+    sseRef.current?.close();
+    sseRef.current = null;
+    desktopReadyRef.current = false;
+    statusGenGuardRef.current.reset();
+    setLive(null);
+    setSseConnected(false);
+    syncSchedulerRef.current?.stop();
+    setManagerStopped(true);
+  };
 
-  useLayoutEffect(() => {
-    if (!isTopNav) {
-      setVisibleNavCount(99);
-      return;
-    }
-    const navEl = navRef.current;
-    const measureEl = measureNavRef.current;
-    if (!navEl || !measureEl) return;
-    const recalc = () => {
-      const avail = navEl.clientWidth;
-      if (avail <= 0) return;
-      const items = [...measureEl.querySelectorAll<HTMLElement>("[data-measure-item]")];
-      const moreEl = measureEl.querySelector<HTMLElement>("[data-measure-more]");
-      const gap = 2;
-      const moreWidth = (moreEl?.offsetWidth || 72) + gap;
-      const widths = items.map((el) => el.offsetWidth);
-      const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, widths.length - 1) * gap;
-      if (total <= avail) {
-        setVisibleNavCount(widths.length);
-        return;
+  const handleQuitManager = async () => {
+    const ok = await confirmAction({
+      title: en ? "Quit mistral" : "退出 mistral",
+      message: en
+        ? "Stop all running models and quit mistral? Browser extensions and T3 PowerTools will fall back to their other engines."
+        : "停止所有运行中的模型并退出 mistral？浏览器扩展和 T3 PowerTools 会改用它们的其它引擎。",
+      danger: true,
+      confirmLabel: en ? "Quit" : "退出",
+      lang: uiLang,
+    });
+    if (!ok) return;
+    await runTracked({ key: "updates:quit", scope: "updates-danger", lang: uiLang }, async () => {
+      if (isDesktopMode) {
+        await nativeCommand("quit");
+      } else {
+        await api("/api/v1/manager/quit", {});
       }
-      let used = 0;
-      let count = 0;
-      const budget = Math.max(0, avail - moreWidth);
-      for (let i = 0; i < widths.length; i += 1) {
-        const next = used + (i > 0 ? gap : 0) + widths[i];
-        if (next <= budget) {
-          used = next;
-          count = i + 1;
-        } else {
-          break;
-        }
-      }
-      setVisibleNavCount(Math.max(1, count));
-    };
-    recalc();
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(recalc) : null;
-    ro?.observe(navEl);
-    window.addEventListener("resize", recalc);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", recalc);
-    };
-  }, [isTopNav, navMeasureKey]);
+      stopSession();
+    });
+  };
 
   const navIcon = (id: RouteId) => {
     switch (id) {
@@ -675,225 +658,149 @@ export function App() {
         return <IconLayoutGrid size={16} />;
       case "translate":
         return <IconTranslate size={16} />;
-      case "instances":
-        return <IconServer size={16} />;
-      case "models":
-        return <IconBox size={16} />;
       case "channels":
         return <IconRoute size={16} />;
-      case "cache":
-        return <IconDatabase size={16} />;
-      case "device":
-        return <IconCpu size={16} />;
+      case "local-models":
+        return <IconBox size={16} />;
+      case "glossary":
+        return <IconBookOpen size={16} />;
       case "connection":
         return <IconTerminal size={16} />;
-      case "activity":
+      case "cache":
+        return <IconDatabase size={16} />;
+      case "tasks":
         return <IconListChecks size={16} />;
-      case "updates":
+      case "settings":
         return <IconSettings size={16} />;
     }
   };
 
-  type NavItem = { id: RouteId; label: string; badge?: number; tone?: NavBadgeTone };
-  const navGroups: {
-    label?: string;
-    items: NavItem[];
-  }[] = [
-    {
-      items: [
-        { id: "overview", label: t(locale, "navOverview") },
-        { id: "translate", label: t(locale, "navTranslate") },
-      ],
-    },
-    {
-      label: en ? "Models & routing" : "模型与路由",
-      items: [
-        {
-          id: "instances",
-          label: t(locale, "navInstances"),
-          badge: badges.instances,
-        },
-        { id: "models", label: t(locale, "navModels") },
-        {
-          id: "channels",
-          label: t(locale, "navChannels"),
-          badge: badges.channels?.count,
-          tone: badges.channels?.tone,
-        },
-        { id: "cache", label: t(locale, "navCache") },
-      ],
-    },
-    {
-      label: en ? "System" : "系统",
-      items: [
-        { id: "device", label: t(locale, "navDevice") },
-        {
-          id: "connection",
-          label: t(locale, "navConnection"),
-          badge: badges.connection?.count,
-          tone: badges.connection?.tone,
-        },
-        { id: "activity", label: t(locale, "navActivity"), badge: badges.activity },
-        { id: "updates", label: t(locale, "navUpdates") },
-      ],
-    },
-  ];
-  const flatNavItems: NavItem[] = navGroups.flatMap((g) => g.items);
-  const topVisibleItems = isTopNav ? flatNavItems.slice(0, visibleNavCount) : [];
-  const topOverflowItems = isTopNav ? flatNavItems.slice(visibleNavCount) : [];
-  const overflowHasActive = topOverflowItems.some((item) => item.id === routeState.route);
-  const overflowErrorCount = topOverflowItems
-    .filter((item) => item.tone === "error" && (item.badge ?? 0) > 0)
-    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
-  const overflowWarnCount = topOverflowItems
-    .filter((item) => item.tone === "warn" && (item.badge ?? 0) > 0)
-    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
-  const overflowOtherCount = topOverflowItems
-    .filter((item) => !item.tone && (item.badge ?? 0) > 0)
-    .reduce((sum, item) => sum + (item.badge ?? 0), 0);
-  const overflowBadge =
-    overflowErrorCount > 0
-      ? { count: overflowErrorCount, tone: "error" as const }
-      : overflowWarnCount > 0
-        ? { count: overflowWarnCount, tone: "warn" as const }
-        : overflowOtherCount > 0
-          ? { count: overflowOtherCount, tone: undefined }
-          : null;
-
-  const activePendingCount = (data?.extension?.pending_pairings || []).filter(
+  const navGroups = useMemo(() => buildNavGroups(locale, badges), [locale, badges]);
+  const pendingPairings = (data?.extension?.pending_pairings || []).filter(
     (p) => p.status === "pending",
-  ).length;
-  const showPairingNotice = Boolean(pairingNotice && activePendingCount > 0);
-
+  );
+  const activePendingCount = pendingPairings.length;
+  const firstPendingId = pendingPairings[0]?.request_id;
+  const hasUpdateAvailable = Boolean(
+    trayUpdateCheck?.result?.available ||
+      (data?.update_result as { available?: unknown } | undefined)?.available === true,
+  );
+  const versionLabel = data?.version ? `v${data.version.replace(/^v/, "")}` : "";
+  const settingsLabel = t(locale, "navSettings");
+  const pendingLabel = en
+    ? `Pending ${activePendingCount}`
+    : `待审批 ${activePendingCount}`;
+  const quitLabel = en ? "Quit mistral" : "退出 mistral";
 
   return (
     <LiveSnapshotContext.Provider value={live}>
       <Titlebar locale={locale} platform={data?.platform || ""} />
 
-      <div class="mg-shell">
-        <aside class="mg-sidebar">
+      <div class="mg-shell" data-rail={isRail ? "true" : undefined}>
+        <aside class="mg-sidebar" data-rail={isRail ? "true" : undefined}>
           <div class="mg-sidebar-head">
             <Brand />
-            <StatusDot
-              tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
-            >
-              {data && !needsAuth
-                ? t(locale, "connected")
-                : initialLoading
-                  ? t(locale, "connecting")
-                  : t(locale, "unauthorized")}
-            </StatusDot>
+            {!isRail ? (
+              <StatusDot
+                tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
+              >
+                {data && !needsAuth
+                  ? t(locale, "connected")
+                  : initialLoading
+                    ? t(locale, "connecting")
+                    : t(locale, "unauthorized")}
+              </StatusDot>
+            ) : null}
           </div>
 
           <nav ref={navRef} class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
-            {isTopNav ? (
-              <>
-                {topVisibleItems.map((item) => (
-                  <button
+            {navGroups.map((group, gi) => (
+              <div key={gi} class="mg-nav-group-block" role="group" aria-label={group.label}>
+                <div class="mg-nav-group">{group.label}</div>
+                {group.items.map((item) => (
+                  <Button
                     key={item.id}
-                    type="button"
+                    variant="ghost"
                     class="mg-nav-btn"
+                    title={item.label}
+                    aria-label={item.label}
                     aria-current={routeState.route === item.id ? "page" : undefined}
                     onClick={() => navigateRoute(item.id)}
                   >
                     <span class="mg-nav-btn-label">
                       {navIcon(item.id)}
-                      <span>{item.label}</span>
+                      <span class="mg-nav-text">{item.label}</span>
                     </span>
                     {item.badge && item.badge > 0 ? (
                       <span class="mg-nav-count" data-tone={item.tone}>
                         {item.badge}
                       </span>
                     ) : null}
-                  </button>
+                  </Button>
                 ))}
-                {topOverflowItems.length > 0 ? (
-                  <Menu
-                    label={en ? "More pages" : "更多页面"}
-                    trigger={
-                      <span class="mg-nav-btn mg-nav-more" aria-current={overflowHasActive ? "page" : undefined}>
-                        <span class="mg-nav-btn-label">
-                          <span>{en ? "More" : "更多"}</span>
-                          <IconChevronDown size={14} />
-                        </span>
-                        {overflowBadge ? (
-                          <span class="mg-nav-count" data-tone={overflowBadge.tone}>
-                            {overflowBadge.count}
-                          </span>
-                        ) : null}
-                      </span>
-                    }
-                    items={topOverflowItems.map((item) => ({
-                      key: item.id,
-                      label: (
-                        <span class="mg-nav-overflow-label">
-                          <span>{item.label}</span>
-                          {item.badge && item.badge > 0 ? (
-                            <span class="mg-nav-count" data-tone={item.tone}>
-                              {item.badge}
-                            </span>
-                          ) : null}
-                        </span>
-                      ),
-                      icon: navIcon(item.id),
-                      onSelect: () => navigateRoute(item.id),
-                    }))}
-                  />
-                ) : null}
-                <div ref={measureNavRef} class="mg-nav-measure" aria-hidden="true">
-                  {flatNavItems.map((item) => (
-                    <span key={item.id} class="mg-nav-btn" data-measure-item="">
-                      <span class="mg-nav-btn-label">
-                        {navIcon(item.id)}
-                        <span>{item.label}</span>
-                      </span>
-                      {item.badge && item.badge > 0 ? (
-                        <span class="mg-nav-count" data-tone={item.tone}>
-                          {item.badge}
-                        </span>
-                      ) : null}
-                    </span>
-                  ))}
-                  <span class="mg-nav-btn mg-nav-more" data-measure-more="">
-                    <span class="mg-nav-btn-label">
-                      <span>{en ? "More" : "更多"}</span>
-                      <IconChevronDown size={14} />
-                    </span>
-                    <span class="mg-nav-count">9</span>
-                  </span>
-                </div>
-              </>
-            ) : (
-              navGroups.map((group, gi) => (
-                <div key={gi} role="group" aria-label={group.label}>
-                  {group.label ? <div class="mg-nav-group">{group.label}</div> : null}
-                  {group.items.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      class="mg-nav-btn"
-                      aria-current={routeState.route === item.id ? "page" : undefined}
-                      onClick={() => navigateRoute(item.id)}
-                    >
-                      <span class="mg-nav-btn-label">
-                        {navIcon(item.id)}
-                        <span>{item.label}</span>
-                      </span>
-                      {item.badge && item.badge > 0 ? (
-                        <span class="mg-nav-count" data-tone={item.tone}>
-                          {item.badge}
-                        </span>
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-              ))
-            )}
+              </div>
+            ))}
           </nav>
 
           <div class="mg-sidebar-foot">
-            <span>{data?.version ? `v${data.version.replace(/^v/, "")}` : ""}</span>
-            {data ? <span>{data.selected_backend.toUpperCase()}</span> : null}
+            {activePendingCount > 0 ? (
+              <Button
+                variant="ghost"
+                class="mg-nav-btn mg-foot-pending"
+                title={pendingLabel}
+                aria-label={pendingLabel}
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("mistral:review-pairing", { detail: firstPendingId }),
+                  );
+                }}
+              >
+                <span class="mg-nav-btn-label">
+                  <IconShield size={16} />
+                  <span class="mg-nav-text">{pendingLabel}</span>
+                </span>
+                <span class="mg-nav-count" data-tone="fault">
+                  {activePendingCount}
+                </span>
+              </Button>
+            ) : null}
+
+            <Button
+              variant="ghost"
+              class="mg-nav-btn"
+              title={settingsLabel}
+              aria-label={settingsLabel}
+              aria-current={routeState.route === "settings" ? "page" : undefined}
+              onClick={() => navigateRoute("settings")}
+            >
+              <span class="mg-nav-btn-label">
+                {navIcon("settings")}
+                <span class="mg-nav-text">{settingsLabel}</span>
+              </span>
+            </Button>
+
+            <div class="mg-foot-meta">
+              <span
+                class="mg-foot-version"
+                title={
+                  hasUpdateAvailable
+                    ? en
+                      ? `${versionLabel} (update available)`
+                      : `${versionLabel}（有新版本可用）`
+                    : versionLabel
+                }
+              >
+                <span class="mg-foot-version-text">{versionLabel}</span>
+                {hasUpdateAvailable ? <span class="mg-update-dot" aria-hidden="true" /> : null}
+              </span>
+              <span class="mg-foot-quit">
+                <IconButton
+                  label={quitLabel}
+                  icon={<IconClose size={14} />}
+                  onClick={() => void handleQuitManager()}
+                />
+              </span>
+            </div>
           </div>
         </aside>
 
@@ -903,52 +810,6 @@ export function App() {
               routeState.route === "translate" ? "mg-main wide" : "mg-main"
             }
           >
-            {showPairingNotice && pairingNotice ? (
-              <div class="feedback-banner mg-pairing-notice" data-tone="info" role="status">
-                <div class="feedback-banner-row">
-                  <div class="feedback-banner-content">
-                    {pairingNotice.mode === "deferred"
-                      ? en
-                        ? `Pairing request from ${pairingNotice.name} (code ${pairingNotice.code}) is waiting.`
-                        : `收到来自「${pairingNotice.name}」的配对请求（核对码 ${pairingNotice.code}），输入完成后再弹窗。`
-                      : en
-                        ? `You can continue approving pairing requests in Clients & API.`
-                        : `可在「客户端与 API」继续审批。`}
-                  </div>
-                  <div class="mg-pairing-notice-actions">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        if (pairingNotice.mode === "deferred") {
-                          window.dispatchEvent(
-                            new CustomEvent("mistral:review-pairing", { detail: pairingNotice.requestId }),
-                          );
-                        } else {
-                          navigateRoute("connection");
-                        }
-                      }}
-                    >
-                      {pairingNotice.mode === "deferred"
-                        ? en
-                          ? "Review"
-                          : "查看"
-                        : en
-                          ? "Open"
-                          : "去审批"}
-                    </Button>
-                    <button
-                      type="button"
-                      class="ui-icon-btn ghost sm"
-                      aria-label={en ? "Dismiss notice" : "关闭提示"}
-                      onClick={() => setPairingNotice(null)}
-                    >
-                      <IconClose size={14} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
             {initialLoading && !data ? (
               <StateBlock
                 kind="loading"
@@ -987,6 +848,29 @@ export function App() {
               />
             ) : data ? (
               (() => {
+                const renderSettingsPage = (active: boolean) => (
+                  <SettingsPage
+                    data={data}
+                    locale={locale}
+                    active={active}
+                    themePreview={themePreview}
+                    trayUpdateCheck={trayUpdateCheck}
+                    onRefresh={async (trace) => {
+                      themeOverrideRef.current = null;
+                      setThemePreview(null);
+                      await loadStatus(trace);
+                    }}
+                    onLocaleSaved={(loc) => {
+                      setLocale(loc);
+                      document.documentElement.lang = loc;
+                    }}
+                    onThemePreview={(th) => {
+                      themeOverrideRef.current = th;
+                      setThemePreview(th);
+                    }}
+                    onManagerQuit={stopSession}
+                  />
+                );
                 const renderPage = (route: RouteId, active: boolean) => {
                   switch (route) {
                     case "overview":
@@ -1019,22 +903,48 @@ export function App() {
                           onNavigate={navigateRoute}
                         />
                       );
-                    case "instances":
+                    case "channels":
                       return (
-                        <DeploymentsPage
+                        <ChannelsPage
                           data={data}
-                          subPath={routeState.route === "instances" ? routeState.subPath : ""}
-                          installedModels={installedModels}
+                          subPath={routeState.route === "channels" ? routeState.subPath : ""}
+                          onConsumeSubPath={() => replaceHash("#channels")}
                           locale={locale}
-                          onRefresh={async (trace) => {
-                            await loadStatus(trace);
-                            await loadModelsList(trace);
-                          }}
-                          onNavigateHash={navigateHash}
+                          onNavigate={navigateRoute}
                           active={active}
                         />
                       );
-                    case "models":
+                    case "local-models": {
+                      // WC 临时映射：WD 替换为 LocalModelsPage
+                      const sub = routeState.route === "local-models" ? routeState.subPath : "";
+                      if (sub === "instances" || sub.startsWith("instances/")) {
+                        const depSub = sub === "instances" ? "" : sub.slice("instances/".length);
+                        return (
+                          <DeploymentsPage
+                            data={data}
+                            subPath={depSub}
+                            installedModels={installedModels}
+                            locale={locale}
+                            onRefresh={async (trace) => {
+                              await loadStatus(trace);
+                              await loadModelsList(trace);
+                            }}
+                            onNavigateHash={navigateHash}
+                            active={active}
+                          />
+                        );
+                      }
+                      if (sub === "runtime" || sub.startsWith("runtime/")) {
+                        return (
+                          <DevicePage
+                            deviceInfo={deviceInfo}
+                            data={data}
+                            locale={locale}
+                            onDetect={detectDevice}
+                            active={active}
+                          />
+                        );
+                      }
                       return (
                         <ModelsPage
                           data={data}
@@ -1049,14 +959,18 @@ export function App() {
                           active={active}
                         />
                       );
-                    case "channels":
+                    }
+                    case "glossary":
+                      // WC 临时映射：WD 替换为 GlossaryPage
+                      return renderSettingsPage(active);
+                    case "connection":
                       return (
-                        <ChannelsPage
+                        <ConnectionPage
                           data={data}
-                          subPath={routeState.route === "channels" ? routeState.subPath : ""}
-                          onConsumeSubPath={() => replaceHash("#channels")}
                           locale={locale}
-                          onNavigate={navigateRoute}
+                          onRefresh={async () => {
+                            await loadStatus();
+                          }}
                           active={active}
                         />
                       );
@@ -1072,28 +986,7 @@ export function App() {
                           active={active}
                         />
                       );
-                    case "device":
-                      return (
-                        <DevicePage
-                          deviceInfo={deviceInfo}
-                          data={data}
-                          locale={locale}
-                          onDetect={detectDevice}
-                          active={active}
-                        />
-                      );
-                    case "connection":
-                      return (
-                        <ConnectionPage
-                          data={data}
-                          locale={locale}
-                          onRefresh={async () => {
-                            await loadStatus();
-                          }}
-                          active={active}
-                        />
-                      );
-                    case "activity":
+                    case "tasks":
                       return (
                         <ActivityPage
                           operations={data.operations || []}
@@ -1106,39 +999,8 @@ export function App() {
                           active={active}
                         />
                       );
-                    case "updates":
-                      return (
-                        <SettingsPage
-                          data={data}
-                          locale={locale}
-                          active={active}
-                          themePreview={themePreview}
-                          trayUpdateCheck={trayUpdateCheck}
-                          onRefresh={async (trace) => {
-                            themeOverrideRef.current = null;
-                            setThemePreview(null);
-                            await loadStatus(trace);
-                          }}
-                          onLocaleSaved={(loc) => {
-                            setLocale(loc);
-                            document.documentElement.lang = loc;
-                          }}
-                          onThemePreview={(th) => {
-                            themeOverrideRef.current = th;
-                            setThemePreview(th);
-                          }}
-                          onManagerQuit={() => {
-                            sseRef.current?.close();
-                            sseRef.current = null;
-                            desktopReadyRef.current = false;
-                            statusGenGuardRef.current.reset();
-                            setLive(null);
-                            setSseConnected(false);
-                            syncSchedulerRef.current?.stop();
-                            setManagerStopped(true);
-                          }}
-                        />
-                      );
+                    case "settings":
+                      return renderSettingsPage(active);
                   }
                 };
                 return Array.from(visitedRoutes).map((route) => {
@@ -1188,7 +1050,6 @@ export function App() {
           onDecided={async () => {
             await loadStatus();
           }}
-          onNotice={setPairingNotice}
         />
       ) : null}
 

@@ -76,7 +76,7 @@ export function DevicePage({
   return (
     <section class="panel mg-section">
       <PageHeader
-        title={t(locale, "navDevice")}
+        title={en ? "Device & Backend" : "硬件与后端"}
         meta={<><Badge
             tone={
               deviceInfo?.cuda || deviceInfo?.metal ? "success" : "neutral"

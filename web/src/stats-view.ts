@@ -1,4 +1,5 @@
 import { resolveError } from "@shared/design-system/errors";
+import { formatDuration } from "./format";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "./types";
 
 // 与 web/src/components/PairingDialog.tsx:16-18 的 clientTypeLabel 保持一致，避免纯逻辑模块引入 JSX。
@@ -66,9 +67,7 @@ export function formatStatsRate(rate: number | null | undefined, en: boolean): s
 }
 
 export function formatStatsDuration(ms: number | null | undefined): string {
-  if (!ms || !Number.isFinite(ms) || ms <= 0) return "–";
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
-  return `${Math.round(ms)} ms`;
+  return formatDuration(ms);
 }
 
 export function formatStatsEmptyMessage(window: StatsWindow, en: boolean): string {

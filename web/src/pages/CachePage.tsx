@@ -29,8 +29,8 @@ import { formatCount, formatPercent, hitRate, llmApi, relativeTime } from "../ll
 import type { CacheStatsResponse, ChannelView } from "../llm-types";
 import type { RouteId, StatusResponse } from "../types";
 import { IconDatabase } from "@shared/design-system";
+import { DataTable, type Column } from "../ui/data-table";
 import {
-  DataTable,
   EmptyState,
   IconButton,
   Meter,
@@ -39,7 +39,6 @@ import {
   Skeleton,
   StatusDot,
   Tag,
-  type Column,
 } from "../ui/primitives";
 
 const MiB = 1024 * 1024;

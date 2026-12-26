@@ -9,14 +9,13 @@ import type {
 export type RouteId =
   | "overview"
   | "translate"
-  | "instances"
-  | "models"
   | "channels"
-  | "cache"
-  | "device"
+  | "local-models"
+  | "glossary"
   | "connection"
-  | "activity"
-  | "updates";
+  | "cache"
+  | "tasks"
+  | "settings";
 
 export interface FailureRecord {
   code: string;

@@ -28,8 +28,11 @@ interface ToastTimerState {
   timer?: ReturnType<typeof setTimeout>;
   remainingMs: number;
   startedAt?: number;
-  paused: boolean;
+  pausedByUser: boolean;
+  pausedByOverlay: boolean;
 }
+
+const EMPTY_TOASTS: readonly FeedbackMessage[] = [];
 
 export interface BannerObjectInput {
   tone: FeedbackTone;
@@ -64,6 +67,7 @@ class FeedbackStore {
   private bannerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private toasts: FeedbackMessage[] = [];
   private toastTimers = new Map<number, ToastTimerState>();
+  private overlayIds = new Set<string>();
   private busyObjects = new Map<string, Set<string>>();
   private confirmQueue: ConfirmRequest[] = [];
   private listeners = new Set<Listener>();
@@ -85,6 +89,60 @@ class FeedbackStore {
 
   getToasts(): readonly FeedbackMessage[] {
     return this.toasts;
+  }
+
+  getVisibleToasts(): readonly FeedbackMessage[] {
+    return this.overlayIds.size > 0 ? EMPTY_TOASTS : this.toasts;
+  }
+
+  isOverlayOpen(): boolean {
+    return this.overlayIds.size > 0;
+  }
+
+  setOverlayOpen(kind: "modal" | "drawer", open: boolean, id: string): void {
+    const key = `${kind}:${id}`;
+    const wasOpen = this.overlayIds.size > 0;
+    if (open) {
+      this.overlayIds.add(key);
+    } else {
+      this.overlayIds.delete(key);
+    }
+    const nowOpen = this.overlayIds.size > 0;
+    if (wasOpen === nowOpen) return;
+
+    if (nowOpen) {
+      const now = Date.now();
+      for (const state of this.toastTimers.values()) {
+        if (!state.pausedByOverlay) {
+          if (state.timer) {
+            clearTimeout(state.timer);
+            state.timer = undefined;
+          }
+          if (!state.pausedByUser && state.startedAt !== undefined) {
+            const elapsed = Math.max(0, now - state.startedAt);
+            state.remainingMs = Math.max(0, state.remainingMs - elapsed);
+            state.startedAt = undefined;
+          }
+          state.pausedByOverlay = true;
+        }
+      }
+    } else {
+      const now = Date.now();
+      for (const [idKey, state] of [...this.toastTimers.entries()]) {
+        if (!state.pausedByOverlay) continue;
+        state.pausedByOverlay = false;
+        if (state.pausedByUser) continue;
+        if (state.remainingMs <= 0) {
+          this.dismissToast(idKey);
+          continue;
+        }
+        state.startedAt = now;
+        state.timer = setTimeout(() => {
+          this.dismissToast(idKey);
+        }, state.remainingMs);
+      }
+    }
+    this.notify();
   }
 
   clearBanner(scope: string) {
@@ -234,14 +292,18 @@ class FeedbackStore {
   private scheduleToastTimer(id: number, durationMs: number) {
     this.clearToastTimer(id);
     if (durationMs <= 0) return;
+    const overlayOpen = this.isOverlayOpen();
     const state: ToastTimerState = {
       remainingMs: durationMs,
-      startedAt: Date.now(),
-      paused: false,
+      startedAt: overlayOpen ? undefined : Date.now(),
+      pausedByUser: false,
+      pausedByOverlay: overlayOpen,
     };
-    state.timer = setTimeout(() => {
-      this.dismissToast(id);
-    }, durationMs);
+    if (!overlayOpen) {
+      state.timer = setTimeout(() => {
+        this.dismissToast(id);
+      }, durationMs);
+    }
     this.toastTimers.set(id, state);
   }
 
@@ -311,23 +373,24 @@ class FeedbackStore {
 
   pauseToast(id: number) {
     const state = this.toastTimers.get(id);
-    if (!state || state.paused) return;
+    if (!state || state.pausedByUser) return;
     if (state.timer) {
       clearTimeout(state.timer);
       state.timer = undefined;
     }
-    if (state.startedAt !== undefined) {
+    if (!state.pausedByOverlay && state.startedAt !== undefined) {
       const elapsed = Math.max(0, Date.now() - state.startedAt);
       state.remainingMs = Math.max(0, state.remainingMs - elapsed);
       state.startedAt = undefined;
     }
-    state.paused = true;
+    state.pausedByUser = true;
   }
 
   resumeToast(id: number) {
     const state = this.toastTimers.get(id);
-    if (!state || !state.paused) return;
-    state.paused = false;
+    if (!state || !state.pausedByUser) return;
+    state.pausedByUser = false;
+    if (state.pausedByOverlay) return;
     if (state.remainingMs <= 0) {
       this.dismissToast(id);
       return;

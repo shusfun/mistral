@@ -81,7 +81,7 @@ export function ChannelsPage({
   subPath?: string;
   onConsumeSubPath?: () => void;
   locale: ManagerLocale;
-  onNavigate: (route: RouteId) => void;
+  onNavigate: (route: RouteId, subPath?: string) => void;
   active?: boolean;
 }) {
   const en = locale === "en-US";
@@ -719,7 +719,7 @@ export function ChannelsPage({
                 key: "deployments",
                 label: en ? "Manage deployments" : "管理部署",
                 icon: <IconEdit size={14} />,
-                onSelect: () => onNavigate("instances"),
+                onSelect: () => onNavigate("local-models", "instances"),
               },
             ]}
           />

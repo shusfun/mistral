@@ -48,7 +48,7 @@ test("formatEngineAssetSummary: 正常、空 id、size 为 0、缺失版本或�
       "zh-CN",
       fmtSrc,
     ),
-    "匹配发行包：mistralrs-cuda.zip（v0.9.5 · 48.00 MiB · 补充运行时源）",
+    "匹配发行包：mistralrs-cuda.zip（v0.9.5 · 48 MiB · 补充运行时源）",
   );
   assert.equal(
     formatEngineAssetSummary(
@@ -56,7 +56,7 @@ test("formatEngineAssetSummary: 正常、空 id、size 为 0、缺失版本或�
       "en-US",
       () => "Supplement repo",
     ),
-    "Matched package: mistralrs-cuda.zip (v0.9.5, 48.00 MiB, Supplement repo)",
+    "Matched package: mistralrs-cuda.zip (v0.9.5, 48 MiB, Supplement repo)",
   );
 
   // 未匹配到发行包：id 为空或 null/undefined 时返回 null
@@ -88,7 +88,7 @@ test("formatEngineAssetSummary: 正常、空 id、size 为 0、缺失版本或�
       "zh-CN",
       fmtSrc,
     ),
-    "匹配发行包：mistralrs-cpu.zip（1.0 KiB）",
+    "匹配发行包：mistralrs-cpu.zip（1 KiB）",
   );
   assert.equal(
     formatEngineAssetSummary(

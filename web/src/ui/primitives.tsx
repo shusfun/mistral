@@ -1,6 +1,6 @@
-// 管理台公共原语：页面头、分区、状态点、空状态、骨架屏、图标按钮、用量条、小标签、表格。
+// 管理台公共原语：页面头、分区、状态点、空状态、骨架屏、图标按钮、用量条、小标签（表格见 data-table.tsx）。
 // 视觉变量统一来自 styles.css 的「管理台设计变量」一节。
-import { Fragment, type ComponentChildren, type JSX } from "preact";
+import { type ComponentChildren, type JSX } from "preact";
 import { useId } from "preact/hooks";
 import { Button } from "@shared/design-system";
 
@@ -208,90 +208,5 @@ export function Tag({
     <span class="ui-tag" data-tone={tone} title={title}>
       {children}
     </span>
-  );
-}
-
-export interface Column<T> {
-  key: string;
-  header: ComponentChildren;
-  align?: "start" | "end" | "center";
-  width?: string;
-  render: (row: T) => ComponentChildren;
-}
-
-export function DataTable<T>({
-  columns,
-  rows,
-  rowKey,
-  label,
-  isExpanded,
-  renderExpanded,
-  onRowClick,
-  rowClassName,
-  maxHeight,
-  fixedLayout = false,
-  wrapClassName,
-}: {
-  columns: Column<T>[];
-  rows: readonly T[];
-  rowKey: (row: T, index: number) => string;
-  label: string;
-  isExpanded?: (row: T) => boolean;
-  renderExpanded?: (row: T) => ComponentChildren;
-  onRowClick?: (row: T) => void;
-  rowClassName?: (row: T) => string | undefined;
-  maxHeight?: string;
-  fixedLayout?: boolean;
-  wrapClassName?: string;
-}) {
-  const wrapClass = wrapClassName ? `ui-table-wrap ${wrapClassName}` : "ui-table-wrap";
-  return (
-    <div
-      class={wrapClass}
-      data-scrollable={maxHeight ? "true" : undefined}
-      style={maxHeight ? { maxHeight } : undefined}
-    >
-      <table
-        class="ui-table"
-        data-fixed={fixedLayout ? "true" : undefined}
-        aria-label={label}
-      >
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.key} data-align={c.align} style={c.width ? { width: c.width } : undefined} scope="col">
-                {c.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => {
-            const key = rowKey(row, index);
-            const expanded = Boolean(isExpanded?.(row) && renderExpanded);
-            return (
-              <Fragment key={key}>
-                <tr
-                  class={rowClassName?.(row)}
-                  data-expanded={expanded ? "true" : undefined}
-                  onClick={onRowClick ? () => onRowClick(row) : undefined}
-                >
-                  {columns.map((c) => (
-                    <td key={c.key} data-align={c.align}>
-                      {c.render(row)}
-                    </td>
-                  ))}
-                </tr>
-                {expanded ? (
-                  <tr key={`${key}:detail`} class="ui-table-detail-row">
-                    <td colSpan={columns.length}>{renderExpanded!(row)}</td>
-                  </tr>
-                ) : null}
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
   );
 }
