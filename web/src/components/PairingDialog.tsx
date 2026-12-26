@@ -343,7 +343,7 @@ export function PairingDialog({
           </div>
           <p class="pair-hint">
             {pairingCodeHint(en)}
-            {left > 0 ? (en ? ` Expires in ${left}s.` : ` ${left} 秒后过期。`) : en ? " This request has expired." : " 请求已过期。"}
+            {left > 0 ? (en ? ` Expires in ${left}s.` : `${left} 秒后过期。`) : en ? " This request has expired." : "请求已过期。"}
           </p>
         </div>
         <div class="pair-actions">

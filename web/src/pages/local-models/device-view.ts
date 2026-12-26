@@ -323,6 +323,16 @@ export interface RuntimeFailureView {
 }
 
 /** 运行时安装失败时的 FaultBanner 文案与主操作（区分已装/未装、OCR 任务与是否已为 CPU 失败；不再从 asset_id 猜 CPU）。 */
+/** 去掉错误词典里「可改用 CPU 版本，或…」/「Try the CPU build or …」这类建议，只在不能改用 CPU 时用。 */
+export function stripCpuSuggestion(message: string): string {
+  return message
+    .replace(/可改用 ?CPU ?版本，或/, "可")
+    .replace(/[；，]?可改用 ?CPU[^；。]*/, "")
+    .replace(/Try the CPU build or /, "")
+    .replace(/,? ?or (?:switch to|use) the CPU (?:build|backend)/i, "")
+    .replace(/w(ait for a new release)/, (_m, rest) => "W" + rest);
+}
+
 export function runtimeFailureView(
   op: OperationItem | undefined,
   settings: RuntimeFailureSettings | null | undefined,
@@ -359,7 +369,9 @@ export function runtimeFailureView(
         ? resolvedBackend
         : settingsBackend;
   const failedIsCpu = effectiveBackend === "cpu";
-  const canFallbackCpu = !failedIsCpu;
+  // 用户当前已选/实际就是 CPU 时，「改用 CPU」毫无意义（WL 条目 4）：按钮与文案里的建议都去掉。
+  const userOnCpu = settingsBackend === "cpu" || resolvedBackend === "cpu";
+  const canFallbackCpu = !failedIsCpu && !userOnCpu;
   const installed = Boolean((settings?.engine || "").trim());
   const rawVersion = (settings?.engine_version || "").trim();
   const versionLabel = rawVersion
@@ -367,8 +379,11 @@ export function runtimeFailureView(
       ? rawVersion
       : `v${rawVersion}`
     : "";
-  const reason = op.error
-    ? resolveError(op.error, uiLang).message
+  const rawReason = op.error ? resolveError(op.error, uiLang).message : "";
+  const reason = rawReason
+    ? canFallbackCpu
+      ? rawReason
+      : stripCpuSuggestion(rawReason)
     : en
       ? "Runtime installation failed."
       : "运行时安装失败。";

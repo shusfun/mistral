@@ -897,8 +897,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Failed to attach OS process supervision to the engine.",
   },
   engine_exited: {
-    zh: "引擎异常退出：可改用 CPU，或在「…」里查看日志。",
-    en: "Inference engine exited unexpectedly. Open the instance row menu to view its log, or switch to CPU.",
+    zh: "引擎异常退出，可在运行日志查看原因。",
+    en: "Inference engine exited unexpectedly. Check the run log for the cause.",
   },
   model_load_timeout: {
     zh: "模型加载超过 5 分钟仍未就绪，已自动终止；建议检查显存余量或改用量化更小/CPU 配置。",
