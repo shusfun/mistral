@@ -67,6 +67,7 @@ export function SettingsPage({
   const tempStorage = normalizeTempStorage(data.temp_storage);
 
   const cfg = data.settings;
+  const pluginMode = Boolean(data.plugin_mode);
   const [freshCheck, setFreshCheck] = useState<{
     result: UpdateCheckView;
     checkedAt: number;
@@ -80,6 +81,7 @@ export function SettingsPage({
   const [legacyLoaded, setLegacyLoaded] = useState(false);
 
   const refreshLegacyDir = async (options?: { silent?: boolean }) => {
+    if (pluginMode) return;
     try {
       setLegacyDir(
         await api<{ exists: boolean; path: string; bytes: number }>(
@@ -96,8 +98,10 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    void refreshLegacyDir({ silent: true });
-  }, []);
+    if (!pluginMode) {
+      void refreshLegacyDir({ silent: true });
+    }
+  }, [pluginMode]);
 
   const announceCheck = (res: UpdateCheckView) => {
     setFreshCheck({ result: res, checkedAt: Date.now() });
@@ -366,7 +370,7 @@ export function SettingsPage({
             auto_start: autoStart,
             idle_minutes: Number(idleMinutes) || 0,
             max_running_deployments: Number(maxRunning) || 0,
-            launch_at_login: launchAtLogin,
+            ...(pluginMode ? {} : { launch_at_login: launchAtLogin }),
             screenshot_hotkey: screenshotHotkey.trim(),
             mirrors: lines(mirrorsText),
             allowed_extensions: lines(allowedExtText),
@@ -845,9 +849,11 @@ export function SettingsPage({
         <SettingRow title={en ? "Start the default model on demand" : "有请求时自动启动默认模型"}>
           <Switch checked={autoStart} onChange={setAutoStart} />
         </SettingRow>
-        <SettingRow title={en ? "Start in the tray at login" : "开机后在托盘中静默启动"}>
-          <Switch checked={launchAtLogin} onChange={setLaunchAtLogin} />
-        </SettingRow>
+        {!pluginMode ? (
+          <SettingRow title={en ? "Start in the tray at login" : "开机后在托盘中静默启动"}>
+            <Switch checked={launchAtLogin} onChange={setLaunchAtLogin} />
+          </SettingRow>
+        ) : null}
         <SettingRow
           title={en ? "Download mirrors" : "下载镜像"}
           description={en ? "One HTTPS prefix per line, tried in order." : "每行一个 HTTPS 前缀，按顺序尝试。"}
@@ -992,32 +998,34 @@ export function SettingsPage({
             {en ? "Clean up" : "清理"}
           </Button>
         </SettingRow>
-        <SettingRow
-          title={en ? "Old mistral-gui data" : "旧版 mistral-gui 数据"}
-          description={
-            !legacyLoaded
-              ? en
-                ? "Checking for legacy data directory…"
-                : "正在检查旧版数据目录…"
-              : legacyDir?.exists
-                ? `${legacyDir.path} · ${formatBytes(legacyDir.bytes, uiLang)}`
-                : en
-                  ? "No legacy data directory found."
-                  : "未发现旧版数据目录。"
-          }
-        >
-          {legacyDir?.exists ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<IconTrash size={14} />}
-              busy={store.isBusy("updates:cleanup-legacy")}
-              onClick={() => void handleCleanupLegacyDir()}
-            >
-              {en ? "Delete" : "删除"}
-            </Button>
-          ) : null}
-        </SettingRow>
+        {!pluginMode ? (
+          <SettingRow
+            title={en ? "Old mistral-gui data" : "旧版 mistral-gui 数据"}
+            description={
+              !legacyLoaded
+                ? en
+                  ? "Checking for legacy data directory…"
+                  : "正在检查旧版数据目录…"
+                : legacyDir?.exists
+                  ? `${legacyDir.path} · ${formatBytes(legacyDir.bytes, uiLang)}`
+                  : en
+                    ? "No legacy data directory found."
+                    : "未发现旧版数据目录。"
+            }
+          >
+            {legacyDir?.exists ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<IconTrash size={14} />}
+                busy={store.isBusy("updates:cleanup-legacy")}
+                onClick={() => void handleCleanupLegacyDir()}
+              >
+                {en ? "Delete" : "删除"}
+              </Button>
+            ) : null}
+          </SettingRow>
+        ) : null}
       </SettingGroup>
 
       <FeedbackBanner scope="updates-danger" lang={uiLang} />

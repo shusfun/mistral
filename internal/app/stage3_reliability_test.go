@@ -219,7 +219,7 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 	}))
 	defer imposter.Close()
 	imposterAddr := strings.TrimPrefix(imposter.URL, "http://")
-	if err := ConnectExisting(imposterAddr, dir, false); err == nil {
+	if err := ConnectExisting(imposterAddr, dir, false, false); err == nil {
 		t.Fatal("ConnectExisting accepted imposter service")
 	}
 	if leakedAuth != "" {

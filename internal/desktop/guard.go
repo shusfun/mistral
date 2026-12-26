@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/app"
+	"github.com/shusfun/mistral/internal/safefs"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +23,8 @@ const transactionEnv = "MISTRAL_GUI_UPDATE_TRANSACTION"
 var guardStartupTimeout = 120 * time.Second
 var guardHealthTimeout = 60 * time.Second
 var guardPollInterval = 500 * time.Millisecond
+var configureGuardRelaunch func(*exec.Cmd)
+var onGuardRelaunched func(int)
 
 func launchPointer() string {
 	dir, e := os.UserConfigDir()
@@ -55,7 +59,7 @@ func writeTransaction(path string, t transaction) error {
 	if e = os.WriteFile(path+".tmp", b, 0600); e != nil {
 		return e
 	}
-	return os.Rename(path+".tmp", path)
+	return safefs.Rename(path+".tmp", path)
 }
 func readTransaction(path string) (transaction, error) {
 	var t transaction
@@ -113,6 +117,9 @@ func copyTree(source, dest string) error {
 	})
 }
 func prepareGuard(a *app.App, version, trace string, hidden bool) (string, error) {
+	if safefs.IsPluginMode() {
+		return "", errors.New("plugin_managed_lifecycle")
+	}
 	exe, e := os.Executable()
 	if e != nil {
 		return "", e
@@ -178,6 +185,9 @@ func cancelGuard(path string) {
 
 // RestoreLaunch runs before flags and before creating a WebView.
 func RestoreLaunch() (bool, error) {
+	if safefs.IsPluginMode() {
+		return false, errors.New("plugin_managed_lifecycle")
+	}
 	path := os.Getenv(transactionEnv)
 	if path == "" {
 		if b, e := os.ReadFile(launchPointer()); e == nil {
@@ -212,7 +222,7 @@ func RestoreLaunch() (bool, error) {
 	if t.State != "pending" && t.State != "restarting" {
 		_ = os.Unsetenv(transactionEnv)
 		if b, e := os.ReadFile(launchPointer()); e == nil && string(b) == path {
-			_ = os.Remove(launchPointer())
+			_ = safefs.Remove(launchPointer())
 		}
 		return false, nil
 	}
@@ -225,7 +235,42 @@ func RestoreLaunch() (bool, error) {
 	}
 	return t.Hidden, nil
 }
+// restoreTarget restores backup into target atomically. On Unix it prefers a
+// same-volume rename to avoid copying the binary and to preserve the backup
+// inode (and its OS execution/signature assessment metadata). On Windows (where
+// the running guard executes from backup) or on cross-volume rename failure, it
+// copies into a sibling staging path and atomically renames it into place.
+func restoreTarget(backup, target, id string) error {
+	if runtime.GOOS != "windows" {
+		err := safefs.Rename(backup, target)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+	}
+	return restoreTargetViaStaging(backup, target, id)
+}
+
+func restoreTargetViaStaging(backup, target, id string) error {
+	staging := target + ".restore-" + id
+	_ = safefs.RemoveAll(staging)
+	if err := copyTree(backup, staging); err != nil {
+		_ = safefs.RemoveAll(staging)
+		return err
+	}
+	if err := safefs.Rename(staging, target); err != nil {
+		_ = safefs.RemoveAll(staging)
+		return err
+	}
+	return nil
+}
+
 func RunGuard(path string) error {
+	if safefs.IsPluginMode() {
+		return errors.New("plugin_managed_lifecycle")
+	}
 	t, e := readTransaction(path)
 	if e != nil {
 		return e
@@ -248,7 +293,10 @@ func RunGuard(path string) error {
 			}
 		}
 		if !launched.IsZero() {
-			req, _ := http.NewRequest("GET", "http://"+t.Addr+"/healthz", nil)
+			req, reqErr := http.NewRequest("GET", "http://"+t.Addr+"/healthz", nil)
+			if reqErr != nil {
+				return guardResult(t, "failed", reqErr)
+			}
 			req.Header.Set("traceparent", t.Trace)
 			req.Header.Set("X-Mistral-Update-Transaction", t.ID)
 			resp, e := client.Do(req)
@@ -291,7 +339,7 @@ func RunGuard(path string) error {
 	// The recovery copy is independent of the framework's temporary .bak.
 	failed := t.Target + ".failed-" + t.ID
 	for i := 0; i < 60; i++ {
-		e = os.Rename(t.Target, failed)
+		e = safefs.Rename(t.Target, failed)
 		if e == nil || os.IsNotExist(e) {
 			break
 		}
@@ -300,7 +348,7 @@ func RunGuard(path string) error {
 	if e != nil && !os.IsNotExist(e) {
 		return guardResult(t, "rollback_failed", e)
 	}
-	if e = copyTree(t.Backup, t.Target); e != nil {
+	if e = restoreTarget(t.Backup, t.Target, t.ID); e != nil {
 		return guardResult(t, "rollback_failed", e)
 	}
 	t.State = "rolled_back"
@@ -308,8 +356,15 @@ func RunGuard(path string) error {
 	cmd := exec.Command(t.Executable, t.Args...)
 	cmd.Env = withoutTransaction(os.Environ())
 	detach(cmd)
+	if configureGuardRelaunch != nil {
+		configureGuardRelaunch(cmd)
+	}
 	if e = cmd.Start(); e != nil {
 		return guardResult(t, "rollback_failed", e)
+	}
+	t.PID = cmd.Process.Pid
+	if onGuardRelaunched != nil {
+		onGuardRelaunched(t.PID)
 	}
 	_ = cmd.Process.Release()
 	return guardResult(t, "rolled_back", errors.New("update_health_check_failed"))
@@ -329,7 +384,7 @@ func pruneGuardArtifacts(t transaction) {
 	if entries, err := os.ReadDir(recRoot); err == nil {
 		for _, entry := range entries {
 			if entry.Name() != t.ID {
-				_ = os.RemoveAll(filepath.Join(recRoot, entry.Name()))
+				_ = safefs.RemoveAll(filepath.Join(recRoot, entry.Name()))
 			}
 		}
 	}
@@ -338,7 +393,7 @@ func pruneGuardArtifacts(t transaction) {
 	if entries, err := os.ReadDir(targetDir); err == nil {
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.Name(), base+".failed-") {
-				_ = os.RemoveAll(filepath.Join(targetDir, entry.Name()))
+				_ = safefs.RemoveAll(filepath.Join(targetDir, entry.Name()))
 			}
 		}
 	}
@@ -354,12 +409,16 @@ func guardResult(t transaction, state string, cause error) error {
 		pruneGuardArtifacts(t)
 	}
 	if b, e := os.ReadFile(launchPointer()); e == nil && string(b) == path {
-		_ = os.Remove(launchPointer())
+		_ = safefs.Remove(launchPointer())
 	}
 	detail := ""
 	if cause != nil {
 		detail = cause.Error()
 	}
-	b, _ := json.Marshal(map[string]any{"state": state, "error": detail, "version": t.Version, "traceparent": t.Trace, "transaction": t.ID})
+	payload := map[string]any{"state": state, "error": detail, "version": t.Version, "traceparent": t.Trace, "transaction": t.ID}
+	if t.PID > 0 {
+		payload["pid"] = t.PID
+	}
+	b, _ := json.Marshal(payload)
 	return os.WriteFile(filepath.Join(t.Dir, "update-status.json"), b, 0600)
 }

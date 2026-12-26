@@ -3,14 +3,16 @@ package app
 import (
 	"context"
 	"encoding/csv"
-	"github.com/shusfun/mistral/internal/catalog"
 	"math"
 	"net/http"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/shusfun/mistral/internal/catalog"
 )
 
 type GPU struct {
@@ -31,9 +33,46 @@ type Device struct {
 	GPUs      []GPU  `json:"gpus"`
 }
 
-var deviceDetector = detectDevice
+var (
+	deviceCacheMu  sync.Mutex
+	cachedDevice   Device
+	cachedDeviceAt time.Time
+	deviceCacheTTL = 30 * time.Second
+	deviceProbeFn  = detectDeviceUncached
+	deviceNowFn    = time.Now
+	deviceDetector = detectDevice
+)
+
+func resetDeviceCache() {
+	deviceCacheMu.Lock()
+	cachedDevice = Device{}
+	cachedDeviceAt = time.Time{}
+	deviceCacheMu.Unlock()
+}
 
 func detectDevice(ctx context.Context) Device {
+	now := deviceNowFn()
+	deviceCacheMu.Lock()
+	if !cachedDeviceAt.IsZero() && now.Sub(cachedDeviceAt) < deviceCacheTTL {
+		d := cachedDevice
+		d.GPUs = append([]GPU(nil), cachedDevice.GPUs...)
+		deviceCacheMu.Unlock()
+		return d
+	}
+	deviceCacheMu.Unlock()
+
+	d := deviceProbeFn(ctx)
+	dCopy := d
+	dCopy.GPUs = append([]GPU(nil), d.GPUs...)
+
+	deviceCacheMu.Lock()
+	cachedDevice = dCopy
+	cachedDeviceAt = deviceNowFn()
+	deviceCacheMu.Unlock()
+	return d
+}
+
+func detectDeviceUncached(ctx context.Context) Device {
 	total, available := memoryInfo()
 	d := Device{OS: runtime.GOOS, Arch: runtime.GOARCH, Cores: runtime.NumCPU(), Total: total, Available: available, Unified: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64", GPUs: []GPU{}}
 	if d.Unified {

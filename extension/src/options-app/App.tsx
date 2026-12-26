@@ -30,9 +30,8 @@ const SECTIONS: {
     id: "manager",
     zhTitle: "管理器连接",
     enTitle: "Manager",
-    zhSummary: "轻译把网页交给本机的 mistral 翻译，并共用它的缓存与词库。",
-    enSummary:
-      "Qingyi hands pages to mistral on this computer and shares its cache and dictionaries.",
+    zhSummary: "配对 Berth 托管的 mistral 服务，前往配置翻译服务与词库。",
+    enSummary: "Pair with Berth-managed mistral service and open service settings.",
   },
   {
     id: "reading",

@@ -101,12 +101,12 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     field: "localToken",
   },
   LOCAL_MANAGER_OFFLINE: {
-    zh: "无法连接本地管理器 mistral，请确认管理器已启动。",
-    en: "Cannot reach local mistral manager. Confirm it is running.",
+    zh: "无法连接本地服务 mistral，请确认 Berth 正在运行。",
+    en: "Cannot reach local mistral service. Confirm Berth is running.",
   },
   MANAGER_OFFLINE: {
-    zh: "本地管理器 mistral 未运行，请先打开管理器。",
-    en: "Local mistral manager is not running. Launch mistral first.",
+    zh: "本地服务 mistral 未响应，请确认 Berth 正在运行。",
+    en: "Local mistral service is unavailable. Confirm Berth is running.",
   },
   MANAGER_UPDATING: {
     zh: "本地管理器正在安装更新并重启，请稍候数秒后再试。",
@@ -128,6 +128,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "轻译扩展尚未与本地管理器配对，请发起配对并在管理器窗口中确认。",
     en: "Qingyi extension is not paired with mistral yet. Request pairing and approve it in the manager window.",
     auth: true,
+  },
+  PLUGIN_MANAGED_UI: {
+    zh: "请在 Berth 的 mistral 插件页打开管理页。",
+    en: "Open the management console from the mistral plugin page in Berth.",
   },
   PAIRING_PENDING: {
     zh: "已在管理器中发起配对请求，请切到 mistral 桌面窗口点击“允许连接”。",
@@ -1123,6 +1127,22 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   update_asset_missing: {
     zh: "最新 Release 中未找到适配当前系统的更新包资产。",
     en: "Latest release does not contain an update package for this platform.",
+  },
+  plugin_managed_updates: {
+    zh: "当前运行在 Berth 插件模式，更新由 Berth 宿主统一托管。",
+    en: "Updates are managed by the Berth host in plugin mode.",
+  },
+  plugin_managed_lifecycle: {
+    zh: "当前运行在 Berth 插件模式，开机自启等生命周期由 Berth 宿主托管。",
+    en: "Launch-at-login lifecycle is managed by the Berth host in plugin mode.",
+  },
+  plugin_managed_extension: {
+    zh: "当前运行在 Berth 插件模式，不管理独立安装版的浏览器扩展目录。",
+    en: "Standalone browser extension directory is disabled in plugin mode.",
+  },
+  plugin_managed_storage: {
+    zh: "当前运行在 Berth 插件模式，禁止访问或清理独立安装版旧数据目录。",
+    en: "Legacy standalone storage access is disabled in plugin mode.",
   },
   macos_app_required: {
     zh: "macOS 自更新要求先将应用拖入可写的 Applications 目录运行。",

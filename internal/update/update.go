@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 type Asset struct {
@@ -204,5 +206,5 @@ func Stage(path, version, root string) (string, error) {
 		return "", e
 	}
 	dest := filepath.Join(dir, filepath.Base(path))
-	return dest, os.Rename(path, dest)
+	return dest, safefs.Rename(path, dest)
 }

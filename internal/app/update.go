@@ -7,6 +7,7 @@ import (
 	"fmt"
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"net/http"
 	"os"
@@ -40,6 +41,9 @@ var (
 
 // UpdateManifest is shared by native and HTTP update entry points.
 func (a *App) UpdateManifest(ctx context.Context) (update.Manifest, error) {
+	if a.isPluginMode() {
+		return update.Manifest{}, fmt.Errorf("plugin_managed_updates")
+	}
 	if UpdateRepository == "" {
 		return update.Manifest{}, fmt.Errorf("update_repository_unconfigured")
 	}
@@ -111,12 +115,16 @@ func (a *App) classifyUpdateCheckError(err error) (code, detail string) {
 }
 
 func (a *App) updateCheck(w http.ResponseWriter, r *http.Request) {
+	if a.isPluginMode() {
+		fail(w, 409, "plugin_managed_updates")
+		return
+	}
 	r = r.WithContext(update.WithTrace(r.Context(), r.Header.Get("traceparent"), nil))
 	a.mu.Lock()
 	desktop := a.desktop
 	a.mu.Unlock()
 	// Clear stale update-status.json when user explicitly triggers a fresh update check (M-23).
-	_ = os.Remove(filepath.Join(a.dataDir, "update-status.json"))
+	_ = safefs.Remove(filepath.Join(a.dataDir, "update-status.json"))
 	a.root().invalidateUpdateStatusCache()
 	if desktop != nil {
 		v, e := desktop.CheckUpdate(r.Context())
@@ -161,12 +169,16 @@ func pruneOldUpdatePackages(updatesDir, keepFile string) {
 			continue
 		}
 		if strings.HasSuffix(name, ".update.zip") || strings.HasSuffix(name, ".update.tar.zst") || strings.Contains(name, "-mistral-updater") {
-			_ = os.RemoveAll(filepath.Join(updatesDir, name))
+			_ = safefs.RemoveAll(filepath.Join(updatesDir, name))
 		}
 	}
 }
 
 func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
+	if a.isPluginMode() {
+		fail(w, 409, "plugin_managed_updates")
+		return
+	}
 	a.mu.Lock()
 	desktop := a.desktop
 	a.mu.Unlock()
@@ -281,23 +293,23 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 			target = exe[:i+4]
 		}
 		stage := target + ".next"
-		if e = os.RemoveAll(stage); e != nil {
+		if e = safefs.RemoveAll(stage); e != nil {
 			return e
 		}
 		unpack := filepath.Join(filepath.Dir(target), ".mistral-unpack")
-		if e = os.RemoveAll(unpack); e != nil {
+		if e = safefs.RemoveAll(unpack); e != nil {
 			return e
 		}
 		if e = archiveutil.Extract(dest, unpack, 512<<20); e != nil {
-			_ = os.RemoveAll(unpack)
+			_ = safefs.RemoveAll(unpack)
 			return e
 		}
 		staged := filepath.Join(unpack, "mistral.exe")
 		if runtime.GOOS == "darwin" {
 			staged = filepath.Join(unpack, "mistral.app")
 		}
-		if e = os.Rename(staged, stage); e != nil {
-			_ = os.RemoveAll(unpack)
+		if e = safefs.Rename(staged, stage); e != nil {
+			_ = safefs.RemoveAll(unpack)
 			return e
 		}
 		helperName := "mistral-updater"
@@ -307,7 +319,7 @@ func (a *App) updateInstall(w http.ResponseWriter, r *http.Request) {
 		helperSrc := filepath.Join(unpack, helperName)
 		helper := filepath.Join(updatesDir, id+"-"+helperName)
 		b, e := os.ReadFile(helperSrc)
-		_ = os.RemoveAll(unpack)
+		_ = safefs.RemoveAll(unpack)
 		if e != nil {
 			return e
 		}

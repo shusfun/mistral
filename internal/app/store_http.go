@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/store"
 )
 
@@ -532,6 +533,10 @@ func measureDirBytesBounded(dir string) int64 {
 }
 
 func (a *App) legacyStorageStatusHandler(w http.ResponseWriter, _ *http.Request) {
+	if a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_storage")
+		return
+	}
 	legacyPath, exists := legacyManagerDirPath(a.root().dataDir)
 	var bytes int64
 	if exists {
@@ -545,6 +550,10 @@ func (a *App) legacyStorageStatusHandler(w http.ResponseWriter, _ *http.Request)
 }
 
 func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request) {
+	if a.root().isPluginMode() {
+		fail(w, http.StatusConflict, "plugin_managed_storage")
+		return
+	}
 	if !isStandardDataDir(a.root().dataDir) {
 		fail(w, 403, "legacy_cleanup_forbidden")
 		return
@@ -566,7 +575,7 @@ func (a *App) legacyStorageCleanupHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	freed := measureDirBytesBounded(legacyPath)
-	if err := os.RemoveAll(legacyPath); err != nil {
+	if err := safefs.RemoveAll(legacyPath); err != nil {
 		fail(w, 500, "cleanup_failed")
 		return
 	}

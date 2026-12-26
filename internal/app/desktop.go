@@ -109,21 +109,14 @@ func verifyAndNotifyInstance(client *http.Client, candidateAddr, expectedInstanc
 
 // ConnectExisting verifies /healthz instance identity before sending credentials,
 // and discovers non-default ports via instance.json (M-S12, M-S20, M-S28).
-func ConnectExisting(addr, dir string, quit bool) error {
+func ConnectExisting(addr, dir string, quit, pluginMode bool) error {
 	resolvedDir, err := resolveDataDir(dir)
 	if err != nil {
 		return err
 	}
-	persisted, err := loadPersistedFile(resolvedDir + "/state.json")
+	token, err := loadSecretsTokenForConnect(resolvedDir, pluginMode)
 	if err != nil {
-		// Fall back to .bak if primary state is mid-recovery
-		persisted, err = loadPersistedFile(resolvedDir + "/state.json.bak")
-		if err != nil {
-			return err
-		}
-	}
-	if persisted.Config.Token == "" {
-		return errors.New("invalid_token")
+		return err
 	}
 
 	rec, recErr := readInstanceRecord(resolvedDir)
@@ -144,7 +137,7 @@ func ConnectExisting(addr, dir string, quit bool) error {
 	var lastErr error
 	for _, cand := range candidates {
 		// When falling back to user-supplied addr without matching rec.Addr, still require expectedInstance if known.
-		if e := verifyAndNotifyInstance(c, cand, expectedInstance, persisted.Config.Token, quit); e == nil {
+		if e := verifyAndNotifyInstance(c, cand, expectedInstance, token, quit); e == nil {
 			return nil
 		} else {
 			lastErr = e
@@ -154,6 +147,29 @@ func ConnectExisting(addr, dir string, quit bool) error {
 		return lastErr
 	}
 	return errors.New("manager_connection_failed")
+}
+
+// QuitExisting requests the running instance for dir to quit and waits until its
+// single-instance lock is released, returning a non-nil error on failure or timeout.
+func QuitExisting(addr, dir string, pluginMode bool, timeout time.Duration) error {
+	if err := ConnectExisting(addr, dir, true, pluginMode); err != nil {
+		return err
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		lock, err := AcquireDataDirLock(dir)
+		if err == nil {
+			lock.Release()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("quit_timeout")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func (a *App) SetLanguage(l string) error {

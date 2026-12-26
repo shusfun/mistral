@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 // DataDirLock guards single-instance ownership of a data directory across ports (M-S10).
@@ -74,10 +76,16 @@ func writeInstanceRecord(dir, addr, instanceID string) error {
 		return err
 	}
 	target := filepath.Join(dir, "instance.json")
-	if err := os.WriteFile(target+".tmp", b, 0600); err != nil {
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		_ = safefs.Remove(tmp)
 		return err
 	}
-	return os.Rename(target+".tmp", target)
+	if err := safefs.Rename(tmp, target); err != nil {
+		_ = safefs.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func readInstanceRecord(dir string) (InstanceRecord, error) {
@@ -143,7 +151,7 @@ func cleanupStartupStaging(dataDir string) {
 			}
 			name := d.Name()
 			if d.IsDir() && (strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".importing")) {
-				_ = os.RemoveAll(p)
+				_ = safefs.RemoveAll(p)
 				return filepath.SkipDir
 			}
 			return nil
@@ -189,7 +197,7 @@ func cleanupTempStorage(dataDir string, includePartials bool) int64 {
 			name := d.Name()
 			if d.IsDir() && (strings.HasSuffix(name, ".staging") || strings.HasSuffix(name, ".importing")) {
 				sz := dirSize(p)
-				if os.RemoveAll(p) == nil {
+				if safefs.RemoveAll(p) == nil {
 					freed += sz
 				}
 				return filepath.SkipDir
@@ -197,7 +205,7 @@ func cleanupTempStorage(dataDir string, includePartials bool) int64 {
 			if includePartials && !d.IsDir() && strings.HasSuffix(name, ".part") {
 				if info, err := d.Info(); err == nil {
 					sz := info.Size()
-					if os.Remove(p) == nil {
+					if safefs.Remove(p) == nil {
 						freed += sz
 					}
 				}

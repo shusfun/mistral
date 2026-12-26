@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 type rotatingLog struct {
@@ -21,8 +23,8 @@ func (w *rotatingLog) Write(b []byte) (int, error) {
 	if w.file == nil || w.size+int64(len(b)) > 8<<20 {
 		if w.file != nil {
 			_ = w.file.Close()
-			_ = os.Remove(w.path + ".previous")
-			_ = os.Rename(w.path, w.path+".previous")
+			_ = safefs.Remove(w.path + ".previous")
+			_ = safefs.Rename(w.path, w.path+".previous")
 			w.file = nil
 		}
 		f, e := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)

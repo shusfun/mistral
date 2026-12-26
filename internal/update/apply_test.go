@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 func TestApplyHealthAndRollback(t *testing.T) {
@@ -20,7 +22,7 @@ func TestApplyHealthAndRollback(t *testing.T) {
 	}
 	buildDir := t.TempDir()
 	binary := filepath.Join(buildDir, "manager.exe")
-	c := exec.Command("go", "build", "-ldflags", "-X github.com/shusfun/mistral/internal/app.Version=v9.0.0", "-o", binary, "../../cmd/mistral")
+	c := exec.Command("go", "build", "-tags", "mistral_testsandbox", "-ldflags", "-X github.com/shusfun/mistral/internal/app.Version=v9.0.0", "-o", binary, "../../cmd/mistral")
 	if b, e := c.CombinedOutput(); e != nil {
 		t.Fatalf("%s %v", b, e)
 	}
@@ -68,7 +70,7 @@ func TestApplyHealthAndRollback(t *testing.T) {
 				quitCmd := exec.Command(executable, "--addr", addr, "--data-dir", data, "--quit")
 				_ = quitCmd.Run()
 				for i := 0; i < 50; i++ {
-					if e := os.Remove(executable); e == nil {
+					if e := safefs.Remove(executable); e == nil {
 						return
 					}
 					time.Sleep(100 * time.Millisecond)

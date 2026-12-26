@@ -814,7 +814,7 @@ func (a *App) stop(onlyIdle bool) {
 	if stoppingChanged {
 		a.root().notifyEventSubscribers()
 	}
-	if p != nil {
+	if p != nil && p.cmd != nil {
 		terminateProcess(p.cmd)
 		select {
 		case <-p.done:
@@ -845,8 +845,10 @@ func (a *App) stop(onlyIdle bool) {
 	}
 }
 
+var idleLoopInterval = 15 * time.Second
+
 func (a *App) idleLoop() {
-	t := time.NewTicker(15 * time.Second)
+	t := time.NewTicker(idleLoopInterval)
 	defer t.Stop()
 	for {
 		select {
@@ -1165,5 +1167,13 @@ func freePort() (int, error) {
 
 // Caller holds mu.
 func (a *App) isIdle() bool {
-	return a.config.IdleMinutes > 0 && a.engine != nil && a.state.State == "running" && a.state.Active == 0 && time.Since(a.lastUse) > time.Duration(a.config.IdleMinutes)*time.Minute
+	if a.config.IdleMinutes <= 0 || a.engine == nil || a.state.State != "running" || a.state.Active > 0 {
+		return false
+	}
+	for _, op := range a.operations {
+		if op.State == "running" {
+			return false
+		}
+	}
+	return time.Since(a.lastUse) > time.Duration(a.config.IdleMinutes)*time.Minute
 }

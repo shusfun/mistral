@@ -762,10 +762,15 @@ func (a *App) extensionStatusSnapshotFor(includePending bool) map[string]any {
 		grants = append(grants, item)
 	}
 	dir := root.extensionInstallDir
+	pluginMode := root.pluginMode
 	bundleVer := root.extensionBundleVer
 	root.mu.Unlock()
 	if dir == "" {
-		dir = resolveExtensionInstallDir(root.dataDir)
+		if pluginMode {
+			dir = ""
+		} else {
+			dir = resolveExtensionInstallDir(root.dataDir)
+		}
 	}
 	if bundleVer == "" {
 		bundleVer = strings.TrimPrefix(Version, "v")

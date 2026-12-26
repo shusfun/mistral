@@ -6,6 +6,7 @@ import (
 	archiveutil "github.com/shusfun/mistral/internal/archive"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"io/fs"
@@ -78,7 +79,7 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 			return errors.New("asset_signature_invalid")
 		}
 		if e = update.VerifyFileSignature(dest, sigBytes, UpdatePublicKey); e != nil {
-			_ = os.Remove(dest)
+			_ = safefs.Remove(dest)
 			return e
 		}
 	}
@@ -86,11 +87,11 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	if asset.Kind == "engine" {
 		dir := filepath.Join(a.dataDir, "engines", asset.Version, asset.Backend)
 		staging := dir + ".staging"
-		if err = os.RemoveAll(staging); err != nil {
+		if err = safefs.RemoveAll(staging); err != nil {
 			return err
 		}
 		if err = archiveutil.Extract(dest, staging, 2<<30); err != nil {
-			_ = os.RemoveAll(staging)
+			_ = safefs.RemoveAll(staging)
 			return err
 		}
 		name := "mistralrs"
@@ -108,22 +109,22 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 			return nil
 		})
 		if err != nil || path == dest {
-			_ = os.RemoveAll(staging)
+			_ = safefs.RemoveAll(staging)
 			return errors.New("engine_binary_missing")
 		}
 		// Replace missing or corrupt existing engine binary cleanly with freshly verified staging (M-S03).
 		if _, err = os.Stat(dir); err == nil {
 			if _, binErr := os.Stat(path); binErr == nil {
-				_ = os.RemoveAll(staging)
+				_ = safefs.RemoveAll(staging)
 			} else {
-				_ = os.RemoveAll(dir)
-				if err = os.Rename(staging, dir); err != nil {
-					_ = os.RemoveAll(staging)
+				_ = safefs.RemoveAll(dir)
+				if err = safefs.Rename(staging, dir); err != nil {
+					_ = safefs.RemoveAll(staging)
 					return err
 				}
 			}
-		} else if err = os.Rename(staging, dir); err != nil {
-			_ = os.RemoveAll(staging)
+		} else if err = safefs.Rename(staging, dir); err != nil {
+			_ = safefs.RemoveAll(staging)
 			return err
 		}
 	} else {
@@ -132,8 +133,8 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 			return err
 		}
 		path = filepath.Join(dir, asset.ID)
-		_ = os.Remove(path)
-		if err = os.Rename(dest, path); err != nil {
+		_ = safefs.Remove(path)
+		if err = safefs.Rename(dest, path); err != nil {
 			return err
 		}
 	}
@@ -232,9 +233,9 @@ func (a *App) deleteModel(id, version string) error {
 	}
 	for i, in := range a.installed {
 		if in.Kind == "model" && in.ID == id && (version == "" || in.Version == version) {
-			remove := os.Remove
+			remove := safefs.Remove
 			if in.Format == "safetensors" {
-				remove = os.RemoveAll
+				remove = safefs.RemoveAll
 			}
 			if err := remove(in.Path); err != nil {
 				return err

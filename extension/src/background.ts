@@ -1688,21 +1688,9 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   void menus();
   void refreshActiveTabs();
-  void Promise.all([config(), readManagerToken()]).then(async ([c, tok]) => {
-    const health = await probeManagerHealth(c.localUrl);
-    if (health.extensionVersion) {
-      await observeManagerBundleVersion(health.extensionVersion);
-    }
-    if (health.ok && tok) {
-      await sendManagerHeartbeat(
-        c.localUrl,
-        tok,
-        chrome.runtime.getManifest().version,
-      )
-        .then((hb) => rememberRoutes(hb.routes))
-        .catch(() => {});
-    }
-  });
+  // Do NOT actively probe mistral on browser startup (ADR 0112 §8.4):
+  // probing would wake a sleeping service unnecessarily. Version check & reload
+  // run on the first translation or when opening the options page.
   void chrome.storage.local.get(["sites", "site.rules"]).then((d) => {
     const rules = normalizeSiteRules(d.sites, d["site.rules"]);
     return Promise.all(

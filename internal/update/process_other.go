@@ -4,15 +4,16 @@ package update
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 func hideWindow(c *exec.Cmd) {}
 func atomicReplaceTarget(staged, target string) error {
-	return os.Rename(staged, target)
+	return safefs.ReplaceFile(staged, target)
 }
 func waitParent(pid int) error {
 	for i := 0; i < 300; i++ {

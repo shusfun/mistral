@@ -20,10 +20,23 @@ export type RouteId =
 
 export interface FailureRecord {
   code: string;
+  category?: string;
+  summary?: string;
   detail?: string;
   exit_code?: number;
   log_tail?: string;
   time: string;
+}
+
+export interface BackendDecision {
+  backend: string;
+  quant?: string;
+  downgraded?: boolean;
+  reason: string;
+  gpu_name?: string;
+  gpu_available_bytes?: number;
+  required_bytes?: number;
+  decided_at: string;
 }
 
 export interface RuntimeState {
@@ -312,7 +325,9 @@ export interface StatusResponse {
   deployments: DeploymentView[];
   endpoint: string;
   selected_backend: string;
+  backend_decision?: BackendDecision;
   update_result?: Record<string, unknown>;
+  plugin_mode?: boolean;
 }
 
 export interface GPUDetail {

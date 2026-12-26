@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && node ../scripts/check-line-ratchet.mjs --roots extension/src",
     "build": "node scripts/build.mjs",
     "preview:dev": "vite --port 19855 --strictPort",
     "test": "node --import tsx --test tests/*.test.ts scripts/*.test.mjs",

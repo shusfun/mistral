@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "id": "mistral",
+  "name": "mistral",
+  "publisher": "shusfun",
+  "summary": "本地模型推理与网页翻译工作台，按需启动并在空闲时自动释放显存",
+  "category": "tools",
+  "ui": "external",
+  "slots": ["plugin_page"],
+  "license": "MIT",
+  "homepage": "https://github.com/shusfun/mistral",
+  "repo": "shusfun/mistral",
+  "version": "0.2.12",
+  "platforms": ["windows", "darwin"],
+  "permissions": ["sidecar:invoke", "services:run", "legacy:adopt"],
+  "secrets": [
+    "data/secrets.json",
+    "data/secrets.json.bak",
+    "data/secrets.json.*.tmp",
+    "data/secrets.json.unreadable-*",
+    "data/plugin-manage.key",
+    "data/plugin-manage.key.*.tmp"
+  ],
+  "page": {
+    "title": "mistral",
+    "file": "page/index.html"
+  },
+  "sidecar": {
+    "command": "bin/mistral-berth-sidecar",
+    "args": ["--data-dir", "{work_dir}/data"],
+    "mode": "oneshot",
+    "methods": ["mistral.status", "mistral.open_manage"],
+    "read_methods": ["mistral.status", "mistral.open_manage"],
+    "timeout_sec": 15
+  },
+  "services": [
+    {
+      "name": "infer",
+      "command": [
+        "bin/mistral",
+        "--plugin-mode",
+        "--no-open",
+        "--addr",
+        "127.0.0.1:{port}",
+        "--data-dir",
+        "{work_dir}/data",
+        "--extension-dir",
+        "{work_dir}/extension"
+      ],
+      "port_env": "MISTRAL_PORT",
+      "port": {
+        "policy": "fixed",
+        "preferred": 19820
+      },
+      "health": {
+        "http": "/healthz",
+        "interval_s": 15,
+        "timeout_s": 3,
+        "fail_threshold": 3,
+        "wake_timeout_s": 90
+      },
+      "idle": {
+        "policy": "sleep_when_idle",
+        "idle_after_s": 900,
+        "wake_on_connect": true,
+        "max_conns": 64
+      },
+      "idle_signal": "proxy_traffic",
+      "protection": "none",
+      "lease_kind": "service",
+      "est_mem_mb": 2560
+    }
+  ],
+  "legacy": {
+    "install_dir": {
+      "os": "windows",
+      "registry": "Software\\mistral",
+      "value": "InstallDir",
+      "default": "{localappdata}/Programs/mistral"
+    },
+    "data": [
+      { "os": "windows", "path": "{appdata}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] },
+      { "os": "darwin", "path": "{app_support}/mistral", "into": "data", "lock": "instance.lock", "skip": ["updates"] }
+    ],
+    "links": [
+      { "os": "windows", "path": "{localappdata}/mistral/extension", "into": "extension" },
+      { "os": "darwin", "path": "{app_support}/mistral/extension", "into": "extension" }
+    ],
+    "processes": [
+      { "os": "windows", "name": "mistral.exe", "path_prefix": "{install_dir}", "quit_args": ["--quit", "--data-dir", "{legacy_data}"] },
+      { "os": "darwin", "name": "mistral", "path_prefix": "/Applications/mistral.app", "quit_args": ["--quit", "--data-dir", "{legacy_data}"] }
+    ],
+    "retire": {
+      "windows": {
+        "run_values": [{ "name": "mistral", "expect_prefix": "{install_dir}" }],
+        "files": ["{programs}/mistral", "{desktop}/mistral.lnk"],
+        "dirs": ["{install_dir}"],
+        "registry_keys": ["Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\mistral", "Software\\mistral"]
+      },
+      "darwin": {
+        "launch_agents": ["com.shusfun.mistral"],
+        "dirs": ["/Applications/mistral.app"]
+      }
+    }
+  }
+}

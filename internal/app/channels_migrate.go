@@ -38,6 +38,17 @@ type legacyConfigEnvelope struct {
 }
 
 func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.LegacyScopeMapping, bool, error) {
+	return migratePersistedConfigForMode(rawConfig, cfg, false)
+}
+
+func migratePersistedConfigForMode(rawConfig json.RawMessage, cfg *Config, pluginMode bool) ([]store.LegacyScopeMapping, bool, error) {
+	unprotectMig := func(stored string) (string, error) {
+		if pluginMode && isProtectedSecretRef(stored) {
+			return stored, nil
+		}
+		v, _, err := unprotectSecretForMode(stored, false)
+		return v, err
+	}
 	if len(rawConfig) == 0 {
 		cfg.ColdStartFastlane = true
 		cfg.CacheFallbackAny = true
@@ -84,7 +95,7 @@ func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.Leg
 			if cid == "" || seen[key] {
 				continue
 			}
-			tok, err := unprotectSecret(old.Token)
+			tok, err := unprotectMig(old.Token)
 			if err != nil {
 				return nil, false, err
 			}
@@ -142,7 +153,7 @@ func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.Leg
 
 	var llmCh *Channel
 	if cloudURL != "" || cloudModel != "" || cloudKeyRaw != "" {
-		ck, err := unprotectSecret(cloudKeyRaw)
+		ck, err := unprotectMig(cloudKeyRaw)
 		if err != nil {
 			return nil, false, err
 		}
@@ -185,7 +196,7 @@ func migratePersistedConfig(rawConfig json.RawMessage, cfg *Config) ([]store.Leg
 
 	var deeplCh *Channel
 	if deeplKeyRaw != "" || deeplURL != "" {
-		dk, err := unprotectSecret(deeplKeyRaw)
+		dk, err := unprotectMig(deeplKeyRaw)
 		if err != nil {
 			return nil, false, err
 		}

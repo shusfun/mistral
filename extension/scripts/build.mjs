@@ -2,6 +2,7 @@ import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { safeRm } from "../../scripts/safefs.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const sharedDir = path.resolve(root, "../shared");
@@ -34,7 +35,7 @@ const defineFlags = {
     : {}),
 };
 
-await fs.rm(out, { recursive: true, force: true });
+await safeRm(out, { recursive: true, force: true });
 await fs.mkdir(out, { recursive: true });
 
 await fs.cp(path.join(root, "static"), out, {
@@ -140,7 +141,7 @@ if (!devManagerUrl) {
   const existingEmbed = await fs.readdir(goEmbedOut);
   for (const item of existingEmbed) {
     if (item === ".keep") continue;
-    await fs.rm(path.join(goEmbedOut, item), { recursive: true, force: true });
+    await safeRm(path.join(goEmbedOut, item), { recursive: true, force: true });
   }
   await fs.cp(out, goEmbedOut, { recursive: true });
 }

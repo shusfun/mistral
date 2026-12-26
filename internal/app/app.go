@@ -1,27 +1,24 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/shusfun/mistral/internal/catalog"
-	"github.com/shusfun/mistral/internal/store"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shusfun/mistral/internal/catalog"
+	"github.com/shusfun/mistral/internal/store"
 )
 
 var Version = "0.2.12"
@@ -34,6 +31,8 @@ var ErrUserCancelled = errors.New("user_cancelled")
 
 type FailureRecord struct {
 	Code     string    `json:"code"`
+	Category string    `json:"category,omitempty"`
+	Summary  string    `json:"summary,omitempty"`
 	Detail   string    `json:"detail,omitempty"`
 	ExitCode int       `json:"exit_code,omitempty"`
 	LogTail  string    `json:"log_tail,omitempty"`
@@ -44,7 +43,7 @@ type Config struct {
 	Theme                 string                `json:"theme"`
 	Deployments           []Deployment          `json:"deployments,omitempty"`
 	Tuning                Tuning                `json:"tuning"`
-	Token                 string                `json:"token"`
+	Token                 string                `json:"-"`
 	Language              string                `json:"language"`
 	Backend               string                `json:"backend"`
 	Model                 string                `json:"model"`
@@ -69,7 +68,7 @@ type Config struct {
 	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
 	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
 	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
-	ClientTokens          []ClientGrant         `json:"client_tokens,omitempty"`
+	ClientTokens          []ClientGrant         `json:"-"`
 	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
 	LaunchAtLogin         bool                  `json:"launch_at_login,omitempty"`
 	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
@@ -138,12 +137,14 @@ type App struct {
 	taskStart                sync.Mutex
 	resourceQueue            chan struct{}
 	addr, dataDir, statePath string
+	secretsPath              string
 	config                   Config
 	state                    State
 	installed                []Installed
 	operations               []Operation
 	cancels                  map[string]context.CancelFunc
 	engine                   *engineProcess
+	backendDecision          *BackendDecision
 	unsupportedEngineMemory  engineMemoryProfile
 	tokenizerAttempted       map[string]bool
 	runtimeLog               *ringLogBuffer
@@ -157,7 +158,23 @@ type App struct {
 	exchangeCodes            map[string]exchangeTicket
 	lastBrowserOpen          time.Time
 	recoveredFromBackup      bool
+	freshState               bool
 	updating                 bool
+	pluginMode               bool
+	pluginBootstrapKey       string
+	reauthRequired           bool
+	reauthReason             string
+	credentialsPending       string
+	secretsReadOnly          bool
+	hasPendingSecrets        bool
+	pendingSecrets           persistedSecrets
+	pendingSecretsMask       secretFieldPresence
+	credMigrateWG            sync.WaitGroup
+	lastStateHash            [32]byte
+	hasStateHash             bool
+	lastSecretsHash          [32]byte
+	hasSecretsHash           bool
+	activeSSE                atomic.Int64
 	evictedDeployments       []string
 	store                    *store.Store
 	stats                    *translationStats
@@ -206,54 +223,16 @@ func randomToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-func loadPersistedFile(path string) (persistedState, error) {
-	out, _, _, err := loadPersistedFileWithMigration(path)
-	return out, err
-}
-
-func loadPersistedFileWithMigration(path string) (persistedState, []store.LegacyScopeMapping, bool, error) {
-	var out persistedState
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return out, nil, false, err
-	}
-	if len(strings.TrimSpace(string(b))) == 0 {
-		return out, nil, false, errors.New("state_file_empty")
-	}
-	if err := json.Unmarshal(b, &out); err != nil {
-		return out, nil, false, err
-	}
-	var rawEnv struct {
-		Config json.RawMessage `json:"config"`
-	}
-	_ = json.Unmarshal(b, &rawEnv)
-	scopeMappings, migrated, err := migratePersistedConfig(rawEnv.Config, &out.Config)
-	if err != nil {
-		return out, nil, false, err
-	}
-	tok, err := unprotectSecret(out.Config.Token)
-	if err != nil {
-		return out, nil, false, err
-	}
-	for i := range out.Config.Channels {
-		ck, err := unprotectSecret(out.Config.Channels[i].APIKey)
-		if err != nil {
-			return out, nil, false, err
-		}
-		out.Config.Channels[i].APIKey = ck
-	}
-	for i := range out.Config.ClientTokens {
-		et, err := unprotectSecret(out.Config.ClientTokens[i].Token)
-		if err != nil {
-			return out, nil, false, err
-		}
-		out.Config.ClientTokens[i].Token = et
-	}
-	out.Config.Token = tok
-	return out, scopeMappings, migrated, nil
-}
-
 func New(addr, dir string) (*App, error) {
+	return newApp(addr, dir, false)
+}
+
+// NewPlugin constructs an App already isolated in plugin mode before loading or persisting credentials.
+func NewPlugin(addr, dir string) (*App, error) {
+	return newApp(addr, dir, true)
+}
+
+func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("loopback_required")
@@ -265,10 +244,15 @@ func New(addr, dir string) (*App, error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
+	defaultIdle := 30
+	if pluginMode {
+		defaultIdle = pluginDefaultIdleMinutes
+	}
 	a := &App{
 		addr:          addr,
 		dataDir:       dir,
 		statePath:     filepath.Join(dir, "state.json"),
+		secretsPath:   filepath.Join(dir, secretsFileName),
 		cancels:       map[string]context.CancelFunc{},
 		deployments:   map[string]*App{},
 		exchangeCodes: map[string]exchangeTicket{},
@@ -277,6 +261,7 @@ func New(addr, dir string) (*App, error) {
 		curateWakeCh:  make(chan struct{}, 1),
 		client:        &http.Client{},
 		state:         State{State: "stopped", UpdatedAt: time.Now().UTC()},
+		pluginMode:    pluginMode,
 	}
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
@@ -286,65 +271,33 @@ func New(addr, dir string) (*App, error) {
 		Backend:           "auto",
 		Model:             catalog.DefaultModel,
 		AutoStart:         true,
-		IdleMinutes:       30,
+		IdleMinutes:       defaultIdle,
 		RouteOrder:        []string{"local"},
 		ColdStartFastlane: true,
 		CacheFallbackAny:  true,
 	}
 	a.breakers = a.newBoundBreakerRegistry()
 
+	loaded, err := a.loadInitialState(dir, pluginMode)
+	if err != nil {
+		return nil, err
+	}
+	a.pendingScopeMigrations = loaded.scopeMappings
+	if loaded.secretsReadOnly {
+		a.secretsReadOnly = true
+		a.credentialsPending = loaded.credRec.pendingReason
+	}
+	if loaded.hasPendingSecrets {
+		a.hasPendingSecrets = true
+		a.pendingSecrets = loaded.pendingSecrets
+		a.pendingSecretsMask = loaded.pendingSecretsMask
+	}
+	if loaded.credRec.reset && !loaded.secretsReadOnly {
+		a.reauthRequired = true
+		a.reauthReason = loaded.credRec.reason
+	}
 	needsSave := false
-	d, scopeMappings, migrated, err := loadPersistedFileWithMigration(a.statePath)
-	if err == nil {
-		a.config = d.Config
-		a.installed = d.Installed
-		a.operations = d.Operations
-		a.pendingScopeMigrations = scopeMappings
-		needsSave = migrated
-	} else if !os.IsNotExist(err) {
-		// Primary state.json is corrupt or truncated — automatically recover from state.json.bak (M-S01).
-		bak, bakScopeMappings, _, bakErr := loadPersistedFileWithMigration(a.statePath + ".bak")
-		if bakErr != nil {
-			return nil, fmt.Errorf("state_corrupt: %w", err)
-		}
-		slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", err)
-		a.config = bak.Config
-		a.installed = bak.Installed
-		a.operations = bak.Operations
-		a.pendingScopeMigrations = bakScopeMappings
-		a.recoveredFromBackup = true
-		needsSave = true
-	} else {
-		needsSave = true
-	}
-
-	if a.config.Token == "" {
-		a.config.Token = randomToken()
-		needsSave = true
-	}
-	if a.config.Theme == "" {
-		a.config.Theme = "system"
-		needsSave = true
-	}
-	if len(a.config.RouteOrder) == 0 && len(a.config.Channels) == 0 {
-		a.config.RouteOrder = []string{"local"}
-		needsSave = true
-	}
-	if a.config.DefaultTargetLang == "" {
-		a.config.DefaultTargetLang = "zh-CN"
-		needsSave = true
-	}
-	if a.config.CacheBudgetBytes <= 0 {
-		a.config.CacheBudgetBytes = store.DefaultModelBudgetBytes
-		needsSave = true
-	}
-	// Populate empty legacy ModelVersion when a single installed revision matches (M-VA).
-	if a.config.ModelVersion == "" {
-		if m, ok := a.modelLocked(a.config.Model, ""); ok {
-			a.config.ModelVersion = m.Version
-			needsSave = true
-		}
-	}
+	a.applyConfigDefaults()
 	a.restoreDeployments()
 	for i := range a.operations {
 		if a.operations[i].State == "running" {
@@ -357,28 +310,67 @@ func New(addr, dir string) (*App, error) {
 		needsSave = true
 	}
 	cleanupStartupStaging(dir)
-	if needsSave {
-		if err = a.save(); err != nil {
+	// Non-reversible 3-step startup persistence (O6-MS2):
+	// Step 1: Write secrets.json first (and .bak if valid previous exists).
+	// On transient unreadable errors or pending plugin-mode migration, never overwrite secrets.json.
+	targetSecSchema := secretsSchemaForMode(pluginMode)
+	currentSecHash, secHashErr := secretsDigestForSchema(secretsFromConfig(a.config), targetSecSchema)
+	secretsNeedsSave := !a.secretsReadOnly && (!loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
+		loaded.secretsMigrated || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash)
+	if !a.secretsReadOnly {
+		if secretsNeedsSave {
+			if loaded.credRec.reset && !loaded.secretsArchived {
+				_, _ = archiveUnreadableSecrets(a.secretsPath)
+			}
+			if err = a.saveSecretsLocked(); err != nil {
+				return nil, err
+			}
+			if !pluginMode && len(loaded.oldKeychainRefs) > 0 {
+				hooks := getCredentialHooks()
+				seen := map[legacyKeychainRef]bool{}
+				for _, ref := range loaded.oldKeychainRefs {
+					if seen[ref] {
+						continue
+					}
+					seen[ref] = true
+					_ = hooks.deleteKeychain(ref.svc, ref.account)
+				}
+			}
+		} else {
+			a.lastSecretsHash = currentSecHash
+			a.hasSecretsHash = true
+		}
+	}
+
+	// Step 2: Atomically rewrite sanitized state.json (never carrying secret keys).
+	// If the previous state.json on disk still holds legacy secret keys, skip copying it to state.json.bak.
+	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations)
+	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged || loaded.legacyStateHadSecrets ||
+		loaded.stateMigrated || needsSave || !loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
+	if stateNeedsSave {
+		if err = a.saveStateLocked(!loaded.legacyStateHadSecrets); err != nil {
+			return nil, err
+		}
+	} else {
+		a.lastStateHash = currentStateHash
+		a.hasStateHash = true
+	}
+
+	// Step 3: If state.json.bak held legacy secret keys, overwrite it atomically with sanitized state.json.
+	if loaded.legacyBakHadSecrets {
+		if err = a.overwriteStateBackupWithSanitized(); err != nil {
 			return nil, err
 		}
 	}
+	if pluginMode {
+		if err = a.ensurePluginBootstrapKey(); err != nil {
+			return nil, err
+		}
+		if a.hasPendingSecrets {
+			a.startPluginCredentialMigration()
+		}
+	}
 	return a, nil
-}
-
-func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	if _, err = f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
 }
 
 func cloneConfig(cfg Config) Config {
@@ -429,69 +421,6 @@ func (a *App) persistConfigChange(prepare func(cfg *Config) (changed bool, commi
 	return true, nil
 }
 
-func (a *App) save() error {
-	if a.parent != nil {
-		return nil
-	}
-	a.persist.Lock()
-	defer a.persist.Unlock()
-	a.mu.Lock()
-	cfgCopy := cloneConfig(a.config)
-	installedCopy := append([]Installed(nil), a.installed...)
-	opsCopy := append([]Operation(nil), a.operations...)
-	a.mu.Unlock()
-	return a.writePersistedStateLocked(cfgCopy, installedCopy, opsCopy)
-}
-
-func (a *App) writePersistedStateLocked(cfgCopy Config, installedCopy []Installed, opsCopy []Operation) error {
-	protTok, err := protectSecret(cfgCopy.Token)
-	if err != nil {
-		return err
-	}
-	for i := range cfgCopy.Channels {
-		pc, err := protectSecret(cfgCopy.Channels[i].APIKey)
-		if err != nil {
-			return err
-		}
-		cfgCopy.Channels[i].APIKey = pc
-	}
-	for i := range cfgCopy.ClientTokens {
-		pt, err := protectSecret(cfgCopy.ClientTokens[i].Token)
-		if err != nil {
-			return err
-		}
-		cfgCopy.ClientTokens[i].Token = pt
-	}
-	cfgCopy.Token = protTok
-
-	b, err := json.MarshalIndent(persistedState{
-		Config:     cfgCopy,
-		Installed:  installedCopy,
-		Operations: opsCopy,
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	tmp := fmt.Sprintf("%s.%s.tmp", a.statePath, randomToken()[:12])
-	defer func() { _ = os.Remove(tmp) }()
-	if err = writeSyncedFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	// Preserve previous valid state.json as .bak before atomic replacement (M-S01).
-	if prev, readErr := os.ReadFile(a.statePath); readErr == nil && len(strings.TrimSpace(string(prev))) > 0 {
-		var check map[string]any
-		if json.Unmarshal(prev, &check) == nil {
-			bakTmp := fmt.Sprintf("%s.%s.bak.tmp", a.statePath, randomToken()[:12])
-			if writeSyncedFile(bakTmp, prev, 0600) == nil {
-				_ = os.Rename(bakTmp, a.statePath+".bak")
-			}
-			_ = os.Remove(bakTmp)
-		}
-	}
-	return os.Rename(tmp, a.statePath)
-}
-
 func (a *App) root() *App {
 	if a.parent != nil {
 		return a.parent
@@ -509,124 +438,35 @@ func (a *App) AttachLock(lock *DataDirLock) {
 }
 
 func (a *App) token() string        { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
+func (a *App) Done() <-chan struct{} { return a.closed }
 func (a *App) stateSnapshot() State { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
-var UpdateTransaction string
-
-// health returns minimal liveness and instance identity when unauthenticated,
-// omitting PID and update_transaction unless authorized or carrying matching X-Mistral-Update-Transaction (M-S15).
-func (a *App) health(w http.ResponseWriter, r *http.Request) {
+// SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
+// isolating host resources, disabling self-update endpoints, and managing the
+// ephemeral loopback bootstrap key for one-time management page login.
+func (a *App) SetPluginMode(v bool) {
 	a.mu.Lock()
-	desktop := a.desktop
+	a.pluginMode = v
+	if v && a.freshState && a.config.IdleMinutes == 30 {
+		a.config.IdleMinutes = pluginDefaultIdleMinutes
+	}
 	a.mu.Unlock()
-	ready := desktop == nil || desktop.Ready()
-	status := 200
-	if !ready {
-		status = 503
+	if v {
+		if err := a.ensurePluginBootstrapKey(); err != nil {
+			slog.Warn("plugin.bootstrap_key_failed", "error", err)
+		}
+	} else {
+		a.removePluginBootstrapKey()
 	}
-	resp := map[string]any{
-		"ok":                     ready,
-		"service":                "mistral",
-		"version":                Version,
-		"api_version":            clientAPIVersion,
-		"min_client_api_version": minClientAPIVersion,
-		"extension_version":      a.ExtensionBundleVersion(),
-		"instance":               a.instance(),
-	}
-	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
-	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && subtle.ConstantTimeCompare([]byte(txHeader), []byte(UpdateTransaction)) == 1) {
-		resp["pid"] = os.Getpid()
-		resp["update_transaction"] = UpdateTransaction
-	}
-	writeJSON(w, status, resp)
 }
 
-func (a *App) instance() string { return a.instanceID }
-
-func (a *App) Serve() error {
-	l, err := net.Listen("tcp", a.addr)
-	if err != nil {
-		return err
-	}
-	return a.ServeListener(l)
-}
-
-func (a *App) ServeListener(l net.Listener) error {
+func (a *App) isPluginMode() bool {
 	a.mu.Lock()
-	hasLock := a.dataLock != nil
-	a.mu.Unlock()
-	if !hasLock {
-		lock, err := AcquireDataDirLock(a.dataDir)
-		if err != nil {
-			_ = l.Close()
-			return err
-		}
-		a.AttachLock(lock)
-	}
-	a.addr = l.Addr().String()
-	_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
-	_ = a.ensureTranslationStore()
-
-	srv := &http.Server{
-		Handler:           a.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return markNetworkConnContext(ctx)
-		},
-	}
-	go func() {
-		<-a.closed
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}()
-	go a.idleLoop()
-	_ = a.ensureStats()
-	go a.statsFlushLoop()
-	go a.glossaryCurateLoop()
-	slog.Info("mistral listening", "addr", l.Addr().String(), "platform", runtime.GOOS+"/"+runtime.GOARCH)
-	err := srv.Serve(l)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	defer a.mu.Unlock()
+	return a.pluginMode
 }
 
-func (a *App) Close() {
-	a.closeOnce.Do(func() {
-		close(a.closed)
-		a.eventsMu.Lock()
-		hub := a.hub
-		a.eventsMu.Unlock()
-		if hub != nil {
-			hub.wake()
-		}
-		for _, child := range a.children() {
-			child.stopEngine()
-		}
-		a.stopEngine()
-		if a.ocr != nil {
-			a.ocr.Stop()
-		}
-		a.mu.Lock()
-		st := a.store
-		a.store = nil
-		for _, c := range a.cancels {
-			c()
-		}
-		lock := a.dataLock
-		a.dataLock = nil
-		a.mu.Unlock()
-		a.flushStatsOnClose(st)
-		if st != nil {
-			_ = st.Close()
-		}
-		_ = a.save()
-		if lock != nil {
-			lock.Release()
-		}
-	})
-}
+func (a *App) String() string { return fmt.Sprintf("mistral %s", Version) }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -638,187 +478,15 @@ func fail(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code}})
 }
 
-const opProgressNotifyInterval = 100 * time.Millisecond
-
-func (a *App) operation(kind, trace string, run func(context.Context, string) error) Operation {
-	ctx, cancel := context.WithCancel(context.Background())
-	op := Operation{ID: randomToken()[:16], Kind: kind, State: "running", TraceID: trace, UpdatedAt: time.Now().UTC()}
-	a.mu.Lock()
-	a.operations = append(a.operations, op)
-	a.cancels[op.ID] = cancel
-	if len(a.operations) > 50 {
-		a.operations = a.operations[len(a.operations)-50:]
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
 	}
-	a.mu.Unlock()
-	a.root().notifyEventSubscribers()
-	_ = a.save()
-	go func() {
-		started := time.Now()
-		slog.Info("operation.start", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind)
-		err := run(ctx, op.ID)
-		slog.Info("operation.end", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind, "durationMs", time.Since(started).Milliseconds(), "error", err)
-		sanitizedDetail := ""
-		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
-			sanitizedDetail = a.sanitizeDetail(err.Error())
-		}
-		a.changeOp(op.ID, func(o *Operation) {
-			o.State = "success"
-			if err != nil {
-				if errors.Is(err, ErrAlreadyCurrent) {
-					o.State = "success"
-					o.Step = "already_current"
-					o.Error = ""
-					o.Detail = ""
-					o.AssetKind = "update"
-					if o.AssetID == "" {
-						o.AssetID = Version
-					}
-					return
-				}
-				if errors.Is(err, ErrPendingRestart) {
-					o.State = "pending_restart"
-					o.Step = "ready_to_restart"
-					o.Error = ""
-					return
-				}
-				if errors.Is(err, ErrUserCancelled) || ctx.Err() != nil {
-					o.State = "cancelled"
-					o.Error = ""
-					return
-				}
-				o.State = "failed"
-				rawErr := err.Error()
-				code, _, _ := strings.Cut(rawErr, ":")
-				if controlledErrorCodeRe.MatchString(code) {
-					o.Error = code
-				} else {
-					o.Error = "operation_failed"
-				}
-				if o.Error != rawErr {
-					o.Detail = sanitizedDetail
-				}
-			}
-		})
-		a.mu.Lock()
-		delete(a.cancels, op.ID)
-		a.mu.Unlock()
-		cancel()
-		_ = a.save()
-		if !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) {
-			a.notifyCompletion(op.ID)
-		}
-	}()
-	return op
-}
-
-func (a *App) changeOp(id string, f func(*Operation)) {
-	a.mu.Lock()
-	changed := false
-	urgent := false
-	for i := range a.operations {
-		if a.operations[i].ID == id {
-			before := a.operations[i]
-			beforeJSON, errBefore := json.Marshal(before)
-			f(&a.operations[i])
-			after := a.operations[i]
-			afterJSON, errAfter := json.Marshal(after)
-			if errBefore != nil || errAfter != nil || !bytes.Equal(beforeJSON, afterJSON) {
-				a.operations[i].UpdatedAt = time.Now().UTC()
-				changed = true
-				if before.State != after.State ||
-					before.Step != after.Step ||
-					before.Error != after.Error ||
-					before.Detail != after.Detail ||
-					before.DeploymentID != after.DeploymentID ||
-					before.Source != after.Source ||
-					before.AssetKind != after.AssetKind ||
-					before.AssetID != after.AssetID ||
-					before.SpanTrace != after.SpanTrace ||
-					before.PrepareKey != after.PrepareKey ||
-					(after.Total > 0 && after.Progress >= after.Total) {
-					urgent = true
-				}
-			}
-		}
+	var extra any
+	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("trailing_json")
 	}
-	a.mu.Unlock()
-	if !changed {
-		return
-	}
-	root := a.root()
-	if urgent {
-		root.notifyEventSubscribers()
-		return
-	}
-	root.eventsMu.Lock()
-	now := time.Now()
-	shouldNotify := root.lastOpNotify.IsZero() || now.Sub(root.lastOpNotify) >= opProgressNotifyInterval
-	if shouldNotify {
-		root.lastOpNotify = now
-	} else if !root.opNotifyPending {
-		// Trailing edge: a throttled progress update must still reach the UI if progress then stalls.
-		root.opNotifyPending = true
-		time.AfterFunc(opProgressNotifyInterval-now.Sub(root.lastOpNotify), func() {
-			root.eventsMu.Lock()
-			root.opNotifyPending = false
-			root.lastOpNotify = time.Now()
-			root.eventsMu.Unlock()
-			root.notifyEventSubscribers()
-		})
-	}
-	root.eventsMu.Unlock()
-	if shouldNotify {
-		root.notifyEventSubscribers()
-	}
-}
-
-func (a *App) operationTrace(id string) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, op := range a.operations {
-		if op.ID == id {
-			if validTraceparent(op.SpanTrace) {
-				return op.SpanTrace
-			}
-			return op.TraceID
-		}
-	}
-	return ""
-}
-
-func (a *App) String() string { return fmt.Sprintf("mistral %s", Version) }
-
-func (a *App) activeRequestCount() int {
-	a.mu.Lock()
-	total := a.state.Active
-	a.mu.Unlock()
-	if a.parent == nil {
-		for _, child := range a.children() {
-			child.mu.Lock()
-			total += child.state.Active
-			child.mu.Unlock()
-		}
-	}
-	return total
-}
-
-func (a *App) operationSnapshot() []Operation {
-	a.mu.Lock()
-	ops := append([]Operation(nil), a.operations...)
-	a.mu.Unlock()
-	if a.parent == nil {
-		for _, child := range a.children() {
-			child.mu.Lock()
-			for _, op := range child.operations {
-				op.DeploymentID = child.deploymentID
-				ops = append(ops, op)
-			}
-			child.mu.Unlock()
-		}
-	}
-	sort.SliceStable(ops, func(i, j int) bool { return ops[i].UpdatedAt.Before(ops[j].UpdatedAt) })
-	if len(ops) > 200 {
-		ops = ops[len(ops)-200:]
-	}
-	return ops
+	return nil
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/shusfun/mistral/internal/app"
 	"github.com/shusfun/mistral/internal/branding"
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -580,7 +581,7 @@ func (s *Service) CheckUpdate(ctx context.Context) (any, error) {
 func cleanupWailsStagingDirs() {
 	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "wails-update-*"))
 	for _, m := range matches {
-		_ = os.RemoveAll(m)
+		_ = safefs.RemoveAll(m)
 	}
 }
 

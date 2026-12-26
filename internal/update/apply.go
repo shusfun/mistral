@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 type ApplyRequest struct {
@@ -58,7 +60,7 @@ func Apply(r ApplyRequest) error {
 	result("installing", nil)
 	backup := r.Target + ".previous"
 	if _, e := os.Stat(backup); e == nil {
-		if e = os.RemoveAll(backup); e != nil {
+		if e = safefs.RemoveAll(backup); e != nil {
 			return e
 		}
 	}
@@ -87,7 +89,7 @@ func Apply(r ApplyRequest) error {
 		}
 	} else {
 		for i := 0; i < 120; i++ {
-			err = os.Rename(r.Target, backup)
+			err = safefs.Rename(r.Target, backup)
 			if err == nil {
 				break
 			}
@@ -99,8 +101,8 @@ func Apply(r ApplyRequest) error {
 		}
 	}
 	rollback := func(cause error) error {
-		_ = os.RemoveAll(r.Target)
-		err := os.Rename(backup, r.Target)
+		_ = safefs.RemoveAll(r.Target)
+		err := safefs.Rename(backup, r.Target)
 		if err != nil {
 			result("rollback_failed", err)
 			return err
@@ -112,7 +114,7 @@ func Apply(r ApplyRequest) error {
 		return cause
 	}
 	if !strings.HasSuffix(strings.ToLower(r.Target), ".exe") {
-		if err = os.Rename(r.Staged, r.Target); err != nil {
+		if err = safefs.Rename(r.Staged, r.Target); err != nil {
 			return rollback(err)
 		}
 	}
@@ -198,22 +200,22 @@ func RecoverInterruptedTarget(target string) error {
 	if _, err := os.Stat(backup); err != nil {
 		return nil
 	}
-	return os.Rename(backup, target)
+	return safefs.Rename(backup, target)
 }
 
 // pruneTargetArtifacts removes stale .failed-* and temporary unpack trees while preserving the single latest .previous backup (M-S19).
 func pruneTargetArtifacts(target string) {
 	dir := filepath.Dir(target)
 	base := filepath.Base(target)
-	_ = os.RemoveAll(filepath.Join(dir, ".mistral-unpack"))
-	_ = os.RemoveAll(target + ".next")
+	_ = safefs.RemoveAll(filepath.Join(dir, ".mistral-unpack"))
+	_ = safefs.RemoveAll(target + ".next")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), base+".failed-") {
-			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+			_ = safefs.RemoveAll(filepath.Join(dir, entry.Name()))
 		}
 	}
 }

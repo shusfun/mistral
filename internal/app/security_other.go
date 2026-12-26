@@ -30,3 +30,7 @@ func lockFileExclusive(path string) (func(), error) {
 		_ = f.Close()
 	}, nil
 }
+
+func restrictFileToCurrentUser(path string) error {
+	return os.Chmod(path, 0600)
+}

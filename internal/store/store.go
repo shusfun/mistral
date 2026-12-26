@@ -79,6 +79,7 @@ type StoreStatus struct {
 	TotalBlockBytes   int64          `json:"total_block_bytes"`
 	PendingEntries    int            `json:"pending_entries"`
 	PendingBytes      int64          `json:"pending_bytes"`
+	DroppedPending    int64          `json:"dropped_pending,omitempty"`
 	BudgetBytes       int64          `json:"budget_bytes"`
 	WriteError        string         `json:"write_error,omitempty"`
 	Lookups           int64          `json:"lookups"`
@@ -133,6 +134,7 @@ type Store struct {
 	pendingTpl       map[string]pendingTplItem
 	pendingTplByKey  map[string]map[string]pendingTplItem
 	pendingBytes     int64
+	droppedPending   int64
 	flushTimer       *time.Timer
 	writeError       string
 	closed           bool
@@ -1865,6 +1867,8 @@ func (s *Store) deletePendingTplLocked(tplHex, tck string) {
 	}
 }
 
+const MaxPendingBytes = 8 * MiB
+
 func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 	needSyncFlush := false
 	needAsyncFlush := false
@@ -1924,11 +1928,21 @@ func (s *Store) EnqueueModelCache(entries []ModelCacheEntry) error {
 		}
 
 		s.mu.Lock()
-		if prev, ok := s.pending[compoundKey]; ok {
-			if prev.entry.Translation == tr {
-				s.mu.Unlock()
-				continue
-			}
+		prev, hasPrev := s.pending[compoundKey]
+		if hasPrev && prev.entry.Translation == tr {
+			s.mu.Unlock()
+			continue
+		}
+		projected := s.pendingBytes + itemBytes
+		if hasPrev {
+			projected -= prev.bytes
+		}
+		if s.writeError != "" || projected > MaxPendingBytes {
+			s.droppedPending++
+			s.mu.Unlock()
+			continue
+		}
+		if hasPrev {
 			s.pendingBytes -= prev.bytes
 			if prev.normCompound != "" {
 				if cur, ok := s.pendingNorm[prev.normCompound]; ok && cur.ownerCompound == compoundKey {
@@ -2646,6 +2660,7 @@ func (s *Store) Status() StoreStatus {
 	s.mu.RLock()
 	pendingCount := len(s.pending)
 	pendingBytes := s.pendingBytes
+	droppedPending := s.droppedPending
 	budget := s.budgetBytes
 	writeErr := s.writeError
 	lookups := s.lookups
@@ -2663,6 +2678,7 @@ func (s *Store) Status() StoreStatus {
 		TotalBlockBytes:   totalBlockBytes,
 		PendingEntries:    pendingCount,
 		PendingBytes:      pendingBytes,
+		DroppedPending:    droppedPending,
 		BudgetBytes:       budget,
 		WriteError:        writeErr,
 		Lookups:           lookups,
