@@ -24,8 +24,21 @@ const (
 	statsFlushInterval     = 5 * time.Minute
 	statsBucketCount       = 10 // 9 fixed upper bounds + 1 overflow (>12800ms)
 	liveWindowSeconds      = 60
+	liveWindowMinutes      = 60
 	liveRecentCapacity     = 30
 )
+
+type TranslationWindow struct {
+	Segments  int64 `json:"segments"`
+	Successes int64 `json:"successes"`
+	Failures  int64 `json:"failures"`
+	CacheHits int64 `json:"cache_hits"`
+}
+
+type TranslationSinceStart struct {
+	StartedAt string `json:"started_at"` // RFC3339 UTC
+	TranslationWindow
+}
 
 type LiveWindow1m struct {
 	Segments  int64 `json:"segments"`
@@ -60,11 +73,18 @@ type LiveSnapshot struct {
 	PrimaryRoute      PrimaryRoute           `json:"primary_route"`
 	RouteHealth       map[string]RouteHealth `json:"route_health"`
 	Window1m          LiveWindow1m           `json:"window_1m"`
+	SinceStart        TranslationSinceStart  `json:"since_start"`
+	Window1h          TranslationWindow      `json:"window_1h"`
 	RecentSegments    []LiveSegmentEvent     `json:"recent_segments"`
 	CurateRunning     bool                   `json:"curate_running"`
 	InflightUnique    int                    `json:"inflight_unique"`
 	InflightCoalesced int                    `json:"inflight_coalesced,omitempty"`
 	StoreCache        LiveStoreCache         `json:"store_cache"`
+}
+
+type liveMinBucket struct {
+	min int64
+	TranslationWindow
 }
 
 type liveSecBucket struct {
@@ -122,7 +142,10 @@ type translationStats struct {
 	dirty           bool
 	lastFlushAt     time.Time
 	statsVersion    uint64
+	startedAt       time.Time
+	sinceStart      TranslationWindow
 	windowBuckets   [liveWindowSeconds]liveSecBucket
+	minuteBuckets   [liveWindowMinutes]liveMinBucket
 	recentSegments  [liveRecentCapacity]LiveSegmentEvent
 	recentHead      int
 	recentCount     int
@@ -196,6 +219,69 @@ func (s *translationStats) secBucketLocked(now time.Time) *liveSecBucket {
 	return b
 }
 
+func (s *translationStats) minBucketLocked(now time.Time) *liveMinBucket {
+	min := now.Unix() / 60
+	idx := int(min % liveWindowMinutes)
+	if idx < 0 {
+		idx += liveWindowMinutes
+	}
+	b := &s.minuteBuckets[idx]
+	if b.min != min {
+		*b = liveMinBucket{min: min}
+	}
+	return b
+}
+
+func (s *translationStats) addSegmentOutcomeLocked(now time.Time, seg, succ, fail, hit int64) {
+	s.sinceStart.Segments += seg
+	s.sinceStart.Successes += succ
+	s.sinceStart.Failures += fail
+	s.sinceStart.CacheHits += hit
+
+	mb := s.minBucketLocked(now)
+	mb.Segments += seg
+	mb.Successes += succ
+	mb.Failures += fail
+	mb.CacheHits += hit
+}
+
+func (s *translationStats) sinceStartSnapshot() TranslationSinceStart {
+	if s == nil {
+		return TranslationSinceStart{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	startedAt := ""
+	if !s.startedAt.IsZero() {
+		startedAt = s.startedAt.UTC().Format(time.RFC3339)
+	}
+	return TranslationSinceStart{
+		StartedAt:         startedAt,
+		TranslationWindow: s.sinceStart,
+	}
+}
+
+func (s *translationStats) window1hSnapshot(now time.Time) TranslationWindow {
+	if s == nil {
+		return TranslationWindow{}
+	}
+	nowMin := now.Unix() / 60
+	cutoff := nowMin - liveWindowMinutes
+	var win TranslationWindow
+	s.mu.Lock()
+	for i := range s.minuteBuckets {
+		b := &s.minuteBuckets[i]
+		if b.min > cutoff && b.min <= nowMin {
+			win.Segments += b.Segments
+			win.Successes += b.Successes
+			win.Failures += b.Failures
+			win.CacheHits += b.CacheHits
+		}
+	}
+	s.mu.Unlock()
+	return win
+}
+
 func (s *translationStats) pushRecentLocked(now time.Time, client statsClient, routeID, model, sourceKind string, durationMs int64, fallback bool, errCode string) {
 	if durationMs < 0 {
 		durationMs = 0
@@ -264,32 +350,58 @@ func (s *translationStats) nextWindowExpiry(now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	nowSec := now.Unix()
-	cutoff := nowSec - liveWindowSeconds
-	var earliestSec int64
-	has := false
+	secCutoff := nowSec - liveWindowSeconds
+	nowMin := nowSec / 60
+	minCutoff := nowMin - liveWindowMinutes
+	var earliestSec, earliestMin int64
+	hasSec, hasMin := false, false
 	s.mu.Lock()
 	for i := range s.windowBuckets {
 		b := &s.windowBuckets[i]
-		if b.sec <= cutoff || b.sec > nowSec {
+		if b.sec <= secCutoff || b.sec > nowSec {
 			continue
 		}
 		if b.segments == 0 && b.chars == 0 && b.requests == 0 && b.successes == 0 && b.failures == 0 && b.cacheHits == 0 && b.fallbacks == 0 {
 			continue
 		}
-		if !has || b.sec < earliestSec {
+		if !hasSec || b.sec < earliestSec {
 			earliestSec = b.sec
-			has = true
+			hasSec = true
+		}
+	}
+	for i := range s.minuteBuckets {
+		b := &s.minuteBuckets[i]
+		if b.min <= minCutoff || b.min > nowMin {
+			continue
+		}
+		if b.Segments == 0 && b.Successes == 0 && b.Failures == 0 && b.CacheHits == 0 {
+			continue
+		}
+		if !hasMin || b.min < earliestMin {
+			earliestMin = b.min
+			hasMin = true
 		}
 	}
 	s.mu.Unlock()
-	if !has {
-		return time.Time{}, false
+
+	var earliest time.Time
+	has := false
+	consider := func(exp time.Time) {
+		if !now.Before(exp) {
+			return
+		}
+		if !has || exp.Before(earliest) {
+			earliest = exp
+			has = true
+		}
 	}
-	exp := time.Unix(earliestSec+liveWindowSeconds, 0).UTC()
-	if !now.Before(exp) {
-		return time.Time{}, false
+	if hasSec {
+		consider(time.Unix(earliestSec+liveWindowSeconds, 0).UTC())
 	}
-	return exp, true
+	if hasMin {
+		consider(time.Unix((earliestMin+liveWindowMinutes)*60, 0).UTC())
+	}
+	return earliest, has
 }
 
 func newTranslationStats() *translationStats {
@@ -297,6 +409,7 @@ func newTranslationStats() *translationStats {
 		hours:      make(map[int64]map[statsComboKey]*statsBucket),
 		combos:     make(map[statsComboKey]struct{}),
 		dirtyHours: make(map[int64]struct{}),
+		startedAt:  time.Now().UTC(),
 	}
 }
 
@@ -492,6 +605,7 @@ func (s *translationStats) recordSuccessN(now time.Time, client statsClient, rou
 	if fallback {
 		wb.fallbacks += n
 	}
+	s.addSegmentOutcomeLocked(now, n, n, 0, 0)
 	s.pushRecentLocked(now, client, routeID, model, sourceKind, durationMs, fallback, "")
 	s.mu.Unlock()
 	s.notifyLive()
@@ -515,6 +629,7 @@ func (s *translationStats) recordFailureN(now time.Time, client statsClient, rou
 	wb := s.secBucketLocked(now)
 	wb.segments += n
 	wb.failures += n
+	s.addSegmentOutcomeLocked(now, n, 0, n, 0)
 	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, errCode)
 	s.mu.Unlock()
 	s.notifyLive()
@@ -552,6 +667,7 @@ func (s *translationStats) recordCacheHitKind(now time.Time, client statsClient,
 	wb.segments++
 	wb.cacheHits++
 	wb.chars += charCount
+	s.addSegmentOutcomeLocked(now, 1, 0, 0, 1)
 	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, "")
 	s.mu.Unlock()
 	s.notifyLive()
@@ -567,6 +683,7 @@ func (s *translationStats) recordTerm(now time.Time, client statsClient, source 
 	wb := s.secBucketLocked(now)
 	wb.segments++
 	wb.chars += charCount
+	s.addSegmentOutcomeLocked(now, 1, 0, 0, 0)
 	s.pushRecentLocked(now, client, "term", "", "term", 0, false, "")
 	s.mu.Unlock()
 	s.notifyLive()
@@ -594,6 +711,7 @@ func (s *translationStats) recordVerbatim(now time.Time, client statsClient, sou
 	wb := s.secBucketLocked(now)
 	wb.segments++
 	wb.chars += charCount
+	s.addSegmentOutcomeLocked(now, 1, 0, 0, 0)
 	s.pushRecentLocked(now, client, "verbatim", "", "verbatim", 0, false, "")
 	s.mu.Unlock()
 	s.notifyLive()
