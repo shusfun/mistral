@@ -1,3 +1,4 @@
+import { LOG_EVENT_LABELS } from "./log-event-labels";
 import { normalizeUiLang } from "@shared/design-system/errors";
 import type { StatusState } from "../../ui/status-text";
 import {
@@ -147,25 +148,14 @@ export function humanizeLogEvent(
     rawError !== undefined &&
     rawError !== null &&
     !(typeof rawError === "string" && rawError.trim() === "");
-  switch (eventName) {
-    case "operation.start":
-      return { text: en ? "Task started" : "任务开始", mapped: true };
-    case "operation.end":
-      return {
-        text: hasError ? (en ? "Task failed" : "任务失败") : en ? "Task finished" : "任务结束",
-        mapped: true,
-      };
-    case "runtime.start":
-      return { text: en ? "Engine started" : "引擎启动", mapped: true };
-    case "runtime.exit":
-      return { text: en ? "Engine exited" : "引擎退出", mapped: true };
-    case "runtime.ready":
-      return { text: en ? "Engine ready" : "引擎就绪", mapped: true };
-    case "runtime.first_probe":
-      return { text: en ? "Engine first probe" : "引擎首次探测", mapped: true };
-    default:
-      return { text: eventName, mapped: false };
+  if (eventName === "operation.end" && hasError) {
+    return { text: en ? "Task failed" : "任务失败", mapped: true };
   }
+  const label = Object.prototype.hasOwnProperty.call(LOG_EVENT_LABELS, eventName)
+    ? LOG_EVENT_LABELS[eventName]
+    : undefined;
+  if (!label) return { text: eventName, mapped: false };
+  return { text: en ? label[1] : label[0], mapped: true };
 }
 
 /**
