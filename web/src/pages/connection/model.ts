@@ -228,6 +228,9 @@ export function getClientStatusPresentation(
       label: en ? "Unused since upgrade" : "升级后没用过",
     };
   }
+  if (!client.last_used_at) {
+    return { state: "ok", label: en ? "Authorized · not used yet" : "已授权 · 还没用过" };
+  }
   const rel = formatRelative(client.last_used_at, lang, now);
   return {
     state: "ok",
@@ -402,7 +405,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "version",
       header: en ? "Version" : "版本",
-      width: "140px",
+      width: "132px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -461,7 +464,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "first_authorized",
       header: en ? "First authorized" : "首次授权",
-      width: "84px",
+      width: "104px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -488,7 +491,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "idle_expiry",
       header: en ? "Idle expiry" : "闲置失效",
-      width: "88px",
+      width: "104px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") return "—";

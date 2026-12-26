@@ -54,7 +54,7 @@ export function coldStartBlockReason(input: {
     return en ? "Download and enable the local model first" : "先下载并启用本地模型";
   }
   if (!localFirst) {
-    return en ? "Move the local model to the first enabled route" : "先将本地模型设为首个已启用路由";
+    return en ? "Move the local model to the top of the enabled channels" : "先在渠道页把本地模型排到启用渠道的第一位";
   }
   if (!hasAvailableCloud) {
     return en ? "Add and enable a cloud channel with an API key" : "先添加并启用一个已填 Key 的云端渠道";

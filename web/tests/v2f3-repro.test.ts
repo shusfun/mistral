@@ -156,7 +156,7 @@ test("formatAdaptationNote 与 formatChannelModelLabel 与 coldStartBlockReason"
   );
   assert.equal(
     coldStartBlockReason({ localDeployed: true, localFirst: false, hasAvailableCloud: true, en: false }),
-    "先将本地模型设为首个已启用路由",
+    "先在渠道页把本地模型排到启用渠道的第一位",
   );
   assert.equal(
     coldStartBlockReason({ localDeployed: true, localFirst: true, hasAvailableCloud: false, en: false }),

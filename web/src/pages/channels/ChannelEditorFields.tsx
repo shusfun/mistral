@@ -442,7 +442,7 @@ export function ChannelEditorFields({
         hint={
           en
             ? "Disabled channels keep their place in the route and are skipped."
-            : "停用后保留在路由里的位置，翻译时跳过。"
+            : "停用后保留它在顺序里的位置，翻译时跳过。"
         }
         onChange={(v) => onPatch({ enabled: v })}
       />
