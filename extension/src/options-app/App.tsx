@@ -30,8 +30,8 @@ const SECTIONS: {
     id: "manager",
     zhTitle: "管理器连接",
     enTitle: "Manager",
-    zhSummary: "配对 Berth 托管的 mistral 服务，前往配置翻译服务与词库。",
-    enSummary: "Pair with Berth-managed mistral service and open service settings.",
+    zhSummary: "配对本机 mistral 服务（独立运行或由 Berth 托管），前往配置翻译服务与词库。",
+    enSummary: "Pair with the local mistral service (standalone or hosted by Berth) and open service settings.",
   },
   {
     id: "reading",
