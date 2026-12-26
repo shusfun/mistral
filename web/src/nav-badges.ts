@@ -28,7 +28,7 @@ export interface NavBadgesResult {
  * - 词库与术语：有待确认术语标中性 info 计数；无字段或 0 不标。
  * - 本地模型：有失败实例或最近一次运行时安装操作失败（且之后无成功）标 fault "!"；
  *   否则有运行中部署标中性 info 计数。
- * - 待审批配对：不挂在 connection 上，挂在底部待审批入口标 fault 红。
+ * - 待审批配对：不挂在 connection 上，挂在底部待审批入口标 attention（需操作，不是故障；红色只留给真实故障）。
  * - 任务：中性计数。
  */
 export function computeNavBadges(input: {
@@ -118,7 +118,7 @@ export function computeNavBadges(input: {
     glossary: pendingGlossary > 0 ? { count: pendingGlossary, tone: "info" } : undefined,
     "local-models": localModelsBadge,
     tasks: input.runningOps > 0 ? input.runningOps : undefined,
-    pending: pendingCount > 0 ? { count: pendingCount, tone: "fault" } : undefined,
+    pending: pendingCount > 0 ? { count: pendingCount, tone: "attention" } : undefined,
   };
 }
 

@@ -219,7 +219,7 @@ export function AppSidebar({
               <IconShield size={16} />
               <span class="mg-nav-text">{pendingText}</span>
             </span>
-            <span class="mg-nav-count" data-tone="fault">
+            <span class="mg-nav-count" data-tone="attention">
               {activePendingCount}
             </span>
           </Button>

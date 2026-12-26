@@ -290,7 +290,7 @@ export function CurateTab({
               onChange={(frequency) => onUpdateConfig((prev) => ({ ...prev, frequency }), 0)}
               options={[
                 { value: "daily", label: en ? "Daily" : "每天" },
-                { value: "interval", label: en ? "Every N hours" : "每 N 小时" },
+                { value: "interval", label: en ? "Hourly" : "按小时" },
                 { value: "manual", label: en ? "Manual only" : "仅手动" },
               ]}
             />

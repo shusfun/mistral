@@ -285,15 +285,16 @@ button.ghost.mg-nav-btn[aria-current="page"] {
   gap: var(--space-1);
 }
 
+/* 待审批是「需操作」而不是故障：用需关注色，红色只留给真实故障（WL 视觉复审 A#4） */
 .mg-foot-pending,
 button.ghost.mg-foot-pending {
-  color: var(--status-fault);
+  color: var(--status-attention);
 }
 
 .mg-foot-pending:hover:not(:disabled),
 button.ghost.mg-foot-pending:hover:not(:disabled) {
-  background: var(--status-fault-soft);
-  color: var(--status-fault);
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
 }
 
 .mg-foot-meta {
@@ -431,13 +432,25 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
     height: auto;
   }
 
+  /* 收起侧栏：角标只留 8px 小圆点，不再用数字胶囊压住图标（WL 视觉复审 A#1）；
+     故障/需关注为实心点，中性为空心环（A#10 形状也区分）。完整数字在导航项悬停提示里。 */
   .mg-nav-count {
     position: absolute;
-    top: 1px;
-    right: 1px;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 var(--space-1);
+    top: 6px;
+    right: 8px;
+    width: 8px;
+    min-width: 0;
+    height: 8px;
+    padding: 0;
+    border: 0;
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
+  }
+
+  .mg-nav-count[data-tone="info"] {
+    background: transparent;
+    border: 1.5px solid var(--status-off);
   }
 
   .mg-sidebar-foot {

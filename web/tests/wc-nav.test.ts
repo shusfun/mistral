@@ -16,7 +16,8 @@ test("wc-nav: computeNavBadges 新严重度与待审批拆分到 pending", () =>
   });
   assert.deepEqual(b1.channels, { count: 2, tone: "attention" });
   assert.deepEqual(b1.glossary, { count: 3, tone: "info" });
-  assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
+  // WL 视觉复审 A#4 规则变更：待审批是需操作不是故障，改用 attention。
+  assert.deepEqual(b1.pending, { count: 1, tone: "attention" });
   assert.equal(b1.tasks, 2);
   assert.deepEqual(b1["local-models"], { count: 1, tone: "info" });
   assert.equal("connection" in b1, false);
