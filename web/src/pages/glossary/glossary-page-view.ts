@@ -1,4 +1,5 @@
 import { formatAbsolute, formatRelative } from "@shared/design-system/format";
+import sharedRules from "@shared/translation-rules.json";
 import {
   formatCurateBatchSummary,
   formatCurateSkipReason,
@@ -7,6 +8,7 @@ import {
 } from "../../glossary-view";
 import { formatOperationStep, isGlossaryCurateSkippedStep } from "../../operation-labels";
 import type { OperationItem, StatusResponse } from "../../types";
+import type { TableFilter } from "../../ui/data-table-model";
 import type { StatusState } from "../../ui/status-text";
 
 export type GlossaryTabKey = "terms" | "revisions" | "packs" | "curate";
@@ -63,12 +65,48 @@ export function sortGlossaryRows(entries: readonly GlossaryEntryView[]): Glossar
   return [...pending, ...rest];
 }
 
+/** 将语言代码解析为可读名称，读 shared/translation-rules.json，匹配不到原样返回。 */
+export function targetLangLabel(code: string, lang: string = "zh-CN"): string {
+  const trimmed = (code || "").trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  const en = (lang || "").toLowerCase().startsWith("en");
+  const exact = sharedRules.targetLanguages.find((item) => item.code.toLowerCase() === lower);
+  if (exact) return en ? exact.enLabel : exact.zhLabel;
+  const primary = lower.split("-")[0];
+  const byPrimary = sharedRules.targetLanguages.find(
+    (item) => item.code.toLowerCase().split("-")[0] === primary,
+  );
+  if (byPrimary) return en ? byPrimary.enLabel : byPrimary.zhLabel;
+  return trimmed;
+}
+
+export function buildTermsFilters(en: boolean): TableFilter<GlossaryEntryView>[] {
+  return [
+    { key: "pending", label: en ? "Pending" : "待确认", test: (e) => e.status === "pending" },
+    { key: "keep_original", label: en ? "Keep original" : "保留原文", test: (e) => e.keep_original },
+    { key: "manual", label: en ? "Manual" : "手动", test: (e) => e.source === "manual" },
+    { key: "auto", label: en ? "Auto" : "自动", test: (e) => e.source === "auto" },
+    { key: "seed", label: en ? "Imported" : "导入", test: (e) => e.source === "seed" },
+  ];
+}
+
+export function parseSelectedIds(keys: Iterable<string>): number[] {
+  const out: number[] = [];
+  for (const k of keys) {
+    const n = Number(k);
+    if (Number.isFinite(n) && n > 0) out.push(n);
+  }
+  return out;
+}
+
 export function countVisibleGlossaryRows(entries: readonly GlossaryEntryView[]): {
   total: number;
   pending: number;
   keepOriginal: number;
   manual: number;
   auto: number;
+  seed: number;
   autoActive: number;
 } {
   let total = 0;
@@ -76,6 +114,7 @@ export function countVisibleGlossaryRows(entries: readonly GlossaryEntryView[]):
   let keepOriginal = 0;
   let manual = 0;
   let auto = 0;
+  let seed = 0;
   let autoActive = 0;
   for (const e of entries) {
     if (e.status === "rejected") continue;
@@ -87,8 +126,9 @@ export function countVisibleGlossaryRows(entries: readonly GlossaryEntryView[]):
       auto += 1;
       if (e.status === "active") autoActive += 1;
     }
+    if (e.source === "seed") seed += 1;
   }
-  return { total, pending, keepOriginal, manual, auto, autoActive };
+  return { total, pending, keepOriginal, manual, auto, seed, autoActive };
 }
 
 export function formatGlossaryStatusText(
@@ -99,7 +139,7 @@ export function formatGlossaryStatusText(
     const pct = Math.round((Number.isFinite(entry.confidence) ? entry.confidence : 0) * 100);
     return {
       state: "attention",
-      label: en ? `Pending · ${pct}%` : `待确认 · 把握 ${pct}%`,
+      label: en ? `Pending · AI ${pct}%` : `待确认 · AI 把握 ${pct}%`,
     };
   }
   return {

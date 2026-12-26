@@ -124,6 +124,15 @@ export function TermsImportDialog({
             />
           </SettingRow>
           <div class="glp-format-example">
+            <span class="hint">
+              {format === "csv"
+                ? en
+                  ? "Three columns: source term, translation, keep original (true / false, optional)."
+                  : "三列依次是：英文原词、译文、是否保留原文（true / false，可省略）"
+                : en
+                  ? "Each item has en (source term), translation, and keep_original (boolean, optional)."
+                  : "每项含 en（英文原词）、translation（译文）、keep_original（是否保留原文，可省略）"}
+            </span>
             <span class="hint">{en ? "Example format:" : "格式示例："}</span>
             <pre class="ui-mono glp-format-code">
               {format === "csv" ? CSV_EXAMPLE : JSON_EXAMPLE}
@@ -137,6 +146,7 @@ export function TermsImportDialog({
             <Button
               size="sm"
               variant="primary"
+              disabled={!text.trim()}
               busy={store.isBusy("glossary:import")}
               onClick={() => void handleSubmit()}
             >
@@ -218,6 +228,7 @@ export function TermsSeedImportDialog({
             <Button
               size="sm"
               variant="primary"
+              disabled={!text.trim()}
               busy={store.isBusy("glossary:import")}
               onClick={() => void handleSubmit()}
             >

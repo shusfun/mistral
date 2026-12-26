@@ -18,11 +18,18 @@ import { IconEdit } from "../../ui/icons";
 import type { MenuItem } from "../../ui/overlays";
 import { EmptyState, Tag } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
-import { formatGlossaryStatusText, sortGlossaryRows } from "./glossary-page-view";
+import {
+  buildTermsFilters,
+  formatGlossaryStatusText,
+  parseSelectedIds,
+  sortGlossaryRows,
+} from "./glossary-page-view";
 
 export function TermsTable({
   entries,
   uiLang,
+  selected,
+  onSelectedChange,
   onSaveInline,
   onToggleKeep,
   onAdopt,
@@ -30,12 +37,13 @@ export function TermsTable({
   onDeleteSingle,
   onBulkAdopt,
   onBulkReject,
-  onBulkDelete,
   onAddTerm,
   onOpenImport,
 }: {
   entries: readonly GlossaryEntryView[];
   uiLang: UiLang;
+  selected: ReadonlySet<string>;
+  onSelectedChange: (keys: Set<string>) => void;
   onSaveInline: (entry: GlossaryEntryView, translation: string, keepOriginal: boolean) => Promise<void>;
   onToggleKeep: (entry: GlossaryEntryView, keep: boolean) => Promise<void>;
   onAdopt: (id: number) => Promise<void>;
@@ -43,13 +51,11 @@ export function TermsTable({
   onDeleteSingle: (entry: GlossaryEntryView) => void;
   onBulkAdopt: (ids: number[]) => Promise<void>;
   onBulkReject: (ids: number[]) => Promise<void>;
-  onBulkDelete: (ids: number[]) => void;
   onAddTerm: () => void;
   onOpenImport: () => void;
 }) {
   const en = uiLang === "en";
   const store = useFeedbackStore();
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [editingDisableKeepId, setEditingDisableKeepId] = useState<number | null>(null);
@@ -95,35 +101,23 @@ export function TermsTable({
     void onToggleKeep(entry, nextKeep);
   };
 
-  const toIds = (keys: string[]) => keys.map((k) => Number(k)).filter((n) => Number.isFinite(n) && n > 0);
-
   const bulkActions: BulkAction[] = [
     {
       key: "adopt",
       label: en ? "Adopt" : "采纳",
       onRun: (keys) => {
-        const ids = toIds(keys);
+        const ids = parseSelectedIds(keys);
         if (ids.length === 0) return;
-        void onBulkAdopt(ids).then(() => setSelected(new Set()));
+        void onBulkAdopt(ids).then(() => onSelectedChange(new Set()));
       },
     },
     {
       key: "reject",
       label: en ? "Reject" : "驳回",
       onRun: (keys) => {
-        const ids = toIds(keys);
+        const ids = parseSelectedIds(keys);
         if (ids.length === 0) return;
-        void onBulkReject(ids).then(() => setSelected(new Set()));
-      },
-    },
-    {
-      key: "delete",
-      label: en ? "Delete" : "删除",
-      danger: true,
-      onRun: (keys) => {
-        const ids = toIds(keys);
-        if (ids.length === 0) return;
-        onBulkDelete(ids);
+        void onBulkReject(ids).then(() => onSelectedChange(new Set()));
       },
     },
   ];
@@ -151,7 +145,7 @@ export function TermsTable({
     },
     {
       key: "translation",
-      header: en ? "Translation" : "译为",
+      header: en ? "Translation" : "译文",
       width: "210px",
       priority: "primary",
       render: (e) => {
@@ -291,6 +285,8 @@ export function TermsTable({
     },
   ];
 
+  const filters = useMemo(() => buildTermsFilters(en), [en]);
+
   return (
     <DataTable
       label={en ? "Glossary entries" : "术语表"}
@@ -300,31 +296,26 @@ export function TermsTable({
       pageSize={25}
       selectable
       selected={selected}
-      onSelectedChange={setSelected}
+      onSelectedChange={onSelectedChange}
       bulkActions={bulkActions}
       rowMenu={rowMenu}
       fixedLayout
       wrapClassName="glp-table-wrap"
       rowClassName={(e) => (e.status === "pending" ? "glp-row-pending" : undefined)}
       search={{
-        placeholder: en ? "Search term or translation" : "搜索英文或译名",
+        placeholder: en ? "Search source or translation" : "搜索原词或译文",
         match: (e, needle) =>
           e.en.toLowerCase().includes(needle) ||
           (e.translation || "").toLowerCase().includes(needle),
       }}
-      filters={[
-        { key: "pending", label: en ? "Pending" : "待确认", test: (e) => e.status === "pending" },
-        { key: "keep_original", label: en ? "Keep original" : "保留原文", test: (e) => e.keep_original },
-        { key: "manual", label: en ? "Manual" : "手动", test: (e) => e.source === "manual" },
-        { key: "auto", label: en ? "Auto" : "自动", test: (e) => e.source === "auto" },
-      ]}
+      filters={filters}
       empty={
         <EmptyState
           compact
           title={en ? "No glossary terms yet" : "还没有术语条目"}
           action={
             <div class="glp-empty-actions">
-              <Button size="sm" variant="primary" onClick={onAddTerm}>
+              <Button size="sm" variant="secondary" onClick={onAddTerm}>
                 {en ? "Add term" : "新增术语"}
               </Button>
               <Button size="sm" variant="secondary" onClick={onOpenImport}>
