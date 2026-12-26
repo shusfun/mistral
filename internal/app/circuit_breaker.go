@@ -27,6 +27,8 @@ type RouteHealth struct {
 	Failures           int        `json:"failures,omitempty"`
 	Probing            bool       `json:"probing,omitempty"`
 	LimitCooldownUntil string     `json:"limit_cooldown_until,omitempty"`
+	LastLatencyMs      int64      `json:"last_latency_ms,omitempty"`
+	LastSuccessAt      string     `json:"last_success_at,omitempty"`
 }
 
 type routeBreaker struct {
@@ -37,6 +39,8 @@ type routeBreaker struct {
 	probeUntil      time.Time
 	lastError       string
 	lastErrorDetail string
+	lastLatencyMs   int64
+	lastSuccessAt   time.Time
 }
 
 type breakerRegistry struct {
@@ -190,6 +194,19 @@ func (r *breakerRegistry) allowOrWaitProbe(ctx context.Context, routeID string) 
 }
 
 func (r *breakerRegistry) recordSuccess(routeID string) {
+	r.recordSuccessWithLatency(routeID, 0, false)
+}
+
+func (r *breakerRegistry) recordSuccessLatency(routeID string, latency time.Duration) {
+	r.recordSuccessWithLatency(routeID, latency, true)
+}
+
+func (r *breakerRegistry) recordSuccessWithLatency(routeID string, latency time.Duration, hasLatency bool) {
+	now := r.nowTime()
+	ms := latency.Milliseconds()
+	if ms < 0 {
+		ms = 0
+	}
 	r.mu.Lock()
 	b := r.getLocked(routeID)
 	changed := b.state != "ok" || b.failures != 0 || !b.until.IsZero() || b.probing || !b.probeUntil.IsZero() || b.lastError != "" || b.lastErrorDetail != ""
@@ -200,11 +217,28 @@ func (r *breakerRegistry) recordSuccess(routeID string) {
 	b.probeUntil = time.Time{}
 	b.lastError = ""
 	b.lastErrorDetail = ""
+	if hasLatency {
+		b.lastLatencyMs = ms
+		b.lastSuccessAt = now
+	}
 	r.wakeProbeWaitersLocked(routeID)
 	r.mu.Unlock()
 	if changed {
 		r.notify(true)
 	}
+}
+
+func (r *breakerRegistry) attachLastSuccess(routeID string, h RouteHealth) RouteHealth {
+	r.mu.Lock()
+	b := r.breakers[routeID]
+	if b != nil {
+		h.LastLatencyMs = b.lastLatencyMs
+		if !b.lastSuccessAt.IsZero() {
+			h.LastSuccessAt = b.lastSuccessAt.UTC().Format(time.RFC3339)
+		}
+	}
+	r.mu.Unlock()
+	return h
 }
 
 func (r *breakerRegistry) recordTransient(routeID, errMsg string, retryAfter time.Duration) {
@@ -351,19 +385,26 @@ func (r *breakerRegistry) snapshot(routeID string, enabled bool) RouteHealth {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b := r.breakers[routeID]
-	if b == nil || b.state == "" || b.state == "ok" {
+	if b == nil {
 		return RouteHealth{State: "ok"}
+	}
+	lastSuccessAt := ""
+	if !b.lastSuccessAt.IsZero() {
+		lastSuccessAt = b.lastSuccessAt.UTC().Format(time.RFC3339)
+	}
+	if b.state == "" || b.state == "ok" {
+		return RouteHealth{State: "ok", LastLatencyMs: b.lastLatencyMs, LastSuccessAt: lastSuccessAt}
 	}
 	probing := b.probing && now.Before(b.probeUntil)
 	if b.state == "cooldown" {
 		if !now.Before(b.until) {
 			// Cooldown elapsed; ready for a single half-open probe.
-			return RouteHealth{State: "half_open", LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
+			return RouteHealth{State: "half_open", LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing, LastLatencyMs: b.lastLatencyMs, LastSuccessAt: lastSuccessAt}
 		}
 		u := b.until
-		return RouteHealth{State: "cooldown", Until: &u, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
+		return RouteHealth{State: "cooldown", Until: &u, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing, LastLatencyMs: b.lastLatencyMs, LastSuccessAt: lastSuccessAt}
 	}
-	return RouteHealth{State: b.state, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing}
+	return RouteHealth{State: b.state, LastError: b.lastError, LastErrorDetail: b.lastErrorDetail, Failures: b.failures, Probing: probing, LastLatencyMs: b.lastLatencyMs, LastSuccessAt: lastSuccessAt}
 }
 
 func parseRetryAfter(val string, now time.Time) time.Duration {

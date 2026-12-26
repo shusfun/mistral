@@ -62,6 +62,8 @@ export interface RouteHealth {
   failures?: number;
   probing?: boolean;
   limit_cooldown_until?: string;
+  last_latency_ms?: number;
+  last_success_at?: string;
 }
 
 export interface ChannelsResponse {

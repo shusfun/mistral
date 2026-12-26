@@ -26,6 +26,7 @@ const (
 	liveWindowSeconds      = 60
 	liveWindowMinutes      = 60
 	liveRecentCapacity     = 30
+	statsTerminalFailRoute = "__segment_fail__"
 )
 
 type TranslationWindow struct {
@@ -58,9 +59,11 @@ type LiveSegmentEvent struct {
 	RouteID     string `json:"route_id"`
 	Model       string `json:"model"`
 	SourceKind  string `json:"source_kind"` // cloud|local|cache|cache-template|term|verbatim|deepl
-	DurationMs  int64  `json:"duration_ms"`
-	Fallback    bool   `json:"fallback"`
-	Error       string `json:"error"`
+	DurationMs        int64  `json:"duration_ms"`
+	Fallback          bool   `json:"fallback"`
+	FallbackFromRoute string `json:"fallback_from_route,omitempty"`
+	FallbackFromError string `json:"fallback_from_error,omitempty"`
+	Error             string `json:"error"`
 }
 
 type LiveStoreCache struct {
@@ -282,11 +285,11 @@ func (s *translationStats) window1hSnapshot(now time.Time) TranslationWindow {
 	return win
 }
 
-func (s *translationStats) pushRecentLocked(now time.Time, client statsClient, routeID, model, sourceKind string, durationMs int64, fallback bool, errCode string) {
+func (s *translationStats) pushRecentLocked(now time.Time, client statsClient, routeID, model, sourceKind string, durationMs int64, fallback bool, errCode, fallbackFromRoute, fallbackFromError string) {
 	if durationMs < 0 {
 		durationMs = 0
 	}
-	s.recentSegments[s.recentHead] = LiveSegmentEvent{
+	ev := LiveSegmentEvent{
 		TS:          now.UTC().Format(time.RFC3339Nano),
 		ClientType:  liveClientType(client.Type),
 		ClientLabel: client.ID,
@@ -297,6 +300,11 @@ func (s *translationStats) pushRecentLocked(now time.Time, client statsClient, r
 		Fallback:    fallback,
 		Error:       clipStatField(errCode),
 	}
+	if fallback {
+		ev.FallbackFromRoute = clipStatField(fallbackFromRoute)
+		ev.FallbackFromError = clipStatField(fallbackFromError)
+	}
+	s.recentSegments[s.recentHead] = ev
 	s.recentHead = (s.recentHead + 1) % liveRecentCapacity
 	if s.recentCount < liveRecentCapacity {
 		s.recentCount++
@@ -549,7 +557,11 @@ func (s *translationStats) ensureBucketLocked(now time.Time, client statsClient,
 	if cKey != statsOtherKey {
 		if _, exists := s.combos[key]; !exists {
 			if len(s.combos) >= maxStatCombos {
-				key = statsComboKey{clientKey: statsOtherKey, routeID: statsOtherKey, model: ""}
+				if rID == statsTerminalFailRoute {
+					key = statsComboKey{clientKey: statsOtherKey, routeID: statsTerminalFailRoute, model: ""}
+				} else {
+					key = statsComboKey{clientKey: statsOtherKey, routeID: statsOtherKey, model: ""}
+				}
 				cType = statsOtherKey
 				cID = statsOtherKey
 			} else {
@@ -581,6 +593,10 @@ func (s *translationStats) recordSuccess(now time.Time, client statsClient, rout
 }
 
 func (s *translationStats) recordSuccessN(now time.Time, client statsClient, routeID, model, source string, count int, durationMs int64, fallback bool) {
+	s.recordSuccessWithFallbackN(now, client, routeID, model, source, count, durationMs, fallback, "", "")
+}
+
+func (s *translationStats) recordSuccessWithFallbackN(now time.Time, client statsClient, routeID, model, source string, count int, durationMs int64, fallback bool, fallbackFromRoute, fallbackFromError string) {
 	if count <= 0 {
 		count = 1
 	}
@@ -606,7 +622,7 @@ func (s *translationStats) recordSuccessN(now time.Time, client statsClient, rou
 		wb.fallbacks += n
 	}
 	s.addSegmentOutcomeLocked(now, n, n, 0, 0)
-	s.pushRecentLocked(now, client, routeID, model, sourceKind, durationMs, fallback, "")
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, durationMs, fallback, "", fallbackFromRoute, fallbackFromError)
 	s.mu.Unlock()
 	s.notifyLive()
 }
@@ -615,6 +631,46 @@ func (s *translationStats) recordFailure(now time.Time, client statsClient, rout
 	s.recordFailureN(now, client, routeID, model, errCode, 1)
 }
 
+// recordAttemptFailureN records a single route attempt failure for route-level stats/health only.
+// It does NOT advance segment terminal counters (window_1m, window_1h, since_start, client stats, or recent_segments).
+func (s *translationStats) recordAttemptFailureN(now time.Time, client statsClient, routeID, model, errCode string, count int) {
+	if count <= 0 {
+		count = 1
+	}
+	n := int64(count)
+	s.mu.Lock()
+	_, b := s.ensureBucketLocked(now, client, routeID, model)
+	b.failureCount += n
+	b.errors = addErrorCode(b.errors, errCode, n)
+	s.statsVersion++
+	s.mu.Unlock()
+	s.notifyLive()
+}
+
+// recordTerminalFailureN records a segment's terminal failure (when all routes are exhausted).
+// Attempt-level route failures are expected to have been recorded via recordAttemptFailureN.
+func (s *translationStats) recordTerminalFailureN(now time.Time, client statsClient, routeID, model, errCode string, count int) {
+	if count <= 0 {
+		count = 1
+	}
+	n := int64(count)
+	sourceKind := s.resolveRouteSourceKind(routeID)
+	s.mu.Lock()
+	_, tb := s.ensureBucketLocked(now, client, statsTerminalFailRoute, "")
+	tb.failureCount += n
+	tb.errors = addErrorCode(tb.errors, errCode, n)
+	s.statsVersion++
+	wb := s.secBucketLocked(now)
+	wb.segments += n
+	wb.failures += n
+	s.addSegmentOutcomeLocked(now, n, 0, n, 0)
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, errCode, "", "")
+	s.mu.Unlock()
+	s.notifyLive()
+}
+
+// recordFailureN records a terminal failure for callers without separate per-attempt tracking
+// (e.g., /v1/chat/completions proxy). It updates both the route bucket and terminal segment counters.
 func (s *translationStats) recordFailureN(now time.Time, client statsClient, routeID, model, errCode string, count int) {
 	if count <= 0 {
 		count = 1
@@ -625,12 +681,15 @@ func (s *translationStats) recordFailureN(now time.Time, client statsClient, rou
 	_, b := s.ensureBucketLocked(now, client, routeID, model)
 	b.failureCount += n
 	b.errors = addErrorCode(b.errors, errCode, n)
+	_, tb := s.ensureBucketLocked(now, client, statsTerminalFailRoute, "")
+	tb.failureCount += n
+	tb.errors = addErrorCode(tb.errors, errCode, n)
 	s.statsVersion++
 	wb := s.secBucketLocked(now)
 	wb.segments += n
 	wb.failures += n
 	s.addSegmentOutcomeLocked(now, n, 0, n, 0)
-	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, errCode)
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, errCode, "", "")
 	s.mu.Unlock()
 	s.notifyLive()
 }
@@ -668,7 +727,7 @@ func (s *translationStats) recordCacheHitKind(now time.Time, client statsClient,
 	wb.cacheHits++
 	wb.chars += charCount
 	s.addSegmentOutcomeLocked(now, 1, 0, 0, 1)
-	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, "")
+	s.pushRecentLocked(now, client, routeID, model, sourceKind, 0, false, "", "", "")
 	s.mu.Unlock()
 	s.notifyLive()
 }
@@ -684,7 +743,7 @@ func (s *translationStats) recordTerm(now time.Time, client statsClient, source 
 	wb.segments++
 	wb.chars += charCount
 	s.addSegmentOutcomeLocked(now, 1, 0, 0, 0)
-	s.pushRecentLocked(now, client, "term", "", "term", 0, false, "")
+	s.pushRecentLocked(now, client, "term", "", "term", 0, false, "", "", "")
 	s.mu.Unlock()
 	s.notifyLive()
 }
@@ -712,7 +771,7 @@ func (s *translationStats) recordVerbatim(now time.Time, client statsClient, sou
 	wb.segments++
 	wb.chars += charCount
 	s.addSegmentOutcomeLocked(now, 1, 0, 0, 0)
-	s.pushRecentLocked(now, client, "verbatim", "", "verbatim", 0, false, "")
+	s.pushRecentLocked(now, client, "verbatim", "", "verbatim", 0, false, "", "", "")
 	s.mu.Unlock()
 	s.notifyLive()
 }
@@ -775,7 +834,11 @@ func (s *translationStats) loadFromStore(st *store.Store, now time.Time) {
 		if key.clientKey != statsOtherKey {
 			if _, ok := s.combos[key]; !ok {
 				if len(s.combos) >= maxStatCombos {
-					key = statsComboKey{clientKey: statsOtherKey, routeID: statsOtherKey, model: ""}
+					if key.routeID == statsTerminalFailRoute {
+						key = statsComboKey{clientKey: statsOtherKey, routeID: statsTerminalFailRoute, model: ""}
+					} else {
+						key = statsComboKey{clientKey: statsOtherKey, routeID: statsOtherKey, model: ""}
+					}
 					cType = statsOtherKey
 					cID = statsOtherKey
 				} else {
@@ -1067,8 +1130,14 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 				}
 				aggByClient[k.clientKey] = ca
 			}
+			if k.routeID == statsTerminalFailRoute {
+				ca.total.failureCount += b.failureCount
+				for code, cnt := range b.errors {
+					ca.total.errors = addErrorCode(ca.total.errors, code, cnt)
+				}
+				continue
+			}
 			ca.total.successCount += b.successCount
-			ca.total.failureCount += b.failureCount
 			ca.total.requestCount += b.requestCount
 			ca.total.cacheHits += b.cacheHits
 			ca.total.termKept += b.termKept
@@ -1077,9 +1146,6 @@ func (s *translationStats) query(now time.Time, window string, channelLabels, gr
 			ca.total.fallbackCount += b.fallbackCount
 			ca.total.chars += b.chars
 			mergeHistogram(&ca.total.hist, b.hist)
-			for code, cnt := range b.errors {
-				ca.total.errors = addErrorCode(ca.total.errors, code, cnt)
-			}
 
 			rk := routeAggKey{routeID: k.routeID, model: k.model}
 			rb := ca.routes[rk]
@@ -1362,12 +1428,16 @@ func (a *App) recordStatLookupBatch(r *http.Request, items []store.LookupItem, r
 }
 
 type segmentStatTracker struct {
-	stats       *translationStats
-	client      statsClient
-	source      string
-	count       int
-	started     time.Time
-	priorFailed bool
+	mu               sync.Mutex
+	stats            *translationStats
+	client           statsClient
+	source           string
+	count            int
+	started          time.Time
+	priorFailed      bool
+	firstFailedRoute string
+	firstFailedError string
+	done             bool
 }
 
 func (a *App) newSegmentStat(r *http.Request, source string, count int) *segmentStatTracker {
@@ -1391,7 +1461,17 @@ func (t *segmentStatTracker) ok(routeID, model string) {
 	if t == nil {
 		return
 	}
-	t.stats.recordSuccessN(time.Now(), t.client, routeID, model, t.source, t.count, time.Since(t.started).Milliseconds(), t.priorFailed)
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return
+	}
+	t.done = true
+	fallback := t.priorFailed
+	fromRoute := t.firstFailedRoute
+	fromErr := t.firstFailedError
+	t.mu.Unlock()
+	t.stats.recordSuccessWithFallbackN(time.Now(), t.client, routeID, model, t.source, t.count, time.Since(t.started).Milliseconds(), fallback, fromRoute, fromErr)
 }
 
 func (t *segmentStatTracker) termMissed(routeID, model string, count int) {
@@ -1409,8 +1489,32 @@ func (t *segmentStatTracker) fail(routeID, model string, err error) {
 	if err != nil && strings.TrimSpace(err.Error()) != "" {
 		code = err.Error()
 	}
+	t.mu.Lock()
 	t.priorFailed = true
-	t.stats.recordFailureN(time.Now(), t.client, routeID, model, code, t.count)
+	if t.firstFailedRoute == "" {
+		t.firstFailedRoute = routeID
+		t.firstFailedError = code
+	}
+	t.mu.Unlock()
+	t.stats.recordAttemptFailureN(time.Now(), t.client, routeID, model, code, t.count)
+}
+
+func (t *segmentStatTracker) giveUp(routeID, model string, err error) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return
+	}
+	t.done = true
+	t.mu.Unlock()
+	code := "translation_failed"
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		code = err.Error()
+	}
+	t.stats.recordTerminalFailureN(time.Now(), t.client, routeID, model, code, t.count)
 }
 
 type proxyStatTracker struct {
