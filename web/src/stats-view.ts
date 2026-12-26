@@ -1,5 +1,6 @@
 import { resolveError } from "@shared/design-system/errors";
-import { formatDuration } from "./format";
+import { formatDuration } from "@shared/design-system/format";
+import type { ChannelView } from "./llm-types";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "./types";
 
 // 与 web/src/components/PairingDialog.tsx:16-18 的 clientTypeLabel 保持一致，避免纯逻辑模块引入 JSX。
@@ -22,7 +23,7 @@ export function formatStatsClientName(
       }
       return pairedClientTypeLabel(client.client_type, en);
     case "manager":
-      return en ? "Workbench" : "管理台工作台";
+      return en ? "Manager" : "管理台";
     case "api":
       return en ? "OpenAI-compatible API" : "OpenAI 兼容 API";
     case "glossary_curate":
@@ -34,10 +35,28 @@ export function formatStatsClientName(
   }
 }
 
+const BUILTIN_STATS_ROUTE_IDS = new Set([
+  "local",
+  "cache",
+  "cache-template",
+  "term",
+  "verbatim",
+  "other",
+]);
+
+export function isDeletedStatsRoute(
+  routeId: string,
+  channels?: readonly Pick<ChannelView, "id" | "label">[],
+): boolean {
+  if (!channels || !routeId || BUILTIN_STATS_ROUTE_IDS.has(routeId)) return false;
+  return !channels.some((c) => c.id === routeId && Boolean(c.label?.trim()));
+}
+
 export function formatStatsRouteName(
   routeId: string,
   routeLabel: string | undefined,
   en: boolean,
+  channels?: readonly Pick<ChannelView, "id" | "label">[],
 ): string {
   switch (routeId) {
     case "local":
@@ -52,8 +71,15 @@ export function formatStatsRouteName(
       return en ? "Code kept" : "代码块原样";
     case "other":
       return en ? "Other" : "其他";
-    default:
+    default: {
+      if (channels !== undefined) {
+        const matched = channels.find((c) => c.id === routeId);
+        if (matched?.label?.trim()) return matched.label.trim();
+        if (!routeId) return en ? "Unknown" : "未知";
+        return en ? "Deleted channel" : "已删除的渠道";
+      }
       return (routeLabel || "").trim() || routeId || (en ? "Unknown" : "未知");
+    }
   }
 }
 
@@ -68,6 +94,32 @@ export function formatStatsRate(rate: number | null | undefined, en: boolean): s
 
 export function formatStatsDuration(ms: number | null | undefined): string {
   return formatDuration(ms);
+}
+
+/** 翻译统计耗时：请求数为 0 或 p50 为 0/空/非有限值时显示「—」。 */
+export function formatStatsLatency(
+  row: { request_count?: number; p50_ms?: number | null },
+  lang: "zh-CN" | "en",
+): string {
+  if (row.request_count === 0) return "—";
+  if (typeof row.p50_ms !== "number" || !Number.isFinite(row.p50_ms) || row.p50_ms <= 0) {
+    return "—";
+  }
+  return formatDuration(row.p50_ms, lang);
+}
+
+/** 翻译统计一般/较慢耗时对：无有效 p50 或请求数为 0 时显示「—」。 */
+export function formatStatsLatencyPair(
+  row: { request_count?: number; p50_ms?: number | null; p95_ms?: number | null },
+  lang: "zh-CN" | "en",
+): string {
+  const p50 = formatStatsLatency(row, lang);
+  if (p50 === "—") return "—";
+  const p95 =
+    typeof row.p95_ms === "number" && Number.isFinite(row.p95_ms) && row.p95_ms > 0
+      ? formatDuration(row.p95_ms, lang)
+      : "—";
+  return `${p50} / ${p95}`;
 }
 
 export function formatStatsEmptyMessage(window: StatsWindow, en: boolean): string {

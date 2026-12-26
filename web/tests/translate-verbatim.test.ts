@@ -1,10 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  computeSegmentPlan,
-  evaluateTranslateInput,
-  type StreamSegmentItem,
-} from "../src/translate-input";
+import { evaluateTranslateInput } from "../src/translate-input";
+import { computeSegmentPlan, type StreamSegmentItem } from "../src/translate-stream";
 
 test("evaluateTranslateInput 将围栏代码块排除出段数与字数上限统计", () => {
   const limits = { max_segments: 2, max_segment_chars: 30, max_total_chars: 40 };

@@ -1,22 +1,25 @@
 import type { ComponentChildren } from "preact";
 import {
-  Badge,
   Button,
-  IconCheck,
   IconChevronRight,
+  IconClose,
   IconRefresh,
-  IconSquare,
   normalizeUiLang,
   resolveError,
 } from "@shared/design-system";
 import {
   formatOperationCompletedText,
   formatOperationProgress,
-  formatOperationState,
+  formatOperationStatusLabel,
   formatOperationStep,
+  getOperationActionLabels,
   isGlossaryCurateSkippedStep,
+  isQueuedOperation,
+  operationStatusState,
 } from "../operation-labels";
+import { StatusText } from "../ui/status-text";
 import type { OperationItem } from "../types";
+import "./operation-progress/operation-progress.css";
 
 export interface OperationProgressProps {
   op?: OperationItem;
@@ -60,7 +63,10 @@ export function OperationProgress({
   );
   const en = uiLang === "en";
   const info = formatOperationProgress(op, uiLang);
-  const stateLabel = formatOperationState(op.state, uiLang);
+  const statusState = operationStatusState(op);
+  const stateLabel = formatOperationStatusLabel(op, uiLang);
+  const actions = getOperationActionLabels(uiLang);
+  const queued = isQueuedOperation(op);
 
   const rootClass = [
     "op-progress",
@@ -72,42 +78,89 @@ export function OperationProgress({
   if (op.state === "running") {
     const barWidth =
       info.percent !== null ? Math.max(2, Math.min(100, info.percent)) : 0;
-    const summaryText = info.progressText
-      ? `${info.stepLabel} · ${info.progressText}`
-      : info.stepLabel;
+    const summaryText = queued
+      ? info.stepLabel
+      : info.progressText
+        ? `${info.stepLabel} · ${info.progressText}`
+        : info.stepLabel;
+    const barClass = [
+      "mg-progress-fill",
+      queued ? "queued" : info.indeterminate ? "indeterminate" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const valueText = queued
+      ? en
+        ? "Queued"
+        : "排队中"
+      : info.indeterminate
+        ? info.unknownHint || (en ? "Progress unknown" : "进度未知")
+        : info.progressText
+          ? `${info.progressText} (${info.percentLabel})`
+          : info.percentLabel || `${barWidth}%`;
 
     return (
-      <div class={rootClass} data-state="running" role="status" aria-live="polite">
+      <div
+        class={rootClass}
+        data-state={queued ? "queued" : "running"}
+        role="status"
+        aria-live="polite"
+      >
         <div class="op-progress-head">
           <div class="op-progress-main">
             {!hideHeader ? (
               <div class="op-progress-title-row">
                 <strong>{kindLabel}</strong>
-                <Badge tone="info">{stateLabel}</Badge>
+                <StatusText state={statusState} label={stateLabel} lang={uiLang} />
               </div>
             ) : null}
-            <div class="op-progress-meta">
-              <span>{summaryText}</span>
-              {op.detail ? <span class="op-progress-detail">· {op.detail}</span> : null}
-            </div>
+            {summaryText || op.detail || info.unknownHint ? (
+              <div class="op-progress-meta">
+                {summaryText ? <span>{summaryText}</span> : null}
+                {op.detail ? (
+                  <span class="op-progress-detail">
+                    {summaryText ? "· " : ""}
+                    {op.detail}
+                  </span>
+                ) : null}
+                {info.unknownHint ? (
+                  <span class="op-progress-unknown-hint">
+                    {summaryText || op.detail ? "· " : ""}
+                    {info.unknownHint}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           {onCancel ? (
             <Button
               size="sm"
               variant="ghost"
-              icon={<IconSquare size={12} />}
+              icon={<IconClose size={13} />}
               busy={busyCancel}
               onClick={onCancel}
             >
-              {cancelLabel || (en ? "Cancel" : "取消")}
+              {cancelLabel || actions.cancel}
             </Button>
           ) : null}
         </div>
-        <div class="mg-progress-track">
+        <div class="op-progress-bar-row">
           <div
-            class={`mg-progress-fill${info.indeterminate ? " indeterminate" : ""}`}
-            style={!info.indeterminate ? { width: `${barWidth}%` } : undefined}
-          />
+            class="mg-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={info.indeterminate ? undefined : barWidth}
+            aria-valuetext={valueText}
+          >
+            <div
+              class={barClass}
+              style={!info.indeterminate ? { width: `${barWidth}%` } : undefined}
+            />
+          </div>
+          {info.percentLabel ? (
+            <span class="op-progress-percent">{info.percentLabel}</span>
+          ) : null}
         </div>
       </div>
     );
@@ -126,11 +179,11 @@ export function OperationProgress({
             {!hideHeader ? (
               <div class="op-progress-title-row">
                 <strong>{kindLabel}</strong>
-                <Badge tone="warning">{stateLabel}</Badge>
+                <StatusText state={statusState} label={stateLabel} lang={uiLang} />
               </div>
             ) : null}
             <div class="op-progress-meta">
-              <span>
+              <span class="op-progress-info-note">
                 {info.stepLabel ||
                   (en
                     ? "Ready to restart to finish applying."
@@ -141,7 +194,7 @@ export function OperationProgress({
           </div>
           {onRestart ? (
             <Button size="sm" variant="primary" onClick={onRestart}>
-              {restartLabel || (en ? "Restart now" : "立即重启")}
+              {restartLabel || actions.restart}
             </Button>
           ) : null}
         </div>
@@ -159,8 +212,7 @@ export function OperationProgress({
         <div class={rootClass} data-state="skipped" role="status">
           <div class="op-progress-head">
             <div class="op-progress-skip-line">
-              <span class="op-progress-skip-dot" aria-hidden="true" />
-              <span>{line}</span>
+              <StatusText state="off" label={line} lang={uiLang} />
             </div>
           </div>
         </div>
@@ -174,8 +226,7 @@ export function OperationProgress({
       <div class={rootClass} data-state="success" role="status">
         <div class="op-progress-head">
           <div class="op-progress-success-line">
-            <IconCheck size={14} class="op-progress-ok-icon" />
-            <span>{line}</span>
+            <StatusText state={statusState} label={line} lang={uiLang} />
           </div>
         </div>
       </div>
@@ -190,7 +241,7 @@ export function OperationProgress({
             {!hideHeader ? (
               <div class="op-progress-title-row">
                 <strong>{kindLabel}</strong>
-                <Badge tone="neutral">{stateLabel}</Badge>
+                <StatusText state={statusState} label={stateLabel} lang={uiLang} />
               </div>
             ) : null}
             <div class="op-progress-meta">
@@ -204,11 +255,12 @@ export function OperationProgress({
           {onRetry ? (
             <Button
               size="sm"
+              variant="secondary"
               icon={<IconRefresh size={13} />}
               busy={busyRetry}
               onClick={onRetry}
             >
-              {retryLabel || (en ? "Retry" : "重试")}
+              {retryLabel || actions.retry}
             </Button>
           ) : null}
         </div>
@@ -248,9 +300,7 @@ export function OperationProgress({
           {!hideHeader ? (
             <div class="op-progress-title-row">
               <strong>{kindLabel}</strong>
-              <Badge tone={isInterrupted ? "warning" : "error"}>
-                {stateLabel}
-              </Badge>
+              <StatusText state={statusState} label={stateLabel} lang={uiLang} />
             </div>
           ) : null}
           <div class="op-progress-error-text">{errorMessage}</div>
@@ -260,12 +310,12 @@ export function OperationProgress({
         ) : onRetry ? (
           <Button
             size="sm"
-            variant={isInterrupted ? "secondary" : "primary"}
+            variant="secondary"
             icon={<IconRefresh size={13} />}
             busy={busyRetry}
             onClick={onRetry}
           >
-            {retryLabel || (en ? "Retry" : "重试")}
+            {retryLabel || actions.retry}
           </Button>
         ) : null}
       </div>

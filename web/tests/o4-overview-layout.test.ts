@@ -252,7 +252,7 @@ test("O4: 实时标签不带 stats_version 数字，旧术语全部替换为新�
 
   assert.equal(formatRecentClientLabel({ client_type: "t3pt", client_label: "" }, false), "T3 PowerTools");
   assert.equal(formatRecentClientLabel({ client_type: "extension", client_label: "extension" }, false), "轻译扩展");
-  assert.equal(formatRecentClientLabel({ client_type: "manager", client_label: "" }, true), "Workbench");
+  assert.equal(formatRecentClientLabel({ client_type: "manager", client_label: "" }, true), "Manager");
   assert.equal(formatRecentClientLabel({ client_type: "extension", client_label: "Chrome" }, false), "Chrome");
 
   assert.deepEqual(formatRouteRepairTarget("ch_c", true), { route: "channels", subPath: "edit:ch_c" });
@@ -263,6 +263,14 @@ test("O4: 实时标签不带 stats_version 数字，旧术语全部替换为新�
   const root = resolve(import.meta.dirname, "..");
   const files = [
     "src/pages/OverviewPage.tsx",
+    "src/pages/overview/HeroSection.tsx",
+    "src/pages/overview/MetricsStrip.tsx",
+    "src/pages/overview/ChannelHealthSection.tsx",
+    "src/pages/overview/RecentActivitySection.tsx",
+    "src/pages/overview/hero-model.ts",
+    "src/pages/overview/metrics-model.ts",
+    "src/pages/overview/recent-model.ts",
+    "src/pages/overview/overview.css",
     "src/components/StatsCard.tsx",
     "src/overview-view.ts",
     "src/stats-view.ts",
@@ -285,5 +293,31 @@ test("O4: 实时标签不带 stats_version 数字，旧术语全部替换为新�
       assert.equal(content.includes(word), false, `${rel} 不应包含旧词「${word}」`);
     }
     assert.doesNotMatch(content, /v\$\{[^}]*stats_version|v\$\{[^}]*effectiveVersion|v\$\{[^}]*statsVersion/, `${rel} 不应渲染 stats_version 版本号`);
+  }
+
+  const overviewOnlyFiles = [
+    "src/pages/OverviewPage.tsx",
+    "src/pages/overview/HeroSection.tsx",
+    "src/pages/overview/MetricsStrip.tsx",
+    "src/pages/overview/ChannelHealthSection.tsx",
+    "src/pages/overview/RecentActivitySection.tsx",
+    "src/pages/overview/hero-model.ts",
+    "src/pages/overview/metrics-model.ts",
+    "src/pages/overview/recent-model.ts",
+    "src/pages/overview/overview.css",
+    "src/components/StatsCard.tsx",
+  ];
+  const overviewBanned = [
+    { label: "p50", re: /\bp50\b(?!_ms)/i },
+    { label: "1m", re: /(?<![A-Za-z0-9_])1m(?![A-Za-z0-9_])/ },
+    { label: "半开", re: /半开/ },
+    { label: "工作台", re: /工作台/ },
+    { label: "store_cache", re: /\bstore_cache\b/ },
+  ];
+  for (const rel of overviewOnlyFiles) {
+    const content = readFileSync(resolve(root, rel), "utf8");
+    for (const rule of overviewBanned) {
+      assert.equal(rule.re.test(content), false, `${rel} 不应包含禁用词「${rule.label}」`);
+    }
   }
 });

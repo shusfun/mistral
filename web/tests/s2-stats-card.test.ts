@@ -17,7 +17,7 @@ test("s2 stats: client and route display names align with PairingDialog", () => 
   assert.equal(formatStatsClientName({ client_type: "t3_powertools", client_id: "abc", display_name: "" }, false), "T3 PowerTools");
   assert.equal(formatStatsClientName({ client_type: "browser_extension", client_id: "ext1", display_name: "" }, false), "浏览器扩展");
   assert.equal(formatStatsClientName({ client_type: "browser_extension", client_id: "ext1", display_name: "" }, true), "Browser extension");
-  assert.equal(formatStatsClientName({ client_type: "manager", client_id: "manager", display_name: "" }, false), "管理台工作台");
+  assert.equal(formatStatsClientName({ client_type: "manager", client_id: "manager", display_name: "" }, false), "管理台");
   assert.equal(formatStatsClientName({ client_type: "api", client_id: "api", display_name: "" }, false), "OpenAI 兼容 API");
   assert.equal(formatStatsClientName({ client_type: "other", client_id: "other", display_name: "" }, false), "其他客户端");
   assert.equal(formatStatsClientName({ client_type: "unknown", client_id: "x", display_name: "" }, false), "未知客户端");

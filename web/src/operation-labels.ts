@@ -1,4 +1,6 @@
-import { formatBytes, normalizeUiLang } from "@shared/design-system/errors";
+import { normalizeUiLang } from "@shared/design-system/errors";
+import { formatBytes } from "@shared/design-system/format";
+import type { StatusState } from "./ui/status-text";
 import type { OperationItem } from "./types";
 import { formatVersionLabel } from "./update-check";
 
@@ -79,6 +81,7 @@ export function isGlossaryCurateSkippedStep(step?: string | null): boolean {
 }
 
 export const OPERATION_STATE_LABELS: Record<string, OperationLabelPair> = {
+  queued: { zh: "排队中", en: "Queued" },
   running: { zh: "进行中", en: "Running" },
   pending_restart: { zh: "待重启生效", en: "Pending restart" },
   success: { zh: "已完成", en: "Completed" },
@@ -86,6 +89,68 @@ export const OPERATION_STATE_LABELS: Record<string, OperationLabelPair> = {
   cancelled: { zh: "已取消", en: "Cancelled" },
   interrupted: { zh: "已中断", en: "Interrupted" },
 };
+
+export interface OperationActionLabels {
+  cancel: string;
+  retry: string;
+  restart: string;
+}
+
+export function getOperationActionLabels(
+  lang?: string | null,
+): OperationActionLabels {
+  const en = normalizeUiLang(lang) === "en";
+  return en
+    ? { cancel: "Cancel", retry: "Retry", restart: "Restart now" }
+    : { cancel: "取消", retry: "重试", restart: "立即重启" };
+}
+
+/** 后端没有独立的 queued state，约定 running + step === "queued" 表示排队中。 */
+export function isQueuedOperation(
+  op: Pick<OperationItem, "state" | "step">,
+): boolean {
+  return op.state === "running" && (op.step || "").trim() === "queued";
+}
+
+export function operationStatusState(
+  op: Pick<OperationItem, "state" | "step">,
+): StatusState {
+  if (isQueuedOperation(op)) return "queued";
+  switch (op.state) {
+    case "running":
+      return "active";
+    case "pending_restart":
+      return "active";
+    case "success":
+      return "ok";
+    case "failed":
+      return "fault";
+    case "cancelled":
+      return "off";
+    case "interrupted":
+      return "attention";
+    default:
+      return "unknown";
+  }
+}
+
+export function formatOperationStatusLabel(
+  op: Pick<OperationItem, "state" | "step">,
+  lang?: string | null,
+): string {
+  if (isQueuedOperation(op)) {
+    return normalizeUiLang(lang) === "en" ? "Queued" : "排队中";
+  }
+  return formatOperationState(op.state, lang);
+}
+
+export function isIndeterminate(
+  op: Pick<OperationItem, "state" | "step" | "total">,
+): boolean {
+  if (op.state !== "running") return false;
+  if (isQueuedOperation(op)) return true;
+  return !(Number.isFinite(op.total) && op.total > 0);
+}
 
 export function formatOperationKind(
   kind?: string | null,
@@ -191,6 +256,8 @@ export interface OperationProgressInfo {
   stepLabel: string;
   progressText: string;
   percent: number | null;
+  percentLabel: string;
+  unknownHint: string;
   indeterminate: boolean;
   isFileCount: boolean;
 }
@@ -204,19 +271,35 @@ export function formatOperationProgress(
   const isFileCount = op.kind === "import" || op.step === "importing";
   const isBatchCount = op.kind === "glossary_curate";
   const stepLabel = formatOperationStep(op.step, uiLang);
+  const unknownText = en ? "Progress unknown" : "进度未知";
+
+  if (isQueuedOperation(op)) {
+    return {
+      stepLabel: en ? "Waiting for other tasks" : "等待其它任务完成",
+      progressText: "",
+      percent: null,
+      percentLabel: "",
+      unknownHint: "",
+      indeterminate: true,
+      isFileCount,
+    };
+  }
 
   const safeProgress = Number.isFinite(op.progress) && op.progress > 0 ? op.progress : 0;
   const safeTotal = Number.isFinite(op.total) && op.total > 0 ? op.total : 0;
 
   if (safeTotal > 0) {
     const percent = Math.min(100, Math.round((safeProgress / safeTotal) * 100));
+    const percentLabel = `${percent}%`;
     if (isBatchCount) {
       return {
         stepLabel,
         progressText: en
-          ? `${safeProgress} / ${safeTotal} batch(es) (${percent}%)`
-          : `${safeProgress} / ${safeTotal} 批（${percent}%）`,
+          ? `${safeProgress} / ${safeTotal} batch(es)`
+          : `${safeProgress} / ${safeTotal} 批`,
         percent,
+        percentLabel,
+        unknownHint: "",
         indeterminate: false,
         isFileCount: false,
       };
@@ -225,17 +308,21 @@ export function formatOperationProgress(
       return {
         stepLabel,
         progressText: en
-          ? `${safeProgress} / ${safeTotal} file(s) (${percent}%)`
-          : `${safeProgress} / ${safeTotal} 个文件（${percent}%）`,
+          ? `${safeProgress} / ${safeTotal} file(s)`
+          : `${safeProgress} / ${safeTotal} 个文件`,
         percent,
+        percentLabel,
+        unknownHint: "",
         indeterminate: false,
         isFileCount: true,
       };
     }
     return {
       stepLabel,
-      progressText: `${formatBytes(safeProgress, uiLang)} / ${formatBytes(safeTotal, uiLang)}（${percent}%）`,
+      progressText: `${formatBytes(safeProgress, uiLang)} / ${formatBytes(safeTotal, uiLang)}`,
       percent,
+      percentLabel,
+      unknownHint: "",
       indeterminate: false,
       isFileCount: false,
     };
@@ -254,16 +341,21 @@ export function formatOperationProgress(
             : `${safeProgress} 个文件`
           : formatBytes(safeProgress, uiLang),
       percent: null,
+      percentLabel: "",
+      unknownHint: unknownText,
       indeterminate: true,
       isFileCount,
     };
   }
 
+  const indeterminate = isIndeterminate(op);
   return {
     stepLabel,
     progressText: "",
     percent: null,
-    indeterminate: op.state === "running",
+    percentLabel: "",
+    unknownHint: indeterminate ? unknownText : "",
+    indeterminate,
     isFileCount,
   };
 }

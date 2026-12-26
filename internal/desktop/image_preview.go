@@ -31,13 +31,30 @@ type imagePreviewOverlay struct {
 }
 
 type imagePreviewSnapshot struct {
-	Src      string                `json:"src"`
-	Overlays []imagePreviewOverlay `json:"overlays"`
-	View     string                `json:"view"`
-	Theme    string                `json:"theme"`
-	Lang     string                `json:"lang"`
-	Revision uint64                `json:"revision"`
-	Trace    string                `json:"trace"`
+	Src        string                `json:"src"`
+	Overlays   []imagePreviewOverlay `json:"overlays"`
+	View       string                `json:"view"`
+	Theme      string                `json:"theme"`
+	Lang       string                `json:"lang"`
+	SourceLang string                `json:"source_lang,omitempty"`
+	TargetLang string                `json:"target_lang,omitempty"`
+	Revision   uint64                `json:"revision"`
+	Trace      string                `json:"trace"`
+}
+
+func sanitizePreviewLang(value string) string {
+	if len(value) == 0 || len(value) > 16 {
+		return ""
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '-' {
+			return ""
+		}
+	}
+	return value
 }
 
 type imagePreviewState struct {
@@ -90,6 +107,8 @@ func parseImagePreview(value string) (*imagePreviewSnapshot, error) {
 	if snapshot.Theme != "light" && snapshot.Theme != "dark" {
 		snapshot.Theme = "system"
 	}
+	snapshot.SourceLang = sanitizePreviewLang(snapshot.SourceLang)
+	snapshot.TargetLang = sanitizePreviewLang(snapshot.TargetLang)
 	return snapshot, nil
 }
 
