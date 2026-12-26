@@ -477,6 +477,7 @@ export function TranslatePage({
 
       <ImageTranslatePane
         hidden={mode !== "image"}
+        onNavigate={onNavigate}
         uiLang={uiLang}
         en={en}
         ocr={data.ocr}

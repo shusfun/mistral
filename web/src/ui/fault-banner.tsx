@@ -32,18 +32,29 @@ function BannerIcon({ tone }: { tone: "fault" | "attention" }) {
   );
 }
 
+export interface FaultBannerAction {
+  label: string;
+  onClick: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+}
+
+/** 故障条：`action` 单个直达按钮；`actions` 多个（文案同时提到重试/日志/设置时用，见 fault-actions.ts）。 */
 export function FaultBanner({
   reason,
   impact,
   action,
+  actions,
   tone = "fault",
 }: {
   reason: ComponentChildren;
   impact?: ComponentChildren;
-  action?: { label: string; onClick: () => void; busy?: boolean; disabled?: boolean };
+  action?: FaultBannerAction;
+  actions?: readonly FaultBannerAction[];
   tone?: "fault" | "attention";
   lang?: string | null;
 }): JSX.Element {
+  const list = actions && actions.length > 0 ? actions : action ? [action] : [];
   return (
     <div
       class="ui-fault-banner"
@@ -55,18 +66,19 @@ export function FaultBanner({
         <strong class="ui-fault-banner-reason">{reason}</strong>
         {impact ? <span class="ui-fault-banner-impact">{impact}</span> : null}
       </div>
-      {action ? (
+      {list.map((a) => (
         <Button
+          key={a.label}
           variant="secondary"
           size="sm"
           class="ui-fault-banner-action"
-          busy={action.busy}
-          disabled={action.disabled}
-          onClick={action.onClick}
+          busy={a.busy}
+          disabled={a.disabled}
+          onClick={a.onClick}
         >
-          {action.label}
+          {a.label}
         </Button>
-      ) : null}
+      ))}
     </div>
   );
 }
