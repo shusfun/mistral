@@ -373,7 +373,7 @@ test("v029 #9: formatConcurrencyLine 显示并发降档倒计时且停用/DeepL 
     { enabled: true, kind: "llm", now },
   );
   assert.match(line, /并发降档/);
-  assert.match(line, /15s/);
+  assert.match(line, /15 秒/);
 
   assert.equal(
     channelStatusMod.formatConcurrencyLine({ concurrency_limit: 8, active: 0, waiting: 0 }, false, {

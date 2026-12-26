@@ -63,3 +63,26 @@ test("WH 回修：渠道序号未参与路由时为「—」", () => {
   assert.equal(m.orderLabels.a, "1");
   assert.equal(m.orderLabels.b, "—");
 });
+
+test("WH 审核 A 回修：图标侧栏有渠道告警时只留一个状态点", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const root = resolve(import.meta.dirname, "..");
+  const css = readFileSync(resolve(root, "src/ui/shell.css"), "utf8");
+  assert.match(css, /\.mg-sidebar\[data-rail="true"\]\[data-route-alert\] \.mg-sidebar-head \.ui-status\s*\{\s*display:\s*none;/);
+  const tsx = readFileSync(resolve(root, "src/app/AppSidebar.tsx"), "utf8");
+  assert.match(tsx, /data-route-alert=\{routeAlert \? routeAlert\.tone : undefined\}/);
+});
+
+test("WH 审核 A 回修：渠道冷却倒计时中文写「N 秒」", async () => {
+  const { deriveChannelStatus } = await import("../src/pages/channels/channel-route");
+  const now = Date.parse("2026-12-27T00:00:00Z");
+  const s = deriveChannelStatus({
+    channel: ch("a", true),
+    inRoute: true,
+    health: { state: "cooldown", until: new Date(now + 29_000).toISOString() } as never,
+    now,
+    en: false,
+  });
+  assert.equal(s.text, "冷却中 29 秒");
+});

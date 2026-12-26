@@ -139,7 +139,11 @@ export function AppSidebar({
           : null;
 
   return (
-    <aside class="mg-sidebar" data-rail={isRail ? "true" : undefined}>
+    <aside
+      class="mg-sidebar"
+      data-rail={isRail ? "true" : undefined}
+      data-route-alert={routeAlert ? routeAlert.tone : undefined}
+    >
       <div class="mg-sidebar-head">
         <Brand />
         <StatusDot
@@ -154,8 +158,8 @@ export function AppSidebar({
           variant="ghost"
           class="mg-sidebar-degradation"
           data-tone={routeAlert.tone}
-          title={routeAlert.label}
-          aria-label={routeAlert.label}
+          title={`${statusText} · ${routeAlert.label}`}
+          aria-label={`${statusText} · ${routeAlert.label}`}
           onClick={() => onNavigate("channels")}
         >
           <span class="mg-sidebar-degradation-dot" aria-hidden="true" />

@@ -126,6 +126,11 @@ button.ghost.mg-sidebar-degradation[data-tone="fault"]:hover:not(:disabled) {
   display: none;
 }
 
+/* 图标侧栏只留一个状态点：有渠道告警时由告警点代替连接点，悬停提示同时写两种状态。 */
+.mg-sidebar[data-rail="true"][data-route-alert] .mg-sidebar-head .ui-status {
+  display: none;
+}
+
 .mg-nav {
   display: flex;
   flex-direction: column;
@@ -353,6 +358,10 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
   .mg-sidebar-head .mistral-brand > span,
   .mg-sidebar-head .ui-status-text,
   .mg-sidebar-degradation-text {
+    display: none;
+  }
+
+  .mg-sidebar[data-route-alert] .mg-sidebar-head .ui-status {
     display: none;
   }
 
