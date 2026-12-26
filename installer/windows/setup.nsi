@@ -48,6 +48,8 @@ Function Launch
 FunctionEnd
 !define ENV_HWND_BROADCAST 0xffff
 !define ENV_WM_SETTINGCHANGE 0x001A
+; ReadRegStr silently truncates values at NSIS_MAX_STRLEN; never write back a PATH that may have been truncated.
+!define /math PATH_SAFE_MAX ${NSIS_MAX_STRLEN} - 1
 
 Function _TrimTrailingBackslash
   Push $1
@@ -83,6 +85,12 @@ Function AddToUserPath
   Goto _atup_exit
 
   _atup_check:
+  StrLen $4 "$1"
+  IntCmp $4 ${PATH_SAFE_MAX} _atup_toolong 0 _atup_toolong
+  StrLen $5 "$9"
+  IntOp $4 $4 + $5
+  IntOp $4 $4 + 1
+  IntCmp $4 ${PATH_SAFE_MAX} _atup_toolong 0 _atup_toolong
   StrCpy $8 0
   StrCpy $2 "$1"
   _atup_scan_loop:
@@ -119,6 +127,9 @@ Function AddToUserPath
   WriteRegExpandStr HKCU "Environment" "Path" "$1"
   SendMessage ${ENV_HWND_BROADCAST} ${ENV_WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
+  Goto _atup_exit
+  _atup_toolong:
+  DetailPrint "PATH is too long to update safely; add $9 to PATH manually to use mistralctl."
   _atup_exit:
   Pop $9
   Pop $8
@@ -200,6 +211,8 @@ Function un.RemoveFromUserPath
 
   ReadRegStr $1 HKCU "Environment" "Path"
   StrCmp $1 "" _rfup_exit
+  StrLen $4 "$1"
+  IntCmp $4 ${PATH_SAFE_MAX} _rfup_toolong 0 _rfup_toolong
 
   StrCpy $7 ""
   StrCpy $8 0
@@ -244,6 +257,9 @@ Function un.RemoveFromUserPath
   WriteRegExpandStr HKCU "Environment" "Path" "$7"
   SendMessage ${ENV_HWND_BROADCAST} ${ENV_WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
+  Goto _rfup_exit
+  _rfup_toolong:
+  DetailPrint "PATH is too long to update safely; remove $9 from PATH manually."
   _rfup_exit:
   Pop $9
   Pop $8

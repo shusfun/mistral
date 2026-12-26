@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	authDBFileName      = "auth.db"
-	instanceLockName    = "instance.lock"
+	authDBFileName         = "auth.db"
+	instanceLockName       = "instance.lock"
 	defaultIdleDaysOffline = 90
 )
 
