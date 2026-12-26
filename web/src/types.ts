@@ -115,8 +115,8 @@ export interface DeploymentView {
   idle_minutes: number;
   tuning: Tuning;
   fingerprint: string;
-  port?: number;
   status: RuntimeState;
+  /** 实例监听端口；仅运行中有值（引擎端口动态分配），缺失界面显示「—」。 */
   port?: number;
 }
 
@@ -215,6 +215,8 @@ export interface UsageSummaryView {
 }
 
 export interface TranslationStoreStatus {
+  /** 插件模式下翻译库尚未打开时后端只返回 {state:"not_opened"}，其余字段缺失。 */
+  state?: "not_opened";
   revisions: number;
   packs: number;
   pack_entries: number;

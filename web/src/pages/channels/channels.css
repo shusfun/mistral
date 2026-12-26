@@ -4,12 +4,6 @@
   margin-bottom: var(--space-3);
 }
 
-.ch-fault-wrap[data-retrying] .ui-fault-banner-action {
-  opacity: 0.6;
-  pointer-events: none;
-  cursor: default;
-}
-
 .ch-list-head {
   display: grid;
   grid-template-columns: 28px 24px minmax(0, 1.45fr) minmax(0, 1.1fr) minmax(0, 1.05fr) 128px 136px;

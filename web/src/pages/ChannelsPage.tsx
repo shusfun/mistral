@@ -105,7 +105,7 @@ export function ChannelsPage({
       />
 
       {ctrl.faultBanner ? (
-        <div class="ch-fault-wrap" data-retrying={faultChannelRetrying ? "" : undefined}>
+        <div class="ch-fault-wrap">
           <FaultBanner
             tone={ctrl.faultBanner.tone}
             reason={ctrl.faultBanner.reason}
@@ -118,6 +118,7 @@ export function ChannelsPage({
                         ? "Retrying…"
                         : "重试中…"
                       : ctrl.faultBanner.actionLabel,
+                    busy: faultChannelRetrying,
                     onClick: () => {
                       if (!faultChannelRetrying) void ctrl.runTest(faultChannel);
                     },

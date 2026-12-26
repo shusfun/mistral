@@ -8,6 +8,7 @@ import {
   resolveError,
 } from "@shared/design-system";
 import {
+  formatOcrFailureMessage,
   formatOperationCompletedText,
   formatOperationProgress,
   formatOperationStatusLabel,
@@ -270,7 +271,12 @@ export function OperationProgress({
 
   // failed | interrupted
   const isInterrupted = op.state === "interrupted";
-  const resolved = op.error ? resolveError(op.error, uiLang) : null;
+  // OCR 失败不能套用运行时的「改用 CPU」建议，走 OCR 专用文案。
+  const resolved = op.error
+    ? op.kind === "ocr_install"
+      ? { ...resolveError(op.error, uiLang), message: formatOcrFailureMessage(op.error, uiLang) }
+      : resolveError(op.error, uiLang)
+    : null;
   const errorMessage = resolved
     ? resolved.message
     : isInterrupted

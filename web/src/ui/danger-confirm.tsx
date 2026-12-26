@@ -71,12 +71,12 @@ export function DangerConfirm({
     }
   } else if (confirmName) {
     subjectText = en
-      ? `This will remove all data for "${confirmName}".`
-      : `将移除「${confirmName}」的全部数据。`;
+      ? `This will delete all data for "${confirmName}".`
+      : `将删除「${confirmName}」的全部数据。`;
   } else {
     subjectText = en
-      ? "This will remove all data in this scope."
-      : "将移除此范围内的全部数据。";
+      ? "This will delete all data in this scope."
+      : "将删除此范围内的全部数据。";
   }
 
   const footprintText = footprint
