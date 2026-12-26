@@ -12,9 +12,14 @@ import {
 import { FaultBanner } from "../../ui/fault-banner";
 import { parseGlossaryImportFile } from "./glossary-page-view";
 
-const CSV_EXAMPLE = `en,translation,keep_original
-contract,契约,false
-Qingyi,,true`;
+// CSV 示例的逗号是字段分隔符（数据，不是中文文案），按字段拼接，避免与中文标点规则混淆。
+const CSV_EXAMPLE = [
+  ["en", "translation", "keep_original"],
+  ["contract", "契约", "false"],
+  ["Qingyi", "", "true"],
+]
+  .map((cells) => cells.join(","))
+  .join("\n");
 
 const JSON_EXAMPLE = `[{"en":"contract","translation":"契约"},{"en":"Qingyi","keep_original":true}]`;
 

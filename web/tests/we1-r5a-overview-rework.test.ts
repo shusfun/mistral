@@ -106,8 +106,9 @@ test("WE1-R5a #2: 降级态「主」徽章跟配置主渠道走，「正在承�
   assert.equal(rowA.isPrimary, true, "ch_a 是配置主渠道，应挂「主」徽章");
   assert.equal(rowA.state, "attention");
   assert.equal(rowB.isPrimary, false, "ch_b 是备用渠道，不应挂「主」徽章");
-  assert.equal(rowB.statusText, "正在承接", "ch_b 是当前承接渠道，应显示「正在承接」");
-  assert.equal(rowB.state, "active");
+  // WL 条目 12：承接态跨页统一为 StatusText ok「正常 · 正在承接」（规则变了）。
+  assert.equal(rowB.statusText, "正常 · 正在承接", "ch_b 是当前承接渠道，应显示「正常 · 正在承接」");
+  assert.equal(rowB.state, "ok");
 
   // 未部署的本地模型不应挂「主」徽章
   const emptyData = makeStatusData({

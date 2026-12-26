@@ -416,7 +416,7 @@ export function OperationPreviewPage() {
         <div>
           <h1 style={{ margin: 0, fontSize: "20px" }}>OperationProgress 状态预览</h1>
           <p class="hint" style={{ margin: "4px 0 0" }}>
-            仅开发模式可见（?view=op-preview）
+            仅开发模式可见，地址参数 <code>{"?view=op-preview"}</code>
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={toggleTheme}>
