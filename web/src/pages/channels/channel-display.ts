@@ -53,6 +53,14 @@ export function toneToStatusState(tone: ChannelTone): StatusState {
   }
 }
 
+/** 仅当渠道名称与类型展示名不同时显示类型标签，避免「本地模型 [本地模型]」重复。 */
+export function shouldShowKindTag(name: string, kindLabel: string): boolean {
+  const n = name.trim();
+  const k = kindLabel.trim();
+  if (!k) return false;
+  return n.toLowerCase() !== k.toLowerCase();
+}
+
 /** 格式化列表「最近测试」单元格：写明哪一次与结果，悬停给出绝对时间与详情。 */
 export function formatLastTestSummary(
   test: LastTestSummary | null | undefined,
@@ -72,7 +80,8 @@ export function formatLastTestSummary(
   const fmtLang = en ? "en" : "zh";
   const errLang = en ? "en" : "zh-CN";
   const hasTime = Number.isFinite(test.at);
-  const when = hasTime ? formatRelative(test.at, fmtLang, now) : "";
+  const safeNow = hasTime ? Math.max(now, test.at) : now;
+  const when = hasTime ? formatRelative(test.at, fmtLang, safeNow) : "";
   const absTitle = hasTime ? formatRelativeTitle(test.at, fmtLang) : "";
   const resultLabel = test.ok ? (en ? "OK" : "正常") : en ? "Failed" : "失败";
   const text = when ? `${when} · ${resultLabel}` : resultLabel;
@@ -144,7 +153,7 @@ export function deriveFaultBannerModel(input: {
       : undefined;
 
   let retryInSeconds: number | undefined;
-  if (ph.state === "cooldown" && ph.until) {
+  if ((ph.state === "cooldown" || ph.state === "half_open") && ph.until) {
     const ts = Date.parse(ph.until);
     if (Number.isFinite(ts)) {
       retryInSeconds = Math.max(0, Math.ceil((ts - now) / 1000));

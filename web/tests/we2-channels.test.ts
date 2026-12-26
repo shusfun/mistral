@@ -11,6 +11,7 @@ import {
   deriveFaultBannerModel,
   formatLastTestSummary,
   getLocalRowControls,
+  shouldShowKindTag,
   toneToStatusState,
 } from "../src/pages/channels/channel-display";
 import {
@@ -192,6 +193,59 @@ test("channelEditorDraftStore：切页不丢未保存输入，clear 后清空", 
   store.clear();
   assert.equal(store.getEditing().open, false);
   assert.equal(store.getState(), null);
+});
+
+test("shouldShowKindTag：名称等于类型名时不显示类型标签", () => {
+  assert.equal(shouldShowKindTag("本地模型", "本地模型"), false);
+  assert.equal(shouldShowKindTag("  本地模型 ", "本地模型"), false);
+  assert.equal(shouldShowKindTag("Local model", "local model"), false);
+  assert.equal(shouldShowKindTag("OpenAI", "云端"), true);
+  assert.equal(shouldShowKindTag("Backup", ""), false);
+});
+
+test("deriveFaultBannerModel：half_open 无 until 显示「正在等待探测重试」，有未来 until 显示「约 N 秒后自动重试」", () => {
+  const now = Date.parse("2026-12-26T12:00:00.000Z");
+  const primary = baseChannel({ id: "ch_1", label: "OpenAI" });
+  const backup = baseChannel({ id: "ch_2", label: "Backup" });
+  const rows = [
+    { id: "ch_1", inRoute: true, channel: primary },
+    { id: "ch_2", inRoute: true, channel: backup },
+  ];
+
+  const withoutUntil = deriveFaultBannerModel({
+    rows,
+    health: {
+      ch_1: { state: "half_open", failures: 1, last_error: "cloud_connection_failed" },
+      ch_2: { state: "ok" },
+    },
+    localDeployed: false,
+    now,
+    en: false,
+  });
+  assert.ok(withoutUntil);
+  assert.equal(withoutUntil.retryInSeconds, undefined);
+  assert.ok(withoutUntil.impact.includes("正在等待探测重试"));
+  assert.ok(!withoutUntil.impact.includes("自动重试"));
+
+  const withUntil = deriveFaultBannerModel({
+    rows,
+    health: {
+      ch_1: {
+        state: "half_open",
+        failures: 1,
+        until: new Date(now + 12_000).toISOString(),
+        last_error: "cloud_connection_failed",
+      },
+      ch_2: { state: "ok" },
+    },
+    localDeployed: false,
+    now,
+    en: false,
+  });
+  assert.ok(withUntil);
+  assert.equal(withUntil.retryInSeconds, 12);
+  assert.ok(withUntil.impact.includes("约 12 秒后自动重试"));
+  assert.ok(!withUntil.impact.includes("正在等待探测重试"));
 });
 
 test("coldStartBlockReason：继续从 channel-route 导出", () => {

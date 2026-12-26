@@ -19,14 +19,14 @@ import {
 import type { RouteRow } from "./ChannelRowList";
 import { channelPushSignature, computeRouteMetrics } from "./channel-route";
 
-function useNow(active: boolean) {
+function useNow(active: boolean, fast: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), fast ? 1000 : 30_000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, fast]);
   return now;
 }
 
@@ -124,7 +124,7 @@ export function useChannelsController({
       h.state === "cooldown" ||
       (typeof h.limit_cooldown_until === "string" && Date.parse(h.limit_cooldown_until) > initialNow),
   );
-  const now = useNow(active && anyCooldown);
+  const now = useNow(active, anyCooldown);
 
   const rows = useMemo<RouteRow[]>(() => {
     if (!state) return [];

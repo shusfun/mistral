@@ -75,6 +75,7 @@ export function ChannelsPage({
     ctrl.faultBanner && !ctrl.faultBanner.isLocal
       ? ctrl.state?.channels.find((c) => c.id === ctrl.faultBanner!.routeId)
       : undefined;
+  const faultChannelRetrying = Boolean(faultChannel && ctrl.testingIds[faultChannel.id]);
 
   return (
     <section class="panel mg-section">
@@ -101,14 +102,23 @@ export function ChannelsPage({
       />
 
       {ctrl.faultBanner ? (
-        <div class="ch-fault-wrap">
+        <div class="ch-fault-wrap" data-retrying={faultChannelRetrying ? "" : undefined}>
           <FaultBanner
             tone={ctrl.faultBanner.tone}
             reason={ctrl.faultBanner.reason}
             impact={ctrl.faultBanner.impact || undefined}
             action={
               faultChannel
-                ? { label: ctrl.faultBanner.actionLabel, onClick: () => void ctrl.runTest(faultChannel) }
+                ? {
+                    label: faultChannelRetrying
+                      ? en
+                        ? "Retrying…"
+                        : "重试中…"
+                      : ctrl.faultBanner.actionLabel,
+                    onClick: () => {
+                      if (!faultChannelRetrying) void ctrl.runTest(faultChannel);
+                    },
+                  }
                 : ctrl.faultBanner.isLocal
                   ? {
                       label: en ? "Go deploy" : "去部署",
@@ -132,15 +142,7 @@ export function ChannelsPage({
           lang={lang}
         />
       ) : (
-        <Section
-          title={en ? "Route order" : "路由顺序"}
-          description={
-            en
-              ? "Drag rows, or use Move up / Move down in the “…” menu to reorder."
-              : "拖动行，或在「…」菜单里上移、下移调整顺序。"
-          }
-          flush
-        >
+        <Section title={en ? "Channels" : "渠道"} flush>
           {!ctrl.state ? (
             <Skeleton rows={3} height={60} label={en ? "Loading channels" : "正在加载渠道"} />
           ) : (
@@ -232,6 +234,11 @@ export function ChannelsPage({
         open={Boolean(ctrl.deleteTarget)}
         level="single"
         title={ctrl.deleteTarget ? (en ? `Delete “${ctrl.deleteTarget.label}”?` : `删除「${ctrl.deleteTarget.label}」？`) : ""}
+        detail={
+          en
+            ? "This removes the channel's settings and API key permanently. Cached translations stay."
+            : "删除后这个渠道的设置和 Key 都会清掉，不可恢复；它的缓存译文保留。"
+        }
         confirmLabel={en ? "Delete" : "删除"}
         target={ctrl.deleteTarget?.label}
         recoverable={false}

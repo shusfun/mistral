@@ -354,7 +354,7 @@ export function formatRouteSummary(
   const suffix = notes.length > 0 ? (en ? ` (${notes.join(", ")})` : `（${notes.join("，")}）`) : "";
   return en
     ? `${metrics.activeRouteCount} active · ${metrics.totalCount} total${suffix}`
-    : `路由 ${metrics.activeRouteCount} 个生效 · 共 ${metrics.totalCount} 个${suffix}`;
+    : `${metrics.activeRouteCount} 个渠道在用 · 共 ${metrics.totalCount} 个${suffix}`;
 }
 
 /** 生成服务端推送签名：覆盖会改变列表渲染或徽标的全部字段。 */

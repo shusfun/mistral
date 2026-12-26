@@ -18,6 +18,7 @@ import {
 import {
   formatLastTestSummary,
   getLocalRowControls,
+  shouldShowKindTag,
   toneToStatusState,
 } from "./channel-display";
 import {
@@ -112,14 +113,14 @@ export function ChannelRowList({
     <>
       <div class="ch-list-head" aria-hidden="true">
         <span />
-        <span>#</span>
+        <span class="ch-head-order">#</span>
         <span>{en ? "Channel" : "渠道"}</span>
         <span>{en ? "Model" : "模型"}</span>
         <span>{en ? "Status" : "状态"}</span>
         <span>{en ? "Last test" : "最近测试"}</span>
-        <span style={{ textAlign: "right" }}>{en ? "Actions" : "操作"}</span>
+        <span>{en ? "Actions" : "操作"}</span>
       </div>
-      <ol class="rt-list" ref={listRef} aria-label={en ? "Route order" : "路由顺序"}>
+      <ol class="rt-list" ref={listRef} aria-label={en ? "Channels" : "渠道"}>
         {rows.map((row, index) => {
           const isLocal = row.id === LOCAL_ROUTE_ID;
           const ch = row.channel;
@@ -199,6 +200,11 @@ export function ChannelRowList({
           const kindLabel = isLocal
             ? humanizeChannelKind("local", lang)
             : humanizeChannelKind(ch!.kind, lang);
+          const showKindTag = shouldShowKindTag(name, kindLabel);
+          const hasProtoTag = Boolean(
+            (proto?.protocol && proto.protocol !== "deepl") ||
+              (ch?.kind === "llm" && ch.protocol === "auto"),
+          );
           const canMoveUp = row.inRoute && index > 0;
           const canMoveDown = row.inRoute && index < inRouteLen - 1;
 
@@ -270,27 +276,29 @@ export function ChannelRowList({
                   <span class="rt-name" title={name}>
                     {name}
                   </span>
-                  <span class="rt-tags">
-                    <Tag>{kindLabel}</Tag>
-                    {proto?.protocol && proto.protocol !== "deepl" ? (
-                      <Tag
-                        tone={proto.detected ? "accent" : undefined}
-                        title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}
-                      >
-                        {protocolLabel(proto.protocol)}
-                      </Tag>
-                    ) : ch?.kind === "llm" && ch.protocol === "auto" ? (
-                      <Tag
-                        title={
-                          en
-                            ? "Not probed yet. The protocol will be remembered after the first successful request."
-                            : "还没探测成功，第一次请求成功后会记住协议"
-                        }
-                      >
-                        {en ? "Auto" : "自动探测"}
-                      </Tag>
-                    ) : null}
-                  </span>
+                  {showKindTag || hasProtoTag ? (
+                    <span class="rt-tags">
+                      {showKindTag ? <Tag>{kindLabel}</Tag> : null}
+                      {proto?.protocol && proto.protocol !== "deepl" ? (
+                        <Tag
+                          tone={proto.detected ? "accent" : undefined}
+                          title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}
+                        >
+                          {protocolLabel(proto.protocol)}
+                        </Tag>
+                      ) : ch?.kind === "llm" && ch.protocol === "auto" ? (
+                        <Tag
+                          title={
+                            en
+                              ? "Not probed yet. The protocol will be remembered after the first successful request."
+                              : "还没探测成功，第一次请求成功后会记住协议"
+                          }
+                        >
+                          {en ? "Auto" : "自动探测"}
+                        </Tag>
+                      ) : null}
+                    </span>
+                  ) : null}
                 </div>
                 {hostLine ? (
                   <span class="ch-host" title={ch!.base_url}>
@@ -311,26 +319,41 @@ export function ChannelRowList({
               </div>
 
               <div class="ch-status-cell">
-                <StatusText
-                  state={toneToStatusState(status.tone)}
-                  label={statusLabel}
-                  title={statusTitle || undefined}
-                  lang={lang}
-                />
                 {isLocal && localControls.showDeployLink ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    class="ch-deploy-link"
-                    onClick={() => onNavigate("local-models", "instances")}
-                  >
-                    {localControls.deployLabel}
-                  </Button>
-                ) : reasonLine ? (
-                  <span class="ch-status-reason" title={statusTitle || reasonLine}>
-                    {reasonLine}
-                  </span>
-                ) : null}
+                  <div class="ch-status-inline">
+                    <StatusText
+                      state={toneToStatusState(status.tone)}
+                      label={statusLabel}
+                      title={statusTitle || undefined}
+                      lang={lang}
+                    />
+                    <span class="ch-status-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      class="ch-deploy-link"
+                      onClick={() => onNavigate("local-models", "instances")}
+                    >
+                      {localControls.deployLabel}
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <StatusText
+                      state={toneToStatusState(status.tone)}
+                      label={statusLabel}
+                      title={statusTitle || undefined}
+                      lang={lang}
+                    />
+                    {reasonLine ? (
+                      <span class="ch-status-reason" title={statusTitle || reasonLine}>
+                        {reasonLine}
+                      </span>
+                    ) : null}
+                  </>
+                )}
               </div>
 
               {isLocal ? (
@@ -376,7 +399,12 @@ export function ChannelRowList({
                       onClick={() => onEdit(ch!)}
                     />
                   </>
-                ) : null}
+                ) : (
+                  <>
+                    <span class="ch-action-spacer" aria-hidden="true" />
+                    <span class="ch-action-spacer" aria-hidden="true" />
+                  </>
+                )}
                 {isLocal ? (
                   <Menu
                     label={en ? `More actions for ${name}` : `${name}的更多操作`}
