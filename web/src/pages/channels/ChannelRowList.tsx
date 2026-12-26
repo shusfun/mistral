@@ -16,6 +16,7 @@ import {
   type SessionTestOutcome,
 } from "./channel-errors";
 import {
+  compactErrorPhrase,
   formatLastTestSummary,
   getLocalRowControls,
   shouldShowKindTag,
@@ -27,6 +28,8 @@ import {
   formatConcurrencyLine,
   isLocalStandby,
   pickLastTest,
+  servingRouteId,
+  type ChannelTone,
 } from "./channel-route";
 
 export interface RouteRow {
@@ -108,6 +111,34 @@ export function ChannelRowList({
 }) {
   const inRouteLen = rows.filter((r) => r.inRoute).length;
   const localControls = getLocalRowControls(localDeployed, en);
+  const rowEntries = rows.map((row) => {
+    const isLocal = row.id === LOCAL_ROUTE_ID;
+    const ch = row.channel;
+    const h = health[row.id];
+    const lastTest = ch ? pickLastTest(ch, tests[row.id]) : null;
+    const local = isLocal
+      ? deriveLocalStatus({
+          hasModel: Boolean(data.settings.model),
+          hasEngine: Boolean(data.settings.engine),
+          autoStart: Boolean(data.settings.auto_start),
+          state: data.status.state,
+          stateLabel: formatRuntimeState(data.status.state),
+          error: data.status.error,
+          health: h,
+          backend: data.status.backend || data.selected_backend,
+          standby: row.inRoute
+            ? isLocalStandby({ rows, health, localDeployed, localState: data.status.state, primaryRoute: data.primary_route })
+            : false,
+          now,
+          en,
+        })
+      : undefined;
+    const status = local ?? deriveChannelStatus({ channel: ch!, inRoute: row.inRoute, health: h, lastTest, now, en });
+    return { row, isLocal, ch, h, lastTest, local, status };
+  });
+  const statusById: Record<string, { tone: ChannelTone }> = {};
+  for (const entry of rowEntries) statusById[entry.row.id] = entry.status;
+  const activeServingId = servingRouteId(rows, statusById, { localDeployed });
 
   return (
     <>
@@ -121,50 +152,9 @@ export function ChannelRowList({
         <span>{en ? "Actions" : "操作"}</span>
       </div>
       <ol class="rt-list" ref={listRef} aria-label={en ? "Channels" : "渠道"}>
-        {rows.map((row, index) => {
-          const isLocal = row.id === LOCAL_ROUTE_ID;
-          const ch = row.channel;
-          const h = health[row.id];
-          const lastTest = ch ? pickLastTest(ch, tests[row.id]) : null;
-          const local = isLocal
-            ? deriveLocalStatus({
-                hasModel: Boolean(data.settings.model),
-                hasEngine: Boolean(data.settings.engine),
-                autoStart: Boolean(data.settings.auto_start),
-                state: data.status.state,
-                stateLabel: formatRuntimeState(data.status.state),
-                error: data.status.error,
-                health: h,
-                backend: data.status.backend || data.selected_backend,
-                standby: row.inRoute
-                  ? isLocalStandby({
-                      rows,
-                      health,
-                      localDeployed,
-                      localState: data.status.state,
-                      primaryRoute: data.primary_route,
-                    })
-                  : false,
-                now,
-                en,
-              })
-            : undefined;
-          const status =
-            local ??
-            deriveChannelStatus({
-              channel: ch!,
-              inRoute: row.inRoute,
-              health: h,
-              lastTest,
-              now,
-              en,
-            });
-          const isActivePrimary = row.id === metrics.firstEnabledId && status.tone === "ok";
-          const statusLabel = isActivePrimary
-            ? en
-              ? "OK · active"
-              : "正常 · 正在承接"
-            : status.text;
+        {rowEntries.map(({ row, isLocal, ch, h, lastTest, local, status }, index) => {
+          const isActivePrimary = row.id === activeServingId;
+          const statusLabel = isActivePrimary ? (en ? "OK · active" : "正常 · 正在承接") : status.text;
           const proto = ch ? effectiveProtocol(ch) : undefined;
           const name = isLocal ? (en ? "Local model" : "本地模型") : ch!.label || hostOf(ch!.base_url);
           const enabled = isLocal ? localDeployed && row.inRoute : Boolean(ch!.enabled && row.inRoute);
@@ -175,13 +165,10 @@ export function ChannelRowList({
               ? probeErrorMessage(h.last_error, lang, h.last_error_detail)
               : "";
           const fbError = fb && fb.tone !== "ok" ? fb.text : "";
-          const reasonLine = isLocal
-            ? !localDeployed
-              ? ""
-              : local?.sub || ""
-            : fbError || subError;
+          const reasonLine = isLocal ? (!localDeployed ? "" : local?.sub || "") : fbError || subError;
+          const reasonShort = compactErrorPhrase(reasonLine);
           const humanHealthDetail = normalizeErrorDetail(h?.last_error_detail);
-          const statusTitle = [local?.detail || status.detail, fb?.detail || humanHealthDetail]
+          const statusTitle = [local?.detail || status.detail, fb?.detail || humanHealthDetail, reasonLine !== reasonShort ? reasonLine : ""]
             .filter(Boolean)
             .join(" · ");
           const hostLine = !isLocal ? hostOf(ch!.base_url) : "";
@@ -189,22 +176,16 @@ export function ChannelRowList({
             ? formatConcurrencyLine(h, en, { enabled, kind: ch!.kind, now })
             : "";
           const lastTestInfo = !isLocal
-            ? formatLastTestSummary(lastTest, {
-                channelLabel: ch!.label,
-                model: ch!.model,
-                kind: ch!.kind,
-                en,
-                now,
-              })
+            ? formatLastTestSummary(lastTest, { channelLabel: ch!.label, model: ch!.model, kind: ch!.kind, en, now })
             : null;
           const kindLabel = isLocal
             ? humanizeChannelKind("local", lang)
             : humanizeChannelKind(ch!.kind, lang);
           const showKindTag = shouldShowKindTag(name, kindLabel);
           const hasProtoTag = Boolean(
-            (proto?.protocol && proto.protocol !== "deepl") ||
-              (ch?.kind === "llm" && ch.protocol === "auto"),
+            (proto?.protocol && proto.protocol !== "deepl") || (ch?.kind === "llm" && ch.protocol === "auto"),
           );
+          const modelEmpty = isLocal && !data.settings.model;
           const canMoveUp = row.inRoute && index > 0;
           const canMoveDown = row.inRoute && index < inRouteLen - 1;
 
@@ -307,64 +288,80 @@ export function ChannelRowList({
                 ) : null}
               </div>
 
-              <div class="rt-model">
-                <span class="rt-model-name" title={isLocal ? data.settings.model : ch!.model}>
-                  {isLocal
-                    ? data.settings.model || (en ? "No model" : "未选模型")
-                    : ch!.kind === "deepl"
-                      ? "DeepL API"
-                      : ch!.model}
-                </span>
-                {concurrencyLine ? <span class="rt-sub rt-concurrency">{concurrencyLine}</span> : null}
-              </div>
+              <div class="ch-row-meta">
+                <div class={modelEmpty ? "rt-model ch-model-empty" : "rt-model"}>
+                  <span class="ch-cell-label" aria-hidden="true">
+                    {en ? "Model" : "模型"}
+                  </span>
+                  <span class="rt-model-name" title={isLocal ? data.settings.model : ch!.model}>
+                    {isLocal
+                      ? data.settings.model || (en ? "No model" : "未选模型")
+                      : ch!.kind === "deepl"
+                        ? "DeepL API"
+                        : ch!.model}
+                  </span>
+                  {concurrencyLine ? <span class="rt-sub rt-concurrency">{concurrencyLine}</span> : null}
+                </div>
 
-              <div class="ch-status-cell">
-                {isLocal && localControls.showDeployLink ? (
-                  <div class="ch-status-inline">
-                    <StatusText
-                      state={toneToStatusState(status.tone)}
-                      label={statusLabel}
-                      title={statusTitle || undefined}
-                      lang={lang}
-                    />
-                    <span class="ch-status-sep" aria-hidden="true">
-                      ·
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      class="ch-deploy-link"
-                      onClick={() => onNavigate("local-models", "instances")}
-                    >
-                      {localControls.deployLabel}
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    <StatusText
-                      state={toneToStatusState(status.tone)}
-                      label={statusLabel}
-                      title={statusTitle || undefined}
-                      lang={lang}
-                    />
-                    {reasonLine ? (
-                      <span class="ch-status-reason" title={statusTitle || reasonLine}>
-                        {reasonLine}
+                <div class="ch-status-cell">
+                  <span class="ch-cell-label" aria-hidden="true">
+                    {en ? "Status" : "状态"}
+                  </span>
+                  {isLocal && localControls.showDeployLink ? (
+                    <div class="ch-status-inline">
+                      <StatusText
+                        state="unknown"
+                        label={statusLabel}
+                        title={statusTitle || undefined}
+                        lang={lang}
+                      />
+                      <span class="ch-status-sep" aria-hidden="true">
+                        ·
                       </span>
-                    ) : null}
-                  </>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        class="ch-deploy-link"
+                        onClick={() => onNavigate("local-models", "instances")}
+                      >
+                        {localControls.deployLabel}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <StatusText
+                        state={toneToStatusState(status.tone)}
+                        label={statusLabel}
+                        title={statusTitle || undefined}
+                        lang={lang}
+                      />
+                      {reasonShort ? (
+                        <span class="ch-status-reason" title={statusTitle || reasonLine}>
+                          {reasonShort}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+
+                {isLocal ? (
+                  <span class="rt-latency ch-latency-empty">—</span>
+                ) : testingIds[row.id] ? (
+                  <span class="rt-latency">
+                    <span class="ch-cell-label" aria-hidden="true">
+                      {en ? "Last test" : "最近测试"}
+                    </span>
+                    <span class="ch-latency-value">{en ? "Testing…" : "测试中…"}</span>
+                  </span>
+                ) : (
+                  <span class="rt-latency" title={lastTestInfo?.title}>
+                    <span class="ch-cell-label" aria-hidden="true">
+                      {en ? "Last test" : "最近测试"}
+                    </span>
+                    <span class="ch-latency-value">{lastTestInfo?.text}</span>
+                  </span>
                 )}
               </div>
-
-              {isLocal ? (
-                <span class="rt-latency">{en ? "—" : "—"}</span>
-              ) : testingIds[row.id] ? (
-                <span class="rt-latency">{en ? "Testing…" : "测试中…"}</span>
-              ) : (
-                <span class="rt-latency" title={lastTestInfo?.title}>
-                  {lastTestInfo?.text}
-                </span>
-              )}
 
               <div class="ch-row-actions">
                 <label class="ui-sr-only" for={`rt-switch-${row.id}`}>

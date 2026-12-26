@@ -5,6 +5,7 @@ import type { StatusState } from "../../ui/status-text";
 import { formatChannelModelLabel, probeErrorMessage } from "./channel-errors";
 import {
   isRouteParticipating,
+  servingRouteId,
   type ChannelTone,
   type LastTestSummary,
   type RouteRowLike,
@@ -122,15 +123,52 @@ function labelForRoute(row: RouteRowLike, en: boolean): string {
   return row.channel?.label || row.channel?.base_url || row.id;
 }
 
+/** 取错误文案的首段短语用于列表行内展示，完整说明保留在 title。 */
+export function compactErrorPhrase(msg: string): string {
+  const trimmed = msg.trim();
+  if (!trimmed) return "";
+  return trimmed.split(/[，。,；;]|\.\s+|\.$/)[0].trim() || trimmed;
+}
+
+function buildFallbackStatusById(
+  rows: RouteRowLike[],
+  health: Record<string, RouteHealth>,
+  localDeployed: boolean,
+): Record<string, { tone: ChannelTone }> {
+  const out: Record<string, { tone: ChannelTone }> = {};
+  for (const row of rows) {
+    if (!isRouteParticipating(row, localDeployed)) {
+      out[row.id] = { tone: "off" };
+      continue;
+    }
+    if (row.id !== LOCAL_ROUTE_ID && row.channel && !row.channel.has_key) {
+      out[row.id] = { tone: "error" };
+      continue;
+    }
+    const s = health[row.id]?.state;
+    if (s === "cooldown" || s === "half_open") {
+      out[row.id] = { tone: "warn" };
+    } else if (s === "failed") {
+      out[row.id] = { tone: "error" };
+    } else if (s === "disabled") {
+      out[row.id] = { tone: "off" };
+    } else {
+      out[row.id] = { tone: "ok" };
+    }
+  }
+  return out;
+}
+
 /** 根据 route_health 生成主区顶部 FaultBanner 模型；全部正常时返回 null。 */
 export function deriveFaultBannerModel(input: {
   rows: RouteRowLike[];
   health: Record<string, RouteHealth>;
+  statusById?: Record<string, { tone: ChannelTone } | undefined>;
   localDeployed: boolean;
   now: number;
   en: boolean;
 }): FaultBannerModel | null {
-  const { rows, health, localDeployed, now, en } = input;
+  const { rows, health, statusById, localDeployed, now, en } = input;
   const participating = rows.filter((r) => isRouteParticipating(r, localDeployed));
   if (participating.length === 0) return null;
 
@@ -140,10 +178,10 @@ export function deriveFaultBannerModel(input: {
     return null;
   }
 
-  const fallback = participating.slice(1).find((r) => {
-    const s = health[r.id]?.state;
-    return s !== "cooldown" && s !== "failed" && s !== "disabled";
-  });
+  const effectiveStatus = statusById ?? buildFallbackStatusById(participating, health, localDeployed);
+  const servingId = servingRouteId(participating, effectiveStatus, { localDeployed });
+  const fallback =
+    servingId && servingId !== primary.id ? participating.find((r) => r.id === servingId) : undefined;
 
   const primaryLabel = labelForRoute(primary, en);
   const fallbackLabel = fallback ? labelForRoute(fallback, en) : undefined;

@@ -17,7 +17,15 @@ import {
   type SessionTestOutcome,
 } from "./channel-errors";
 import type { RouteRow } from "./ChannelRowList";
-import { channelPushSignature, computeRouteMetrics } from "./channel-route";
+import {
+  channelPushSignature,
+  computeRouteMetrics,
+  deriveChannelStatus,
+  deriveLocalStatus,
+  isLocalStandby,
+  pickLastTest,
+  type ChannelTone,
+} from "./channel-route";
 
 function useNow(active: boolean, fast: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -143,9 +151,48 @@ export function useChannelsController({
     () => computeRouteMetrics(rows, { localDeployed, primaryRoute: data.primary_route }),
     [rows, localDeployed, data.primary_route],
   );
+  const statusById = useMemo<Record<string, { tone: ChannelTone }>>(() => {
+    const out: Record<string, { tone: ChannelTone }> = {};
+    for (const row of rows) {
+      const h = health[row.id];
+      if (row.id === LOCAL_ROUTE_ID) {
+        out[row.id] = deriveLocalStatus({
+          hasModel: Boolean(data.settings.model),
+          hasEngine: Boolean(data.settings.engine),
+          autoStart: Boolean(data.settings.auto_start),
+          state: data.status.state,
+          stateLabel: "",
+          error: data.status.error,
+          health: h,
+          backend: data.status.backend || data.selected_backend,
+          standby: row.inRoute
+            ? isLocalStandby({
+                rows,
+                health,
+                localDeployed,
+                localState: data.status.state,
+                primaryRoute: data.primary_route,
+              })
+            : false,
+          now,
+          en,
+        });
+      } else if (row.channel) {
+        out[row.id] = deriveChannelStatus({
+          channel: row.channel,
+          inRoute: row.inRoute,
+          health: h,
+          lastTest: pickLastTest(row.channel, tests[row.id]),
+          now,
+          en,
+        });
+      }
+    }
+    return out;
+  }, [rows, health, tests, data.settings.model, data.settings.engine, data.settings.auto_start, data.status.state, data.status.error, data.status.backend, data.selected_backend, data.primary_route, localDeployed, now, en]);
   const faultBanner = useMemo(
-    () => deriveFaultBannerModel({ rows, health, localDeployed, now, en }),
-    [rows, health, localDeployed, now, en],
+    () => deriveFaultBannerModel({ rows, health, statusById, localDeployed, now, en }),
+    [rows, health, statusById, localDeployed, now, en],
   );
 
   const commitOrder = async (next: string[]) => {

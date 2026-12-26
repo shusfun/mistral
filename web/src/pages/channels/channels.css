@@ -92,10 +92,19 @@ button.ch-deploy-link.sm:hover:not(:disabled),
   text-decoration: underline;
 }
 
+.ch-row-meta {
+  display: contents;
+}
+
+.ch-cell-label {
+  display: none;
+}
+
 .ch-status-reason {
   color: var(--color-muted);
   font-size: var(--font-xs);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -141,7 +150,7 @@ button.ch-deploy-link.sm:hover:not(:disabled),
   font-size: var(--font-xs);
 }
 
-.ch-legend .ui-status[data-state] .ui-status-text {
+.ch-legend .ui-status[data-state]:not([data-state="unknown"]) .ui-status-text {
   color: var(--color-muted);
   font-style: normal;
 }
@@ -160,6 +169,15 @@ button.ch-deploy-link.sm:hover:not(:disabled),
   }
   .ch-row.rt-row {
     grid-template-columns: 24px 24px minmax(0, 1fr) auto;
+    row-gap: var(--space-1);
+    min-height: 0;
+  }
+  .ch-channel-cell {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-2);
+    row-gap: 2px;
   }
   .ch-row-actions {
     display: inline-flex;
@@ -168,17 +186,44 @@ button.ch-deploy-link.sm:hover:not(:disabled),
   .ch-action-spacer {
     display: none;
   }
-  .ch-row.rt-row .rt-model {
+  .ch-row-meta {
     grid-column: 3 / -1;
     grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-3);
+    row-gap: var(--space-1);
+    min-width: 0;
   }
-  .ch-row.rt-row .ch-status-cell {
-    grid-column: 3 / -1;
-    grid-row: 3;
+  .ch-cell-label {
+    display: inline;
+    color: var(--color-muted);
+    font-size: var(--font-xs);
+    flex: none;
   }
+  .ch-row.rt-row .rt-model,
+  .ch-row.rt-row .ch-status-cell,
   .ch-row.rt-row .rt-latency {
-    grid-column: 3 / -1;
-    grid-row: 4;
-    justify-self: start;
+    grid-column: auto;
+    grid-row: auto;
+    justify-self: auto;
+    display: inline-flex;
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .ch-row.rt-row .rt-model.ch-model-empty,
+  .ch-row.rt-row .rt-latency.ch-latency-empty {
+    display: none;
+  }
+  .ch-row.rt-row .rt-concurrency {
+    display: inline;
+    white-space: nowrap;
+  }
+  .ch-row.rt-row .ch-status-reason {
+    display: inline;
   }
 }

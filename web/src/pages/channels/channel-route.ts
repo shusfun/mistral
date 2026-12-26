@@ -288,6 +288,20 @@ export function isRouteParticipating(row: RouteRowLike, localDeployed = true): b
   return Boolean(row.channel?.enabled);
 }
 
+/** 选出当前真正承接请求的路由 ID：按顺序第一个参与路由且状态 tone 为 ok 的行；无则返回 null。 */
+export function servingRouteId(
+  rows: RouteRowLike[],
+  statusById: Record<string, { tone: ChannelTone } | undefined>,
+  options?: { localDeployed?: boolean },
+): string | null {
+  const localDeployed = options?.localDeployed ?? true;
+  for (const row of rows) {
+    if (!isRouteParticipating(row, localDeployed)) continue;
+    if (statusById[row.id]?.tone === "ok") return row.id;
+  }
+  return null;
+}
+
 /** 计算路由统计、序号映射与冷启动快通道生效状态：第一路由优先使用后端 primary_route。 */
 export function computeRouteMetrics(
   rows: RouteRowLike[],

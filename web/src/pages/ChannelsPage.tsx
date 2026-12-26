@@ -215,7 +215,7 @@ export function ChannelsPage({
             lang={lang}
           />
           <StatusText state="off" label={en ? "Disabled" : "停用"} lang={lang} />
-          <StatusText state="off" label={en ? "Not deployed" : "未部署"} lang={lang} />
+          <StatusText state="unknown" label={en ? "Not deployed" : "未部署"} lang={lang} />
         </div>
       ) : null}
 
