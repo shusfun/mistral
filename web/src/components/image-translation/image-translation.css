@@ -237,3 +237,7 @@
 .mg-viewer-message .ui-empty {
   max-inline-size: 420px;
 }
+
+.mg-viewer-error {
+  width: min(480px, 100%);
+}

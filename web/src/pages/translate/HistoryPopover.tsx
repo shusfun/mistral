@@ -50,7 +50,6 @@ export function HistoryPopover({
       <Button
         size="sm"
         variant="ghost"
-        class="mg-history-trigger"
         icon={<IconClock size={14} />}
         aria-expanded={open ? "true" : "false"}
         aria-haspopup="menu"
@@ -80,7 +79,6 @@ export function HistoryPopover({
                 <Button
                   size="sm"
                   variant="ghost"
-                  class="mg-history-clear"
                   onClick={() => {
                     onClear();
                     setOpen(false);
