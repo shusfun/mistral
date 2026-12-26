@@ -199,6 +199,9 @@ func (a *App) Close() {
 			_ = st.Close()
 		}
 		_ = a.save()
+		if lock != nil && !a.isPluginMode() {
+			_ = removeInstanceRecordIfOwned(a.dataDir, os.Getpid())
+		}
 		if lock != nil {
 			lock.Release()
 		}
