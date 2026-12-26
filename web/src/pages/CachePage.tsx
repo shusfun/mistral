@@ -286,7 +286,7 @@ export function CachePage({
     },
     {
       key: "hits",
-      header: en ? "Hits" : "命中",
+      header: en ? "Store lookup hits" : "存储查询命中",
       align: "end",
       width: "176px",
       priority: "primary",
