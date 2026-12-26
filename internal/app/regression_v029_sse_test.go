@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shusfun/mistral/internal/auth"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -132,17 +133,17 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	defer srv.Close()
 
 	// Pre-authorize a grant so status includes it.
-	a.mu.Lock()
-	a.config.ClientTokens = []ClientGrant{{
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "g1",
-		ClientType: clientTypeT3PowerTools,
+		ClientType: auth.ClientTypeT3PowerTools,
 		ClientID:   "t3-client-01",
 		Token:      "tok-client-01",
 		Label:      "T3 PowerTools",
 		Version:    "1.0.0",
 		CreatedAt:  time.Now().UTC(),
-	}}
-	a.mu.Unlock()
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -164,7 +165,7 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	}
 
 	// First seen must push status update.
-	a.recordClientSeen(clientTypeT3PowerTools, "t3-client-01", "1.0.0")
+	a.recordClientSeen("g1", "1.0.0")
 	deadline = time.After(500 * time.Millisecond)
 	gotConnected := false
 	for !gotConnected {
@@ -185,7 +186,7 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	}
 
 	// Version change must push status update.
-	a.recordClientSeen(clientTypeT3PowerTools, "t3-client-01", "1.1.0")
+	a.recordClientSeen("g1", "1.1.0")
 	deadline = time.After(500 * time.Millisecond)
 	gotVer := false
 	for !gotVer {

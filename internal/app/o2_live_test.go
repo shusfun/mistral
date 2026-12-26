@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shusfun/mistral/internal/auth"
 	"github.com/shusfun/mistral/internal/catalog"
 )
 
@@ -737,20 +738,20 @@ func TestO2OverviewLiveAuth(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatalf("expected 401 without token, got %d", w.Code)
 	}
-	// Non-admin client grant -> 401 (matches /api/v1/stats)
-	a.mu.Lock()
-	a.config.ClientTokens = []ClientGrant{{
+	// Non-admin client grant -> 403 insufficient_scope (ADR 0026)
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "g1",
-		ClientType: clientTypeT3PowerTools,
+		ClientType: auth.ClientTypeT3PowerTools,
 		ClientID:   "client-12345678",
 		Token:      "tok-client-only",
 		CreatedAt:  time.Now().UTC(),
-	}}
-	a.mu.Unlock()
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	w2 := doReq(a.Handler(), "GET", "http://127.0.0.1:19820/api/v1/overview/live", "", map[string]string{
 		"Authorization": "Bearer tok-client-only",
 	})
-	if w2.Code != 401 {
-		t.Fatalf("expected 401 for non-admin client token, got %d", w2.Code)
+	if w2.Code != 403 || !strings.Contains(w2.Body.String(), "insufficient_scope") {
+		t.Fatalf("expected 403 insufficient_scope for non-admin client token, got %d %s", w2.Code, w2.Body.String())
 	}
 }

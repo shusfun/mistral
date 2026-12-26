@@ -271,12 +271,7 @@ func readLogTailRedacted(path string, maxBytes int64, secrets []string) string {
 			}
 		}
 	}
-	logs := string(raw)
-	for _, s := range secrets {
-		if s != "" {
-			logs = strings.ReplaceAll(logs, s, "[redacted]")
-		}
-	}
+	logs := redactSecretValues(string(raw), secrets)
 	return logs
 }
 
@@ -294,22 +289,13 @@ func (a *App) exportDiagnostics() any {
 		channelViews[i] = channelToView(ch)
 		chLabels[ch.ID] = ch.Label
 	}
-	grantLabels := make(map[string]string, len(cfg.ClientTokens))
-	secrets := make([]string, 0, len(cfg.Channels)+len(cfg.ClientTokens)+1)
+	secrets := make([]string, 0, len(cfg.Channels)+1)
 	if cfg.Token != "" {
 		secrets = append(secrets, cfg.Token)
 	}
 	for _, ch := range cfg.Channels {
 		if ch.APIKey != "" {
 			secrets = append(secrets, ch.APIKey)
-		}
-	}
-	for _, g := range cfg.ClientTokens {
-		if g.Token != "" {
-			secrets = append(secrets, g.Token)
-		}
-		if g.Label != "" {
-			grantLabels[clientPresenceKey(g.ClientType, g.ClientID)] = g.Label
 		}
 	}
 	var curateCfg *GlossaryCurateConfig
@@ -351,7 +337,7 @@ func (a *App) exportDiagnostics() any {
 	}
 	var statsSnap any
 	if st := root.ensureStats(); st != nil {
-		statsSnap = st.query(now, "today", chLabels, grantLabels)
+		statsSnap = st.query(now, "today", chLabels, root.clientGrantLabels())
 	}
 	clients := root.extensionStatusSnapshotFor(false)
 	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)

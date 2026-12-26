@@ -98,8 +98,8 @@ func TestLegacyConfigMigrationAllRoutingModesAndScopeMapping(t *testing.T) {
 					t.Fatalf("expected route_order[1] kind %q, got %q (channels=%+v order=%v)", tc.wantSecond, foundKind, a.config.Channels, a.config.RouteOrder)
 				}
 			}
-			if len(a.config.ClientTokens) != 1 || a.config.ClientTokens[0].ClientType != clientTypeBrowserExtension {
-				t.Fatalf("expected migrated ClientTokens, got %+v", a.config.ClientTokens)
+			if grants := a.authStore.List("active"); len(grants) != 1 || grants[0].ClientType != clientTypeBrowserExtension {
+				t.Fatalf("expected migrated client grant in authStore, got %+v", grants)
 			}
 			if len(a.pendingScopeMigrations) == 0 {
 				t.Fatal("expected legacy scope mappings to be captured")

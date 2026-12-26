@@ -116,17 +116,28 @@ func TestS2StatsByClientAndFallbackAndCacheVerbatim(t *testing.T) {
 		t.Fatalf("ext stream failed: %d %s", w2.Code, w2.Body.String())
 	}
 
-	// 3) Unauthorized and non-admin requests to /api/v1/stats MUST return 401.
-	for _, hdr := range []string{"", "Bearer " + t3Tok, "Bearer " + extTok} {
+	// 3) Unauthenticated request to /api/v1/stats MUST return 401; authenticated client grants MUST return 403 insufficient_scope (ADR 0026).
+	for _, tc := range []struct {
+		hdr    string
+		origin string
+		want   int
+	}{
+		{"", "", http.StatusUnauthorized},
+		{"Bearer " + t3Tok, "", http.StatusForbidden},
+		{"Bearer " + extTok, extOrigin, http.StatusForbidden},
+	} {
 		uReq := httptest.NewRequest("GET", "http://127.0.0.1:19820/api/v1/stats?window=today", nil)
 		uReq.Host = "127.0.0.1:19820"
-		if hdr != "" {
-			uReq.Header.Set("Authorization", hdr)
+		if tc.hdr != "" {
+			uReq.Header.Set("Authorization", tc.hdr)
+		}
+		if tc.origin != "" {
+			uReq.Header.Set("Origin", tc.origin)
 		}
 		uW := httptest.NewRecorder()
 		h.ServeHTTP(uW, uReq)
-		if uW.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 for auth=%q, got %d %s", hdr, uW.Code, uW.Body.String())
+		if uW.Code != tc.want {
+			t.Fatalf("expected %d for auth=%q origin=%q, got %d %s", tc.want, tc.hdr, tc.origin, uW.Code, uW.Body.String())
 		}
 	}
 

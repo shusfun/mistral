@@ -39,7 +39,6 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Token = ""
 	c.Channels = nil
-	c.ClientTokens = nil
 	s := a.state
 	recovered := a.recoveredFromBackup
 	evicted := append([]string(nil), a.evictedDeployments...)
@@ -315,10 +314,14 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 	root.activeSSE.Add(1)
 	defer root.activeSSE.Add(-1)
 	isAdmin := a.isAdminRequest(r)
+	grantID := ""
+	if g, ok := a.clientGrantFromRequest(r); ok {
+		grantID = g.ID
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sub, unsub := a.subscribeSSE(isAdmin)
+	sub, unsub := a.subscribeSSEWithGrant(isAdmin, grantID)
 	defer unsub()
 	flushPending := func() bool {
 		statusFrame, liveFrame, ping, closed := sub.drain()

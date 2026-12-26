@@ -1290,16 +1290,12 @@ func (a *App) statsClientFromRequest(r *http.Request) statsClient {
 	}
 	root := a.root()
 	expected := root.token()
+	if g, ok := root.clientGrantFromRequest(r); ok {
+		cid := strings.ToLower(strings.TrimSpace(g.ClientID))
+		return statsClient{Key: clientPresenceKey(g.ClientType, cid), Type: g.ClientType, ID: cid}
+	}
 	if value := r.Header.Get("Authorization"); strings.HasPrefix(value, "Bearer ") {
 		bearer := strings.TrimPrefix(value, "Bearer ")
-		if g, ok := root.findClientGrantByBearer(r, bearer); ok {
-			cid := strings.ToLower(strings.TrimSpace(g.ClientID))
-			return statsClient{
-				Key:  clientPresenceKey(g.ClientType, cid),
-				Type: g.ClientType,
-				ID:   cid,
-			}
-		}
 		if expected != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(expected)) == 1 {
 			if r.Header.Get("X-Mistral-UI") == "1" {
 				return statsClient{Key: "manager", Type: "manager", ID: "manager"}
@@ -1506,14 +1502,8 @@ func (a *App) statsHandler(w http.ResponseWriter, r *http.Request) {
 	for _, ch := range root.config.Channels {
 		chLabels[ch.ID] = ch.Label
 	}
-	grantLabels := make(map[string]string, len(root.config.ClientTokens))
-	for _, g := range root.config.ClientTokens {
-		if g.Label != "" {
-			grantLabels[clientPresenceKey(g.ClientType, g.ClientID)] = g.Label
-		}
-	}
 	root.mu.Unlock()
-
+	grantLabels := root.clientGrantLabels()
 	resp := root.ensureStats().query(time.Now(), window, chLabels, grantLabels)
 	writeJSON(w, 200, resp)
 }
