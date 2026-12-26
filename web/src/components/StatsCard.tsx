@@ -440,14 +440,14 @@ export function StatsCard({
                       ? `${formatCount(summary.totalSegments, uiLang)} segments${
                           summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, uiLang)} requests` : ""
                         } · ${formatCount(summary.totalChars, uiLang)} chars${
-                          summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, uiLang)} fallbacks` : ""
+                          summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, uiLang)} served by backup` : ""
                         }${
                           summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, uiLang)} term missed` : ""
                         }`
                       : `共 ${formatCount(summary.totalSegments, uiLang)} 段${
                           summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, uiLang)} 次请求` : ""
                         } · ${formatCount(summary.totalChars, uiLang)} 字符${
-                          summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, uiLang)} 次` : ""
+                          summary.totalFallbacks > 0 ? ` · 备用承接 ${formatCount(summary.totalFallbacks, uiLang)} 段` : ""
                         }${
                           summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, uiLang)}` : ""
                         }`}

@@ -75,8 +75,8 @@ function formatCooldownStatus(
       parts.push(
         count > 0
           ? en
-            ? `${shortErr} (${count}x)`
-            : `${shortErr}（${count} 次）`
+            ? `${shortErr} (${count} in a row)`
+            : `${shortErr}（连续 ${count} 次）`
           : shortErr,
       );
     }
