@@ -184,7 +184,7 @@ export function RevisionsTab({
               compact
               title={en ? "No revisions yet" : "还没有人工修订"}
               action={
-                <Button size="sm" variant="primary" onClick={() => onAddOpenChange(true)}>
+                <Button size="sm" variant="secondary" onClick={() => onAddOpenChange(true)}>
                   {en ? "Add revision" : "新增修订"}
                 </Button>
               }

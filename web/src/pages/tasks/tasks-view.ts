@@ -7,6 +7,7 @@ import {
 } from "@shared/design-system/format";
 import { formatCurateSkipReason } from "../../glossary-view";
 import { routeForOperation } from "../../long-task";
+import { humanizeModelName } from "../../model-names";
 import {
   formatOperationKind,
   formatOperationProgress,
@@ -15,6 +16,7 @@ import {
   isGlossaryCurateSkippedStep,
 } from "../../operation-labels";
 import type { OperationItem, RouteId } from "../../types";
+import type { TableFilter } from "../../ui/data-table-model";
 import type { StatusState } from "../../ui/status-text";
 import { formatVersionLabel } from "../../update-check";
 
@@ -27,16 +29,51 @@ export function parseTasksTab(subPath?: string | null): TasksTabKey {
   return cleaned === "logs" || cleaned.startsWith("logs/") ? "logs" : "tasks";
 }
 
+export type TaskFilterBucket = "running" | "failed" | "done" | "cancelled";
+
 export function isFailedTaskState(state?: string | null): boolean {
   return state === "failed" || state === "interrupted";
 }
 
+export function isCancelledTaskState(state?: string | null): boolean {
+  return state === "cancelled";
+}
+
 export function isDoneTaskState(state?: string | null): boolean {
-  return state === "success" || state === "cancelled";
+  return state === "success";
 }
 
 export function isActiveTaskState(state?: string | null): boolean {
   return state === "running" || state === "pending_restart";
+}
+
+export function taskFilterBucket(op: Pick<OperationItem, "state">): TaskFilterBucket | null {
+  if (isActiveTaskState(op.state)) return "running";
+  if (isFailedTaskState(op.state)) return "failed";
+  if (isCancelledTaskState(op.state)) return "cancelled";
+  if (isDoneTaskState(op.state)) return "done";
+  return null;
+}
+
+export function buildTaskFilters(
+  ops: readonly Pick<OperationItem, "state">[],
+  lang?: string | null,
+): TableFilter<OperationItem>[] {
+  const en = normalizeUiLang(lang) === "en";
+  const hasCancelled = ops.some((op) => taskFilterBucket(op) === "cancelled");
+  const filters: TableFilter<OperationItem>[] = [
+    { key: "running", label: en ? "In progress" : "进行中", test: (op) => taskFilterBucket(op) === "running" },
+    { key: "failed", label: en ? "Failed" : "失败", test: (op) => taskFilterBucket(op) === "failed" },
+    { key: "done", label: en ? "Completed" : "已完成", test: (op) => taskFilterBucket(op) === "done" },
+  ];
+  if (hasCancelled) {
+    filters.push({
+      key: "cancelled",
+      label: en ? "Cancelled" : "已取消",
+      test: (op) => taskFilterBucket(op) === "cancelled",
+    });
+  }
+  return filters;
 }
 
 export function resolveTasksTabBadge(
@@ -202,6 +239,31 @@ export function formatTaskSummary(op: OperationItem, lang?: string | null): stri
   return en ? "Unknown" : "未知";
 }
 
+export function formatTaskTitle(
+  op: Pick<OperationItem, "kind" | "asset_kind" | "asset_id" | "deployment_id">,
+  lang?: string | null,
+): string {
+  const title = formatOperationTitle(op, lang);
+  const rawAssetId = (op.asset_id || "").trim();
+  if (!rawAssetId || op.kind === "update") return title;
+  const human = humanizeModelName(rawAssetId, lang);
+  if (!human || human === rawAssetId) return title;
+  const suffix = ` · ${rawAssetId}`;
+  if (title.endsWith(suffix)) return `${title.slice(0, -suffix.length)} · ${human}`;
+  return title.split(rawAssetId).join(human);
+}
+
+export function taskSummaryLine(
+  op: OperationItem,
+  statusLabel: string,
+  lang?: string | null,
+): string | null {
+  const summary = formatTaskSummary(op, lang).trim();
+  if (!summary) return null;
+  const norm = (s: string) => s.trim().replace(/[。.]+$/, "").toLowerCase();
+  return norm(summary) === norm(statusLabel) ? null : summary;
+}
+
 export function formatTaskStart(
   op: Pick<OperationItem, "started_at">,
   lang?: string | null,
@@ -276,10 +338,11 @@ export function matchesTaskSearch(
 ): boolean {
   const q = needle.trim().toLowerCase();
   if (!q) return true;
-  const title = formatOperationTitle(op, lang).toLowerCase();
+  const title = formatTaskTitle(op, lang).toLowerCase();
+  const rawTitle = formatOperationTitle(op, lang).toLowerCase();
   const kind = formatOperationKind(op.kind, lang).toLowerCase();
   const summary = formatTaskSummary(op, lang).toLowerCase();
-  return title.includes(q) || kind.includes(q) || summary.includes(q);
+  return title.includes(q) || rawTitle.includes(q) || kind.includes(q) || summary.includes(q);
 }
 
 export interface LogPart {
