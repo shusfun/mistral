@@ -261,6 +261,27 @@
   text-align: center;
 }
 
+.ov-page .ui-table th[data-action-col="true"],
+.ov-page .ui-table td[data-action-col="true"] {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.ov-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+
+.ov-row-actions > button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .ov-page .ui-section-actions button,
 .ov-page .ui-page-actions button {
   white-space: nowrap;
