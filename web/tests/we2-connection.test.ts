@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildClientTableRows } from "../src/pages/connection/client-table";
 import {
-  buildClientTableRows,
   formatIdleExpiry,
   getClientDisplayName,
   getClientStatusPresentation,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as model from "../src/pages/connection/model";
+import { buildClientColumns } from "../src/pages/connection/client-table";
 import type { ClientView } from "../src/llm-types";
 
 type ModelWithAudit = typeof model & {
@@ -90,7 +91,7 @@ test("WE2-R5: 状态列宽足够容纳最长中文状态文案，操作列表头
   const buttons: Array<{ label: string; variant: string }> = [];
   const statusNodes: Array<{ label: string; title?: string }> = [];
 
-  const columns = m.buildClientColumns({
+  const columns = buildClientColumns({
     en: false,
     bundleVersion: "0.2.12",
     onReview: () => {},
