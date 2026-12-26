@@ -773,6 +773,8 @@ export interface CheckboxProps {
   hint?: ComponentChildren;
   disabled?: boolean;
   id?: string;
+  /** 部分选中（如表头全选框在只选了部分行时）。 */
+  indeterminate?: boolean;
 }
 
 export function Checkbox({
@@ -782,12 +784,18 @@ export function Checkbox({
   hint,
   disabled = false,
   id,
+  indeterminate = false,
 }: CheckboxProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.indeterminate = indeterminate && !checked;
+  }, [indeterminate, checked]);
   return (
     <div style={{ margin: "6px 0" }}>
       <label class="check">
         <span class="ds-check-box">
           <input
+            ref={inputRef}
             id={id}
             type="checkbox"
             checked={checked}

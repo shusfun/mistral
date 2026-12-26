@@ -250,6 +250,7 @@ export function DataTable<T>({
                 <th class="ui-table-check-col" scope="col">
                   <Checkbox
                     checked={allOnPageSelected}
+                    indeterminate={!allOnPageSelected && pageKeys.some((key) => effectiveSelected.has(key))}
                     disabled={pageKeys.length === 0}
                     label={<span class="ui-sr-only">{en ? "Select all on page" : "全选本页"}</span>}
                     onChange={() => updateSelection(toggleAllOnPage(effectiveSelected, pageKeys))}
