@@ -224,6 +224,7 @@ func (a *App) registerStorageAndPackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/glossary/delete", a.auth(a.glossaryDeleteHandler))
 	mux.HandleFunc("POST /api/v1/glossary/adopt", a.auth(a.glossaryAdoptHandler))
 	mux.HandleFunc("POST /api/v1/glossary/reject", a.auth(a.glossaryRejectHandler))
+	mux.HandleFunc("POST /api/v1/glossary/batch", a.auth(a.glossaryBatchHandler))
 	mux.HandleFunc("POST /api/v1/glossary/import", a.auth(a.glossaryImportHandler))
 	mux.HandleFunc("POST /api/v1/glossary/curate/config", a.auth(a.glossaryCurateConfigHandler))
 	mux.HandleFunc("POST /api/v1/glossary/curate/run", a.auth(a.glossaryCurateRunHandler))

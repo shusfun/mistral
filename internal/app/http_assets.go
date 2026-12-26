@@ -279,7 +279,17 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		var asset catalog.Asset
 		var err error
 		if v.Kind == "engine" {
-			asset, err = a.engineAsset(ctx, backend)
+			var res backendResolution
+			asset, res, err = a.engineAssetWithResolution(ctx, backend)
+			if err == nil {
+				resolved := asset.Backend
+				if resolved == "" || resolved == "auto" {
+					resolved = res.Resolved
+				}
+				if resolved != "" && resolved != "auto" {
+					a.changeOp(id, func(o *Operation) { o.Backend = resolved })
+				}
+			}
 		} else {
 			var all []catalog.Asset
 			all, err = a.catalogModels(ctx, v.Repository, false)

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 import {
   Button,
   Dialog,
@@ -20,7 +20,7 @@ import {
   type GlossaryListResponse,
 } from "../../glossary-view";
 import { formatOperationKind } from "../../operation-labels";
-import type { OperationItem } from "../../types";
+import type { GlossaryBatchResult, OperationItem } from "../../types";
 import { OperationProgress } from "../../components/OperationProgress";
 import { DangerConfirm } from "../../ui/danger-confirm";
 import { Menu, type MenuItem } from "../../ui/overlays";
@@ -77,6 +77,7 @@ export function TermsTab({
   const [addError, setAddError] = useState<{ en?: string; translation?: string }>({});
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const preserveSelectedRef = useRef<Set<string> | null>(null);
   const [singleDel, setSingleDel] = useState<GlossaryEntryView | null>(null);
   const [bulkDelIds, setBulkDelIds] = useState<number[] | null>(null);
   const [rejectAllOpen, setRejectAllOpen] = useState(false);
@@ -164,23 +165,35 @@ export function TermsTab({
       await Promise.all([onReload(), onRefreshStatus()]);
     });
 
-  const handleBulkAdopt = (ids: number[]) =>
-    runTracked({ key: "glossary:bulk-adopt", scope: "glossary", lang: uiLang }, async () => {
-      await Promise.all(ids.map((id) => api("/api/v1/glossary/adopt", { id })));
+  const handleTableSelectedChange = (next: Set<string>) => {
+    if (preserveSelectedRef.current !== null && next.size === 0) {
+      const keep = preserveSelectedRef.current;
+      preserveSelectedRef.current = null;
+      setSelected(keep);
+      return;
+    }
+    preserveSelectedRef.current = null;
+    setSelected(next);
+  };
+
+  const runBatchAction = (action: "adopt" | "reject" | "delete", ids: number[], key: string) =>
+    runTracked({ key, scope: "glossary", lang: uiLang }, async () => {
+      const res = await api<GlossaryBatchResult>("/api/v1/glossary/batch", { ids, action });
+      if (action === "delete") setBulkDelIds(null);
+      const failed = res.failed ?? [];
+      const keep = failed.length > 0 ? new Set(failed.map((f) => String(f.id))) : null;
+      preserveSelectedRef.current = action === "delete" ? null : keep;
+      setSelected(keep ?? new Set());
       await Promise.all([onReload(), onRefreshStatus()]);
-      toast(en ? `Adopted ${ids.length} term(s).` : `已采纳 ${ids.length} 条术语。`, "success", {
-        dedupeKey: "glossary:action",
-      });
+      const verb = action === "adopt" ? (en ? "Adopted" : "已采纳") : action === "reject" ? (en ? "Rejected" : "已驳回") : (en ? "Deleted" : "已删除");
+      const msg = failed.length > 0
+        ? (en ? `${verb} ${res.done} term(s), ${failed.length} failed.` : `${verb} ${res.done} 条，${failed.length} 条失败。`)
+        : (en ? `${verb} ${res.done} term(s).` : `${verb} ${res.done} 条术语。`);
+      toast(msg, failed.length > 0 ? "error" : action === "adopt" ? "success" : "info", { dedupeKey: "glossary:action" });
     });
 
-  const handleBulkReject = (ids: number[]) =>
-    runTracked({ key: "glossary:bulk-reject", scope: "glossary", lang: uiLang }, async () => {
-      await Promise.all(ids.map((id) => api("/api/v1/glossary/reject", { id })));
-      await Promise.all([onReload(), onRefreshStatus()]);
-      toast(en ? `Rejected ${ids.length} term(s).` : `已驳回 ${ids.length} 条术语。`, "info", {
-        dedupeKey: "glossary:action",
-      });
-    });
+  const handleBulkAdopt = (ids: number[]) => runBatchAction("adopt", ids, "glossary:bulk-adopt");
+  const handleBulkReject = (ids: number[]) => runBatchAction("reject", ids, "glossary:bulk-reject");
 
   const confirmDeleteSingle = async () => {
     if (!singleDel) return;
@@ -195,16 +208,7 @@ export function TermsTab({
 
   const confirmBulkDelete = async () => {
     if (!bulkDelIds || bulkDelIds.length === 0) return;
-    const ids = bulkDelIds;
-    await runTracked({ key: "glossary:bulk-del", scope: "glossary", lang: uiLang }, async () => {
-      await Promise.all(ids.map((id) => api("/api/v1/glossary/delete", { id })));
-      setBulkDelIds(null);
-      setSelected(new Set());
-      await Promise.all([onReload(), onRefreshStatus()]);
-      toast(en ? `Deleted ${ids.length} term(s).` : `已删除 ${ids.length} 条术语。`, "info", {
-        dedupeKey: "glossary:action",
-      });
-    });
+    await runBatchAction("delete", bulkDelIds, "glossary:bulk-del");
   };
 
   const handleAdoptAll = () =>
@@ -391,7 +395,7 @@ export function TermsTab({
             entries={entries}
             uiLang={uiLang}
             selected={selected}
-            onSelectedChange={setSelected}
+            onSelectedChange={handleTableSelectedChange}
             onSaveInline={handleSaveInline}
             onToggleKeep={handleToggleKeep}
             onAdopt={handleAdopt}

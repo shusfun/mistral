@@ -927,18 +927,33 @@ func (a *App) invalidateTempStorageCache() {
 	a.root().tempStorageCache.invalidate()
 }
 
+// storeStatusNotOpened is returned as the translation_store placeholder when the
+// store has not been opened yet, preventing status/SSE polling from materializing
+// translation.sqlite3 on disk in idle plugin mode.
+func storeStatusNotOpened() map[string]any {
+	return map[string]any{"state": "not_opened"}
+}
+
 func (a *App) cachedStoreStatus() (any, bool) {
 	root := a.root()
+	root.mu.Lock()
+	st := root.store
+	root.mu.Unlock()
+	if st == nil {
+		return storeStatusNotOpened(), true
+	}
 	v, ok := root.storeStatusCache.get(statusCacheTTL, func() (store.StoreStatus, bool) {
-		st := root.ensureTranslationStore()
-		if st == nil {
+		root.mu.Lock()
+		cur := root.store
+		root.mu.Unlock()
+		if cur == nil {
 			return store.StoreStatus{}, false
 		}
 		root.storeStatusCount.Add(1)
-		return st.Status(), true
+		return cur.Status(), true
 	})
 	if !ok {
-		return nil, false
+		return storeStatusNotOpened(), true
 	}
 	return v, true
 }

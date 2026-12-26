@@ -90,9 +90,12 @@ func (a *App) fallbackCPU(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	op.Backend = "cpu"
 	if canonicalID != "" {
 		op.DeploymentID = canonicalID
-		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = canonicalID })
+		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = canonicalID; o.Backend = "cpu" })
+	} else {
+		a.changeOp(op.ID, func(o *Operation) { o.Backend = "cpu" })
 	}
 	writeJSON(w, 202, op)
 }

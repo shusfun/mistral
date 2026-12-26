@@ -587,11 +587,11 @@ func (s *Store) UpsertGlossaryEntry(in GlossaryUpsert) (GlossaryEntry, error) {
 	return entry, nil
 }
 
-func (s *Store) DeleteGlossaryEntry(id int64) error {
+func deleteGlossaryEntryTx(tx *sql.Tx, id int64) error {
 	if id <= 0 {
 		return ErrGlossaryNotFound
 	}
-	res, err := s.db.Exec(`DELETE FROM glossary_entries WHERE id = ?`, id)
+	res, err := tx.Exec(`DELETE FROM glossary_entries WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -599,17 +599,32 @@ func (s *Store) DeleteGlossaryEntry(id int64) error {
 	if aff == 0 {
 		return ErrGlossaryNotFound
 	}
+	return nil
+}
+
+func (s *Store) DeleteGlossaryEntry(id int64) error {
+	if id <= 0 {
+		return ErrGlossaryNotFound
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteGlossaryEntryTx(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	s.dbWrites.Add(1)
 	return nil
 }
 
-func (s *Store) AdoptGlossaryEntry(id int64) (GlossaryEntry, error) {
-	now := time.Now().UnixMilli()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return GlossaryEntry{}, err
+func adoptGlossaryEntryTx(tx *sql.Tx, id int64, now int64) (GlossaryEntry, error) {
+	if id <= 0 {
+		return GlossaryEntry{}, ErrGlossaryNotFound
 	}
-	defer func() { _ = tx.Rollback() }()
 	var curStatus string
 	if err := tx.QueryRow(`SELECT status FROM glossary_entries WHERE id = ?`, id).Scan(&curStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -629,7 +644,17 @@ func (s *Store) AdoptGlossaryEntry(id int64) (GlossaryEntry, error) {
 	if _, err := tx.Exec(`UPDATE glossary_entries SET status = 'active', updated_at = ? WHERE id = ?`, now, id); err != nil {
 		return GlossaryEntry{}, err
 	}
-	entry, err := scanGlossaryEntry(tx.QueryRow(`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ?`, id))
+	return scanGlossaryEntry(tx.QueryRow(`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ?`, id))
+}
+
+func (s *Store) AdoptGlossaryEntry(id int64) (GlossaryEntry, error) {
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return GlossaryEntry{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	entry, err := adoptGlossaryEntryTx(tx, id, now)
 	if err != nil {
 		return GlossaryEntry{}, err
 	}
@@ -659,13 +684,10 @@ func (s *Store) AdoptAllPendingGlossary(targetLang string) (int64, error) {
 	return aff, nil
 }
 
-func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
-	now := time.Now().UnixMilli()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return GlossaryEntry{}, err
+func rejectGlossaryEntryTx(tx *sql.Tx, id int64, now int64, prune bool) (GlossaryEntry, error) {
+	if id <= 0 {
+		return GlossaryEntry{}, ErrGlossaryNotFound
 	}
-	defer func() { _ = tx.Rollback() }()
 	before, err := scanGlossaryEntry(tx.QueryRow(`SELECT `+glossarySelectCols+` FROM glossary_entries WHERE id = ?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -703,7 +725,23 @@ func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
 	); err != nil {
 		return GlossaryEntry{}, err
 	}
-	if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
+	if prune {
+		if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
+			return GlossaryEntry{}, err
+		}
+	}
+	return after, nil
+}
+
+func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return GlossaryEntry{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	after, err := rejectGlossaryEntryTx(tx, id, now, true)
+	if err != nil {
 		return GlossaryEntry{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -711,6 +749,70 @@ func (s *Store) RejectGlossaryEntry(id int64) (GlossaryEntry, error) {
 	}
 	s.dbWrites.Add(1)
 	return after, nil
+}
+
+// BatchFailure describes a single glossary ID that failed inside BatchGlossary.
+type BatchFailure struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+}
+
+// BatchGlossary applies adopt/reject/delete to ids inside a single SQLite transaction.
+// Missing entries are recorded in failed ("glossary_not_found") without rolling back others.
+// If every entry fails (done == 0), the transaction is rolled back and no write is committed.
+func (s *Store) BatchGlossary(ids []int64, action string) (done int, failed []BatchFailure, err error) {
+	failed = make([]BatchFailure, 0)
+	if action != "adopt" && action != "reject" && action != "delete" {
+		return 0, failed, ErrGlossaryInvalidInput
+	}
+	if len(ids) == 0 {
+		return 0, failed, nil
+	}
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, failed, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, id := range ids {
+		var opErr error
+		switch action {
+		case "adopt":
+			_, opErr = adoptGlossaryEntryTx(tx, id, now)
+		case "reject":
+			_, opErr = rejectGlossaryEntryTx(tx, id, now, false)
+		case "delete":
+			opErr = deleteGlossaryEntryTx(tx, id)
+		}
+		if opErr == nil {
+			done++
+			continue
+		}
+		if errors.Is(opErr, ErrGlossaryNotFound) {
+			failed = append(failed, BatchFailure{ID: id, Code: "glossary_not_found"})
+			continue
+		}
+		if errors.Is(opErr, ErrGlossaryLimitReached) {
+			failed = append(failed, BatchFailure{ID: id, Code: "glossary_limit_reached"})
+			continue
+		}
+		return 0, failed, opErr
+	}
+	if done == 0 {
+		_ = tx.Rollback()
+		return 0, failed, nil
+	}
+	if action == "reject" {
+		if err := pruneGlossaryRejectedAndBatchesTx(tx); err != nil {
+			return 0, failed, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, failed, err
+	}
+	s.dbWrites.Add(1)
+	return done, failed, nil
 }
 
 func (s *Store) RejectAllPendingGlossary(targetLang string) (int64, string, error) {
