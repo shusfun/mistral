@@ -43,6 +43,7 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		"version":                Version,
 		"api_version":            clientAPIVersion,
 		"min_client_api_version": minClientAPIVersion,
+		"features":               serverFeatures(),
 		"extension_version":      a.ExtensionBundleVersion(),
 		"instance":               a.instance(),
 		"busy":                   activeOps > 0 || activeReqs > 0 || activeSSE > 0,
