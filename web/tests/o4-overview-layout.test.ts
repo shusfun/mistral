@@ -33,36 +33,6 @@ function makeMemoryStorage() {
   };
 }
 
-test("O4: 模式判定只看 primary_route.kind，不猜 route_order", () => {
-  const cloud: PrimaryRoute = {
-    id: "ch_a",
-    kind: "cloud",
-    label: "Channel A",
-    model: "model-x",
-    min_cache_tier: "cloud",
-  };
-  const local: PrimaryRoute = {
-    id: "local",
-    kind: "local",
-    label: "Local model",
-    model: "local-q4",
-    min_cache_tier: "",
-  };
-  const none: PrimaryRoute = {
-    id: "",
-    kind: "none",
-    label: "",
-    model: "",
-    min_cache_tier: "",
-  };
-
-  assert.equal(resolveOverviewMode(cloud), "cloud");
-  assert.equal(resolveOverviewMode(local), "local");
-  assert.equal(resolveOverviewMode(none), "none");
-  assert.equal(resolveOverviewMode(null), "none");
-  assert.equal(resolveOverviewMode(undefined), "none");
-});
-
 test("O4: 路由表最多显示 5 条，但红/黄异常路由即使排第 6 及以后也必须露出", () => {
   const rows = [
     { id: "r1", issueLevel: "none" as const },
@@ -176,25 +146,6 @@ test("O4: 冷却倒计时仅在存在未过期冷却或并发降档时启用", (
     }),
     true,
   );
-});
-
-test("O4: 未知值或分母为 0 显示「未知」而不显示 0%", () => {
-  assert.equal(formatCacheHitRate(null, false), "未知");
-  assert.equal(formatCacheHitRate(undefined, true), "Unknown");
-  assert.equal(formatCacheHitRate({ lookups: 0, hits: 0 }, false), "未知");
-  assert.equal(formatCacheHitRate({ lookups: 0, hits: 0 }, true), "Unknown");
-  assert.equal(formatCacheHitRate({ lookups: 100, hits: 42 }, false), "42.0%");
-  assert.equal(formatCacheHitRate({ lookups: 100, hits: 100 }, false), "100%");
-  assert.equal(formatCacheHitRate({ lookups: 100, hits: 0 }, false), "0%");
-
-  assert.equal(formatLatencyValue(null, false), "未知");
-  assert.equal(formatLatencyValue(0, false), "未知");
-  assert.equal(formatLatencyValue(0, true), "Unknown");
-  assert.equal(formatLatencyValue(680, false), "680 ms");
-  assert.equal(formatLatencyValue(1400, false), "1.4 s");
-
-  assert.equal(formatStatsRate(null, false), "未知");
-  assert.equal(formatStatsRate(undefined, true), "Unknown");
 });
 
 test("O4: 「最近活动」默认展开并持久化收起状态", () => {

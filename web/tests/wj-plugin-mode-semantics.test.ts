@@ -23,13 +23,6 @@ type ConnectionModelMod = {
   canOpenExtensionDir?: (opts?: { pluginMode?: boolean }) => boolean;
 };
 
-type OverviewViewMod = {
-  resolveRuntimeFaultReason?: (
-    status: { error?: string; last_failure?: { summary?: string } | null },
-    resolveErrorMessage: (code: string) => string,
-  ) => string;
-};
-
 test("WJ-E5 #1: 插件模式下更新组隐藏检查/安装按钮并显示 Berth 托管文案", async () => {
   const mod = (await import("../src/pages/settings/model")) as UpdateActionsMod;
   assert.equal(
@@ -86,39 +79,14 @@ test("WJ-E5 #2: 插件模式下扩展说明卡隐藏「打开目录」动作", a
   assert.match(src, /plugin_mode/, "ClientsTab 应读取 data.plugin_mode");
 });
 
-test("WJ-E5 #3: resolveRuntimeFaultReason 优先使用 last_failure.summary", async () => {
-  const mod = (await import("../src/overview-view")) as OverviewViewMod;
-  assert.equal(
-    typeof mod.resolveRuntimeFaultReason,
-    "function",
-    "overview-view.ts 应导出 resolveRuntimeFaultReason",
-  );
+// WL 条目 16：resolveRuntimeFaultReason 随总览顶部引擎横幅一起删除（WL-E1），原 #3 用例删除（功能删了）。
 
-  const fallback = (code: string) => `mapped:${code}`;
-  assert.equal(
-    mod.resolveRuntimeFaultReason!(
-      { error: "engine_crashed", last_failure: { summary: "显存不足" } },
-      fallback,
-    ),
-    "显存不足",
-  );
-  assert.equal(
-    mod.resolveRuntimeFaultReason!(
-      { error: "engine_crashed", last_failure: { summary: "   " } },
-      fallback,
-    ),
-    "mapped:engine_crashed",
-  );
-});
-
-test("WJ-E5 #4 (负向): 非插件模式三处行为保持不变", async () => {
+test("WJ-E5 #4 (负向): 非插件模式两处行为保持不变", async () => {
   const settingsMod = (await import("../src/pages/settings/model")) as UpdateActionsMod;
   const connMod = (await import("../src/pages/connection/model")) as ConnectionModelMod;
-  const ovMod = (await import("../src/overview-view")) as OverviewViewMod;
 
   assert.equal(typeof settingsMod.deriveUpdateGroupActions, "function");
   assert.equal(typeof connMod.canOpenExtensionDir, "function");
-  assert.equal(typeof ovMod.resolveRuntimeFaultReason, "function");
 
   const withUpdate = settingsMod.deriveUpdateGroupActions!({
     pluginMode: false,
@@ -162,8 +130,4 @@ test("WJ-E5 #4 (负向): 非插件模式三处行为保持不变", async () => {
   assert.equal(connMod.canOpenExtensionDir!({ pluginMode: false }), true);
   assert.equal(connMod.canOpenExtensionDir!(), true);
 
-  assert.equal(
-    ovMod.resolveRuntimeFaultReason!({ error: "engine_crashed" }, (c) => `mapped:${c}`),
-    "mapped:engine_crashed",
-  );
 });

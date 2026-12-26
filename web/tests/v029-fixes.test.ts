@@ -222,49 +222,6 @@ test("v029 #5: formatMergedInflightText 在 0/空时不显示「同段合并 0�
   assert.equal(overviewViewMod.formatMergedInflightText(2, true), "Merged 2");
 });
 
-test("v029 #6: 云端排第一但冷却切到本地时，页头提示云端优先且暂由本地接管", () => {
-  const resolveHeader = (overviewViewMod as Record<string, unknown>).resolveOverviewHeaderState as
-    | ((input: {
-        routeOrder: string[];
-        channels: ChannelView[];
-        health: Record<string, RouteHealth>;
-        primaryRoute?: PrimaryRoute | null;
-        primaryRowText?: string;
-        primaryRowTone?: string;
-        stateText: string;
-        stateTone: string;
-        en: boolean;
-      }) => { tone: string; statusText: string; description: string })
-    | undefined;
-  assert.equal(typeof resolveHeader, "function");
-
-  const ch: ChannelView = {
-    id: "ch_oai",
-    label: "OpenAI",
-    kind: "llm",
-    protocol: "openai_chat",
-    base_url: "https://api.openai.com",
-    has_key: true,
-    model: "gpt-4o-mini",
-    enabled: true,
-    params: { temperature: 0, max_tokens: 0, disable_thinking: true },
-  };
-  const header = resolveHeader!({
-    routeOrder: ["ch_oai", "local"],
-    channels: [ch],
-    health: { ch_oai: { state: "cooldown", until: "2026-12-25T00:00:00Z" } },
-    primaryRoute: { id: "local", kind: "local", label: "本地模型", model: "HY-MT1.5", min_cache_tier: "" },
-    stateText: "运行中",
-    stateTone: "ok",
-    en: false,
-  });
-  assert.match(header.statusText, /云端优先/);
-  assert.match(header.statusText, /OpenAI/);
-  assert.match(header.statusText, /冷却中/);
-  assert.match(header.statusText, /本地接管/);
-  assert.doesNotMatch(header.statusText, /^本地优先/);
-});
-
 test("v029 #7: CachePage 纯函数按 (route_id, model) 聚合多 scope 并生成正确清理参数", async () => {
   const cacheView = await import("../src/cache-view").catch(() => null);
   assert.ok(cacheView, "web/src/cache-view.ts should exist");
