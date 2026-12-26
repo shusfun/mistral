@@ -51,17 +51,20 @@ func TestP1_FormatPairingNotificationBody(t *testing.T) {
 	cases := []struct {
 		clientType string
 		code       string
+		reauth     bool
 		en         bool
 		want       string
 	}{
-		{"t3_powertools", "123456", false, "T3 PowerTools 请求接入，核对码 123456"},
-		{"t3_powertools", "123456", true, "T3 PowerTools requested to connect. Code 123456"},
-		{"browser_extension", "654321", false, "浏览器扩展 请求接入，核对码 654321"},
-		{"browser_extension", "654321", true, "Browser extension requested to connect. Code 654321"},
+		{"t3_powertools", "123456", false, false, "T3 PowerTools 请求接入，核对码 123456"},
+		{"t3_powertools", "123456", false, true, "T3 PowerTools requested to connect. Code 123456"},
+		{"browser_extension", "654321", false, false, "浏览器扩展 请求接入，核对码 654321"},
+		{"browser_extension", "654321", false, true, "Browser extension requested to connect. Code 654321"},
+		{"t3_powertools", "123456", true, false, "T3 PowerTools 请求重新授权（批准后会替换旧 Token），核对码 123456"},
+		{"t3_powertools", "123456", true, true, "T3 PowerTools requested reauthorization (approving replaces its old token). Code 123456"},
 	}
 	for _, tc := range cases {
-		if got := formatPairingNotificationBody(tc.clientType, tc.code, tc.en); got != tc.want {
-			t.Fatalf("formatPairingNotificationBody(%q, %q, %v) = %q, want %q", tc.clientType, tc.code, tc.en, got, tc.want)
+		if got := formatPairingNotificationBody(tc.clientType, tc.code, tc.reauth, tc.en); got != tc.want {
+			t.Fatalf("formatPairingNotificationBody(%q, %q, %v, %v) = %q, want %q", tc.clientType, tc.code, tc.reauth, tc.en, got, tc.want)
 		}
 	}
 }
@@ -103,7 +106,7 @@ func TestP1_PairingRequestedDedupAndWindowBehavior(t *testing.T) {
 	if fn.sent[0].Title != "mistral" {
 		t.Fatalf("expected title mistral, got %q", fn.sent[0].Title)
 	}
-	if want := formatPairingNotificationBody("t3_powertools", tk1.Code, false); fn.sent[0].Body != want {
+	if want := formatPairingNotificationBody("t3_powertools", tk1.Code, false, false); fn.sent[0].Body != want {
 		t.Fatalf("expected body %q, got %q", want, fn.sent[0].Body)
 	}
 	if gotRoute := s.routeForNotification(fn.sent[0].ID); gotRoute != "connection" {

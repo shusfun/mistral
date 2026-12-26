@@ -179,6 +179,8 @@ export interface ClientPairingTicket {
   extension_id?: string;
   version?: string;
   status: string;
+  /** 同一 client_type + client_id 已有授权；批准会替换旧 Token。 */
+  reauthorize?: boolean;
   created_at: string;
   expires_at: string;
 }

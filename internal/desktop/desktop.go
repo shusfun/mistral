@@ -739,8 +739,14 @@ func clientDisplayName(clientType string, en bool) string {
 	return "浏览器扩展"
 }
 
-func formatPairingNotificationBody(clientType, code string, en bool) string {
+func formatPairingNotificationBody(clientType, code string, reauthorize, en bool) string {
 	name := clientDisplayName(clientType, en)
+	if reauthorize {
+		if en {
+			return name + " requested reauthorization (approving replaces its old token). Code " + code
+		}
+		return name + " 请求重新授权（批准后会替换旧 Token），核对码 " + code
+	}
 	if en {
 		return name + " requested to connect. Code " + code
 	}
@@ -825,7 +831,7 @@ func (s *Service) PairingRequested(requestID string) {
 		return
 	}
 	en := s.manager.Language() == "en-US"
-	body := formatPairingNotificationBody(ticket.ClientType, ticket.Code, en)
+	body := formatPairingNotificationBody(ticket.ClientType, ticket.Code, ticket.Reauthorize, en)
 	if err := n.SendNotification(notifications.NotificationOptions{ID: notifID, Title: "mistral", Body: body}); err != nil {
 		slog.Warn("notification.failed", "reason", "NATIVE_NOTIFICATION_UNAVAILABLE")
 	} else {

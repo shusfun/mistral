@@ -12,6 +12,7 @@ import { api } from "../api";
 import type { ClientPairingTicket, ClientType } from "../llm-types";
 import { isEditableElementFocused } from "../nav-badges";
 import { IconMonitor, IconPuzzle } from "../ui/icons";
+import { pairingApproveLabel, pairingDialogTitle } from "../pairing-copy";
 
 export function clientTypeLabel(type: ClientType | undefined, en: boolean) {
   return type === "t3_powertools" ? "T3 PowerTools" : en ? "Browser extension" : "浏览器扩展";
@@ -186,7 +187,17 @@ export function PairingDialog({
       await api(`/api/v1/extension/pair/${approve ? "approve" : "reject"}`, { request_id: ticket.request_id });
       onNotice?.(null);
       toast(
-        approve ? (en ? `${name} is connected.` : `已允许 ${name} 连接。`) : en ? "Request declined." : "已拒绝这个请求。",
+        approve
+          ? ticket.reauthorize
+            ? en
+              ? `${name} is reauthorized; its old token no longer works.`
+              : `已重新授权 ${name}，旧 Token 已失效。`
+            : en
+              ? `${name} is connected.`
+              : `已允许 ${name} 连接。`
+          : en
+            ? "Request declined."
+            : "已拒绝这个请求。",
         approve ? "success" : "info",
         { dedupeKey: `pairing:${ticket.request_id}` },
       );
@@ -201,7 +212,7 @@ export function PairingDialog({
   return (
     <Dialog
       open
-      title={en ? "Allow this client to connect?" : "允许这个客户端连接吗？"}
+      title={pairingDialogTitle(ticket.reauthorize, en)}
       labelledById={`pair-${ticket.request_id}`}
       onClose={handleClose}
     >
@@ -238,7 +249,7 @@ export function PairingDialog({
             {en ? "Decline" : "拒绝"}
           </Button>
           <Button variant="primary" busy={busy === "approve"} disabled={Boolean(busy) || left === 0} onClick={() => void decide(true)}>
-            {en ? "Allow" : "允许"}
+            {pairingApproveLabel(ticket.reauthorize, en)}
           </Button>
         </div>
       </div>

@@ -76,14 +76,17 @@ type clientPresenceEntry struct {
 }
 
 type PairingTicket struct {
-	RequestID   string    `json:"request_id"`
-	Code        string    `json:"code"`
-	ClientType  string    `json:"client_type"`
-	ClientID    string    `json:"client_id"`
-	ClientLabel string    `json:"client_label,omitempty"`
-	ExtensionID string    `json:"extension_id,omitempty"`
-	Version     string    `json:"version,omitempty"`
-	Status      string    `json:"status"` // "pending" | "approved" | "rejected"
+	RequestID   string `json:"request_id"`
+	Code        string `json:"code"`
+	ClientType  string `json:"client_type"`
+	ClientID    string `json:"client_id"`
+	ClientLabel string `json:"client_label,omitempty"`
+	ExtensionID string `json:"extension_id,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Status      string `json:"status"` // "pending" | "approved" | "rejected"
+	// Reauthorize is derived on read (never stored): true when approving this
+	// ticket would replace an existing grant for the same client_type+client_id.
+	Reauthorize bool      `json:"reauthorize"`
 	IssuedToken string    `json:"-"`
 	CreatedAt   time.Time `json:"created_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
@@ -241,13 +244,46 @@ func (a *App) PendingPairing(requestID string) (PairingTicket, bool) {
 	}
 	root := a.root()
 	root.pairingMu.Lock()
-	defer root.pairingMu.Unlock()
 	root.prunePairingsLocked()
 	t, ok := root.pendingPairings[requestID]
 	if !ok || t.Status != "pending" {
+		root.pairingMu.Unlock()
 		return PairingTicket{}, false
 	}
-	return *t, true
+	out := *t
+	root.pairingMu.Unlock()
+	root.mu.Lock()
+	out.Reauthorize = root.hasClientGrantLocked(out.grantKey())
+	root.mu.Unlock()
+	return out, true
+}
+
+// grantKey returns the (client_type, client_id) an approval of this ticket
+// writes; it mirrors the normalisation in extensionPairApprove.
+func (t PairingTicket) grantKey() (string, string) {
+	cType := t.ClientType
+	if cType == "" {
+		cType = clientTypeBrowserExtension
+	}
+	cID := t.ClientID
+	if cID == "" {
+		cID = t.ExtensionID
+	}
+	return cType, cID
+}
+
+func grantMatches(g ClientGrant, clientType, clientID string) bool {
+	return g.ClientType == clientType && strings.EqualFold(g.ClientID, clientID)
+}
+
+// Caller holds root.mu.
+func (a *App) hasClientGrantLocked(clientType, clientID string) bool {
+	for _, g := range a.config.ClientTokens {
+		if grantMatches(g, clientType, clientID) {
+			return true
+		}
+	}
+	return false
 }
 
 func safeGrantLabel(clientType, clientID, clientLabel string) string {
@@ -521,14 +557,7 @@ func (a *App) extensionPairApprove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "pairing_not_found")
 		return
 	}
-	cType := t.ClientType
-	if cType == "" {
-		cType = clientTypeBrowserExtension
-	}
-	cID := t.ClientID
-	if cID == "" {
-		cID = t.ExtensionID
-	}
+	cType, cID := t.grantKey()
 	newToken := randomToken()
 	grant := ClientGrant{
 		ID:         randomToken()[:12],
@@ -546,7 +575,7 @@ func (a *App) extensionPairApprove(w http.ResponseWriter, r *http.Request) {
 	root.mu.Lock()
 	filtered := make([]ClientGrant, 0, len(root.config.ClientTokens)+1)
 	for _, existing := range root.config.ClientTokens {
-		if !(existing.ClientType == grant.ClientType && strings.EqualFold(existing.ClientID, grant.ClientID)) {
+		if !grantMatches(existing, grant.ClientType, grant.ClientID) {
 			filtered = append(filtered, existing)
 		}
 	}
@@ -690,6 +719,9 @@ func (a *App) extensionStatusSnapshotFor(includePending bool) map[string]any {
 	}
 
 	root.mu.Lock()
+	for i := range pending {
+		pending[i].Reauthorize = root.hasClientGrantLocked(pending[i].grantKey())
+	}
 	grants := make([]map[string]any, 0, len(root.config.ClientTokens))
 	var latestSeen time.Time
 	latestExtVer := ""

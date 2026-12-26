@@ -32,6 +32,7 @@ import type { StatusResponse } from "../types";
 import { EmptyState, IconButton, PageHeader, Section, StatusDot } from "../ui/primitives";
 import { IconPlug } from "../ui/icons";
 import { ClientIcon, clientTypeLabel } from "../components/PairingDialog";
+import { pairingPendingStatus } from "../pairing-copy";
 import { getT3PowerToolsGuide } from "../connection-hints";
 import { relativeTime } from "../llm-api";
 import type { ClientType } from "../llm-types";
@@ -372,7 +373,7 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
                     {en ? "Code" : "核对码"} {p.code}
                   </span>
                 </span>
-                <StatusDot tone="info">{en ? "Pending" : "待审批"}</StatusDot>
+                <StatusDot tone="info">{pairingPendingStatus(p.reauthorize, en)}</StatusDot>
                 <span class="cl-cell">{p.version ? `v${p.version}` : ""}</span>
                 <Button
                   size="sm"
