@@ -13,14 +13,22 @@ import { formatRuntimeState, formatStage, type ManagerLocale } from "../../i18n"
 import { LOCAL_ROUTE_ID, type RouteHealth } from "../../llm-types";
 import {
   classifyRouteIssue,
+  formatRouteRepairTarget,
   formatThrottleText,
   type RouteIssueLevel,
 } from "../../overview-view";
 import { resolveRouteDegradation } from "../../route-degradation";
-import type { StatusResponse } from "../../types";
+import type { RouteId, StatusResponse } from "../../types";
 import type { Tone } from "../../ui/primitives";
 import type { StatusState } from "../../ui/status-text";
 import { formatRetryCountdown } from "./hero-model";
+
+export interface ChannelHealthRowAction {
+  kind: "open-logs" | "repair";
+  label: string;
+  route: RouteId;
+  subPath?: string;
+}
 
 export interface ChannelHealthRow {
   id: string;
@@ -38,18 +46,19 @@ export interface ChannelHealthRow {
   orderLabel: string;
   latencyMs: number | null;
   issueLevel: RouteIssueLevel;
+  actions: ChannelHealthRowAction[];
 }
 
 function compactReason(raw: string): string {
   return raw.split(/[，。,；;（(]|\.\s+|\.$/)[0].trim() || raw.trim();
 }
 
-function mapToneToStatusState(tone: Tone, isPrimary: boolean): StatusState {
+function mapToneToStatusState(tone: Tone): StatusState {
   if (tone === "error") return "fault";
   if (tone === "warn") return "attention";
   if (tone === "busy") return "active";
   if (tone === "off") return "off";
-  if (tone === "ok") return isPrimary ? "active" : "ok";
+  if (tone === "ok") return "ok";
   return "unknown";
 }
 
@@ -180,10 +189,30 @@ export function buildChannelHealthRows({
         tone = "warn";
         detail = throttledText;
       } else if (isServing && isRunning) {
-        statusText = en ? "Serving" : "正在承接";
+        statusText = en ? "OK · active" : "正常 · 正在承接";
       } else if (!isRunning && primaryId && primaryId !== LOCAL_ROUTE_ID && participating) {
         detail = en ? "Standby" : "备用";
       }
+
+      const state: StatusState = !ready ? "off" : mapToneToStatusState(tone);
+      const repairTarget = formatRouteRepairTarget(row.id, ready);
+      const actions: ChannelHealthRowAction[] =
+        state === "fault"
+          ? [
+              {
+                kind: "open-logs",
+                label: en ? "View logs" : "查看日志",
+                route: "tasks",
+                subPath: "logs/engine",
+              },
+              {
+                kind: "repair",
+                label: en ? "Fix" : "修复",
+                route: repairTarget.route,
+                subPath: repairTarget.subPath,
+              },
+            ]
+          : [];
 
       const issueLevel = classifyRouteIssue({ tone, health: rh, participating }, now);
       return {
@@ -191,7 +220,7 @@ export function buildChannelHealthRows({
         name: en ? "Local model" : "本地模型",
         model: data.settings.model || "",
         kindLabel: humanizeChannelKind("local", uiLang),
-        state: !ready ? "off" : mapToneToStatusState(tone, isServing),
+        state,
         statusText,
         detail,
         tooltip: local.detail,
@@ -202,6 +231,7 @@ export function buildChannelHealthRows({
         orderLabel: orderLabels[row.id] ?? "—",
         latencyMs,
         issueLevel,
+        actions,
       };
     }
 
@@ -245,8 +275,22 @@ export function buildChannelHealthRows({
       tone = "warn";
       detail = throttledText;
     } else if (isServing) {
-      statusText = en ? "Serving" : "正在承接";
+      statusText = en ? "OK · active" : "正常 · 正在承接";
     }
+
+    const state = mapToneToStatusState(tone);
+    const repairTarget = formatRouteRepairTarget(row.id, ready);
+    const actions: ChannelHealthRowAction[] =
+      state === "fault"
+        ? [
+            {
+              kind: "repair",
+              label: en ? "Fix" : "修复",
+              route: repairTarget.route,
+              subPath: repairTarget.subPath,
+            },
+          ]
+        : [];
 
     const issueLevel = classifyRouteIssue({ tone, health: rh, participating }, now);
     return {
@@ -254,7 +298,7 @@ export function buildChannelHealthRows({
       name: ch.label,
       model: ch.kind === "deepl" ? "DeepL" : ch.model || "",
       kindLabel: humanizeChannelKind(ch.kind, uiLang),
-      state: mapToneToStatusState(tone, isServing),
+      state,
       statusText,
       detail,
       tooltip: derived.detail,
@@ -265,6 +309,7 @@ export function buildChannelHealthRows({
       orderLabel: orderLabels[row.id] ?? "—",
       latencyMs,
       issueLevel,
+      actions,
     };
   });
 }

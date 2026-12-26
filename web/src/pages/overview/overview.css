@@ -67,12 +67,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.ov-hero-note {
-  margin: 0;
-  font-size: var(--font-xs);
-  color: var(--color-muted);
-}
-
 .ov-hero-action {
   flex: none;
   white-space: nowrap;

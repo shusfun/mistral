@@ -86,6 +86,8 @@ export function App() {
         channels: data ? data.channels : undefined,
         pendingPairings: data?.extension?.pending_pairings,
         pendingGlossary,
+        deployments: data?.deployments,
+        operations: data?.operations,
         runningOps,
         runningDeployments,
       }),

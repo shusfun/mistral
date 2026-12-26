@@ -7,10 +7,7 @@ import {
   IconSquare,
 } from "@shared/design-system";
 import { formatDuration } from "@shared/design-system/format";
-import {
-  formatRouteRepairTarget,
-  selectOverviewRouteRows,
-} from "../../overview-view";
+import { selectOverviewRouteRows } from "../../overview-view";
 import type { RouteId } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
 import type { MenuItem } from "../../ui/overlays";
@@ -117,7 +114,6 @@ export function ChannelHealthSection({
             </span>
           );
         }
-        const repairTarget = formatRouteRepairTarget(r.id, ready);
         return (
           <span class="ov-status-cell">
             <StatusText state={r.state} label={r.statusText} title={r.tooltip} lang={uiLang} />
@@ -126,16 +122,16 @@ export function ChannelHealthSection({
                 {r.detail}
               </span>
             ) : null}
-            {r.state === "fault" ? (
+            {r.actions.map((act) => (
               <Button
+                key={act.kind}
                 size="sm"
-                variant="ghost"
-                class="ov-inline-link"
-                onClick={() => onNavigate(repairTarget.route, repairTarget.subPath)}
+                variant="secondary"
+                onClick={() => onNavigate(act.route, act.subPath)}
               >
-                {en ? "Fix" : "修复"}
+                {act.label}
               </Button>
-            ) : null}
+            ))}
           </span>
         );
       },
