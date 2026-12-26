@@ -148,7 +148,18 @@ export function ClientDetailDrawer({
       footer={(requestCancel) =>
         client ? (
           <div class="conn-drawer-footer">
-            <SavedHint token={savedToken} lang={lang} />
+            <div class="conn-drawer-footer-left">
+              {isActive ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => onRequestRevoke(client)}
+                >
+                  {en ? "Revoke" : "撤销"}
+                </Button>
+              ) : null}
+              <SavedHint token={savedToken} lang={lang} />
+            </div>
             <div class="conn-drawer-footer-actions">
               {isActive ? (
                 <Button
@@ -164,15 +175,6 @@ export function ClientDetailDrawer({
                     : en
                       ? "Never expire"
                       : "改为永不过期"}
-                </Button>
-              ) : null}
-              {isActive ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onRequestRevoke(client)}
-                >
-                  {en ? "Revoke" : "撤销"}
                 </Button>
               ) : null}
               <Button size="sm" variant="secondary" onClick={requestCancel}>

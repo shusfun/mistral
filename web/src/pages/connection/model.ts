@@ -119,9 +119,14 @@ function joinSubtitleParts(
 }
 
 export function getClientSubtitle(
-  client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent">,
+  client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent"> & {
+    migrated?: boolean;
+  },
   en: boolean,
 ): string {
+  if (!client.approved_exe?.trim() && client.migrated) {
+    return en ? "Legacy authorization · program not recorded" : "旧版授权 · 未记录程序";
+  }
   return joinSubtitleParts(
     exeBaseName(client.approved_exe),
     client.approved_signer,
@@ -131,9 +136,14 @@ export function getClientSubtitle(
 }
 
 export function getClientSubtitleTitle(
-  client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent">,
+  client: Pick<ClientView, "approved_exe" | "approved_signer" | "approved_parent"> & {
+    migrated?: boolean;
+  },
   en: boolean,
 ): string {
+  if (!client.approved_exe?.trim() && client.migrated) {
+    return en ? "Legacy authorization · program not recorded" : "旧版授权 · 未记录程序";
+  }
   return joinSubtitleParts(
     client.approved_exe?.trim() ?? "",
     client.approved_signer,
@@ -320,12 +330,20 @@ export function policyLabel(days: number, en: boolean): string {
   return en ? `${days} days` : `${days} 天`;
 }
 
-export function tokenMaskHint(tokenValue: string, lastHint: string): string {
-  if (tokenValue.length >= 4) {
-    return `mst_…${tokenValue.slice(-4)}`;
+export function localTokenHint(tokenValue?: string | null, en = false): string {
+  const value = tokenValue?.trim() ?? "";
+  if (value.length >= 4) {
+    const tail = value.slice(-4);
+    return value.startsWith("mst_") ? `mst_…${tail}` : `…${tail}`;
   }
-  if (lastHint) return lastHint;
-  return "mst_…••••";
+  return en ? "Set · click Reveal to view" : "已设置 · 点「显示」查看";
+}
+
+export function tokenMaskHint(tokenValue: string, lastHint: string, en = false): string {
+  const value = tokenValue.trim();
+  if (value.length >= 4) return localTokenHint(value, en);
+  if (lastHint.trim()) return lastHint.trim();
+  return localTokenHint(undefined, en);
 }
 
 export function buildClientTableRows(
@@ -354,7 +372,7 @@ export interface BuildClientColumnsOptions {
   renderStatus?: (props: { state: StatusState; label: string; title?: string; dot?: boolean }) => ComponentChildren;
   renderActionButton?: (props: {
     label: string;
-    variant: "primary" | "secondary";
+    variant: "primary" | "secondary" | "danger";
     onClick: () => void;
   }) => ComponentChildren;
 }
@@ -405,7 +423,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "version",
       header: en ? "Version" : "版本",
-      width: "132px",
+      width: "104px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -420,27 +438,25 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
         if (!outdated) {
           return h("span", { class: "ui-num" }, verText);
         }
+        const title = bundleVersion
+          ? en
+            ? `Older than bundled (v${bundleVersion}); reload in Extensions`
+            : `比随附版本旧（随附 v${bundleVersion}），去扩展页刷新`
+          : en
+            ? "Reload in Extensions"
+            : "去扩展页刷新";
         return h(
           "div",
           { class: "conn-version-cell" },
           h("span", { class: "ui-num" }, verText),
-          renderStatus({
-            state: "attention",
-            dot: false,
-            label: en ? "Older than bundled, reload in Extensions" : "比随附版本旧，去扩展页刷新",
-            title: bundleVersion
-              ? en
-                ? `Bundled v${bundleVersion}`
-                : `随附版本 v${bundleVersion}`
-              : undefined,
-          }),
+          renderStatus({ state: "attention", dot: false, label: en ? "Older than bundled" : "比随附版本旧", title }),
         );
       },
     },
     {
       key: "status",
       header: en ? "Status" : "状态",
-      width: "124px",
+      width: en ? "192px" : "168px",
       priority: "primary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -454,36 +470,26 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
           });
         }
         const pres = getClientStatusPresentation(row.client, en, now);
-        return renderStatus({
-          state: pres.state,
-          label: pres.label,
-          title: pres.title,
-        });
+        return renderStatus({ state: pres.state, label: pres.label, title: pres.title });
       },
     },
     {
       key: "first_authorized",
       header: en ? "First authorized" : "首次授权",
-      width: "104px",
+      width: "96px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") {
           return h(
             "span",
-            {
-              class: "ui-num ui-muted",
-              title: formatRelativeTitle(row.ticket.created_at, lang),
-            },
+            { class: "ui-num ui-muted", title: formatRelativeTitle(row.ticket.created_at, lang) },
             formatRelative(row.ticket.created_at, lang, now),
           );
         }
         const first = row.client.first_authorized_at;
         return h(
           "span",
-          {
-            class: "ui-num ui-muted",
-            title: first ? formatRelativeTitle(first, lang) : undefined,
-          },
+          { class: "ui-num ui-muted", title: first ? formatRelativeTitle(first, lang) : undefined },
           first ? formatRelative(first, lang, now) : en ? "Unknown" : "未知",
         );
       },
@@ -491,7 +497,7 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     {
       key: "idle_expiry",
       header: en ? "Idle expiry" : "闲置失效",
-      width: "104px",
+      width: "96px",
       priority: "secondary",
       render: (row) => {
         if (row.kind === "pending") return "—";
@@ -505,9 +511,9 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
     },
     {
       key: "actions",
-      header: h("span", { class: "ui-sr-only" }, en ? "Actions" : "操作"),
+      header: en ? "Actions" : "操作",
       align: "end",
-      width: "128px",
+      width: en ? "156px" : "120px",
       priority: "primary",
       render: (row) => {
         if (row.kind === "pending") {
@@ -521,18 +527,18 @@ export function buildClientColumns(opts: BuildClientColumnsOptions): Column<Clie
         return h(
           "div",
           { class: "conn-row-actions" },
-          showDirectRevoke
-            ? renderActionButton({
-                label: en ? "Revoke" : "撤销",
-                variant: "secondary",
-                onClick: () => onRevoke(row.client),
-              })
-            : null,
           renderActionButton({
             label: en ? "Details" : "详情",
             variant: "secondary",
             onClick: () => onOpenDetail(row.client),
           }),
+          showDirectRevoke
+            ? renderActionButton({
+                label: en ? "Revoke" : "撤销",
+                variant: "danger",
+                onClick: () => onRevoke(row.client),
+              })
+            : null,
         );
       },
     },

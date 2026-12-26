@@ -17,7 +17,7 @@ import { api } from "../../api";
 import type { StatusResponse } from "../../types";
 import { Menu } from "../../ui/overlays";
 import { Section } from "../../ui/primitives";
-import { tokenMaskHint } from "./model";
+import { localTokenHint, tokenMaskHint } from "./model";
 
 export function LocalApiTab({
   data,
@@ -42,8 +42,8 @@ export function LocalApiTab({
     if (tokenValue) return tokenValue;
     const res = await api<{ token: string }>("/api/v1/token");
     setTokenValue(res.token);
-    if (res.token.length >= 4) {
-      setTokenHint(`mst_…${res.token.slice(-4)}`);
+    if (res.token.trim().length >= 4) {
+      setTokenHint(localTokenHint(res.token, en));
     }
     return res.token;
   };
@@ -60,9 +60,7 @@ export function LocalApiTab({
     runTracked({ key: "conn:rotate", scope: "connection", lang }, async () => {
       const res = await api<{ token: string }>("/api/v1/token/rotate", {});
       setTokenValue(res.token);
-      if (res.token.length >= 4) {
-        setTokenHint(`mst_…${res.token.slice(-4)}`);
-      }
+      setTokenHint(res.token.trim().length >= 4 ? localTokenHint(res.token, en) : "");
       setRevealed(true);
       setRotateOpen(false);
       await onRefresh();
@@ -89,7 +87,8 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
   -Headers @{ Authorization = "Bearer ${placeholderTok}" } \`
   -ContentType "application/json" -Body $body`;
 
-  const displayToken = revealed && tokenValue ? tokenValue : tokenMaskHint(tokenValue, tokenHint);
+  const hasLoadedHint = tokenValue.trim().length >= 4 || Boolean(tokenHint.trim());
+  const displayToken = revealed && tokenValue ? tokenValue : tokenMaskHint(tokenValue, tokenHint, en);
 
   return (
     <div class="conn-tab-body">
@@ -132,25 +131,25 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
           <div class="copy-box">
             <div class="copy-box-body">
               <span class="copy-box-label">{en ? "Access token" : "访问 Token"}</span>
-              <code>{displayToken}</code>
+              <code class={hasLoadedHint ? undefined : "conn-token-unset"}>{displayToken}</code>
             </div>
-            <CopyButton
-              text={revealed && tokenValue ? tokenValue : ""}
-              getText={revealed && tokenValue ? undefined : ensureToken}
-              label={en ? "Copy" : "复制"}
-              size="sm"
-              lang={lang}
-            />
-          </div>
-          <div class="actions conn-token-actions">
-            <Button
-              size="sm"
-              icon={revealed ? <IconEyeOff size={13} /> : <IconEye size={13} />}
-              busy={store.isBusy("conn:reveal")}
-              onClick={() => void handleToggleReveal()}
-            >
-              {revealed ? (en ? "Hide" : "隐藏") : en ? "Reveal" : "显示"}
-            </Button>
+            <div class="conn-token-actions">
+              <Button
+                size="sm"
+                icon={revealed ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                busy={store.isBusy("conn:reveal")}
+                onClick={() => void handleToggleReveal()}
+              >
+                {revealed ? (en ? "Hide" : "隐藏") : en ? "Reveal" : "显示"}
+              </Button>
+              <CopyButton
+                text={revealed && tokenValue ? tokenValue : ""}
+                getText={revealed && tokenValue ? undefined : ensureToken}
+                label={en ? "Copy" : "复制"}
+                size="sm"
+                lang={lang}
+              />
+            </div>
           </div>
         </div>
 

@@ -205,5 +205,6 @@ test("待审批行置顶与 Token 掩码提示", () => {
 
   assert.equal(tokenMaskHint("mst_000000000000abcd", ""), "mst_…abcd");
   assert.equal(tokenMaskHint("", "mst_…9f0c"), "mst_…9f0c");
-  assert.equal(tokenMaskHint("", ""), "mst_…••••");
+  // WE2-R5 规则变更：未显示前不显示伪前缀或圆点
+  assert.equal(tokenMaskHint("", ""), "已设置 · 点「显示」查看");
 });
