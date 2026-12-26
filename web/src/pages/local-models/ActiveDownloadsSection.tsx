@@ -1,10 +1,10 @@
 import { Button, formatBytes, useFeedbackStore, type UiLang } from "@shared/design-system";
 import type { OperationItem } from "../../types";
 import { Meter, Section } from "../../ui/primitives";
+import { humanizeModelName } from "../../model-names";
 import {
   estimateDownloadEtaMs,
   formatDownloadEta,
-  humanizeModelName,
 } from "./models-view";
 
 export function ActiveDownloadsSection({

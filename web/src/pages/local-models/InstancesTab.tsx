@@ -245,6 +245,7 @@ export function InstancesTab({
       key: "instance",
       header: en ? "Instance" : "实例",
       priority: "primary",
+      width: "180px",
       render: (d) => (
         <div class="lm-cell-stack">
           <strong class="lm-cell-title">{getDeploymentDisplayName(d, en)}</strong>
@@ -270,7 +271,7 @@ export function InstancesTab({
           <div class="lm-cell-stack">
             <StatusText state={view.state} label={view.label} lang={uiLang} />
             {view.detail || view.needsModelLink ? (
-              <span class="lm-cell-sub">
+              <span class="lm-cell-sub lm-status-detail" title={view.detail || undefined}>
                 {view.detail}
                 {view.needsModelLink ? (
                   <>
@@ -298,7 +299,7 @@ export function InstancesTab({
       key: "footprint",
       header: en ? "Footprint" : "占用",
       priority: "secondary",
-      width: "130px",
+      width: "110px",
       render: (d) => (
         <span class="ui-num">{formatInstanceFootprint(d, installedModels, uiLang)}</span>
       ),
@@ -307,7 +308,7 @@ export function InstancesTab({
       key: "port",
       header: en ? "Port" : "端口",
       priority: "secondary",
-      width: "90px",
+      width: "68px",
       render: () => <span class="ui-mono ui-muted">—</span>,
     },
     {
@@ -315,7 +316,7 @@ export function InstancesTab({
       header: en ? "Actions" : "操作",
       align: "end",
       priority: "primary",
-      width: "196px",
+      width: "168px",
       render: (d) => {
         const prepOp = pickDeploymentPrepareOp(data.operations, d);
         const fallbackOp = pickDeploymentFallbackOp(data.operations, d);
@@ -448,6 +449,8 @@ export function InstancesTab({
           rows={data.deployments}
           rowKey={(d) => d.id}
           label={en ? "Local model instances" : "本地模型实例"}
+          fixedLayout
+          wrapClassName="lm-instances-table"
           search={{
             placeholder: en ? "Search instance, model, or backend…" : "搜索实例、模型或后端…",
             match: (d, needle) =>

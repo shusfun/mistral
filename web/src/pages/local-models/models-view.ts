@@ -9,33 +9,6 @@ import type {
 } from "../../types";
 import type { StatusState } from "../../ui/status-text";
 
-const QUANT_MAP: readonly { re: RegExp; zh: string; en: string }[] = [
-  { re: /[-_.]q2[_-]?k(?:[_-]?[sml])?\b/i, zh: "2 位量化", en: "2-bit" },
-  { re: /[-_.]q3[_-]?k(?:[_-]?[sml])?\b/i, zh: "3 位量化", en: "3-bit" },
-  { re: /[-_.]q4[_-]?k(?:[_-]?[sml])?\b|[-_.]q4[_-]?0\b/i, zh: "4 位量化", en: "4-bit" },
-  { re: /[-_.]q5[_-]?k(?:[_-]?[sml])?\b|[-_.]q5[_-]?0\b/i, zh: "5 位量化", en: "5-bit" },
-  { re: /[-_.]q6[_-]?k\b/i, zh: "6 位量化", en: "6-bit" },
-  { re: /[-_.]q8[_-]?0\b|[-_.]q8[_-]?k\b/i, zh: "8 位量化", en: "8-bit" },
-  { re: /[-_.]f16\b|[-_.]fp16\b/i, zh: "16 位浮点", en: "FP16" },
-  { re: /[-_.]bf16\b/i, zh: "BF16", en: "BF16" },
-];
-
-/** 从模型文件名/ID 解析量化位数并转成人话；解析不出则原样返回。 */
-export function humanizeModelName(rawId: string | undefined | null, lang?: string | null): string {
-  const raw = (rawId || "").trim();
-  if (!raw) return normalizeUiLang(lang) === "en" ? "Unknown model" : "未知模型";
-  const en = normalizeUiLang(lang) === "en";
-  const withoutExt = raw.replace(/\.gguf$/i, "");
-  for (const item of QUANT_MAP) {
-    if (item.re.test(withoutExt)) {
-      const base = withoutExt.replace(item.re, "").replace(/[-_.]+$/, "").trim();
-      if (!base) return raw;
-      return en ? `${base} (${item.en})` : `${base}（${item.zh}）`;
-    }
-  }
-  return raw;
-}
-
 /** 是否有可用 GPU 且当前后端未设为仅 CPU（决定预计占用显示「显存」还是「内存」）。 */
 export function usesVramFootprint(
   deviceInfo: DeviceInfoResponse | null,

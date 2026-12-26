@@ -6,8 +6,9 @@ import {
   formatSystemNotesLine,
   getAccelSegmentedOptions,
   getBackendOptions,
-  runtimeInstallFailureView,
+  runtimeFailureView,
 } from "../src/pages/local-models/device-view";
+import { humanizeModelName } from "../src/model-names";
 import {
   createInstanceFormSnapshot,
   formatInstanceFootprint,
@@ -24,7 +25,6 @@ import {
   evaluateModelFit,
   findActiveDownloadOps,
   formatDownloadEta,
-  humanizeModelName,
   pickPrimaryDownloadId,
   summarizeInstalledModels,
   usesVramFootprint,
@@ -254,7 +254,7 @@ test("device-view: 选项、硬件摘要与失败提示", () => {
     trace_id: "t1",
     updated_at: "2026-12-26T00:00:00Z",
   };
-  const fv = runtimeInstallFailureView(failOp, "windows/amd64", "cuda", "zh-CN");
+  const fv = runtimeFailureView(failOp, { engine: "", backend: "cuda" }, "zh-CN");
   assert.equal(fv?.canFallbackCpu, true);
-  assert.equal(runtimeInstallFailureView(failOp, "windows/amd64", "cpu", "zh-CN")?.canFallbackCpu, false);
+  assert.equal(runtimeFailureView(failOp, { engine: "", backend: "cpu" }, "zh-CN")?.canFallbackCpu, false);
 });

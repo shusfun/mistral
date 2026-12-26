@@ -5,7 +5,7 @@ import { formatRuntimeState, formatStage, type ManagerLocale } from "../../i18n"
 import { formatOperationStep } from "../../operation-labels";
 import type { CatalogAsset, DeploymentView, OperationItem } from "../../types";
 import type { StatusState } from "../../ui/status-text";
-import { humanizeModelName } from "./models-view";
+import { humanizeModelName } from "../../model-names";
 
 export type InstancePrimaryAction = "start" | "stop" | "abort" | "reason" | "get-model";
 
