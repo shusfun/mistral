@@ -149,6 +149,7 @@ func TestClassifyEngineFailure(t *testing.T) {
 		{"port", "engine_start_failed", "listen tcp 127.0.0.1:8080: bind: address already in use", "", "port_conflict", "端口冲突"},
 		{"missing_engine", "engine_missing", "", "", "engine_missing", "引擎"},
 		{"timeout", "model_load_timeout", "", "", "model_load_timeout", "超时"},
+		{"start_failed", "engine_start_failed", "", "", "engine_start_failed", "可在运行日志查看原因"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,6 +159,9 @@ func TestClassifyEngineFailure(t *testing.T) {
 			}
 			if !strings.Contains(summary, tc.wantSubstr) {
 				t.Fatalf("summary = %q, want substring %q", summary, tc.wantSubstr)
+			}
+			if strings.Contains(summary, "请展开") {
+				t.Fatalf("summary = %q should not contain 请展开", summary)
 			}
 		})
 	}

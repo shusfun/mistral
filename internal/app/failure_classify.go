@@ -63,7 +63,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 	case "model_load_timeout":
 		return "model_load_timeout", "模型加载超时：可改用更小量化档位或切换到 CPU 重试。"
 	case "engine_start_failed":
-		return "engine_start_failed", "引擎进程启动失败，请展开日志查看详情。"
+		return "engine_start_failed", "引擎进程启动失败，可在运行日志查看原因。"
 	default:
 		return "engine_exited", "引擎异常退出，请展开日志查看详情或改用 CPU 重试。"
 	}

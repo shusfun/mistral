@@ -77,6 +77,90 @@ export function getAccelSegmentedOptions(
   ];
 }
 
+export interface AccelOptionState {
+  value: string;
+  label: string;
+  disabled: boolean;
+  reason?: string;
+}
+
+export interface AccelOptionContext {
+  deviceInfo: DeviceInfoResponse | null;
+  configuredBackend?: string | null;
+  selectedBackend?: string | null;
+  engine?: string | null;
+  saving?: boolean;
+}
+
+const CPU_ENGINE_NAME_RE = /(?:^|[-_/])cpu(?:[-_/.\s]|$)/i;
+
+/**
+ * 计算运行时与硬件页加速选项的置灰态与人话原因。
+ * 不变量：只要 disabled === true，reason 必为非空人话说明。
+ */
+export function resolveAccelSegmentedOptions(
+  locale: ManagerLocale,
+  platformOrOs: string | undefined,
+  ctx: AccelOptionContext,
+): AccelOptionState[] {
+  const uiLang = normalizeUiLang(locale);
+  const en = uiLang === "en";
+  const base = getAccelSegmentedOptions(locale, platformOrOs);
+  const savingReason = en ? "Saving acceleration setting…" : "正在保存加速设置…";
+  const configured = (ctx.configuredBackend || "").trim().toLowerCase();
+  const selected = (ctx.selectedBackend || "").trim().toLowerCase();
+  const engine = (ctx.engine || "").trim();
+  const installedEngineIsCpu =
+    Boolean(engine) &&
+    (CPU_ENGINE_NAME_RE.test(engine) || (configured === "auto" && selected === "cpu"));
+
+  return base.map((opt) => {
+    if (ctx.saving) {
+      return { ...opt, disabled: true, reason: savingReason };
+    }
+    if (opt.value === "cuda" && ctx.deviceInfo) {
+      if (!ctx.deviceInfo.cuda) {
+        const reason = ctx.deviceInfo.cuda_reason
+          ? resolveError(ctx.deviceInfo.cuda_reason, uiLang).message
+          : en
+            ? "No compatible NVIDIA CUDA device detected."
+            : "未检测到可用的 NVIDIA CUDA 设备。";
+        return { ...opt, disabled: true, reason };
+      }
+      if (installedEngineIsCpu) {
+        return {
+          ...opt,
+          disabled: true,
+          reason: en
+            ? "Current runtime is the CPU build; reinstall the CUDA runtime to enable CUDA."
+            : "当前运行时为 CPU 版，需重新安装 CUDA 版运行时才能启用。",
+        };
+      }
+    }
+    if (opt.value === "metal" && ctx.deviceInfo) {
+      if (!ctx.deviceInfo.metal) {
+        return {
+          ...opt,
+          disabled: true,
+          reason: en
+            ? "Apple Metal is unavailable on this device."
+            : "当前设备不支持 Apple Metal。",
+        };
+      }
+      if (installedEngineIsCpu) {
+        return {
+          ...opt,
+          disabled: true,
+          reason: en
+            ? "Current runtime is the CPU build; reinstall the Metal runtime to enable Metal."
+            : "当前运行时为 CPU 版，需重新安装 Metal 版运行时才能启用。",
+        };
+      }
+    }
+    return { ...opt, disabled: false };
+  });
+}
+
 /** 单行显卡摘要：名称 · 显存 X（可用 Y）· 驱动 Z。 */
 export function formatGpuSummaryLine(
   deviceInfo: DeviceInfoResponse | null,
@@ -209,9 +293,10 @@ export interface RuntimeFailureSettings {
   engine?: string | null;
   engine_version?: string | null;
   backend?: string | null;
+  selected_backend?: string | null;
 }
 
-/** 运行时当前版本文案：已装有版本显示版本；已装无版本写「已安装（版本未知）」；未装写「未安装」。 */
+/** 运行时当前版本文案：已装有版本显示版本；已装无版本写「已安装 · 版本 —」；未装写「未安装」。 */
 export function formatRuntimeVersionLabel(
   settings: Pick<RuntimeFailureSettings, "engine" | "engine_version"> | null | undefined,
   lang?: string | null,
@@ -222,7 +307,7 @@ export function formatRuntimeVersionLabel(
   }
   const version = (settings?.engine_version || "").trim();
   if (version) return version;
-  return en ? "Installed (version unknown)" : "已安装（版本未知）";
+  return en ? "Installed · version —" : "已安装 · 版本 —";
 }
 
 export interface RuntimeFailureView {
@@ -266,7 +351,14 @@ export function runtimeFailureView(
   }
   const opBackend = (op.backend || "").trim().toLowerCase();
   const settingsBackend = (settings?.backend || "").trim().toLowerCase();
-  const failedIsCpu = opBackend ? opBackend === "cpu" : settingsBackend === "cpu";
+  const resolvedBackend = (settings?.selected_backend || "").trim().toLowerCase();
+  const effectiveBackend =
+    opBackend && opBackend !== "auto"
+      ? opBackend
+      : resolvedBackend && resolvedBackend !== "auto"
+        ? resolvedBackend
+        : settingsBackend;
+  const failedIsCpu = effectiveBackend === "cpu";
   const canFallbackCpu = !failedIsCpu;
   const installed = Boolean((settings?.engine || "").trim());
   const rawVersion = (settings?.engine_version || "").trim();
