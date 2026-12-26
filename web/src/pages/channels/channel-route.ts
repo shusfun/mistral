@@ -303,14 +303,36 @@ export function servingRouteId(
   return null;
 }
 
+/** 判断单行是否处于异常状态（仅计入实际参与路由的启用渠道，含本地）。 */
+function isAbnormalRoute(
+  row: RouteRowLike,
+  localDeployed: boolean,
+  health?: Record<string, RouteHealth>,
+  localState?: string,
+): boolean {
+  if (!isRouteParticipating(row, localDeployed)) return false;
+  const hs = health?.[row.id]?.state;
+  if (hs === "failed" || hs === "cooldown" || hs === "half_open") return true;
+  if (row.id === LOCAL_ROUTE_ID && (localState === "failed" || localState === "cooldown")) return true;
+  return false;
+}
+
 /** 计算路由统计、序号映射与冷启动快通道生效状态：第一路由优先使用后端 primary_route。 */
 export function computeRouteMetrics(
   rows: RouteRowLike[],
-  options?: { localDeployed?: boolean; primaryRoute?: PrimaryRoute | null },
+  options?: {
+    localDeployed?: boolean;
+    primaryRoute?: PrimaryRoute | null;
+    health?: Record<string, RouteHealth>;
+    localState?: string;
+  },
 ) {
   const localDeployed = options?.localDeployed ?? true;
   const primaryRoute = options?.primaryRoute;
   const participatingRows = rows.filter((r) => isRouteParticipating(r, localDeployed));
+  const abnormalCount = rows.filter((r) =>
+    isAbnormalRoute(r, localDeployed, options?.health, options?.localState),
+  ).length;
   const orderLabels: Record<string, string> = {};
   let nextNum = 0;
   for (const r of rows) {
@@ -338,6 +360,7 @@ export function computeRouteMetrics(
   return {
     enabledCount: participatingRows.length,
     activeRouteCount: participatingRows.length,
+    abnormalCount,
     totalCount: rows.length,
     disabledCount,
     localUndeployed,
@@ -353,6 +376,7 @@ export function computeRouteMetrics(
 export function formatRouteSummary(
   metrics: {
     activeRouteCount: number;
+    abnormalCount?: number;
     totalCount: number;
     disabledCount: number;
     localUndeployed: boolean;
@@ -367,6 +391,12 @@ export function formatRouteSummary(
     notes.push(en ? "local not deployed" : "本地未部署");
   }
   const suffix = notes.length > 0 ? (en ? ` (${notes.join(", ")})` : `（${notes.join("，")}）`) : "";
+  const abnormalCount = metrics.abnormalCount ?? 0;
+  if (abnormalCount > 0) {
+    return en
+      ? `${metrics.activeRouteCount} active, ${abnormalCount} degraded${suffix}`
+      : `${metrics.activeRouteCount} 个渠道在用，${abnormalCount} 个异常${suffix}`;
+  }
   return en
     ? `${metrics.activeRouteCount} active · ${metrics.totalCount} total${suffix}`
     : `${metrics.activeRouteCount} 个渠道在用 · 共 ${metrics.totalCount} 个${suffix}`;

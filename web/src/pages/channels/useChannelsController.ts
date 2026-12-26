@@ -148,8 +148,14 @@ export function useChannelsController({
 
   const localDeployed = Boolean(data.settings.model && data.settings.engine);
   const metrics = useMemo(
-    () => computeRouteMetrics(rows, { localDeployed, primaryRoute: data.primary_route }),
-    [rows, localDeployed, data.primary_route],
+    () =>
+      computeRouteMetrics(rows, {
+        localDeployed,
+        primaryRoute: data.primary_route,
+        health,
+        localState: data.status.state,
+      }),
+    [rows, localDeployed, data.primary_route, health, data.status.state],
   );
   const statusById = useMemo<Record<string, { tone: ChannelTone }>>(() => {
     const out: Record<string, { tone: ChannelTone }> = {};
