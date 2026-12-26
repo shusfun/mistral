@@ -138,8 +138,8 @@ export function pickTranslateBanner(
       kind: "primary-degraded",
       tone: "attention",
       reason: en
-        ? `Primary channel ${degradation.primary.label} failed to connect, switched to ${degradation.serving.label}`
-        : `主渠道 ${degradation.primary.label} 连接失败，已自动改用 ${degradation.serving.label}`,
+        ? `Primary channel ${degradation.primary.label} failed to connect, switched to ${degradation.serving.label}.`
+        : `主渠道 ${degradation.primary.label} 连接失败，已自动改用 ${degradation.serving.label}。`,
       impact: formatProblemImpact(degradation.problem, degradation.retryAt, nowMs, en),
       action: {
         label: en ? "View channels" : "查看渠道",

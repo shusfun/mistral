@@ -2,11 +2,11 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   defaultSampledColors,
   sampleParagraphColors,
-  toRgbaCss,
   type OverlayLineGeom,
 } from "../../image-overlay-color";
 import {
   buildOverlayFillRects,
+  finalizeOverlayFrame,
   resolveOpaqueOverlayBg,
   sampleEraseGradient,
 } from "../../image-overlay-erase";
@@ -321,33 +321,24 @@ export function ImageTranslation({
           gradient,
         },
       ]);
-      frame.style.left = `${fillRect.x}px`;
-      frame.style.top = `${fillRect.y}px`;
-      frame.style.width = `${fillRect.width}px`;
-      frame.style.height = `${fillRect.height}px`;
+      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      frame.style.left = `${frameRect.x}px`;
+      frame.style.top = `${frameRect.y}px`;
+      frame.style.width = `${frameRect.width}px`;
+      frame.style.height = `${frameRect.height}px`;
       frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
-      frame.style.setProperty(
-        "--mg-overlay-shadow",
-        fillRect.kind === "gradient" && fillRect.midColor
-          ? toRgbaCss(fillRect.midColor, 0.55)
-          : fillRect.fillColor,
-      );
       frame.dataset.overflowed =
-        fillRect.width > origW + 2 || fillRect.height > origH + 2 ? "true" : "false";
+        frameRect.width > origW + 2 || frameRect.height > origH + 2 ? "true" : "false";
     } else {
-      const coverW = Math.max(origW, maxLineW + padX * 2);
-      const coverH = Math.max(
-        origH,
-        typeof textHeight === "number" ? textHeight + padY * 2 : plan.finalH,
-      );
       const gradient = pixelBuffer
         ? sampleEraseGradient(pixelBuffer, effectiveLines[0] ?? { box })
         : undefined;
+      const finalRect = { x: 0, y: 0, width: plan.finalW, height: plan.finalH };
       const [fillRect] = buildOverlayFillRects([
         {
           index,
           origBox: { x: 0, y: 0, width: origW, height: origH },
-          finalBox: { x: 0, y: 0, width: plan.finalW, height: plan.finalH },
+          finalBox: finalRect,
           angle: paraAngle,
           fillColor: opaqueBgCss,
           backgroundColor: sampled.paragraph.background,
@@ -359,17 +350,12 @@ export function ImageTranslation({
           gradient,
         },
       ]);
-      frame.style.width = `${coverW}px`;
-      frame.style.height = `${coverH}px`;
+      const frameRect = finalizeOverlayFrame({ candidate: finalRect, fillRect });
+      frame.style.width = `${frameRect.width}px`;
+      frame.style.height = `${frameRect.height}px`;
       frame.style.setProperty("--mg-overlay-bg", fillRect.backgroundCss);
-      frame.style.setProperty(
-        "--mg-overlay-shadow",
-        fillRect.kind === "gradient" && fillRect.midColor
-          ? toRgbaCss(fillRect.midColor, 0.55)
-          : fillRect.fillColor,
-      );
       frame.dataset.overflowed =
-        coverW > origW + 2 || coverH > origH + 2 ? "true" : "false";
+        frameRect.width > origW + 2 || frameRect.height > origH + 2 ? "true" : "false";
     }
     frame.style.padding = plan.centeredSingleLine ? `0 ${padX}px` : `${padY}px ${padX}px`;
     frame.style.display = "flex";
@@ -454,7 +440,6 @@ export function ImageTranslation({
               color: sampled.paragraph.textCss,
               textAlign: align,
               "--mg-overlay-bg": opaqueBgCss,
-              "--mg-overlay-shadow": opaqueBgCss,
             }
           : {
               left: `${box[0] * 100}%`,
@@ -464,7 +449,6 @@ export function ImageTranslation({
               color: sampled.paragraph.textCss,
               textAlign: align,
               "--mg-overlay-bg": opaqueBgCss,
-              "--mg-overlay-shadow": opaqueBgCss,
             }
       }
       onPointerDown={(event) => onPointerDownSegment?.(index, event)}

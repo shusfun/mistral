@@ -1,4 +1,8 @@
-const NO_LINE_START = new Set(Array.from("，。、；：？！）」』》】〕〉〗〙〛”’.,;:?!)]}"));
+const NO_LINE_START_PUNCT = new Set(Array.from("，。、；：？！）」』》】〕〉〗〙〛”’.,;:?!)]}"));
+const NO_LINE_START = new Set([
+  ...NO_LINE_START_PUNCT,
+  ...Array.from("了吗呢吧啊着过"),
+]);
 const NO_LINE_END = new Set(Array.from("（「『《【〔〈〖〘〚“‘([{"));
 const WHITESPACE_RE = /^\s+$/;
 const CJK_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
@@ -64,7 +68,7 @@ function segmentParagraphTokens(paragraph: string, lang?: string | null): string
         const chars = Array.from(part.segment);
         if (
           chars.length > 1 &&
-          chars.some((ch) => NO_LINE_START.has(ch) || NO_LINE_END.has(ch))
+          chars.some((ch) => NO_LINE_START_PUNCT.has(ch) || NO_LINE_END.has(ch))
         ) {
           for (const ch of chars) raw.push(ch);
         } else {
@@ -218,6 +222,7 @@ export function wrapOverlayTextLines(
       if (
         trimmedCur.length >= 2 &&
         isSingleCjkToken(trimmedCur[trimmedCur.length - 1]) &&
+        !isNoLineStartToken(trimmedCur[trimmedCur.length - 1]) &&
         startsWithCjk(tok)
       ) {
         const last = trimmedCur[trimmedCur.length - 1];

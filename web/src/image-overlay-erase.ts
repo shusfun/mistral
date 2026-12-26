@@ -90,6 +90,23 @@ export function computeFinalDrawBox(
 }
 
 /**
+ * Return the final overlay frame rectangle shrunk back to fillRect after font-size search,
+ * preventing leftover blank expansion from candidate boxes.
+ */
+export function finalizeOverlayFrame(input: {
+  candidate: PixelRect;
+  fillRect: PixelRect;
+}): PixelRect {
+  const { fillRect } = input;
+  return {
+    x: Number.isFinite(fillRect.x) ? fillRect.x : 0,
+    y: Number.isFinite(fillRect.y) ? fillRect.y : 0,
+    width: Math.max(0, Number.isFinite(fillRect.width) ? fillRect.width : 0),
+    height: Math.max(0, Number.isFinite(fillRect.height) ? fillRect.height : 0),
+  };
+}
+
+/**
  * Compute the final pixel draw rect covering origNormBox unioned with computeMaxBoxExpansion bounds.
  */
 export function computeFinalDrawBoxFromExpansion(

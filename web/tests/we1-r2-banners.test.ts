@@ -88,7 +88,7 @@ describe("WE1-R2: translate page route degradation & empty channel banners", () 
 
     assert.ok(banner);
     assert.equal(banner.tone, "attention");
-    assert.equal(banner.reason, "主渠道 OpenAI 连接失败，已自动改用 Backup");
+    assert.equal(banner.reason, "主渠道 OpenAI 连接失败，已自动改用 Backup。");
     assert.equal(banner.impact, "约 45 秒后重试主渠道");
     assert.equal(banner.action.label, "查看渠道");
   });
@@ -112,7 +112,7 @@ describe("WE1-R2: translate page route degradation & empty channel banners", () 
 
     assert.ok(banner);
     assert.equal(banner.tone, "attention");
-    assert.equal(banner.reason, "主渠道 OpenAI 连接失败，已自动改用 Backup");
+    assert.equal(banner.reason, "主渠道 OpenAI 连接失败，已自动改用 Backup。");
     assert.equal(banner.impact, "主渠道未填 API Key");
   });
 
