@@ -41,7 +41,7 @@ import { HeroSection } from "./overview/HeroSection";
 import { MetricsStrip } from "./overview/MetricsStrip";
 import { RecentActivitySection } from "./overview/RecentActivitySection";
 import { resolveOverviewHero } from "./overview/hero-model";
-import { buildLatestRouteLatencyMap } from "./overview/recent-model";
+import { buildLatestRouteLatencyMap, clampRelativeNow } from "./overview/recent-model";
 import "./overview/overview.css";
 
 export function OverviewPage({
@@ -145,11 +145,16 @@ export function OverviewPage({
   });
 
   useEffect(() => {
-    if (!active || !pageVisible || !needsCooldownTimer) return;
+    if (!active || !pageVisible) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const intervalMs = needsCooldownTimer ? 1000 : 30_000;
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(timer);
   }, [active, pageVisible, needsCooldownTimer]);
+
+  useEffect(() => {
+    if (live) setNow(Date.now());
+  }, [live]);
 
   const toggleRecentCollapsed = () => {
     setRecentCollapsed((prev) => {
@@ -354,6 +359,7 @@ export function OverviewPage({
       <StatsCard
         active={active}
         locale={locale}
+        channels={channels}
         statsVersion={live?.stats_version}
         sseConnected={sseConnected}
         onTodayStats={setTodayStats}
@@ -385,7 +391,7 @@ export function OverviewPage({
                 ? online.map((g) => g.label || g.client_id || g.extension_id).join("、")
                 : (
                     <span title={formatRelativeTitle(lastSeenIso, uiLang)}>
-                      {`${en ? "Last seen" : "最近在线"}：${formatRelative(lastSeenIso, uiLang, now)}`}
+                      {`${en ? "Last seen" : "最近在线"}：${formatRelative(lastSeenIso, uiLang, clampRelativeNow(now, lastSeenIso))}`}
                     </span>
                   )
               : en

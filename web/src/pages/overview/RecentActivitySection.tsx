@@ -8,7 +8,7 @@ import type { LiveRecentSegment } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
 import { EmptyState, Section } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
-import { formatRecentSource } from "./recent-model";
+import { clampRelativeNow, formatRecentSource } from "./recent-model";
 
 const DEFAULT_VISIBLE_ROWS = 5;
 
@@ -49,7 +49,7 @@ export function RecentActivitySection({
       width: "96px",
       render: (seg) => (
         <span class="ui-muted" title={formatRelativeTitle(seg.ts, uiLang)}>
-          {formatRelative(seg.ts, uiLang, now)}
+          {formatRelative(seg.ts, uiLang, clampRelativeNow(now, seg.ts))}
         </span>
       ),
     },
@@ -68,7 +68,7 @@ export function RecentActivitySection({
         const src = formatRecentSource(seg, channels, en);
         return (
           <span class="ov-recent-source">
-            <span class="ov-route-name" title={src.label}>
+            <span class="ov-route-name" title={src.title || src.label}>
               {src.label}
             </span>
             {src.model ? (
@@ -192,8 +192,8 @@ export function RecentActivitySection({
                   ? "No recent segments yet"
                   : "暂无最近活动记录"
                 : en
-                  ? `${fallbackCount} fallback(s) · Latest ${formatRelative(latestSeg?.ts, uiLang, now)}`
-                  : `${fallbackCount} 次回退 · 最新 ${formatRelative(latestSeg?.ts, uiLang, now)}`}
+                  ? `${fallbackCount} fallback(s) · Latest ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`
+                  : `${fallbackCount} 次回退 · 最新 ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`}
             </span>
           </span>
           <span class="ui-muted">{en ? "Expand" : "展开"}</span>

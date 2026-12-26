@@ -11,11 +11,13 @@ import { api } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
 import { useLiveSnapshot } from "../live-context";
 import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
+import type { ChannelView } from "../llm-types";
 import {
   formatStatsClientName,
   formatStatsEmptyMessage,
   formatStatsErrorLabel,
   formatStatsRouteName,
+  isDeletedStatsRoute,
   isNonSegmentRequestRow,
   pickPrimaryRoute,
   sortClientStats,
@@ -31,6 +33,7 @@ import { EmptyState, Section, Skeleton, StatusDot, Tag } from "../ui/primitives"
 export function StatsCard({
   locale,
   active = true,
+  channels,
   statsVersion,
   sseConnected,
   onTodayStats,
@@ -38,6 +41,7 @@ export function StatsCard({
 }: {
   locale: ManagerLocale;
   active?: boolean;
+  channels?: readonly Pick<ChannelView, "id" | "label">[];
   statsVersion?: number;
   sseConnected?: boolean;
   onTodayStats?: (stats: StatsResponse | null) => void;
@@ -187,18 +191,22 @@ export function StatsCard({
     {
       key: "route",
       header: en ? "Channel / Route" : "渠道 / 路由",
-      render: (rt) => (
-        <span class="stats-route-cell">
-          <span class="stats-route-name" title={formatStatsRouteName(rt.route_id, rt.route_label, en)}>
-            {formatStatsRouteName(rt.route_id, rt.route_label, en)}
-          </span>
-          {rt.model ? (
-            <span class="ui-muted stats-model-sub" title={rt.model}>
-              {rt.model}
+      render: (rt) => {
+        const name = formatStatsRouteName(rt.route_id, rt.route_label, en, channels);
+        const title = isDeletedStatsRoute(rt.route_id, channels) ? rt.route_id : name;
+        return (
+          <span class="stats-route-cell">
+            <span class="stats-route-name" title={title}>
+              {name}
             </span>
-          ) : null}
-        </span>
-      ),
+            {rt.model ? (
+              <span class="ui-muted stats-model-sub" title={rt.model}>
+                {rt.model}
+              </span>
+            ) : null}
+          </span>
+        );
+      },
     },
     {
       key: "requests",
@@ -327,10 +335,12 @@ export function StatsCard({
         const routeId = primary?.route_id || c.primary_route_id;
         const routeLabel = primary?.route_label || c.primary_route_label;
         const model = primary?.model || c.primary_model;
+        const name = formatStatsRouteName(routeId, routeLabel, en, channels);
+        const title = isDeletedStatsRoute(routeId, channels) ? routeId : name;
         return (
           <span class="stats-route-cell">
-            <span class="stats-route-name" title={formatStatsRouteName(routeId, routeLabel, en)}>
-              {formatStatsRouteName(routeId, routeLabel, en)}
+            <span class="stats-route-name" title={title}>
+              {name}
             </span>
             {model ? (
               <span class="ui-muted stats-model-sub" title={model}>

@@ -6,7 +6,20 @@ import type { LiveRecentSegment } from "../../types";
 export interface RecentSourceDisplay {
   label: string;
   model?: string;
+  title?: string;
   tone: "cloud" | "local" | "cache" | "muted";
+}
+
+/** 将相对时间参考时刻钳到不早于记录时间，避免页面保活或时钟微偏显示「N 分钟后」。 */
+export function clampRelativeNow(
+  now: number,
+  ts: string | number | Date | null | undefined,
+): number {
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  if (ts === null || ts === undefined || ts === "") return safeNow;
+  const tsMs = ts instanceof Date ? ts.getTime() : typeof ts === "number" ? ts : Date.parse(ts);
+  if (!Number.isFinite(tsMs)) return safeNow;
+  return Math.max(safeNow, tsMs);
 }
 
 export function formatRecentSource(
@@ -32,15 +45,23 @@ export function formatRecentSource(
   }
 
   let channelLabel = "";
+  let title: string | undefined;
   if (seg.route_id === LOCAL_ROUTE_ID) {
     channelLabel = en ? "Local model" : "本地模型";
   } else if (seg.route_id) {
-    channelLabel = channels.find((c) => c.id === seg.route_id)?.label || seg.route_id;
+    const matched = channels.find((c) => c.id === seg.route_id);
+    if (matched?.label?.trim()) {
+      channelLabel = matched.label.trim();
+    } else {
+      channelLabel = en ? "Deleted channel" : "已删除的渠道";
+      title = seg.route_id;
+    }
   }
   const srcFallback = formatSourceKindLabel(kind, en);
   return {
     label: channelLabel || srcFallback.label,
     model: seg.model ? seg.model.trim() || undefined : undefined,
+    title,
     tone: seg.route_id === LOCAL_ROUTE_ID || kind === "local" ? "local" : srcFallback.tone,
   };
 }

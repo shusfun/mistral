@@ -253,7 +253,7 @@ export function buildChannelHealthRows({
       id: row.id,
       name: ch.label,
       model: ch.kind === "deepl" ? "DeepL" : ch.model || "",
-      kindLabel: humanizeChannelKind(ch.kind === "deepl" ? "deepl" : ch.protocol || ch.kind, uiLang),
+      kindLabel: humanizeChannelKind(ch.kind, uiLang),
       state: mapToneToStatusState(tone, isPrimary),
       statusText,
       detail,

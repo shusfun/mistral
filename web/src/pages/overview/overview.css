@@ -36,6 +36,23 @@
   flex-wrap: wrap;
 }
 
+.ov-hero-title-row .ui-status {
+  gap: 0;
+  flex: none;
+}
+
+.ov-hero-title-row .ui-status-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .ov-hero-title {
   margin: 0;
   font-size: var(--font-lg);
@@ -234,6 +251,16 @@
 .ov-page .ui-table th:last-child,
 .ov-page .ui-table td:last-child {
   padding-inline-end: var(--space-4);
+}
+
+.ov-page .ui-table th.ui-table-menu-col,
+.ov-page .ui-table td.ui-table-menu-col {
+  width: 56px;
+  padding-inline-start: var(--space-2);
+  padding-inline-end: var(--space-4);
+  overflow: visible;
+  text-overflow: clip;
+  text-align: center;
 }
 
 .ov-page .ui-section-actions button,

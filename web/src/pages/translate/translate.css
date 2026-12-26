@@ -521,6 +521,9 @@ section.mg-translate-section {
   .mg-studio-source {
     min-height: 200px;
   }
+  .mg-studio-textarea {
+    min-height: 200px;
+  }
   .mg-studio-result {
     min-height: 200px;
   }

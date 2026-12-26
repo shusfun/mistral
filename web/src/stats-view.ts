@@ -1,5 +1,6 @@
 import { resolveError } from "@shared/design-system/errors";
 import { formatDuration } from "./format";
+import type { ChannelView } from "./llm-types";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "./types";
 
 // 与 web/src/components/PairingDialog.tsx:16-18 的 clientTypeLabel 保持一致，避免纯逻辑模块引入 JSX。
@@ -34,10 +35,28 @@ export function formatStatsClientName(
   }
 }
 
+const BUILTIN_STATS_ROUTE_IDS = new Set([
+  "local",
+  "cache",
+  "cache-template",
+  "term",
+  "verbatim",
+  "other",
+]);
+
+export function isDeletedStatsRoute(
+  routeId: string,
+  channels?: readonly Pick<ChannelView, "id" | "label">[],
+): boolean {
+  if (!channels || !routeId || BUILTIN_STATS_ROUTE_IDS.has(routeId)) return false;
+  return !channels.some((c) => c.id === routeId && Boolean(c.label?.trim()));
+}
+
 export function formatStatsRouteName(
   routeId: string,
   routeLabel: string | undefined,
   en: boolean,
+  channels?: readonly Pick<ChannelView, "id" | "label">[],
 ): string {
   switch (routeId) {
     case "local":
@@ -52,8 +71,15 @@ export function formatStatsRouteName(
       return en ? "Code kept" : "代码块原样";
     case "other":
       return en ? "Other" : "其他";
-    default:
+    default: {
+      if (channels !== undefined) {
+        const matched = channels.find((c) => c.id === routeId);
+        if (matched?.label?.trim()) return matched.label.trim();
+        if (!routeId) return en ? "Unknown" : "未知";
+        return en ? "Deleted channel" : "已删除的渠道";
+      }
       return (routeLabel || "").trim() || routeId || (en ? "Unknown" : "未知");
+    }
   }
 }
 

@@ -28,7 +28,7 @@ export function HeroSection({
         <div class="ov-hero-title-row">
           <StatusText
             state={hero.tone}
-            label={statusLabel(hero.tone, uiLang)}
+            label={<span class="ui-sr-only">{statusLabel(hero.tone, uiLang)}</span>}
             lang={uiLang}
           />
           <h1 class="ov-hero-title">{hero.title}</h1>
