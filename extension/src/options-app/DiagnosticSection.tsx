@@ -37,6 +37,7 @@ const EVENT_LABELS_ZH: Record<string, string> = {
   "render.end": "段落回填完成",
   "pdf.translate.start": "PDF 段落翻译开始",
   "pdf.translate.end": "PDF 段落翻译完成",
+  "capabilities.fetch": "能力探测",
 };
 
 const OUTCOME_LABELS_ZH: Record<string, string> = {

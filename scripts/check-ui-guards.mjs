@@ -3,17 +3,64 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const DEFAULT_ROOTS = ["web/src", "shared/design-system"];
+export const CJK_ONLY_ROOTS = ["extension/src"];
 export const DEFAULT_BASELINE_REL = "scripts/ui-guards-baseline.txt";
 
-export const RULE_IDS = ["raw-control", "hardcoded-color", "font-11px", "page-status-color"];
+export const RULE_IDS = [
+  "raw-control",
+  "hardcoded-color",
+  "font-11px",
+  "page-status-color",
+  "cjk-halfwidth-punct",
+];
 
 const KNOWN_RULES = new Set(RULE_IDS);
+const NON_BASELINE_RULES = new Set(["cjk-halfwidth-punct"]);
 const SKIP_DIRS = new Set([".git", "node_modules", "dist"]);
 const SCAN_EXT_RE = /\.(tsx|ts|css)$/;
 
 const RAW_CONTROL_EXEMPT_PREFIXES = ["web/src/ui/", "shared/design-system/"];
 const TOKENS_CSS_REL = "shared/design-system/tokens.css";
 const PAGE_STATUS_PREFIXES = ["web/src/pages/", "web/src/components/"];
+const CJK_SCAN_PREFIXES = ["web/src/", "extension/src/"];
+
+const CJK_CHAR_RE =
+  /[\p{Script=Han}\u3001-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]/u;
+const HW_PUNCT_RE = /\.{3,}|[?:,()]/g;
+const DOT_MIDDOT_RE = /。 ?·/g;
+const URL_SPAN_RE =
+  /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>，。？！；：（）「」『』【】《》、]+/g;
+const EXEMPT_ATTR_RE = /^(?:aria-[\w-]+|data-[\w-]+|class|className|key)$/;
+const REL_PATH_RE = /^\.\.?\//;
+const REGEX_PRE_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "yield",
+  "await",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "else",
+  "do",
+  "export",
+  "default",
+]);
+const JSX_PRE_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "default",
+  "in",
+]);
 
 const RAW_CONTROL_RE = /<(button|input|select|table|textarea)[\s>/]/g;
 const HEX_COLOR_RE = /#[0-9a-fA-F]{3,8}\b/g;
@@ -133,11 +180,628 @@ function collectRegexMatches(re, text, onMatch) {
   while ((m = re.exec(text)) !== null) onMatch(m);
 }
 
-export function scanFileContent(relPath, content) {
+function offsetToLineCol(lineStarts, offset) {
+  const line = offsetToLine(lineStarts, offset);
+  return { line, col: offset - lineStarts[line - 1] + 1 };
+}
+
+function charBefore(str, idx) {
+  if (idx <= 0) return { ch: "", len: 0 };
+  const code = str.charCodeAt(idx - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && idx >= 2) {
+    const hi = str.charCodeAt(idx - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return { ch: str.slice(idx - 2, idx), len: 2 };
+  }
+  return { ch: str[idx - 1], len: 1 };
+}
+
+function charAfter(str, idx) {
+  if (idx >= str.length) return { ch: "", len: 0 };
+  const code = str.charCodeAt(idx);
+  if (code >= 0xd800 && code <= 0xdbff && idx + 1 < str.length) {
+    const lo = str.charCodeAt(idx + 1);
+    if (lo >= 0xdc00 && lo <= 0xdfff) return { ch: str.slice(idx, idx + 2), len: 2 };
+  }
+  return { ch: str[idx], len: 1 };
+}
+
+function isIdentStart(ch) {
+  return (
+    (ch >= "a" && ch <= "z") ||
+    (ch >= "A" && ch <= "Z") ||
+    ch === "_" ||
+    ch === "$"
+  );
+}
+
+function isIdentPart(ch) {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+function isJsxNamePart(ch) {
+  return isIdentPart(ch) || ch === "." || ch === "-" || ch === ":";
+}
+
+function makeSnippet(segText, mStart, mEnd) {
+  const winStart = Math.max(0, mStart - 16);
+  const winEnd = Math.min(segText.length, mEnd + 16);
+  let slice = segText.slice(winStart, winEnd).replace(/\s+/g, " ").trim();
+  if (winStart > 0 && segText.length > 40) slice = `…${slice}`;
+  if (winEnd < segText.length && segText.length > 40) slice = `${slice}…`;
+  return slice;
+}
+
+function findUrlSpans(text) {
+  if (!text.includes("://")) return [];
+  const spans = [];
+  URL_SPAN_RE.lastIndex = 0;
+  let m;
+  while ((m = URL_SPAN_RE.exec(text)) !== null) {
+    spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+
+function inSpans(spans, start, end) {
+  for (const [s, e] of spans) {
+    if (start >= s && end <= e) return true;
+  }
+  return false;
+}
+
+function checkCjkSegment(segText, segOffset, opts, emit) {
+  if (!segText) return;
+  if (opts.isString && !/\s/.test(segText) && REL_PATH_RE.test(segText)) return;
+  // Quick bailout if segment contains no CJK code points at all.
+  if (!CJK_CHAR_RE.test(segText)) return;
+
+  const urlSpans = findUrlSpans(segText);
+
+  DOT_MIDDOT_RE.lastIndex = 0;
+  let m;
+  while ((m = DOT_MIDDOT_RE.exec(segText)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (inSpans(urlSpans, start, end)) continue;
+    emit(segOffset + start, makeSnippet(segText, start, end));
+  }
+
+  HW_PUNCT_RE.lastIndex = 0;
+  while ((m = HW_PUNCT_RE.exec(segText)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (inSpans(urlSpans, start, end)) continue;
+
+    const lb1 = charBefore(segText, start);
+    let leftAdj = lb1.len > 0 && CJK_CHAR_RE.test(lb1.ch);
+    if (!leftAdj && lb1.ch === " ") {
+      const lb2 = charBefore(segText, start - lb1.len);
+      leftAdj = lb2.len > 0 && CJK_CHAR_RE.test(lb2.ch);
+    }
+
+    const ra1 = charAfter(segText, end);
+    let rightAdj = ra1.len > 0 && CJK_CHAR_RE.test(ra1.ch);
+    if (!rightAdj && ra1.ch === " ") {
+      const ra2 = charAfter(segText, end + ra1.len);
+      rightAdj = ra2.len > 0 && CJK_CHAR_RE.test(ra2.ch);
+    }
+
+    if (leftAdj || rightAdj) {
+      emit(segOffset + start, makeSnippet(segText, start, end));
+    }
+  }
+}
+
+function canStartRegex(prevKind, prevVal) {
+  if (prevKind === "start") return true;
+  if (prevKind === "ident") return REGEX_PRE_KEYWORDS.has(prevVal);
+  if (prevKind === "punct") {
+    return (
+      prevVal !== ")" &&
+      prevVal !== "]" &&
+      prevVal !== "++" &&
+      prevVal !== "--" &&
+      prevVal !== ">"
+    );
+  }
+  return false;
+}
+
+function canStartJsx(prevKind, prevVal) {
+  if (prevKind === "start") return true;
+  if (prevKind === "ident") return JSX_PRE_KEYWORDS.has(prevVal);
+  if (prevKind === "punct") {
+    return (
+      prevVal === "(" ||
+      prevVal === "[" ||
+      prevVal === "{" ||
+      prevVal === "," ||
+      prevVal === ";" ||
+      prevVal === ":" ||
+      prevVal === "?" ||
+      prevVal === "=" ||
+      prevVal === "=>" ||
+      prevVal === "&&" ||
+      prevVal === "||" ||
+      prevVal === "??" ||
+      prevVal === "!"
+    );
+  }
+  return false;
+}
+
+function makeCodeFrame(kind, exempt = false) {
+  return {
+    kind,
+    exempt,
+    braceDepth: kind === "code" ? 0 : 1,
+    parenStack: [],
+    prevKind: "start",
+    prevVal: "",
+    prevPrevKind: "start",
+    prevPrevVal: "",
+    prev3Kind: "start",
+    prev3Val: "",
+    expectImportString: false,
+  };
+}
+
+function pushToken(frame, kind, val) {
+  frame.prev3Kind = frame.prevPrevKind;
+  frame.prev3Val = frame.prevPrevVal;
+  frame.prevPrevKind = frame.prevKind;
+  frame.prevPrevVal = frame.prevVal;
+  frame.prevKind = kind;
+  frame.prevVal = val;
+}
+
+function isExemptCallBeforeParen(frame) {
+  // console.<method>(
+  if (
+    frame.prevKind === "ident" &&
+    frame.prevPrevKind === "punct" &&
+    frame.prevPrevVal === "." &&
+    frame.prev3Kind === "ident" &&
+    frame.prev3Val === "console"
+  ) {
+    return true;
+  }
+  // import( / require(
+  if (
+    frame.prevKind === "ident" &&
+    (frame.prevVal === "import" || frame.prevVal === "require") &&
+    !(frame.prevPrevKind === "punct" && frame.prevPrevVal === ".")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function scanCjkHalfwidthPunct(norm, content, lineStarts) {
+  const isTsx = norm.endsWith(".tsx");
+  const len = content.length;
+  const findings = [];
+  const stack = [makeCodeFrame("code", false)];
+  let i = 0;
+
+  const isExempt = () => {
+    for (let k = stack.length - 1; k >= 0; k--) {
+      const f = stack[k];
+      if (f.exempt) return true;
+      if (f.parenStack && f.parenStack.some(Boolean)) return true;
+    }
+    return false;
+  };
+
+  const emit = (offset, snippet) => {
+    const { line, col } = offsetToLineCol(lineStarts, offset);
+    findings.push({
+      rule: "cjk-halfwidth-punct",
+      path: norm,
+      line,
+      col,
+      text: snippet,
+    });
+  };
+
+  const scanTemplateChars = () => {
+    const segStart = i;
+    while (i < len) {
+      const ch = content[i];
+      if (ch === "\\" && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        const tmplFrame = stack.pop();
+        if (!tmplFrame.exempt && !isExempt()) {
+          checkCjkSegment(content.slice(segStart, i), segStart, { isString: false }, emit);
+        }
+        i += 1;
+        const parent = stack[stack.length - 1];
+        if (parent && parent.parenStack) pushToken(parent, "string", "`");
+        return;
+      }
+      if (ch === "$" && i + 1 < len && content[i + 1] === "{") {
+        const tmplFrame = stack[stack.length - 1];
+        if (!tmplFrame.exempt && !isExempt()) {
+          checkCjkSegment(content.slice(segStart, i), segStart, { isString: false }, emit);
+        }
+        i += 2;
+        stack.push(makeCodeFrame("template-expr", tmplFrame.exempt));
+        return;
+      }
+      i += 1;
+    }
+  };
+
+  while (i < len) {
+    const frame = stack[stack.length - 1];
+    const ch = content[i];
+    const next = i + 1 < len ? content[i + 1] : "";
+
+    // Resumed inside a template literal after `${...}` closed.
+    if (frame.kind === "template") {
+      scanTemplateChars();
+      continue;
+    }
+
+    // Inside JSX children: raw text until `<` or `{`.
+    if (frame.kind === "jsx-children") {
+      const segStart = i;
+      while (i < len && content[i] !== "<" && content[i] !== "{") {
+        i += 1;
+      }
+      if (i > segStart && !isExempt()) {
+        checkCjkSegment(content.slice(segStart, i), segStart, { isString: false }, emit);
+      }
+      if (i >= len) break;
+      if (content[i] === "{") {
+        i += 1;
+        stack.push(makeCodeFrame("jsx-expr", isExempt()));
+        continue;
+      }
+      // content[i] === "<"
+      if (i + 1 < len && content[i + 1] === "/") {
+        i += 2;
+        while (i < len && content[i] !== ">") i += 1;
+        if (i < len) i += 1;
+        stack.pop();
+        const parent = stack[stack.length - 1];
+        if (parent && parent.parenStack) pushToken(parent, "punct", ">");
+        continue;
+      }
+      // Opening nested JSX tag
+      const tagStart = i;
+      i += 1;
+      stack.push({
+        kind: "jsx-tag",
+        tagStart,
+        afterName: false,
+        expectAttrValue: false,
+        pendingExempt: false,
+        exempt: isExempt(),
+      });
+      continue;
+    }
+
+    // Inside JSX opening tag `<Tag ...>`
+    if (frame.kind === "jsx-tag") {
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        i += 2;
+        while (i < len && !(content[i] === "*" && content[i + 1] === "/")) i += 1;
+        i = Math.min(len, i + 2);
+        continue;
+      }
+      if (ch === "/" && next === "/") {
+        i += 2;
+        while (i < len && content[i] !== "\n" && content[i] !== "\r") i += 1;
+        continue;
+      }
+      if (ch === ">") {
+        i += 1;
+        frame.kind = "jsx-children";
+        continue;
+      }
+      if (ch === "/" && next === ">") {
+        i += 2;
+        stack.pop();
+        const parent = stack[stack.length - 1];
+        if (parent && parent.parenStack) pushToken(parent, "punct", ">");
+        continue;
+      }
+      if (ch === "{") {
+        const attrExempt = frame.expectAttrValue && frame.pendingExempt;
+        frame.expectAttrValue = false;
+        frame.pendingExempt = false;
+        i += 1;
+        stack.push(makeCodeFrame("jsx-expr", frame.exempt || attrExempt));
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        const attrExempt = frame.expectAttrValue && frame.pendingExempt;
+        frame.expectAttrValue = false;
+        frame.pendingExempt = false;
+        i += 1;
+        const segStart = i;
+        while (i < len && content[i] !== quote) {
+          if (content[i] === "\\" && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+        }
+        if (!frame.exempt && !attrExempt) {
+          checkCjkSegment(content.slice(segStart, i), segStart, { isString: true }, emit);
+        }
+        if (i < len) i += 1;
+        continue;
+      }
+      if (ch === "=") {
+        if (!frame.afterName) {
+          // Not a valid JSX tag start; rewind.
+          stack.pop();
+          i = frame.tagStart + 1;
+          const parent = stack[stack.length - 1];
+          if (parent && parent.parenStack) pushToken(parent, "punct", "<");
+          continue;
+        }
+        frame.expectAttrValue = true;
+        i += 1;
+        continue;
+      }
+      // TS generic parameter list `<T,>` or `<T>(x)` bailout
+      if (ch === "," || ch === "(" || ch === ";" || ch === "?") {
+        stack.pop();
+        i = frame.tagStart + 1;
+        const parent = stack[stack.length - 1];
+        if (parent && parent.parenStack) pushToken(parent, "punct", "<");
+        continue;
+      }
+      // Generic type args on component `<Select<string> ... />`
+      if (ch === "<" && frame.afterName) {
+        let depth = 1;
+        i += 1;
+        while (i < len && depth > 0) {
+          if (content[i] === "<") depth += 1;
+          else if (content[i] === ">") depth -= 1;
+          i += 1;
+        }
+        continue;
+      }
+      if (isIdentStart(ch)) {
+        const start = i;
+        i += 1;
+        while (i < len && isJsxNamePart(content[i])) i += 1;
+        const name = content.slice(start, i);
+        if (!frame.afterName) {
+          frame.afterName = true;
+        } else {
+          if (name === "extends" || name === "implements") {
+            stack.pop();
+            i = frame.tagStart + 1;
+            const parent = stack[stack.length - 1];
+            if (parent && parent.parenStack) pushToken(parent, "punct", "<");
+            continue;
+          }
+          frame.pendingExempt = EXEMPT_ATTR_RE.test(name);
+          frame.expectAttrValue = false;
+        }
+        continue;
+      }
+      // Fallback: advance 1
+      i += 1;
+      continue;
+    }
+
+    // Code / template-expr / jsx-expr modes
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < len && !(content[i] === "*" && content[i + 1] === "/")) i += 1;
+      i = Math.min(len, i + 2);
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < len && content[i] !== "\n" && content[i] !== "\r") i += 1;
+      continue;
+    }
+
+    // String literals
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const exemptImport = frame.expectImportString;
+      frame.expectImportString = false;
+      i += 1;
+      const segStart = i;
+      while (i < len && content[i] !== quote) {
+        if (content[i] === "\\" && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (content[i] === "\n" || content[i] === "\r") break;
+        i += 1;
+      }
+      if (!exemptImport && !isExempt()) {
+        checkCjkSegment(content.slice(segStart, i), segStart, { isString: true }, emit);
+      }
+      if (i < len && content[i] === quote) i += 1;
+      pushToken(frame, "string", quote);
+      continue;
+    }
+
+    // Template literals
+    if (ch === "`") {
+      frame.expectImportString = false;
+      i += 1;
+      const tmplExempt = isExempt();
+      stack.push({ kind: "template", exempt: tmplExempt });
+      scanTemplateChars();
+      continue;
+    }
+
+    // Regex literals vs division
+    if (ch === "/") {
+      frame.expectImportString = false;
+      if (canStartRegex(frame.prevKind, frame.prevVal)) {
+        const start = i;
+        i += 1;
+        let inCharClass = false;
+        let closed = false;
+        while (i < len) {
+          const rc = content[i];
+          if (rc === "\\" && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (rc === "\n" || rc === "\r") break;
+          if (rc === "[") inCharClass = true;
+          else if (rc === "]") inCharClass = false;
+          else if (rc === "/" && !inCharClass) {
+            closed = true;
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        if (closed) {
+          while (i < len && /[a-z]/i.test(content[i])) i += 1;
+          pushToken(frame, "regex", "/");
+          continue;
+        }
+        // Rewind if not a valid regex literal
+        i = start + 1;
+      } else {
+        i += 1;
+      }
+      pushToken(frame, "punct", "/");
+      continue;
+    }
+
+    // JSX opening tag start (in .tsx only)
+    if (
+      isTsx &&
+      ch === "<" &&
+      (next === ">" || isIdentStart(next)) &&
+      canStartJsx(frame.prevKind, frame.prevVal)
+    ) {
+      frame.expectImportString = false;
+      const tagStart = i;
+      i += 1;
+      stack.push({
+        kind: "jsx-tag",
+        tagStart,
+        afterName: false,
+        expectAttrValue: false,
+        pendingExempt: false,
+        exempt: isExempt(),
+      });
+      continue;
+    }
+
+    // Braces
+    if (ch === "{") {
+      frame.expectImportString = false;
+      frame.braceDepth += 1;
+      i += 1;
+      pushToken(frame, "punct", "{");
+      continue;
+    }
+    if (ch === "}") {
+      frame.expectImportString = false;
+      i += 1;
+      if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
+        frame.braceDepth -= 1;
+        if (frame.braceDepth === 0) {
+          stack.pop();
+          const parent = stack[stack.length - 1];
+          if (parent && parent.parenStack) pushToken(parent, "punct", "}");
+          continue;
+        }
+      } else if (frame.braceDepth > 0) {
+        frame.braceDepth -= 1;
+      }
+      pushToken(frame, "punct", "}");
+      continue;
+    }
+
+    // Parentheses (tracks console.*/import()/require())
+    if (ch === "(") {
+      frame.expectImportString = false;
+      frame.parenStack.push(isExemptCallBeforeParen(frame));
+      i += 1;
+      pushToken(frame, "punct", "(");
+      continue;
+    }
+    if (ch === ")") {
+      frame.expectImportString = false;
+      if (frame.parenStack.length > 0) frame.parenStack.pop();
+      i += 1;
+      pushToken(frame, "punct", ")");
+      continue;
+    }
+
+    // Identifiers / keywords
+    if (isIdentStart(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && isIdentPart(content[i])) i += 1;
+      const word = content.slice(start, i);
+      const afterDot = frame.prevKind === "punct" && frame.prevVal === ".";
+      frame.expectImportString =
+        !afterDot && (word === "import" || word === "from");
+      pushToken(frame, "ident", word);
+      continue;
+    }
+
+    // Numbers
+    if (ch >= "0" && ch <= "9") {
+      frame.expectImportString = false;
+      i += 1;
+      while (i < len && (isIdentPart(content[i]) || content[i] === ".")) i += 1;
+      pushToken(frame, "number", "0");
+      continue;
+    }
+
+    // Multi-char punctuation we care about
+    frame.expectImportString = false;
+    const two = content.slice(i, i + 2);
+    if (
+      two === "=>" ||
+      two === "&&" ||
+      two === "||" ||
+      two === "??" ||
+      two === "++" ||
+      two === "--"
+    ) {
+      i += 2;
+      pushToken(frame, "punct", two);
+      continue;
+    }
+
+    i += 1;
+    pushToken(frame, "punct", ch);
+  }
+
+  return findings;
+}
+
+export function scanFileContent(relPath, content, { onlyRules = null } = {}) {
   const norm = normalizeRelPath(relPath);
   const isCss = norm.endsWith(".css");
   const isTsx = norm.endsWith(".tsx");
+  const isTs = norm.endsWith(".ts");
   const findings = [];
+  const allowRule = (rule) => onlyRules === null || onlyRules.has(rule);
 
   const masked = maskComments(content, isCss);
   const lineStarts = buildLineStarts(content);
@@ -149,14 +813,18 @@ export function scanFileContent(relPath, content) {
   };
 
   // 1. raw-control (.tsx, exempt ui & design-system)
-  if (isTsx && !RAW_CONTROL_EXEMPT_PREFIXES.some((p) => norm.startsWith(p))) {
+  if (
+    allowRule("raw-control") &&
+    isTsx &&
+    !RAW_CONTROL_EXEMPT_PREFIXES.some((p) => norm.startsWith(p))
+  ) {
     collectRegexMatches(RAW_CONTROL_RE, masked, (m) => {
       pushFinding("raw-control", offsetToLine(lineStarts, m.index));
     });
   }
 
   // 2. hardcoded-color (.css/.tsx/.ts, exempt tokens.css & CSS custom property declarations)
-  if (norm !== TOKENS_CSS_REL) {
+  if (allowRule("hardcoded-color") && norm !== TOKENS_CSS_REL) {
     for (let i = 0; i < maskedLines.length; i++) {
       const rawLine = rawLines[i] ?? "";
       const maskedLine = maskedLines[i] ?? "";
@@ -169,31 +837,49 @@ export function scanFileContent(relPath, content) {
   }
 
   // 3. font-11px (no exemptions)
-  collectRegexMatches(FONT_11PX_RE, masked, (m) => {
-    pushFinding("font-11px", offsetToLine(lineStarts, m.index));
-  });
+  if (allowRule("font-11px")) {
+    collectRegexMatches(FONT_11PX_RE, masked, (m) => {
+      pushFinding("font-11px", offsetToLine(lineStarts, m.index));
+    });
+  }
 
   // 4. page-status-color (web/src/pages/** and web/src/components/**)
-  if (PAGE_STATUS_PREFIXES.some((p) => norm.startsWith(p))) {
+  if (allowRule("page-status-color") && PAGE_STATUS_PREFIXES.some((p) => norm.startsWith(p))) {
     collectRegexMatches(PAGE_STATUS_COLOR_RE, masked, (m) => {
       pushFinding("page-status-color", offsetToLine(lineStarts, m.index));
     });
   }
 
+  // 5. cjk-halfwidth-punct (web/src/** and extension/src/** .ts/.tsx, never baselined)
+  if (
+    allowRule("cjk-halfwidth-punct") &&
+    (isTs || isTsx) &&
+    CJK_SCAN_PREFIXES.some((p) => norm.startsWith(p))
+  ) {
+    for (const item of scanCjkHalfwidthPunct(norm, content, lineStarts)) {
+      findings.push(item);
+    }
+  }
+
   return findings;
 }
 
-export function collectUiViolations(repoRoot, roots = DEFAULT_ROOTS) {
+export function collectUiViolations(
+  repoRoot,
+  roots = DEFAULT_ROOTS,
+  { cjkOnlyRoots = roots === DEFAULT_ROOTS ? CJK_ONLY_ROOTS : [] } = {},
+) {
   const findings = [];
   const existingFiles = new Set();
+  const cjkOnlySet = new Set(["cjk-halfwidth-punct"]);
 
-  const walk = (absDir) => {
+  const walk = (absDir, onlyRules) => {
     const entries = fs.readdirSync(absDir, { withFileTypes: true });
     entries.sort((a, b) => compareText(a.name, b.name));
     for (const ent of entries) {
       if (ent.isDirectory()) {
         if (!SKIP_DIRS.has(ent.name)) {
-          walk(path.join(absDir, ent.name));
+          walk(path.join(absDir, ent.name), onlyRules);
         }
         continue;
       }
@@ -204,7 +890,7 @@ export function collectUiViolations(repoRoot, roots = DEFAULT_ROOTS) {
       const relPath = normalizeRelPath(path.relative(repoRoot, absFile));
       existingFiles.add(relPath);
       const content = fs.readFileSync(absFile, "utf8");
-      const fileFindings = scanFileContent(relPath, content);
+      const fileFindings = scanFileContent(relPath, content, { onlyRules });
       for (const item of fileFindings) {
         findings.push(item);
       }
@@ -214,7 +900,15 @@ export function collectUiViolations(repoRoot, roots = DEFAULT_ROOTS) {
   for (const relRoot of roots) {
     const absRoot = path.join(repoRoot, normalizeRelPath(relRoot));
     if (fs.existsSync(absRoot)) {
-      walk(absRoot);
+      walk(absRoot, null);
+    }
+  }
+  for (const relRoot of cjkOnlyRoots) {
+    const normRoot = normalizeRelPath(relRoot);
+    if (roots.some((r) => normalizeRelPath(r) === normRoot)) continue;
+    const absRoot = path.join(repoRoot, normRoot);
+    if (fs.existsSync(absRoot)) {
+      walk(absRoot, cjkOnlySet);
     }
   }
 
@@ -243,6 +937,9 @@ export function parseBaseline(text) {
     const count = Number(countStr);
     if (!KNOWN_RULES.has(rule)) {
       throw new Error(`baseline line ${lineNo}: unknown rule ${JSON.stringify(rule)}`);
+    }
+    if (NON_BASELINE_RULES.has(rule)) {
+      throw new Error(`baseline line ${lineNo}: rule ${JSON.stringify(rule)} is not allowed in baseline`);
     }
     if (
       relPath === "" ||
@@ -274,7 +971,11 @@ export function aggregateFindings(findings) {
       list = [];
       grouped.set(key, list);
     }
-    list.push({ line: item.line, text: item.text });
+    list.push(
+      item.col !== undefined
+        ? { line: item.line, col: item.col, text: item.text }
+        : { line: item.line, text: item.text },
+    );
   }
   return { counts, grouped };
 }
@@ -295,7 +996,10 @@ function sortKeys(keys) {
 
 export function formatBaseline(countsMap) {
   const lines = sortKeys(countsMap.keys())
-    .filter((key) => countsMap.get(key) > 0)
+    .filter((key) => {
+      const { rule } = splitRulePathKey(key);
+      return !NON_BASELINE_RULES.has(rule) && countsMap.get(key) > 0;
+    })
     .map((key) => {
       const { rule, path: relPath } = splitRulePathKey(key);
       return `${countsMap.get(key)}\t${rule}\t${relPath}`;
@@ -350,7 +1054,7 @@ export function evaluateUiGuards(findings, baseline, { existingFiles = null } = 
   for (const key of allKeys) {
     const { rule, path: relPath } = splitRulePathKey(key);
     const actual = counts.get(key) ?? 0;
-    const hasBase = baseline.has(key);
+    const hasBase = !NON_BASELINE_RULES.has(rule) && baseline.has(key);
     const base = hasBase ? baseline.get(key) : 0;
     totalViolations += actual;
 
@@ -479,7 +1183,11 @@ function runCli() {
           : `超基线 [${f.rule}] ${f.path}: ${f.actual} > 基线 ${f.baseline}（+${f.delta}）`;
       console.error(label);
       for (const m of f.matches) {
-        console.error(`  ${f.path}:${m.line}  ${m.text}`);
+        if (f.rule === "cjk-halfwidth-punct") {
+          console.error(`  ${f.path}:${m.line}:${m.col ?? 1}  cjk-halfwidth-punct  ${m.text}`);
+        } else {
+          console.error(`  ${f.path}:${m.line}  ${m.text}`);
+        }
       }
     }
     console.error(

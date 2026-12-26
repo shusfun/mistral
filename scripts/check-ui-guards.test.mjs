@@ -382,3 +382,110 @@ test("CLI --write-baseline, check pass/fail, --json, and skipped dirs work end-t
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("cjk-halfwidth-punct detects halfwidth punctuation adjacent to CJK and dot-middot splices", () => {
+  const positives = [
+    ["comma after CJK", 'const s = "3 个有效, 3 在线";', 1],
+    ["open paren after CJK with space", 'const s = "客户端 (3)";', 1],
+    ["colon after CJK", 'const s = "例如: 公司中转";', 1],
+    ["ascii ellipsis after CJK", 'const s = "加载中...";', 1],
+    ["question mark after CJK", 'const s = "好的?";', 1],
+    ["period space middot", 'const s = "已保存。 · 耗时";', 1],
+    ["period middot", 'const s = "已保存。·耗时";', 1],
+    ["JSX text node ellipsis", "export const A = () => <div>加载中...</div>;", 1],
+    ["JSX text node paren", "export const A = () => <span>客户端 (3)</span>;", 1],
+    ["template literal static text", "export const s = `例如: ${name}`;", 1],
+    ["extension/src ts file", 'export const s = "好的?";', 1],
+    ["fullwidth punct adjacent to halfwidth punct", 'const s = "说明，(补充)";', 1],
+  ];
+
+  for (const [label, code, minHits] of positives) {
+    const file = label.startsWith("extension/")
+      ? "extension/src/Demo.ts"
+      : label.startsWith("JSX")
+        ? "web/src/Demo.tsx"
+        : "web/src/Demo.ts";
+    const hits = scanFileContent(file, code).filter((f) => f.rule === "cjk-halfwidth-punct");
+    assert.ok(
+      hits.length >= minHits,
+      `expected >= ${minHits} hit(s) for ${label} (${code}), got ${hits.length}`,
+    );
+    assert.ok(Number.isInteger(hits[0].col) && hits[0].col >= 1, `missing col for ${label}`);
+  }
+});
+
+test("cjk-halfwidth-punct respects exemptions and allows fullwidth punctuation", () => {
+  const negatives = [
+    ["English question", 'const s = "Retry?";'],
+    ["English colon", 'const s = "a:b";'],
+    ["URL with query and Chinese", 'const u = "https://example.com/路径?a=1,b=2";'],
+    ["URL with port", 'const u = "http://127.0.0.1:8080/测试";'],
+    ["aria-label English", 'export const A = () => <div aria-label="Close (Esc)" />;'],
+    ["aria-label CJK", 'export const A = () => <div aria-label="关闭 (Esc)" />;'],
+    ["data-* attr", 'export const A = () => <div data-tip="例如: 测试" />;'],
+    ["className attr", 'export const A = () => <div className="客户端 (3)" />;'],
+    ["class attr", 'export const A = () => <div class="例如: 样式" />;'],
+    ["key attr", 'export const A = () => <div key="项:1" />;'],
+    ["line comment", "// 例如: 公司中转\nexport const x = 1;"],
+    ["block comment", "/* 好的? 加载中... */\nexport const x = 1;"],
+    ["JSX comment", "export const A = () => <div>{/* 客户端 (3) */}</div>;"],
+    ["template no CJK", "export const s = `${a}: ${b}`;"],
+    ["template expr only", "export const s = `${fn(a, b)}`;"],
+    ["fullwidth CJK", 'const s = "客户端（3）例如：公司中转，加载中…好的？";'],
+    ["import path", 'import foo from "./组件(旧)";'],
+    ["regex literal", "const re = /例如:好的?(测试)/;"],
+    ["console.log args", 'console.log("例如: 调试", "好的?");'],
+    ["console.warn args", "console.warn(`加载中... ${x}`);"],
+    ["JSX English text with apostrophe", "export const A = () => <div>Don't wait, retry?</div>;"],
+    ["English curly quotes", "export const s = `Delete “${label}”?`;"],
+    ["English ellipsis in parens", 'const s = "Auto (detecting…)";'],
+    ["English ellipsis before colon", 'const s = "…:fx";'],
+  ];
+
+  for (const [label, code] of negatives) {
+    const file = code.includes("<div") ? "web/src/Demo.tsx" : "web/src/Demo.ts";
+    const hits = scanFileContent(file, code).filter((f) => f.rule === "cjk-halfwidth-punct");
+    assert.deepEqual(
+      hits,
+      [],
+      `expected 0 hits for ${label} (${code}), got ${JSON.stringify(hits)}`,
+    );
+  }
+});
+
+test("cjk-halfwidth-punct cannot be baselined and CLI reports file:line:col and scans extension/src", () => {
+  assert.throws(
+    () => parseBaseline("1\tcjk-halfwidth-punct\tweb/src/a.tsx"),
+    /cjk-halfwidth-punct/,
+  );
+
+  const { counts } = aggregateFindings([
+    { rule: "cjk-halfwidth-punct", path: "web/src/a.tsx", line: 1, col: 5, text: "好的?" },
+  ]);
+  assert.equal(formatBaseline(counts), "");
+
+  const repo = makeTempRepo({
+    "web/src/pages/Clean.tsx": "export const Clean = () => <div>正常</div>;\n",
+    "extension/src/options-app/Msg.tsx": "export const Msg = () => <div>客户端 (3)</div>;\n",
+    "extension/src/ui/legacy.css": ".tiny { font-size: 11px; }\n",
+  });
+  try {
+    const res = runGuard(["--root", repo], os.tmpdir());
+    assert.equal(res.status, 1);
+    assert.match(
+      res.stderr,
+      /extension\/src\/options-app\/Msg\.tsx:1:\d+  cjk-halfwidth-punct  /,
+    );
+    assert.doesNotMatch(res.stderr, /font-11px/);
+
+    const writeRes = runGuard(["--root", repo, "--write-baseline"], os.tmpdir());
+    assert.equal(writeRes.status, 0, writeRes.stderr);
+    const written = fs.readFileSync(
+      path.join(repo, "scripts/ui-guards-baseline.txt"),
+      "utf8",
+    );
+    assert.equal(written, "");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
