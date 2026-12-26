@@ -163,6 +163,7 @@ type Store struct {
 	usagePending     map[usageDeltaKey]usageDelta
 	usageDirty       bool
 	usageLastCleanup string
+	usageNow         func() time.Time
 
 	hot     *ByteLRU[hotCacheEntry]
 	decoded *ByteLRU[*decodedBlock]

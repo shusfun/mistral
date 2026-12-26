@@ -964,6 +964,131 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Glossary curation is already running.",
     action: ACTION_MANAGER,
   },
+  app_closed: {
+    zh: "本地管理器正在关闭或已退出，请重新打开后再试。",
+    en: "Local manager is closing or has stopped. Reopen it and try again.",
+    action: ACTION_MANAGER,
+  },
+  auth_store_unavailable: {
+    zh: "管理器授权数据库暂时不可用，请重启 mistral。",
+    en: "Manager authorization store is unavailable. Restart mistral.",
+    action: ACTION_MANAGER,
+  },
+  auth_unavailable: {
+    zh: "管理器鉴权服务暂时不可用，请稍后重试。",
+    en: "Manager authorization service is temporarily unavailable. Retry shortly.",
+    action: ACTION_MANAGER,
+  },
+  auth_write_failed: {
+    zh: "写入授权记录失败，请检查管理器数据目录权限或磁盘空间。",
+    en: "Failed to write authorization record. Check data directory permissions and disk space.",
+    action: ACTION_MANAGER,
+  },
+  client_not_found: {
+    zh: "找不到当前客户端授权，请重新与管理器配对。",
+    en: "Client authorization was not found. Pair with the manager again.",
+    action: ACTION_PAIR,
+  },
+  credential_account_missing: {
+    zh: "凭据引用缺少账号标识，请在管理器中重新保存密钥。",
+    en: "Credential reference is missing an account identifier. Re-save the key in mistral.",
+    action: ACTION_CHANNELS,
+  },
+  credential_delete_failed: {
+    zh: "删除系统钥匙串中的旧凭据失败，请在管理器中重试。",
+    en: "Failed to delete the old credential from the system keychain. Retry in mistral.",
+    action: ACTION_MANAGER,
+  },
+  credential_interaction_not_allowed: {
+    zh: "系统钥匙串已锁定或拒绝交互，请解锁系统钥匙串后重试。",
+    en: "System keychain is locked or disallows interaction. Unlock it and try again.",
+    action: ACTION_MANAGER,
+  },
+  credential_not_found: {
+    zh: "系统钥匙串中找不到密钥，请在管理器中重新保存。",
+    en: "Key was not found in the system keychain. Re-save it in mistral.",
+    action: ACTION_CHANNELS,
+  },
+  credential_timeout: {
+    zh: "访问系统钥匙串超时，请处理系统提示后重试。",
+    en: "Timed out accessing the system keychain. Handle any system prompt and retry.",
+    action: ACTION_MANAGER,
+  },
+  insufficient_scope: {
+    zh: "当前配对授权权限不足，请重新与管理器配对。",
+    en: "Current grant lacks permission for this action. Pair with the manager again.",
+    action: ACTION_PAIR,
+  },
+  internal_error: {
+    zh: "本地管理器内部出错，请稍后重试或打开管理器排查。",
+    en: "Local manager encountered an internal error. Retry or inspect mistral.",
+    action: ACTION_MANAGER,
+  },
+  invalid_client_api_version: {
+    zh: "客户端接口版本无效，请更新扩展或 mistral 后重试。",
+    en: "Invalid client API version. Update the extension or mistral and retry.",
+    action: ACTION_MANAGER,
+  },
+  invalid_policy: {
+    zh: "客户端授权策略无效，请在管理器中检查授权设置。",
+    en: "Invalid client authorization policy. Check authorization settings in mistral.",
+    action: ACTION_MANAGER,
+  },
+  not_a_client: {
+    zh: "该操作仅适用于已配对的客户端授权。",
+    en: "This action only applies to paired client grants.",
+    action: ACTION_MANAGER,
+  },
+  pairing_in_progress: {
+    zh: "该配对请求正在审批中，请稍候。",
+    en: "This pairing request is already being approved. Please wait.",
+    action: ACTION_PAIR,
+  },
+  plugin_managed_extension: {
+    zh: "当前由宿主插件托管，不支持从管理器打开扩展目录。",
+    en: "Managed by the host plugin; opening the extension directory is disabled.",
+    action: ACTION_MANAGER,
+  },
+  plugin_managed_lifecycle: {
+    zh: "当前由宿主插件托管启停与自启动，请在宿主中设置。",
+    en: "Lifecycle and login auto-start are managed by the host plugin.",
+    action: ACTION_MANAGER,
+  },
+  plugin_managed_storage: {
+    zh: "当前由宿主插件托管数据目录，不支持清理旧版残留目录。",
+    en: "Storage is managed by the host plugin; legacy cleanup is disabled.",
+    action: ACTION_MANAGER,
+  },
+  plugin_managed_ui: {
+    zh: "当前由宿主插件托管界面，不支持单独打开管理台窗口。",
+    en: "UI is managed by the host plugin; opening a standalone window is disabled.",
+    action: ACTION_MANAGER,
+  },
+  plugin_managed_updates: {
+    zh: "当前由宿主插件托管更新，请在宿主中检查并升级。",
+    en: "Updates are managed by the host plugin. Check for updates in the host.",
+    action: ACTION_MANAGER,
+  },
+  quit_timeout: {
+    zh: "本地管理器退出超时，请稍候或手动关闭后重试。",
+    en: "Timed out waiting for local manager to quit. Wait or close it manually.",
+    action: ACTION_MANAGER,
+  },
+  secrets_file_empty: {
+    zh: "管理器密钥文件为空，请打开管理器检查配置。",
+    en: "Manager secrets file is empty. Open mistral to check settings.",
+    action: ACTION_MANAGER,
+  },
+  secrets_schema_unsupported: {
+    zh: "管理器密钥文件版本不受支持，请升级 mistral。",
+    en: "Manager secrets file version is unsupported. Update mistral.",
+    action: ACTION_MANAGER,
+  },
+  trailing_json: {
+    zh: "请求包含多余数据，请更新扩展或重试。",
+    en: "Request contained trailing JSON data. Update the extension or retry.",
+    action: ACTION_MANAGER,
+  },
   glossary_curate_invalid_json: {
     zh: "整理模型返回的 JSON 格式无效。",
     en: "Curate model returned invalid JSON.",

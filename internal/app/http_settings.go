@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/auth"
+	"github.com/shusfun/mistral/internal/store"
 )
 
 func (a *App) status(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +95,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	if backendDec != nil && backendDec.Backend != "" && c.Backend == "auto" {
 		selectedBackend = backendDec.Backend
 	}
+	isAdmin := a.isAdminRequest(r)
 	resp := map[string]any{
 		"status":                s,
 		"settings":              c,
@@ -107,7 +111,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"evicted_deployments":   evicted,
 		"temp_storage":          a.cachedTempStorage(),
 		"translation_store":     storeStat,
-		"extension":             a.root().extensionStatusSnapshotFor(a.isAdminRequest(r)),
+		"extension":             a.root().extensionStatusSnapshotFor(isAdmin),
 		"extension_version":     a.root().ExtensionBundleVersion(),
 		"ocr":                   a.root().ensureOCRSupervisor().Status(),
 		"operations":            ops,
@@ -122,6 +126,11 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"backend_decision":      backendDec,
 		"update_result":         updateResult,
 		"plugin_mode":           pluginMode,
+	}
+	if isAdmin {
+		if rawTok := a.root().token(); rawTok != "" {
+			resp["manager_token_hint"] = auth.TokenHint(rawTok)
+		}
 	}
 	if credPending != "" {
 		resp["credentials_pending"] = credPending
@@ -298,6 +307,81 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	a.root().notifyEventSubscribers()
 	a.status(w, r)
+}
+
+// settingsReset restores user-tunable settings to defaults (admin only).
+// Reset fields: theme, backend (when engine is stopped), auto_start, idle_minutes
+// (30 standalone / pluginDefaultIdleMinutes in plugin mode), mirrors,
+// max_running_deployments, cold_start_fastlane, cache_fallback_any,
+// default_target_lang ("zh-CN"), cache_budget_bytes (DefaultModelBudgetBytes),
+// screenshot_hotkey, launch_at_login (standalone only), cloud_image_confirmed.
+// Preserved fields: channels, route_order, token, allowed_extensions,
+// protected_terms, glossary_curate, language (needed by first-run prompt),
+// deployments/model/engine references, highest_seen_version/update_release_epoch,
+// and translation cache data.
+func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdminRequest(r) {
+		fail(w, http.StatusForbidden, "admin_required")
+		return
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		var body struct{}
+		if status, code := decodeStrict(w, r, 16*1024, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+	}
+	pluginMode := a.root().isPluginMode()
+	defaultIdle := 30
+	if pluginMode {
+		defaultIdle = pluginDefaultIdleMinutes
+	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.mu.Lock()
+	resetCD := false
+	if a.engine == nil {
+		a.config.Backend = "auto"
+		a.state.DegradedCPU = false
+		resetCD = true
+	}
+	a.config.Theme = "system"
+	a.config.AutoStart = true
+	a.config.IdleMinutes = defaultIdle
+	a.config.Mirrors = nil
+	a.config.MaxRunningDeployments = 0
+	a.config.ColdStartFastlane = true
+	a.config.CacheFallbackAny = true
+	a.config.DefaultTargetLang = "zh-CN"
+	a.config.CacheBudgetBytes = store.DefaultModelBudgetBytes
+	a.config.ScreenshotHotkey = ""
+	a.config.CloudImageConfirmed = false
+	if !pluginMode && a.config.LaunchAtLogin {
+		if err := setLaunchAtLogin(false); err != nil {
+			a.mu.Unlock()
+			fail(w, 500, err.Error())
+			return
+		}
+		a.config.LaunchAtLogin = false
+	}
+	c := a.config
+	c.Token = ""
+	c.Channels = nil
+	a.mu.Unlock()
+
+	if resetCD {
+		a.resetCooldown()
+	}
+	if st := a.root().ensureTranslationStore(); st != nil {
+		st.SetBudgetBytes(store.DefaultModelBudgetBytes)
+		a.root().invalidateStoreStatusCache()
+	}
+	if err := a.save(); err != nil {
+		fail(w, 500, "settings_write_failed")
+		return
+	}
+	a.root().notifyEventSubscribers()
+	writeJSON(w, 200, map[string]any{"settings": c})
 }
 
 func (a *App) events(w http.ResponseWriter, r *http.Request) {

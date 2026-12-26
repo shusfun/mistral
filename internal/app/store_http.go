@@ -197,6 +197,9 @@ func (a *App) cacheStatsHandler(w http.ResponseWriter, _ *http.Request) {
 		if label := formatCacheModelLabel(rid, model, sc.Scope, currentLocalModel); label != "" {
 			item["model_label"] = label
 		}
+		if sc.LastWrittenAt != nil && !sc.LastWrittenAt.IsZero() {
+			item["last_written_at"] = sc.LastWrittenAt.UTC().Format("2006-01-02T15:04:05Z")
+		}
 		scopes = append(scopes, item)
 	}
 	writeJSON(w, 200, map[string]any{

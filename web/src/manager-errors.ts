@@ -229,4 +229,102 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "所选整理模型当前不可用，已跳过本次整理。",
     en: "The selected curation model is unavailable; this run was skipped.",
   },
+
+  // 鉴权、凭据、客户端与生命周期补齐
+  app_closed: {
+    zh: "管理器正在关闭或已退出，请重新打开后再试。",
+    en: "The manager is closing or has stopped. Reopen it and try again.",
+  },
+  auth_store_unavailable: {
+    zh: "客户端授权数据库暂时不可用，请重启 mistral 后重试。",
+    en: "The client authorization store is unavailable. Restart mistral and try again.",
+  },
+  auth_unavailable: {
+    zh: "鉴权服务暂时不可用，请稍后重试。",
+    en: "Authorization service is temporarily unavailable. Try again shortly.",
+  },
+  auth_write_failed: {
+    zh: "写入客户端授权记录失败，请检查数据目录权限或磁盘空间后重试。",
+    en: "Failed to save client authorization data. Check data directory permissions and disk space.",
+  },
+  client_not_found: {
+    zh: "找不到对应的客户端授权记录，请刷新列表后重试。",
+    en: "Client authorization was not found. Refresh the list and try again.",
+  },
+  credential_account_missing: {
+    zh: "凭据引用缺少账号标识，请重新保存 API Key。",
+    en: "Credential reference is missing an account identifier. Re-save your API key.",
+  },
+  credential_delete_failed: {
+    zh: "无法从系统钥匙串删除旧凭据，请稍后重试或手动清理。",
+    en: "Could not delete the old credential from the system keychain. Retry or remove it manually.",
+  },
+  credential_interaction_not_allowed: {
+    zh: "系统钥匙串当前已锁定或不允许交互，请解锁系统钥匙串后重试。",
+    en: "The system keychain is locked or disallows interaction. Unlock it and try again.",
+  },
+  credential_not_found: {
+    zh: "系统钥匙串中找不到对应的凭据，请重新填写并保存密钥。",
+    en: "The credential was not found in the system keychain. Enter and save the key again.",
+  },
+  credential_timeout: {
+    zh: "访问系统钥匙串超时，请确认系统弹窗已处理后重试。",
+    en: "Timed out accessing the system keychain. Complete any system prompt and try again.",
+  },
+  insufficient_scope: {
+    zh: "当前令牌权限不足，请使用管理员权限或重新配对授权。",
+    en: "The current token lacks permission for this action. Use admin access or re-authorize the client.",
+  },
+  internal_error: {
+    zh: "管理器内部出错，请稍后重试；若持续出现请导出诊断。",
+    en: "An internal manager error occurred. Retry, or export diagnostics if it persists.",
+  },
+  invalid_client_api_version: {
+    zh: "客户端接口版本号无效，请升级客户端或管理器后重试。",
+    en: "Invalid client API version header. Update the client or manager and try again.",
+  },
+  invalid_policy: {
+    zh: "客户端授权策略无效，请检查设置后重试。",
+    en: "Invalid client authorization policy. Check the settings and try again.",
+  },
+  invalid_update_sidecar: {
+    zh: "更新包中的辅助程序路径无效或存在异常，已拒绝安装，请重新下载更新。",
+    en: "The update helper file path is invalid and installation was rejected. Re-download the update.",
+  },
+  not_a_client: {
+    zh: "该操作仅适用于已配对的客户端授权，不支持管理员令牌。",
+    en: "This action only applies to paired client grants, not the admin token.",
+  },
+  pairing_in_progress: {
+    zh: "该配对请求正在审批中，请稍候刷新。",
+    en: "This pairing request is already being approved. Refresh shortly.",
+  },
+  plugin_managed_ui: {
+    zh: "当前由宿主插件托管界面，不支持单独打开管理台窗口。",
+    en: "The UI is managed by the host plugin; opening a standalone window is disabled.",
+  },
+  quit_timeout: {
+    zh: "管理器退出超时，请稍候或从任务管理器手动结束进程。",
+    en: "Timed out waiting for the manager to quit. Wait a moment or close it manually.",
+  },
+  secrets_file_empty: {
+    zh: "密钥配置文件为空，已跳过读取。",
+    en: "The secrets file is empty and was skipped.",
+  },
+  secrets_schema_unsupported: {
+    zh: "密钥配置文件版本不受支持，请升级 mistral 后再打开。",
+    en: "The secrets file version is not supported. Update mistral and try again.",
+  },
+  token_expired: {
+    zh: "访问令牌已过期，请在客户端重新配对或续期授权。",
+    en: "The access token has expired. Re-pair or renew authorization in the client.",
+  },
+  token_revoked: {
+    zh: "访问令牌已被撤销，请在客户端重新发起配对。",
+    en: "The access token has been revoked. Start pairing again from the client.",
+  },
+  trailing_json: {
+    zh: "请求体包含多余的 JSON 内容，请检查请求格式后重试。",
+    en: "Request body contains extra trailing JSON data. Check the payload and try again.",
+  },
 });

@@ -63,6 +63,13 @@ type usageDelta struct {
 	estimatedRequests int64
 }
 
+func (s *Store) nowTime() time.Time {
+	if s.usageNow != nil {
+		return s.usageNow()
+	}
+	return time.Now()
+}
+
 func localTodayKey(now time.Time) string {
 	return now.Local().Format("2006-01-02")
 }
@@ -77,7 +84,7 @@ func (s *Store) RecordUsage(a UsageAttempt) error {
 		modelKey = "unknown"
 	}
 	bucketKey := ch + ":" + modelKey
-	today := localTodayKey(time.Now())
+	today := localTodayKey(s.nowTime())
 
 	var retryInc, estInc int64
 	if a.IsRetry {
@@ -117,7 +124,7 @@ func (s *Store) flushUsage() error {
 	snap := s.usagePending
 	s.usagePending = make(map[usageDeltaKey]usageDelta)
 	s.usageDirty = false
-	cutoff := localTodayKey(time.Now().AddDate(0, 0, -(MaxUsageDays - 1)))
+	cutoff := localTodayKey(s.nowTime().AddDate(0, 0, -(MaxUsageDays - 1)))
 	needCleanup := s.usageLastCleanup != cutoff
 	s.usageMu.Unlock()
 
@@ -191,6 +198,12 @@ func (s *Store) flushUsage() error {
 }
 
 func (s *Store) UsageSummary() (UsageStoreView, error) {
+	// Serialize with flushUsage/ClearUsage so reads never observe the gap after
+	// usagePending is drained and before the SQLite transaction commits.
+	// Lock order matches flushUsage/ClearUsage: usageFlushMu -> usageMu.
+	s.usageFlushMu.Lock()
+	defer s.usageFlushMu.Unlock()
+
 	out := UsageStoreView{
 		Days: make(map[string]DailyUsageView),
 	}
@@ -200,7 +213,7 @@ func (s *Store) UsageSummary() (UsageStoreView, error) {
 	}
 	defer rows.Close()
 
-	today := localTodayKey(time.Now())
+	today := localTodayKey(s.nowTime())
 	applyRow := func(day, bucketKey, channel string, b UsageBucketView) {
 		dv, ok := out.Days[day]
 		if !ok {
