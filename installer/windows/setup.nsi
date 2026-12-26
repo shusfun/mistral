@@ -286,6 +286,8 @@ Section "Uninstall"
   Call un.RemoveFromUserPath
   Delete "$INSTDIR\mistral.exe.previous"
   Delete "$INSTDIR\mistral.exe.next"
+  Delete "$INSTDIR\mistralctl.exe.previous"
+  Delete "$INSTDIR\mistralctl.exe.next"
   Delete "$INSTDIR\mistral.exe.failed-*"
   RMDir /r "$INSTDIR\.mistral-unpack"
   Delete "$INSTDIR\uninstall.exe"
