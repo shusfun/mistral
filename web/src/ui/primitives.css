@@ -673,6 +673,13 @@
   }
 }
 
+/* Menu 区块级文字触发器：「… 文字」，避免孤立无标签的「…」（WL 视觉复审 C） */
+.ui-menu-text-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 /* Menu 自定义触发器：只负责去掉按钮外观，视觉由传入的 trigger 决定 */
 .ui-menu-trigger {
   display: inline-flex;

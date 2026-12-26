@@ -162,11 +162,14 @@ export function Menu({
   items,
   trigger: customTrigger,
   triggerClass,
+  text,
 }: {
   label: string;
   items: MenuItem[];
   trigger?: ComponentChildren;
   triggerClass?: string;
+  /** 区块级菜单的可视文字（如「更多操作」）；给了就显示「… 文字」，不再是孤立无标签的「…」。 */
+  text?: string;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -195,7 +198,7 @@ export function Menu({
       <button
         ref={trigger}
         type="button"
-        class={triggerClass ?? (customTrigger ? "ui-menu-trigger" : "ui-icon-btn ghost sm")}
+        class={triggerClass ?? (customTrigger ? "ui-menu-trigger" : text ? "ghost sm ui-menu-text-trigger" : "ui-icon-btn ghost sm")}
         aria-label={label}
         title={label}
         aria-haspopup="menu"
@@ -203,7 +206,12 @@ export function Menu({
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
       >
-        {customTrigger ?? <IconMore size={16} />}
+        {customTrigger ?? (
+          <>
+            <IconMore size={16} />
+            {text ? <span>{text}</span> : null}
+          </>
+        )}
       </button>
       {open
         ? createPortal(

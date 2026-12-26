@@ -380,6 +380,7 @@ export function ClientsTab({
             <SavedHint token={policySavedToken} lang={lang} />
             <Menu
               label={en ? "More client actions" : "更多客户端操作"}
+              text={en ? "Bulk actions" : "批量管理"}
               items={sectionMenuItems}
             />
           </div>

@@ -202,7 +202,8 @@ export function DataTable<T>({
 
   const hasSecondary = columns.some((c) => c.priority === "secondary");
   const lastColIndex = columns.length - 1;
-  const hasTrailingActionCol = Boolean(rowMenu) || (lastColIndex >= 0 && columns[lastColIndex].align === "end");
+  const hasExplicitActionCol = lastColIndex >= 0 && columns[lastColIndex].align === "end" && Boolean(columns[lastColIndex].header);
+  const hasTrailingActionCol = Boolean(rowMenu) || hasExplicitActionCol;
   const colSpan = columns.length + (selectable ? 1 : 0) + (rowMenu ? 1 : 0);
 
   const hasActiveFilter = showControls && (searchText.trim().length > 0 || filterKey !== null);
@@ -285,7 +286,14 @@ export function DataTable<T>({
                   scope="col"
                   aria-label={en ? "Actions" : "操作"}
                 >
-                  {en ? "Actions" : "操作"}
+                  {/* 已有显式操作列（其表头已写「操作」）时这里只留读屏文字，避免可视「操作 操作」。 */}
+                  {hasExplicitActionCol ? (
+                    <span class="ui-sr-only">{en ? "More" : "更多"}</span>
+                  ) : en ? (
+                    "Actions"
+                  ) : (
+                    "操作"
+                  )}
                 </th>
               ) : null}
             </tr>

@@ -26,7 +26,7 @@ import type { LiveSnapshot, RouteId, StatusResponse } from "../types";
 import { DangerConfirm } from "../ui/danger-confirm";
 import { DataTable, type Column } from "../ui/data-table";
 import { FaultBanner } from "../ui/fault-banner";
-import { Menu, type MenuItem } from "../ui/overlays";
+import type { MenuItem } from "../ui/overlays";
 import { EmptyState, IconButton, PageHeader, Section, Skeleton, Tag } from "../ui/primitives";
 import { useSavedHint } from "../ui/saved-hint";
 import { CacheMetrics } from "./cache/CacheMetrics";
@@ -346,19 +346,16 @@ export function CachePage({
               busy={refreshing && Boolean(stats)}
               onClick={() => void load()}
             />
-            <Menu
-              label={en ? "More actions" : "更多操作"}
-              items={[
-                {
-                  key: "clear-all",
-                  label: en ? "Clear all cache" : "清空全部缓存",
-                  icon: <IconTrash size={14} />,
-                  danger: true,
-                  disabled: !stats || !rows.length || Boolean(clearing),
-                  onSelect: () => setConfirmAllOpen(true),
-                },
-              ]}
-            />
+            <Button
+              size="sm"
+              variant="secondary"
+              class="ui-btn-danger-outline"
+              icon={<IconTrash size={14} />}
+              disabled={!stats || !rows.length || Boolean(clearing)}
+              onClick={() => setConfirmAllOpen(true)}
+            >
+              {en ? "Clear all cache" : "清空全部缓存"}
+            </Button>
           </>
         }
       />

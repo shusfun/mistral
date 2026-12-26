@@ -15,11 +15,13 @@ test("WL-E4 #2: DataTable 有 rowMenu 时表头渲染可视「操作」/「Actio
   const tsx = readFileSync(resolve(webRoot, "src/ui/data-table.tsx"), "utf8");
   const css = readFileSync(resolve(webRoot, "src/ui/primitives.css"), "utf8");
 
-  assert.match(
-    tsx,
-    /<th[\s\S]*?class="ui-table-menu-col"[\s\S]*?aria-label=\{en \? "Actions" : "操作"\}[^>]*>\s*\{en \? "Actions" : "操作"\}\s*<\/th>/,
-    "rowMenu 表头应包含可视文字 {en ? \"Actions\" : \"操作\"}",
-  );
+  // WL 视觉复审 C #1 规则变更：表格已有显式 end 对齐操作列（表头已写「操作」）时，菜单列只留读屏文字，
+  // 否则才可视写「操作」/「Actions」，避免「操作 操作」。
+  const thStart = tsx.indexOf('class="ui-table-menu-col"');
+  const thBlock = tsx.slice(thStart, tsx.indexOf("</th>", thStart));
+  assert.match(thBlock, /aria-label=\{en \? "Actions" : "操作"\}/);
+  assert.match(thBlock, /hasExplicitActionCol \?/);
+  assert.match(thBlock, /"Actions"[\s\S]*"操作"/, "无显式操作列时菜单列表头应可视写「操作」/「Actions」");
   assert.match(
     css,
     /th\.ui-table-menu-col\s*\{[\s\S]*?white-space:\s*nowrap;/,

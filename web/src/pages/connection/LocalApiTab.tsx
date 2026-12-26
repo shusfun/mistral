@@ -15,7 +15,6 @@ import {
 } from "@shared/design-system";
 import { api } from "../../api";
 import type { StatusResponse } from "../../types";
-import { Menu } from "../../ui/overlays";
 import { Section } from "../../ui/primitives";
 import { localTokenHint, tokenMaskHint } from "./model";
 
@@ -103,18 +102,15 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
             : "供本机脚本与命令行调用；已配对的客户端使用各自独立的凭证。"
         }
         actions={
-          <Menu
-            label={en ? "More API actions" : "更多 API 操作"}
-            items={[
-              {
-                key: "rotate",
-                label: en ? "Rotate token" : "轮换 Token",
-                icon: <IconRefresh size={14} />,
-                danger: true,
-                onSelect: () => setRotateOpen(true),
-              },
-            ]}
-          />
+          <Button
+            size="sm"
+            variant="secondary"
+            class="ui-btn-danger-outline"
+            icon={<IconRefresh size={14} />}
+            onClick={() => setRotateOpen(true)}
+          >
+            {en ? "Rotate token" : "轮换 Token"}
+          </Button>
         }
       >
         <div class="grid-2">
