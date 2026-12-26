@@ -14,7 +14,7 @@ test("wc-nav: computeNavBadges 新严重度与待审批拆分到 pending", () =>
     runningOps: 2,
     runningDeployments: 1,
   });
-  assert.deepEqual(b1.channels, { count: 1, tone: "fault" });
+  assert.deepEqual(b1.channels, { count: 2, tone: "attention" });
   assert.deepEqual(b1.glossary, { count: 3, tone: "attention" });
   assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
   assert.equal(b1.tasks, 2);
@@ -62,7 +62,7 @@ test("wc-nav: buildNavGroups 返回 3 组 8 项且顺序与 id 精确匹配", ()
   const allItems = zhGroups.flatMap((g) => g.items);
   assert.equal(allItems.length, 8);
   assert.equal(allItems.find((i) => i.id === "channels")?.badge, 1);
-  assert.equal(allItems.find((i) => i.id === "channels")?.tone, "fault");
+  assert.equal(allItems.find((i) => i.id === "channels")?.tone, "attention");
   assert.equal(allItems.find((i) => i.id === "local-models")?.badge, 1);
   assert.equal(allItems.find((i) => i.id === "glossary")?.badge, 4);
   assert.equal(allItems.find((i) => i.id === "glossary")?.tone, "attention");

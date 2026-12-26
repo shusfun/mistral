@@ -104,7 +104,6 @@ export function buildChannelHealthRows({
   now: number;
   locale: ManagerLocale;
   uiLang: "zh-CN" | "en";
-  latencyMap?: ReadonlyMap<string, number>;
 }): ChannelHealthRow[] {
   const en = uiLang === "en";
   const st = data.status;

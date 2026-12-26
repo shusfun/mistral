@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatBytes, resolveError } from "@shared/design-system/errors";
+import { resolveError } from "@shared/design-system/errors";
+import { formatBytes } from "@shared/design-system/format";
 import "../src/manager-errors";
 import {
   formatOcrSizeLabel,

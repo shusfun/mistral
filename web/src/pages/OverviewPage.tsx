@@ -42,7 +42,7 @@ import { HeroSection } from "./overview/HeroSection";
 import { MetricsStrip } from "./overview/MetricsStrip";
 import { RecentActivitySection } from "./overview/RecentActivitySection";
 import { resolveOverviewHero } from "./overview/hero-model";
-import { buildLatestRouteLatencyMap, clampRelativeNow } from "./overview/recent-model";
+import { clampRelativeNow } from "./overview/recent-model";
 import "./overview/overview.css";
 
 export function OverviewPage({
@@ -242,8 +242,6 @@ export function OverviewPage({
     primaryRoute: data.primary_route,
   });
 
-  const latencyMap = useMemo(() => buildLatestRouteLatencyMap(recentSegments), [recentSegments]);
-
   const channelHealthRows = buildChannelHealthRows({
     data,
     routeRows,
@@ -253,7 +251,6 @@ export function OverviewPage({
     now,
     locale,
     uiLang,
-    latencyMap,
   });
 
   const grants = data.extension?.grants || [];

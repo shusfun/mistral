@@ -40,7 +40,7 @@ export function FaultBanner({
 }: {
   reason: ComponentChildren;
   impact?: ComponentChildren;
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; onClick: () => void; busy?: boolean; disabled?: boolean };
   tone?: "fault" | "attention";
   lang?: string | null;
 }): JSX.Element {
@@ -60,6 +60,8 @@ export function FaultBanner({
           variant="secondary"
           size="sm"
           class="ui-fault-banner-action"
+          busy={action.busy}
+          disabled={action.disabled}
           onClick={action.onClick}
         >
           {action.label}

@@ -1,4 +1,5 @@
-import { formatBytes, normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { formatBytes } from "@shared/design-system/format";
 import { isRetryableInstallError } from "../../long-task";
 import { formatBackend, type ManagerLocale } from "../../i18n";
 import type { DeviceInfoResponse, OperationItem } from "../../types";

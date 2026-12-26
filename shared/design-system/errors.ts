@@ -1,5 +1,3 @@
-import { formatBytes as formatBytesFromFormat, formatDuration } from "./format";
-
 export type UiLang = "zh-CN" | "en";
 
 export function normalizeUiLang(lang?: string | null): UiLang {
@@ -1773,13 +1771,4 @@ export function formatUnknown(
   }
   if (value === "unknown") return unknownLabel;
   return value;
-}
-
-export { formatBytesFromFormat as formatBytes };
-
-export function formatDurationMs(
-  ms: number | null | undefined,
-  langInput?: string | null,
-): string {
-  return formatDuration(ms, langInput);
 }

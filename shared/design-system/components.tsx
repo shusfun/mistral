@@ -581,6 +581,7 @@ export interface SelectOption {
   value: string;
   label: string;
   disabled?: boolean;
+  title?: string;
 }
 
 export type SelectProps = {
@@ -619,7 +620,12 @@ export function Select({
         }}
       >
         {options.map((opt) => (
-          <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+          <option
+            key={opt.value}
+            value={opt.value}
+            disabled={opt.disabled}
+            title={opt.title}
+          >
             {opt.label}
           </option>
         ))}
@@ -718,6 +724,7 @@ export interface SwitchProps {
   label?: ComponentChildren;
   hint?: ComponentChildren;
   disabled?: boolean;
+  disabledReason?: string;
   id?: string;
 }
 
@@ -727,11 +734,13 @@ export function Switch({
   label,
   hint,
   disabled = false,
+  disabledReason,
   id,
 }: SwitchProps) {
   const ownId = useId();
   const rowLabelId = useContext(RowLabel);
   const controlId = id ?? ownId;
+  const disabledTitle = disabled && disabledReason ? disabledReason : undefined;
   const toggleBtn = (
     <button
       id={controlId}
@@ -740,6 +749,7 @@ export function Switch({
       role="switch"
       aria-checked={checked ? "true" : "false"}
       disabled={disabled}
+      title={disabledTitle}
       class="switch-control"
       onClick={() => !disabled && onChange(!checked)}
     >
@@ -750,7 +760,7 @@ export function Switch({
   if (!label) return toggleBtn;
 
   return (
-    <div class="switch-line">
+    <div class="switch-line" title={disabledTitle}>
       <label
         class="switch-line-text"
         for={controlId}
@@ -824,19 +834,75 @@ export function SegmentedControl<T extends string>({
   onChange: (next: T) => void;
   ariaLabel?: string;
 }) {
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selectedIndex = options.findIndex((o) => o.value === value && !o.disabled);
+  const fallbackIndex = options.findIndex((o) => !o.disabled);
+  const tabStopIndex = selectedIndex >= 0 ? selectedIndex : fallbackIndex;
+
+  const moveFocus = (fromIdx: number, dir: 1 | -1 | "home" | "end") => {
+    const len = options.length;
+    if (len === 0) return;
+    let targetIdx = -1;
+    if (dir === "home") {
+      targetIdx = options.findIndex((o) => !o.disabled);
+    } else if (dir === "end") {
+      for (let i = len - 1; i >= 0; i -= 1) {
+        if (!options[i].disabled) {
+          targetIdx = i;
+          break;
+        }
+      }
+    } else {
+      for (let step = 1; step <= len; step += 1) {
+        const candidate = (fromIdx + dir * step + len) % len;
+        if (!options[candidate].disabled) {
+          targetIdx = candidate;
+          break;
+        }
+      }
+    }
+    if (targetIdx < 0) return;
+    const next = options[targetIdx];
+    onChange(next.value);
+    btnRefs.current[targetIdx]?.focus();
+  };
+
   return (
-    <div class="ds-segmented" role="group" aria-label={ariaLabel}>
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          disabled={opt.disabled}
-          aria-pressed={value === opt.value ? "true" : "false"}
-          onClick={() => onChange(opt.value)}
-        >
-          {opt.label}
-        </button>
-      ))}
+    <div class="ds-segmented" role="tablist" aria-label={ariaLabel}>
+      {options.map((opt, idx) => {
+        const isSelected = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              btnRefs.current[idx] = el;
+            }}
+            type="button"
+            role="tab"
+            disabled={opt.disabled}
+            aria-selected={isSelected ? "true" : "false"}
+            tabIndex={idx === tabStopIndex ? 0 : -1}
+            onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                moveFocus(idx, 1);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                moveFocus(idx, -1);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                moveFocus(idx, "home");
+              } else if (e.key === "End") {
+                e.preventDefault();
+                moveFocus(idx, "end");
+              }
+            }}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

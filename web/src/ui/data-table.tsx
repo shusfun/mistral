@@ -22,6 +22,7 @@ export interface Column<T> {
   width?: string;
   render: (row: T) => ComponentChildren;
   priority?: "primary" | "secondary";
+  actions?: boolean;
 }
 
 export interface BulkAction {
@@ -259,11 +260,11 @@ export function DataTable<T>({
                 </th>
               ) : null}
               {columns.map((c, idx) => {
-                const isAction = !rowMenu && hasTrailingActionCol && idx === lastColIndex;
+                const isAction = Boolean(c.actions) || (hasTrailingActionCol && idx === lastColIndex && c.align === "end");
                 return (
                   <th
                     key={c.key}
-                    data-align={c.align}
+                    data-align={c.actions ? "end" : c.align}
                     data-priority={c.priority ?? "primary"}
                     data-action-col={isAction ? "true" : undefined}
                     style={c.width ? { width: c.width } : undefined}
@@ -274,9 +275,12 @@ export function DataTable<T>({
                 );
               })}
               {rowMenu ? (
-                <th class="ui-table-menu-col" data-action-col="true" scope="col">
-                  <span class="ui-sr-only">{en ? "More actions" : "更多操作"}</span>
-                </th>
+                <th
+                  class="ui-table-menu-col"
+                  data-action-col="true"
+                  scope="col"
+                  aria-label={en ? "Actions" : "操作"}
+                />
               ) : null}
             </tr>
           </thead>
@@ -308,11 +312,16 @@ export function DataTable<T>({
                     ) : null}
                     {columns.map((c, idx) => {
                       const priority = c.priority ?? "primary";
-                      const isAction = !rowMenu && hasTrailingActionCol && idx === lastColIndex;
+                      const isAction = Boolean(c.actions) || (hasTrailingActionCol && idx === lastColIndex && c.align === "end");
+                      const cellContent = c.actions ? (
+                        <span class="ui-table-actions">{c.render(row)}</span>
+                      ) : (
+                        c.render(row)
+                      );
                       return (
                         <td
                           key={c.key}
-                          data-align={c.align}
+                          data-align={c.actions ? "end" : c.align}
                           data-priority={priority}
                           data-action-col={isAction ? "true" : undefined}
                         >
@@ -321,10 +330,10 @@ export function DataTable<T>({
                               <span class="ui-table-cell-label" aria-hidden="true">
                                 {c.header}
                               </span>
-                              <span class="ui-table-cell-value">{c.render(row)}</span>
+                              <span class="ui-table-cell-value">{cellContent}</span>
                             </>
                           ) : (
-                            c.render(row)
+                            cellContent
                           )}
                         </td>
                       );

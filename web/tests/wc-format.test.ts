@@ -12,12 +12,6 @@ import {
   humanizeChannelKind,
   humanizePlatform,
 } from "../src/format";
-import {
-  formatBytes as errorsFormatBytes,
-  formatDurationMs as errorsFormatDurationMs,
-} from "@shared/design-system/errors";
-import { formatPercent as llmFormatPercent, relativeTime as llmRelativeTime } from "../src/llm-api";
-import { formatStatsDuration } from "../src/stats-view";
 
 test("formatBytes: units, precision, trimming, and boundaries", () => {
   assert.equal(formatBytes(0), "0 B");
@@ -34,7 +28,6 @@ test("formatBytes: units, precision, trimming, and boundaries", () => {
   assert.equal(formatBytes(Infinity, "en"), "Unknown");
   assert.equal(formatBytes(-1), "未知");
   assert.equal(formatBytes(-1, "en"), "Unknown");
-  assert.equal(errorsFormatBytes(1024), "1 KiB");
 });
 
 test("formatPercent: ratios, extreme thresholds, trimming, and invalid inputs", () => {
@@ -50,11 +43,6 @@ test("formatPercent: ratios, extreme thresholds, trimming, and invalid inputs", 
   assert.equal(formatPercent(null), "未知");
   assert.equal(formatPercent(NaN, "en"), "Unknown");
   assert.equal(formatPercent(undefined, "en"), "Unknown");
-
-  assert.equal(llmFormatPercent(null, false), "暂无查询");
-  assert.equal(llmFormatPercent(null, true), "No lookups");
-  assert.equal(llmFormatPercent(0.0004, false), "<0.1%");
-  assert.equal(llmFormatPercent(0.4, true), "40%");
 });
 
 test("formatDuration: ms, s, min, h, rounding, and invalid inputs", () => {
@@ -74,11 +62,6 @@ test("formatDuration: ms, s, min, h, rounding, and invalid inputs", () => {
   assert.equal(formatDuration(null), "未知");
   assert.equal(formatDuration(NaN, "en"), "Unknown");
   assert.equal(formatDuration(-5), "未知");
-
-  assert.equal(errorsFormatDurationMs(1200, "en"), "1.2 s");
-  assert.equal(formatStatsDuration(0), "0 ms");
-  assert.equal(formatStatsDuration(null), "未知");
-  assert.equal(formatStatsDuration(1600), "1.6 秒");
 });
 
 test("formatRelative / formatAbsolute / formatRelativeTitle: past, future, zone, and invalid", () => {
@@ -107,9 +90,6 @@ test("formatRelative / formatAbsolute / formatRelativeTitle: past, future, zone,
   assert.equal(formatRelativeTitle(now, "en"), formatAbsolute(now, "en", { withZone: true }));
   assert.equal(formatAbsolute("abc"), "未知");
   assert.equal(formatAbsolute(null, "en"), "Unknown");
-
-  assert.equal(llmRelativeTime(new Date(now - 5 * 60_000).toISOString(), false, now), "5 分钟前");
-  assert.equal(llmRelativeTime(new Date(now + 3 * 3600_000).toISOString(), true, now), "in 3 h");
 });
 
 test("formatCount: thousands separator and invalid inputs", () => {

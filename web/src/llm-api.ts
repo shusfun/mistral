@@ -1,6 +1,5 @@
 // 渠道、缓存与客户端授权接口的有类型客户端（contract.md 第 1.4、2、3.3 节）。
 import { api } from "./api";
-import { formatPercent as formatPercentUnified, formatRelative } from "./format";
 import type {
   CacheClearTarget,
   CacheStatsResponse,
@@ -96,10 +95,6 @@ export function effectiveProtocol(ch: ChannelView): { protocol?: string; detecte
   return { protocol: d, detected: Boolean(d) };
 }
 
-export function relativeTime(iso: string | null | undefined, en: boolean, now = Date.now()): string {
-  return formatRelative(iso, en ? "en" : "zh", now);
-}
-
 export function countdown(untilIso: string | undefined, now = Date.now()): string {
   if (!untilIso) return "";
   const left = Math.max(0, Math.ceil((Date.parse(untilIso) - now) / 1000));
@@ -110,11 +105,6 @@ export function countdown(untilIso: string | undefined, now = Date.now()): strin
 export function hitRate(hits: number, misses: number): number | null {
   const total = hits + misses;
   return total > 0 ? hits / total : null;
-}
-
-export function formatPercent(ratio: number | null, en: boolean): string {
-  if (ratio === null) return en ? "No lookups" : "暂无查询";
-  return formatPercentUnified(ratio, en ? "en" : "zh");
 }
 
 export function formatCount(n: number, en: boolean): string {

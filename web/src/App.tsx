@@ -82,14 +82,15 @@ export function App() {
     () =>
       computeNavBadges({
         routeHealth: data?.route_health,
+        routeOrder: data ? data.route_order : undefined,
+        channels: data ? data.channels : undefined,
         pendingPairings: data?.extension?.pending_pairings,
         pendingGlossary,
         runningOps,
         runningDeployments,
       }),
     [
-      data?.route_health,
-      data?.extension?.pending_pairings,
+      data,
       pendingGlossary,
       runningOps,
       runningDeployments,
