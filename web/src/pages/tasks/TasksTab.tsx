@@ -16,21 +16,21 @@ import {
   formatConflictMessage,
   resolveTaskTriggerError,
 } from "../../long-task";
-import { formatOperationKind, formatOperationTitle } from "../../operation-labels";
+import { formatOperationKind } from "../../operation-labels";
 import type { OperationItem, RouteId } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
 import { EmptyState } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import {
+  buildTaskFilters,
   formatTaskDuration,
   formatTaskStart,
-  formatTaskSummary,
-  isActiveTaskState,
-  isDoneTaskState,
+  formatTaskTitle,
   isFailedTaskState,
   matchesTaskSearch,
   sortOperationsByStartDesc,
   taskStatusView,
+  taskSummaryLine,
   taskTargetDestination,
 } from "./tasks-view";
 
@@ -111,12 +111,16 @@ export function TasksTab({
       key: "task",
       header: en ? "Task" : "任务",
       priority: "primary",
-      render: (op) => (
-        <div class="tl-task-cell">
-          <div class="tl-task-title">{formatOperationTitle(op, uiLang)}</div>
-          <div class="tl-task-sub">{formatTaskSummary(op, uiLang)}</div>
-        </div>
-      ),
+      render: (op) => {
+        const view = taskStatusView(op, uiLang);
+        const summary = taskSummaryLine(op, view.label, uiLang);
+        return (
+          <div class="tl-task-cell">
+            <div class="tl-task-title">{formatTaskTitle(op, uiLang)}</div>
+            {summary ? <div class="tl-task-sub">{summary}</div> : null}
+          </div>
+        );
+      },
     },
     {
       key: "status",
@@ -223,23 +227,7 @@ export function TasksTab({
     },
   ];
 
-  const filters = [
-    {
-      key: "running",
-      label: en ? "In progress" : "进行中",
-      test: (op: OperationItem) => isActiveTaskState(op.state),
-    },
-    {
-      key: "failed",
-      label: en ? "Failed" : "失败",
-      test: (op: OperationItem) => isFailedTaskState(op.state),
-    },
-    {
-      key: "done",
-      label: en ? "Completed" : "已完成",
-      test: (op: OperationItem) => isDoneTaskState(op.state),
-    },
-  ];
+  const filters = buildTaskFilters(sorted, uiLang);
 
   return (
     <DataTable
@@ -247,7 +235,6 @@ export function TasksTab({
       rows={sorted}
       rowKey={(op) => op.id}
       label={en ? "Background tasks" : "后台任务列表"}
-      controlsThreshold={1}
       filters={filters}
       search={{
         placeholder: en ? "Search tasks" : "搜索任务名称",

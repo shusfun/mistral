@@ -66,14 +66,14 @@ test("resolveTasksTabBadge: 优先失败数（含 interrupted），无失败时�
   assert.deepEqual(resolveTasksTabBadge([{ state: "success" }]), { count: 0 });
 });
 
-test("filter buckets: interrupted 归失败，cancelled 归已完成", () => {
+test("filter buckets: interrupted 归失败，cancelled 不归已完成", () => {
   assert.equal(isFailedTaskState("failed"), true);
   assert.equal(isFailedTaskState("interrupted"), true);
   assert.equal(isFailedTaskState("cancelled"), false);
   assert.equal(isFailedTaskState("success"), false);
 
   assert.equal(isDoneTaskState("success"), true);
-  assert.equal(isDoneTaskState("cancelled"), true);
+  assert.equal(isDoneTaskState("cancelled"), false);
   assert.equal(isDoneTaskState("interrupted"), false);
 
   assert.equal(isActiveTaskState("running"), true);

@@ -127,11 +127,11 @@ export function ProtectedTermsSection({
               placeholder={
                 !loaded
                   ? en
-                    ? "Loading…"
-                    : "正在加载…"
+                    ? "Unavailable until reloaded"
+                    : "读取后可添加"
                   : en
-                    ? "Type a term and press Enter"
-                    : "输入词条后按回车添加"
+                    ? "Type a term to keep original and press Enter"
+                    : "输入要保留原文的词，回车添加"
               }
               aria-label={en ? "Add global keep-original term" : "添加全局保留原文词"}
               onValueInput={(v) => {
@@ -155,11 +155,19 @@ export function ProtectedTermsSection({
         {saveError ? <FaultBanner reason={saveError} tone="fault" lang={uiLang} /> : null}
 
         {!loaded ? (
-          <p class="hint" style={{ margin: 0 }}>
-            {en
-              ? "Global list is not loaded yet; editing is paused to avoid overwriting."
-              : "未读取到完整全局列表（protected_terms_global），已暂停编辑以防覆盖数据。"}
-          </p>
+          <FaultBanner
+            tone="attention"
+            reason={
+              en
+                ? "Could not load the global keep-original list; editing is paused to avoid overwriting existing data."
+                : "没能读取全局保留原文列表，暂时不能编辑（防止覆盖已有数据）"
+            }
+            action={{
+              label: en ? "Reload" : "重新读取",
+              onClick: () => void onReload(),
+            }}
+            lang={uiLang}
+          />
         ) : currentTerms.length === 0 ? (
           <EmptyState compact title={en ? "No global keep-original terms" : "尚未添加全局保留原文"}>
             {en

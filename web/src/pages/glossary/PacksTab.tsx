@@ -247,7 +247,7 @@ export function PacksTab({
               compact
               title={en ? "No dictionary packs imported" : "尚未导入离线词库包"}
               action={
-                <Button size="sm" variant="primary" onClick={onTriggerImport}>
+                <Button size="sm" variant="secondary" onClick={onTriggerImport}>
                   {en ? "Import pack" : "导入词库包"}
                 </Button>
               }
