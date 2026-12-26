@@ -6,7 +6,6 @@ import {
   SettingGroup,
   SettingRow,
   feedbackStore,
-  resolveError,
   runTracked,
   useFeedbackStore,
 } from "@shared/design-system";
@@ -23,10 +22,8 @@ import { pickDeploymentFallbackOp } from "../deployment-ops";
 import { resolveTaskTriggerError } from "../long-task";
 import { formatOperationKind } from "../operation-labels";
 import {
-  formatBackendDecisionNote,
   hasActiveRouteCooldown,
   readRecentCollapsed,
-  resolveRuntimeFaultReason,
   writeRecentCollapsed,
 } from "../overview-view";
 import type {
@@ -43,7 +40,7 @@ import { ChannelHealthSection, buildChannelHealthRows } from "./overview/Channel
 import { HeroSection } from "./overview/HeroSection";
 import { MetricsStrip } from "./overview/MetricsStrip";
 import { RecentActivitySection } from "./overview/RecentActivitySection";
-import { resolveOverviewHero } from "./overview/hero-model";
+import { resolveOverviewHero, selectOverviewBanners } from "./overview/hero-model";
 import { clampRelativeNow } from "./overview/recent-model";
 import "./overview/overview.css";
 
@@ -133,8 +130,6 @@ export function OverviewPage({
 
   const st = data.status;
   const ready = Boolean(data.settings.engine) && Boolean(data.model_revision);
-  const isCooldown = st.state === "cooldown";
-  const isFailed = st.state === "failed";
   const health: Record<string, RouteHealth> = data.route_health || {};
   const channels = data.channels || [];
   const routeOrder = data.route_order || [LOCAL_ROUTE_ID];
@@ -230,7 +225,11 @@ export function OverviewPage({
     now,
     en,
   });
-  const backendDecisionNote = formatBackendDecisionNote(data.backend_decision, en);
+  const topBanners = selectOverviewBanners({
+    recoveredFromBackup: data.recovered_from_backup,
+    evictedDeployments: data.evicted_deployments,
+    en,
+  });
 
   const routeRows: RouteRowLike[] = routeOrder
     .map((id): RouteRowLike | null => {
@@ -266,26 +265,9 @@ export function OverviewPage({
 
   return (
     <section class="panel mg-section ov-page">
-      {data.recovered_from_backup ? (
-        <FaultBanner
-          tone="attention"
-          reason={
-            en
-              ? "Settings were damaged and restored from backup."
-              : "设置文件损坏，已自动从备份恢复。"
-          }
-        />
-      ) : null}
-      {data.evicted_deployments && data.evicted_deployments.length > 0 ? (
-        <FaultBanner
-          tone="attention"
-          reason={
-            en
-              ? `Idle deployments stopped to free memory: ${data.evicted_deployments.join(", ")}`
-              : `为腾出内存，已停止空闲实例：${data.evicted_deployments.join("、")}`
-          }
-        />
-      ) : null}
+      {topBanners.map((b) => (
+        <FaultBanner key={b.key} tone={b.tone} reason={b.reason} />
+      ))}
 
       <FeedbackBanner scope="overview" lang={uiLang} />
 
@@ -309,22 +291,7 @@ export function OverviewPage({
         />
       ) : null}
 
-      {st.error && ready ? (
-        <FaultBanner
-          tone={isCooldown ? "attention" : "fault"}
-          reason={resolveRuntimeFaultReason(st, (code) => resolveError(code, uiLang).message)}
-          action={
-            (isFailed || isCooldown) && data.selected_backend !== "cpu"
-              ? {
-                  label: en ? "Use CPU instead" : "改用 CPU",
-                  onClick: () => void handleRuntimeAction("fallback-cpu"),
-                }
-              : undefined
-          }
-        />
-      ) : null}
-
-      <HeroSection hero={hero} note={backendDecisionNote} uiLang={uiLang} onNavigate={onNavigate} />
+      <HeroSection hero={hero} uiLang={uiLang} onNavigate={onNavigate} />
 
       <MetricsStrip live={live} todayStats={todayStats} uiLang={uiLang} />
 

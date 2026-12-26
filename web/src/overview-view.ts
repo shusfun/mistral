@@ -422,13 +422,3 @@ export function resolveRuntimeFaultReason(
   if (summary) return summary;
   return status.error ? resolveErrorMessage(status.error) : "";
 }
-
-/** 后端自动选择理由次要说明：仅在 reason 有值时返回；服务端只给中文，英文界面亦原样保留 reason。 */
-export function formatBackendDecisionNote(
-  decision: { reason?: string } | null | undefined,
-  en: boolean,
-): string | null {
-  const reason = decision?.reason?.trim();
-  if (!reason) return null;
-  return en ? `Backend: ${reason}` : `后端选择：${reason}`;
-}

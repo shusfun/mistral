@@ -28,10 +28,6 @@ type OverviewViewMod = {
     status: { error?: string; last_failure?: { summary?: string } | null },
     resolveErrorMessage: (code: string) => string,
   ) => string;
-  formatBackendDecisionNote?: (
-    decision: { reason?: string } | null | undefined,
-    en: boolean,
-  ) => string | null;
 };
 
 test("WJ-E5 #1: 插件模式下更新组隐藏检查/安装按钮并显示 Berth 托管文案", async () => {
@@ -90,17 +86,12 @@ test("WJ-E5 #2: 插件模式下扩展说明卡隐藏「打开目录」动作", a
   assert.match(src, /plugin_mode/, "ClientsTab 应读取 data.plugin_mode");
 });
 
-test("WJ-E5 #3: 总览故障横幅优先用 last_failure.summary，并按需显示 backend_decision.reason", async () => {
+test("WJ-E5 #3: resolveRuntimeFaultReason 优先使用 last_failure.summary", async () => {
   const mod = (await import("../src/overview-view")) as OverviewViewMod;
   assert.equal(
     typeof mod.resolveRuntimeFaultReason,
     "function",
     "overview-view.ts 应导出 resolveRuntimeFaultReason",
-  );
-  assert.equal(
-    typeof mod.formatBackendDecisionNote,
-    "function",
-    "overview-view.ts 应导出 formatBackendDecisionNote",
   );
 
   const fallback = (code: string) => `mapped:${code}`;
@@ -118,38 +109,6 @@ test("WJ-E5 #3: 总览故障横幅优先用 last_failure.summary，并按需显�
     ),
     "mapped:engine_crashed",
   );
-
-  assert.equal(
-    mod.formatBackendDecisionNote!({ reason: "未检测到可用 GPU，选 CPU" }, false),
-    "后端选择：未检测到可用 GPU，选 CPU",
-  );
-  assert.equal(
-    mod.formatBackendDecisionNote!({ reason: "未检测到可用 GPU，选 CPU" }, true),
-    "Backend: 未检测到可用 GPU，选 CPU",
-  );
-  assert.equal(mod.formatBackendDecisionNote!({ reason: "" }, false), null);
-  assert.equal(mod.formatBackendDecisionNote!({ reason: "  " }, true), null);
-  assert.equal(mod.formatBackendDecisionNote!(undefined, false), null);
-
-  const src = readFileSync(
-    resolve(webRoot, "src/pages/OverviewPage.tsx"),
-    "utf8",
-  );
-  assert.match(
-    src,
-    /resolveRuntimeFaultReason/,
-    "OverviewPage 故障横幅应接入 resolveRuntimeFaultReason",
-  );
-  assert.match(
-    src,
-    /formatBackendDecisionNote/,
-    "OverviewPage 应接入 formatBackendDecisionNote",
-  );
-  assert.match(
-    src,
-    /backend_decision/,
-    "OverviewPage 应读取 data.backend_decision",
-  );
 });
 
 test("WJ-E5 #4 (负向): 非插件模式三处行为保持不变", async () => {
@@ -160,7 +119,6 @@ test("WJ-E5 #4 (负向): 非插件模式三处行为保持不变", async () => {
   assert.equal(typeof settingsMod.deriveUpdateGroupActions, "function");
   assert.equal(typeof connMod.canOpenExtensionDir, "function");
   assert.equal(typeof ovMod.resolveRuntimeFaultReason, "function");
-  assert.equal(typeof ovMod.formatBackendDecisionNote, "function");
 
   const withUpdate = settingsMod.deriveUpdateGroupActions!({
     pluginMode: false,
@@ -208,5 +166,4 @@ test("WJ-E5 #4 (负向): 非插件模式三处行为保持不变", async () => {
     ovMod.resolveRuntimeFaultReason!({ error: "engine_crashed" }, (c) => `mapped:${c}`),
     "mapped:engine_crashed",
   );
-  assert.equal(ovMod.formatBackendDecisionNote!(null, false), null);
 });

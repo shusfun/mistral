@@ -126,7 +126,13 @@ button.ghost.mg-sidebar-degradation[data-tone="fault"]:hover:not(:disabled) {
   display: none;
 }
 
+.mg-sidebar-status {
+  display: inline-flex;
+  align-items: center;
+}
+
 /* 图标侧栏只留一个状态点：有渠道告警时由告警点代替连接点，悬停提示同时写两种状态。 */
+.mg-sidebar[data-rail="true"][data-route-alert] .mg-sidebar-head .mg-sidebar-status,
 .mg-sidebar[data-rail="true"][data-route-alert] .mg-sidebar-head .ui-status {
   display: none;
 }
@@ -261,6 +267,14 @@ button.ghost.mg-nav-btn[aria-current="page"] {
   color: var(--palette-on-accent);
 }
 
+/* 中性计数：浅底细描边，与故障/降级实心圆角胶囊明显区分 */
+.mg-nav-count[data-tone="info"] {
+  background: var(--status-off-soft);
+  border: 1px solid var(--color-border-strong);
+  color: var(--status-off);
+  font-weight: var(--weight-medium);
+}
+
 /* 侧栏底部区：待审批 / 设置 / 版本+更新点 / 退出按钮 */
 .mg-sidebar-foot {
   margin-top: auto;
@@ -361,6 +375,7 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
     display: none;
   }
 
+  .mg-sidebar[data-route-alert] .mg-sidebar-head .mg-sidebar-status,
   .mg-sidebar[data-route-alert] .mg-sidebar-head .ui-status {
     display: none;
   }

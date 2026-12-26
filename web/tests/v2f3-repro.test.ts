@@ -181,7 +181,7 @@ test("computeNavBadges：渠道 failed 红点、仅冷却黄点、待审批配�
   assert.deepEqual(b1.channels, { count: 2, tone: "attention" });
   assert.deepEqual(b1.pending, { count: 1, tone: "fault" });
   assert.equal(b1.tasks, 2);
-  assert.equal(b1["local-models"], 1);
+  assert.deepEqual(b1["local-models"], { count: 1, tone: "info" });
 
   const b2 = computeNavBadges({
     routeHealth: {

@@ -69,7 +69,9 @@ export function buildNavGroups(locale: ManagerLocale, badges: NavBadgesResult): 
         {
           id: "local-models",
           label: t(locale, "navLocalModels"),
-          badge: badges["local-models"],
+          badge: badges["local-models"]?.count,
+          badgeLabel: badges["local-models"]?.label,
+          tone: badges["local-models"]?.tone,
         },
         {
           id: "glossary",

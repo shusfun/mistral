@@ -138,6 +138,8 @@ export function AppSidebar({
             }
           : null;
 
+  const headStatusLabel = routeAlert ? `${statusText} · ${routeAlert.label}` : statusText;
+
   return (
     <aside
       class="mg-sidebar"
@@ -146,12 +148,16 @@ export function AppSidebar({
     >
       <div class="mg-sidebar-head">
         <Brand />
-        <StatusDot
-          tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
-          title={isRail ? statusText : undefined}
+        <span
+          class="mg-sidebar-status"
+          role="status"
+          aria-label={headStatusLabel}
+          title={headStatusLabel}
         >
-          {statusText}
-        </StatusDot>
+          <StatusDot tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}>
+            {statusText}
+          </StatusDot>
+        </span>
       </div>
       {routeAlert ? (
         <Button
