@@ -33,13 +33,14 @@ export interface RouteRowLike {
 }
 
 /** 冷却倒计时（纯函数，避免引入 api/design-system 运行时）。 */
-function formatCountdown(untilIso: string | undefined, now: number): string {
+function formatCountdown(untilIso: string | undefined, now: number, en = false): string {
   if (!untilIso) return "";
   const ts = Date.parse(untilIso);
   if (!Number.isFinite(ts)) return "";
   const left = Math.max(0, Math.ceil((ts - now) / 1000));
   if (left >= 60) return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  return `${left}s`;
+  // 与总览、故障条一致：中文写「N 秒」，不混英文单位。
+  return en ? `${left}s` : `${left} 秒`;
 }
 
 /** 冷启动快通道禁用时的直接阻塞原因（供设置页复用）。 */
@@ -124,7 +125,7 @@ export function formatConcurrencyLine(
   if (options?.now !== undefined && health?.limit_cooldown_until) {
     const ts = Date.parse(health.limit_cooldown_until);
     if (Number.isFinite(ts) && ts > options.now) {
-      const cd = formatCountdown(health.limit_cooldown_until, options.now);
+      const cd = formatCountdown(health.limit_cooldown_until, options.now, en);
       if (cd) {
         parts.push(en ? `Throttled · recovers in ${cd}` : `并发降档 · ${cd} 后恢复`);
       }
@@ -151,7 +152,7 @@ export function deriveChannelStatus(input: {
     return { tone: "error", text: en ? "No key" : "缺少 Key" };
   }
   if (health?.state === "cooldown") {
-    const cd = formatCountdown(health.until, now);
+    const cd = formatCountdown(health.until, now, en);
     return {
       tone: "warn",
       text: cd ? `${en ? "Cooling down" : "冷却中"} ${cd}` : en ? "Cooling down" : "冷却中",
@@ -235,7 +236,7 @@ export function deriveLocalStatus(input: {
     };
   }
   if (health?.state === "cooldown" || state === "cooldown") {
-    const cd = formatCountdown(health?.until, now);
+    const cd = formatCountdown(health?.until, now, en);
     return {
       tone: "warn",
       text: cd ? `${en ? "Cooling down" : "冷却中"} ${cd}` : en ? "Cooling down" : "冷却中",
@@ -313,7 +314,7 @@ export function computeRouteMetrics(
   const orderLabels: Record<string, string> = {};
   let nextNum = 0;
   for (const r of rows) {
-    orderLabels[r.id] = isRouteParticipating(r, localDeployed) ? String(++nextNum) : "–";
+    orderLabels[r.id] = isRouteParticipating(r, localDeployed) ? String(++nextNum) : "—";
   }
   const disabledCount = rows.filter((r) =>
     r.id === LOCAL_ROUTE_ID ? !r.inRoute : !r.inRoute || !r.channel?.enabled,

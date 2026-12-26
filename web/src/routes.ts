@@ -36,6 +36,7 @@ export interface NavItem {
   id: RouteId;
   label: string;
   badge?: number;
+  badgeLabel?: string;
   tone?: NavBadgeTone;
 }
 
@@ -62,6 +63,7 @@ export function buildNavGroups(locale: ManagerLocale, badges: NavBadgesResult): 
           id: "channels",
           label: t(locale, "navChannels"),
           badge: badges.channels?.count,
+          badgeLabel: badges.channels?.label,
           tone: badges.channels?.tone,
         },
         {

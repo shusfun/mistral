@@ -279,7 +279,16 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		var asset catalog.Asset
 		var err error
 		if v.Kind == "engine" {
-			asset, err = a.engineAsset(ctx, backend)
+			var res backendResolution
+			asset, res, err = a.engineAssetWithResolution(ctx, backend)
+			// 找不到安装包时也记下解析出的后端，失败任务才能显示「CUDA」而不是「未知」。
+			resolved := res.Resolved
+			if err == nil && asset.Backend != "" && asset.Backend != "auto" {
+				resolved = asset.Backend
+			}
+			if resolved != "" && resolved != "auto" {
+				a.changeOp(id, func(o *Operation) { o.Backend = resolved })
+			}
 		} else {
 			var all []catalog.Asset
 			all, err = a.catalogModels(ctx, v.Repository, false)

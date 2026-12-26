@@ -145,12 +145,12 @@ export function isRouteLimitThrottled(health: RouteHealth | undefined, now: numb
 }
 
 /** 冷却倒计时（秒或 m:ss），仅在目标时间晚于 now 时返回非空串。 */
-export function formatRemainingCountdown(untilIso: string | undefined, now: number): string {
+export function formatRemainingCountdown(untilIso: string | undefined, now: number, en = false): string {
   const ts = parseFutureMs(untilIso, now);
   if (ts === null) return "";
   const left = Math.max(0, Math.ceil((ts - now) / 1000));
   if (left >= 60) return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  return `${left}s`;
+  return en ? `${left}s` : `${left} 秒`;
 }
 
 /** 是否需要启动 1 秒本地倒计时器（仅存在未过期冷却或并发降档时开启）。 */
@@ -281,7 +281,7 @@ export function formatMergedInflightText(count: number | undefined, en: boolean)
 
 /** 并发降档倒计时文案。 */
 export function formatThrottleText(untilIso: string | undefined, now: number, en: boolean): string {
-  const cd = formatRemainingCountdown(untilIso, now);
+  const cd = formatRemainingCountdown(untilIso, now, en);
   if (!cd) return "";
   return en ? `Throttled ${cd}` : `并发降档 ${cd}`;
 }
@@ -319,9 +319,9 @@ export function formatSourceKindLabel(
 
 /** 最近活动时间列（HH:MM:SS）。 */
 export function formatLiveActivityTime(tsIso: string | undefined): string {
-  if (!tsIso) return "–";
+  if (!tsIso) return "—";
   const ts = Date.parse(tsIso);
-  if (!Number.isFinite(ts)) return "–";
+  if (!Number.isFinite(ts)) return "—";
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");

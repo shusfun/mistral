@@ -214,7 +214,7 @@ export function StatsCard({
       key: "requests",
       header: en ? "Requests" : "请求数",
       align: "end",
-      render: (rt) => (typeof rt.request_count === "number" ? formatCount(rt.request_count, uiLang) : "–"),
+      render: (rt) => (typeof rt.request_count === "number" ? formatCount(rt.request_count, uiLang) : "—"),
     },
     {
       key: "segments",
@@ -228,9 +228,9 @@ export function StatsCard({
       align: "end",
       render: (rt) =>
         isNonSegmentRequestRow(rt) ? (
-          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>–</span>
+          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>—</span>
         ) : rt.route_id === "cache" || rt.route_id === "term" || rt.route_id === "verbatim" ? (
-          "–"
+          "—"
         ) : (
           formatPercent(rt.success_rate, uiLang)
         ),
@@ -245,7 +245,7 @@ export function StatsCard({
       key: "fallback",
       header: en ? "Fallback" : "回退",
       align: "end",
-      render: (rt) => (rt.fallback_count > 0 ? formatCount(rt.fallback_count, uiLang) : "–"),
+      render: (rt) => (rt.fallback_count > 0 ? formatCount(rt.fallback_count, uiLang) : "—"),
     },
   ];
 
@@ -276,7 +276,7 @@ export function StatsCard({
       key: "requests",
       header: en ? "Requests" : "请求数",
       align: "end",
-      render: (c) => (typeof c.request_count === "number" ? formatCount(c.request_count, uiLang) : "–"),
+      render: (c) => (typeof c.request_count === "number" ? formatCount(c.request_count, uiLang) : "—"),
     },
     {
       key: "segments",
@@ -301,7 +301,7 @@ export function StatsCard({
       align: "end",
       render: (c) =>
         isNonSegmentRequestRow(c) ? (
-          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>–</span>
+          <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>—</span>
         ) : (
           <span class={c.failure_count > 0 ? "stats-rate-warn" : undefined}>
             {formatPercent(c.success_rate, uiLang)}

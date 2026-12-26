@@ -17,6 +17,16 @@ export type RouteId =
   | "tasks"
   | "settings";
 
+export interface GlossaryBatchFailure {
+  id: number;
+  code: string;
+}
+
+export interface GlossaryBatchResult {
+  done: number;
+  failed: GlossaryBatchFailure[];
+}
+
 export interface FailureRecord {
   code: string;
   category?: string;
@@ -106,6 +116,8 @@ export interface DeploymentView {
   tuning: Tuning;
   fingerprint: string;
   status: RuntimeState;
+  /** 实例监听端口；仅运行中有值（引擎端口动态分配），缺失界面显示「—」。 */
+  port?: number;
 }
 
 export interface PrepareRequest {
@@ -139,6 +151,7 @@ export interface OperationItem {
   detail?: string;
   asset_kind?: string;
   asset_id?: string;
+  backend?: string;
   repository?: string;
   source?: string;
   deployment_id?: string;
@@ -202,6 +215,8 @@ export interface UsageSummaryView {
 }
 
 export interface TranslationStoreStatus {
+  /** 插件模式下翻译库尚未打开时后端只返回 {state:"not_opened"}，其余字段缺失。 */
+  state?: "not_opened";
   revisions: number;
   packs: number;
   pack_entries: number;
@@ -346,6 +361,7 @@ export interface StatusResponse {
   backend_decision?: BackendDecision;
   update_result?: Record<string, unknown>;
   plugin_mode?: boolean;
+  manager_token_hint?: string;
 }
 
 export interface GPUDetail {

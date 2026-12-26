@@ -164,6 +164,7 @@ type Store struct {
 	usageDirty       bool
 	usageLastCleanup string
 	usageNow         func() time.Time
+	usageChanged     atomic.Pointer[func()]
 
 	hot     *ByteLRU[hotCacheEntry]
 	decoded *ByteLRU[*decodedBlock]

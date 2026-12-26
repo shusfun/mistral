@@ -450,43 +450,6 @@ section.panel.mg-section {
   margin: 0;
 }
 
-.op-progress[data-state="failed"] {
-  border-inline-start: 3px solid var(--color-danger);
-  background: var(--color-danger-soft);
-}
-
-.op-progress.compact[data-state="failed"] {
-  padding: 8px 12px;
-  margin-top: var(--space-2);
-  border: 1px solid var(--color-border);
-  border-inline-start: 3px solid var(--color-danger);
-  border-radius: var(--radius-sm);
-}
-
-.op-progress[data-state="interrupted"] {
-  border-inline-start: 3px solid var(--color-warning);
-  background: var(--color-warning-soft);
-}
-
-.op-progress.compact[data-state="interrupted"] {
-  padding: 8px 12px;
-  margin-top: var(--space-2);
-  border: 1px solid var(--color-border);
-  border-inline-start: 3px solid var(--color-warning);
-  border-radius: var(--radius-sm);
-}
-
-.op-progress[data-state="success"] {
-  border-inline-start: 3px solid var(--color-success);
-  background: var(--color-success-soft);
-}
-
-.op-progress.compact[data-state="success"] {
-  padding: 4px 0 0;
-  border: 0;
-  background: transparent;
-}
-
 .mg-update-notes {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -3076,6 +3039,8 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  /* 表格单元默认不换行；任务说明较长时必须能折行，否则整表被撑出横向滚动。 */
+  white-space: normal;
   padding: var(--space-1) 0;
 }
 

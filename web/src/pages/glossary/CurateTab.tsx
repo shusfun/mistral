@@ -334,7 +334,7 @@ export function CurateTab({
                     onUpdateConfig((prev) => ({ ...prev, window_start }), 500)
                   }
                 />
-                <span class="ui-muted">–</span>
+                <span class="ui-muted">—</span>
                 <TextInput
                   value={curateCfg.window_end}
                   placeholder="06:00"

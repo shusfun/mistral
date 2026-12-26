@@ -113,6 +113,7 @@ func (a *App) ensureTranslationStore() *store.Store {
 		slog.Info("store.bad_cloud_cache_purged", "version", cloudBadCachePurgeVersion, "deleted", deleted)
 	}
 
+	st.SetUsageChangedHook(root.invalidateStoreStatusCache)
 	root.mu.Lock()
 	if root.store != nil {
 		existing := root.store

@@ -43,11 +43,11 @@ test("RW1 #3: 序号只给已启用且实际参与路由的行编号，顶部统
 
   const metrics = computeRouteMetrics(rows, { localDeployed: false });
   assert.deepEqual(metrics.orderLabels, {
-    local: "–",
+    local: "—",
     ch_1: "1",
     ch_2: "2",
     ch_3: "3",
-    ch_off: "–",
+    ch_off: "—",
   });
   assert.equal(metrics.activeRouteCount, 3);
   assert.equal(metrics.totalCount, 5);

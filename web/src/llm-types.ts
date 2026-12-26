@@ -141,6 +141,7 @@ export interface CacheScopeStat {
   bytes: number;
   hits: number;
   misses: number;
+  last_written_at?: string;
 }
 
 export interface CacheStatsResponse {

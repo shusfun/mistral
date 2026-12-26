@@ -1,5 +1,7 @@
-import { formatBytes, normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { formatBytes } from "@shared/design-system/format";
 import { isRetryableInstallError } from "../../long-task";
+import { formatOcrFailureMessage } from "../../operation-labels";
 import { formatBackend, type ManagerLocale } from "../../i18n";
 import type { DeviceInfoResponse, OperationItem } from "../../types";
 import type { StatusState } from "../../ui/status-text";
@@ -235,9 +237,7 @@ export interface RuntimeFailureView {
   detail?: string;
 }
 
-const CPU_ASSET_RE = /(?:^|[-_.])cpu(?:[-_.]|$)/i;
-
-/** 运行时安装失败时的 FaultBanner 文案与主操作（区分已装/未装与是否已为 CPU 失败）。 */
+/** 运行时安装失败时的 FaultBanner 文案与主操作（区分已装/未装、OCR 任务与是否已为 CPU 失败；不再从 asset_id 猜 CPU）。 */
 export function runtimeFailureView(
   op: OperationItem | undefined,
   settings: RuntimeFailureSettings | null | undefined,
@@ -249,10 +249,24 @@ export function runtimeFailureView(
   const uiLang = normalizeUiLang(lang);
   const en = uiLang === "en";
   const assetId = (op.asset_id || "").trim();
+  const detail = op.detail?.trim() || (op.error?.includes(":") ? op.error : undefined);
+  if (op.kind === "ocr_install") {
+    return {
+      reason: formatOcrFailureMessage(op.error, uiLang),
+      impact: en
+        ? "Image and screenshot translation require the local OCR engine."
+        : "未安装本地 OCR 引擎前无法使用图片与截图翻译",
+      primaryAction: "retry",
+      canFallbackCpu: false,
+      retryable: isRetryableInstallError(op.error),
+      primaryLabel: en ? "Retry" : "重试",
+      assetId,
+      detail,
+    };
+  }
+  const opBackend = (op.backend || "").trim().toLowerCase();
   const settingsBackend = (settings?.backend || "").trim().toLowerCase();
-  const failedIsCpu = assetId
-    ? CPU_ASSET_RE.test(assetId)
-    : settingsBackend === "cpu";
+  const failedIsCpu = opBackend ? opBackend === "cpu" : settingsBackend === "cpu";
   const canFallbackCpu = !failedIsCpu;
   const installed = Boolean((settings?.engine || "").trim());
   const rawVersion = (settings?.engine_version || "").trim();
@@ -285,7 +299,6 @@ export function runtimeFailureView(
     : en
       ? "Retry"
       : "重试";
-  const detail = op.detail?.trim() || (op.error?.includes(":") ? op.error : undefined);
   return {
     reason,
     impact,

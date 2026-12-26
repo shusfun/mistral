@@ -15,6 +15,7 @@ export function DangerConfirm({
   count,
   footprint,
   detail,
+  sections,
   recoverable,
   confirmName,
   busy = false,
@@ -31,6 +32,8 @@ export function DangerConfirm({
   footprint?: string;
   /** 给了就替换默认正文（对象、数量、占用、能否恢复），用于写清量词与保留范围。 */
   detail?: string;
+  /** 分组清单（如「将被重置 / 会保留」），每组一个小标题加条目，长清单不再挤成一段。 */
+  sections?: readonly { title: string; items: readonly string[] }[];
   recoverable: boolean;
   confirmName?: string;
   busy?: boolean;
@@ -71,12 +74,12 @@ export function DangerConfirm({
     }
   } else if (confirmName) {
     subjectText = en
-      ? `This will remove all data for "${confirmName}".`
-      : `将移除「${confirmName}」的全部数据。`;
+      ? `This will delete all data for "${confirmName}".`
+      : `将删除「${confirmName}」的全部数据。`;
   } else {
     subjectText = en
-      ? "This will remove all data in this scope."
-      : "将移除此范围内的全部数据。";
+      ? "This will delete all data in this scope."
+      : "将删除此范围内的全部数据。";
   }
 
   const footprintText = footprint
@@ -108,6 +111,21 @@ export function DangerConfirm({
           <p class="ui-danger-confirm-text">
             {detail ?? `${subjectText}${footprintText ? ` ${footprintText}` : ""} ${recoverText}`}
           </p>
+
+          {sections && sections.length > 0 ? (
+            <div class="ui-danger-confirm-sections">
+              {sections.map((s) => (
+                <section key={s.title} class="ui-danger-confirm-section">
+                  <h3 class="ui-danger-confirm-section-title">{s.title}</h3>
+                  <ul class="ui-danger-confirm-list">
+                    {s.items.map((it) => (
+                      <li key={it}>{it}</li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          ) : null}
 
           {level === "global" ? (
             <div class="ui-danger-confirm-input">

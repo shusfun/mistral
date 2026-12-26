@@ -236,7 +236,7 @@ test("O4: 实时标签不带 stats_version 数字，旧术语全部替换为新�
   assert.equal(formatMergedInflightText(2, true), "Merged 2");
 
   const now = Date.parse("2026-12-24T12:00:00.000Z");
-  assert.equal(formatThrottleText("2026-12-24T12:00:42.000Z", now, false), "并发降档 42s");
+  assert.equal(formatThrottleText("2026-12-24T12:00:42.000Z", now, false), "并发降档 42 秒");
   assert.equal(formatThrottleText("2026-12-24T12:00:42.000Z", now, true), "Throttled 42s");
   assert.equal(formatThrottleText("2026-12-24T11:59:00.000Z", now, false), "");
 

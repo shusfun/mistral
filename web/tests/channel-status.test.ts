@@ -58,7 +58,7 @@ test("deriveChannelStatus：唯一主状态覆盖停用、无 Key、冷却、hal
     en: false,
   });
   assert.equal(cooling.tone, "warn");
-  assert.equal(cooling.text, "冷却中 5s");
+  assert.equal(cooling.text, "冷却中 5 秒");
   assert.equal(cooling.detail, "rate limit");
 
   assert.deepEqual(
@@ -123,7 +123,7 @@ test("deriveLocalStatus：冷却颜色统一为 warn，副行显示后端或翻�
     en: false,
   });
   assert.equal(cooling.tone, "warn");
-  assert.equal(cooling.text, "冷却中 8s");
+  assert.equal(cooling.text, "冷却中 8 秒");
   assert.equal(cooling.detail, "oom");
   assert.ok(!cooling.sub.includes("runtime_cooldown"));
 

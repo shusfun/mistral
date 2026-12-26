@@ -10,8 +10,10 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -44,6 +46,7 @@ type DeploymentView struct {
 	Fingerprint string `json:"deployment_revision"`
 	Path        string `json:"path"`
 	ModelName   string `json:"model_name"`
+	Port        int    `json:"port,omitempty"`
 }
 
 func (a *App) restoreDeployments() {
@@ -102,8 +105,16 @@ func (a *App) deploymentViews() []DeploymentView {
 		a.mu.Lock()
 		in, ok := a.modelLocked(d.Model, d.Version)
 		a.mu.Unlock()
+		port := 0
 		child.mu.Lock()
 		s := child.state
+		if child.engine != nil && child.engine.target != "" {
+			if u, parseErr := url.Parse(child.engine.target); parseErr == nil {
+				if p, convErr := strconv.Atoi(u.Port()); convErr == nil && p > 0 {
+					port = p
+				}
+			}
+		}
 		child.mu.Unlock()
 		revision, path, name := "", "", d.Model
 		if ok {
@@ -122,7 +133,7 @@ func (a *App) deploymentViews() []DeploymentView {
 			s.CooldownUntil = nil
 		}
 		fp := a.cachedDeploymentFingerprint(revision, d.Backend, d.Tuning)
-		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: fp, Path: path, ModelName: name})
+		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: fp, Path: path, ModelName: name, Port: port})
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
@@ -385,7 +396,11 @@ func (a *App) runtimeAction(kind string) http.HandlerFunc {
 			}
 			if kind != "stop" {
 				child.resetCooldown()
-				return child.ensureEngine(ctx, trace)
+				err := child.ensureEngine(ctx, trace)
+				if b := child.stateSnapshot().Backend; b != "" && b != "auto" {
+					a.changeOp(id, func(o *Operation) { o.Backend = b })
+				}
+				return err
 			}
 			return nil
 		})

@@ -115,7 +115,7 @@ export function PacksTab({
     runTracked({ key: `glossary:pack-abort:${p.id}`, scope: "glossary", lang: uiLang }, async () => {
       await api("/api/v1/packs/abort", { id: p.id });
       await onRefreshStatus();
-      toast(en ? `Aborted staging for ${p.id}.` : `已中止「${p.id}」的暂存版本。`, "info", {
+      toast(en ? `Cancelled staging for ${p.id}.` : `已取消「${p.id}」的暂存版本。`, "info", {
         dedupeKey: "glossary:action",
       });
     });
@@ -206,7 +206,7 @@ export function PacksTab({
     if (p.staging) {
       items.push({
         key: "abort",
-        label: en ? "Abort staging" : "中止暂存",
+        label: en ? "Cancel staging" : "取消暂存",
         disabled: store.isBusy(`glossary:pack-abort:${p.id}`),
         onSelect: () => void handleAbortStaging(p),
       });

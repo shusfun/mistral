@@ -61,6 +61,76 @@
   padding: 0 var(--space-2);
 }
 
+.mg-sidebar-degradation,
+button.ghost.mg-sidebar-degradation {
+  --wails-draggable: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 24px;
+  margin-top: calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--status-attention);
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+  text-align: left;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.mg-sidebar-degradation[data-tone="fault"],
+button.ghost.mg-sidebar-degradation[data-tone="fault"] {
+  color: var(--status-fault);
+}
+
+.mg-sidebar-degradation:hover:not(:disabled),
+button.ghost.mg-sidebar-degradation:hover:not(:disabled) {
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
+  border-color: transparent;
+}
+
+.mg-sidebar-degradation[data-tone="fault"]:hover:not(:disabled),
+button.ghost.mg-sidebar-degradation[data-tone="fault"]:hover:not(:disabled) {
+  background: var(--status-fault-soft);
+  color: var(--status-fault);
+}
+
+.mg-sidebar-degradation-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.mg-sidebar-degradation-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mg-sidebar[data-rail="true"] .mg-sidebar-degradation,
+.mg-sidebar[data-rail="true"] button.ghost.mg-sidebar-degradation {
+  justify-content: center;
+  padding: 0;
+}
+
+.mg-sidebar[data-rail="true"] .mg-sidebar-degradation-text {
+  display: none;
+}
+
+/* 图标侧栏只留一个状态点：有渠道告警时由告警点代替连接点，悬停提示同时写两种状态。 */
+.mg-sidebar[data-rail="true"][data-route-alert] .mg-sidebar-head .ui-status {
+  display: none;
+}
+
 .mg-nav {
   display: flex;
   flex-direction: column;
@@ -286,8 +356,19 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
   }
 
   .mg-sidebar-head .mistral-brand > span,
-  .mg-sidebar-head .ui-status-text {
+  .mg-sidebar-head .ui-status-text,
+  .mg-sidebar-degradation-text {
     display: none;
+  }
+
+  .mg-sidebar[data-route-alert] .mg-sidebar-head .ui-status {
+    display: none;
+  }
+
+  .mg-sidebar-degradation,
+  button.ghost.mg-sidebar-degradation {
+    justify-content: center;
+    padding: 0;
   }
 
   .mg-nav {

@@ -171,7 +171,20 @@ export function ChannelEditor({
           ? en
             ? "Any OpenAI, Anthropic or Gemini compatible service, or DeepL."
             : "任何兼容 OpenAI、Anthropic、Gemini 协议的服务，或 DeepL。"
-          : current?.base_url
+          : [
+              current?.base_url,
+              draft.kind === "llm"
+                ? detected?.protocol
+                  ? `${protocolLabel(detected.protocol)}${detected.detected ? (en ? " (auto-detected)" : "（自动探测）") : ""}`
+                  : draft.protocol === "auto"
+                    ? en
+                      ? "Auto-detect"
+                      : "自动探测"
+                    : protocolLabel(draft.protocol)
+                : "DeepL",
+            ]
+              .filter(Boolean)
+              .join(" · ")
       }
       onClose={() => {
         channelEditorDraftStore.clear();

@@ -75,17 +75,3 @@ export function formatRecentError(err: unknown, uiLang: "zh-CN" | "en"): string 
   }
   return msg.replace(/路由/g, "渠道");
 }
-
-/** 从最近活动列表中提取每个路由最近一次有效耗时（ms）。 */
-export function buildLatestRouteLatencyMap(
-  recentSegments: readonly LiveRecentSegment[],
-): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const seg of recentSegments) {
-    if (!seg.route_id || map.has(seg.route_id)) continue;
-    if (typeof seg.duration_ms === "number" && Number.isFinite(seg.duration_ms) && seg.duration_ms > 0) {
-      map.set(seg.route_id, seg.duration_ms);
-    }
-  }
-  return map;
-}

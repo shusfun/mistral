@@ -169,8 +169,9 @@ test("WD-R4 #2: formatInstanceFootprint & formatInstancePort 仅运行态显示�
   });
   assert.equal(mod.formatInstanceFootprint(runningCpu, models, "zh-CN"), "预计 512 MiB（内存）");
   assert.equal(mod.formatInstanceFootprint(runningCpu, models, "en"), "Est. 512 MiB (RAM)");
-  assert.equal(mod.formatInstancePort(runningCpu, "zh-CN"), "未知");
-  assert.equal(mod.formatInstancePort(runningCpu, "en"), "Unknown");
+  // WH-E3 #10 业务规则变更：缺失端口统一显示「—」（不再混写「未知」/「Unknown」），有 port 时显示真实端口
+  assert.equal(mod.formatInstancePort(runningCpu, "zh-CN"), "—");
+  assert.equal(mod.formatInstancePort(runningCpu, "en"), "—");
 
   const runningGpu = makeDep({
     backend: "cuda",

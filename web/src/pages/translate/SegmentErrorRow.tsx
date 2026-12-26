@@ -67,7 +67,7 @@ export function SegmentErrorRow({
     remainingSec > 0
       ? en
         ? `Retry (${remainingSec}s)`
-        : `重试 (${remainingSec}s)`
+        : `重试（${remainingSec} 秒）`
       : en
         ? "Retry"
         : "重试";

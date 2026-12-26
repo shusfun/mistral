@@ -256,7 +256,13 @@ func (a *App) prepare(ctx context.Context, id string, v PrepareRequest) error {
 					v.Tuning = recommendation.Tuning
 				}
 			}
-			a.changeOp(id, func(o *Operation) { copy := v; o.Prepare = &copy })
+			a.changeOp(id, func(o *Operation) {
+				copy := v
+				o.Prepare = &copy
+				if v.Backend != "" && v.Backend != "auto" {
+					o.Backend = v.Backend
+				}
+			})
 			for _, in := range a.installedSnapshot() {
 				if in.Kind == "engine" && in.Backend == v.Backend {
 					if _, err := os.Stat(in.Path); err == nil {
@@ -265,13 +271,22 @@ func (a *App) prepare(ctx context.Context, id string, v PrepareRequest) error {
 				}
 			}
 			if engine.Path != "" {
+				if engine.Backend != "" && engine.Backend != "auto" {
+					a.changeOp(id, func(o *Operation) { o.Backend = engine.Backend })
+				}
 				return nil
 			}
 			asset, err := a.engineAsset(ctx, v.Backend)
 			if err != nil {
 				return err
 			}
-			a.changeOp(id, func(o *Operation) { o.AssetKind = "engine"; o.AssetID = asset.ID })
+			a.changeOp(id, func(o *Operation) {
+				o.AssetKind = "engine"
+				o.AssetID = asset.ID
+				if asset.Backend != "" && asset.Backend != "auto" {
+					o.Backend = asset.Backend
+				}
+			})
 			if err = a.installResource(ctx, id, asset); err != nil {
 				return err
 			}

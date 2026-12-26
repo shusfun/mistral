@@ -8,6 +8,7 @@ import {
   resolveError,
 } from "@shared/design-system";
 import {
+  formatOcrFailureMessage,
   formatOperationCompletedText,
   formatOperationProgress,
   formatOperationStatusLabel,
@@ -70,7 +71,7 @@ export function OperationProgress({
 
   const rootClass = [
     "op-progress",
-    compact ? "compact" : "",
+    compact ? "compact" : "ui-status-accent",
   ]
     .filter(Boolean)
     .join(" ");
@@ -102,7 +103,7 @@ export function OperationProgress({
     return (
       <div
         class={rootClass}
-        data-state={queued ? "queued" : "running"}
+        data-state={queued ? "queued" : "active"}
         role="status"
         aria-live="polite"
       >
@@ -170,7 +171,7 @@ export function OperationProgress({
     return (
       <div
         class={rootClass}
-        data-state="pending_restart"
+        data-state="active"
         role="status"
         aria-live="polite"
       >
@@ -209,7 +210,7 @@ export function OperationProgress({
       const line =
         successDetail || op.detail || formatOperationStep(op.step, uiLang);
       return (
-        <div class={rootClass} data-state="skipped" role="status">
+        <div class={rootClass} data-state="off" role="status">
           <div class="op-progress-head">
             <div class="op-progress-skip-line">
               <StatusText state="off" label={line} lang={uiLang} />
@@ -223,7 +224,7 @@ export function OperationProgress({
       op.detail ||
       formatOperationCompletedText(kindLabel, uiLang);
     return (
-      <div class={rootClass} data-state="success" role="status">
+      <div class={rootClass} data-state="ok" role="status">
         <div class="op-progress-head">
           <div class="op-progress-success-line">
             <StatusText state={statusState} label={line} lang={uiLang} />
@@ -235,7 +236,7 @@ export function OperationProgress({
 
   if (op.state === "cancelled") {
     return (
-      <div class={rootClass} data-state="cancelled" role="status">
+      <div class={rootClass} data-state="off" role="status">
         <div class="op-progress-head">
           <div class="op-progress-main">
             {!hideHeader ? (
@@ -270,7 +271,12 @@ export function OperationProgress({
 
   // failed | interrupted
   const isInterrupted = op.state === "interrupted";
-  const resolved = op.error ? resolveError(op.error, uiLang) : null;
+  // OCR 失败不能套用运行时的「改用 CPU」建议，走 OCR 专用文案。
+  const resolved = op.error
+    ? op.kind === "ocr_install"
+      ? { ...resolveError(op.error, uiLang), message: formatOcrFailureMessage(op.error, uiLang) }
+      : resolveError(op.error, uiLang)
+    : null;
   const errorMessage = resolved
     ? resolved.message
     : isInterrupted
@@ -292,7 +298,7 @@ export function OperationProgress({
   return (
     <div
       class={rootClass}
-      data-state={op.state}
+      data-state={statusState}
       role={isInterrupted ? "status" : "alert"}
     >
       <div class="op-progress-head">

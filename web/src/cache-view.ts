@@ -52,6 +52,21 @@ export function formatCacheModelDisplay(
   return scope.model || (scope.route_id ? "—" : scope.scope);
 }
 
+function pickLatestTimestamp(
+  prev: string | undefined,
+  next: string | undefined,
+): string | undefined {
+  const p = (prev || "").trim();
+  const n = (next || "").trim();
+  if (!n) return p || undefined;
+  if (!p) return n;
+  const pMs = Date.parse(p);
+  const nMs = Date.parse(n);
+  if (!Number.isFinite(nMs)) return p;
+  if (!Number.isFinite(pMs)) return n;
+  return nMs > pMs ? n : p;
+}
+
 /**
  * 将 stats.scopes 中 entries > 0 的记录按 `(route_id || scope, model || "")` 聚合。
  * 同一渠道+模型的 `-tv2`/`-tv3`/`-tv3-g<hash>` 变体合并为一行展示。
@@ -76,6 +91,7 @@ export function aggregateCacheScopes(
       existing.bytes += s.bytes;
       existing.hits += s.hits;
       existing.misses += s.misses;
+      existing.last_written_at = pickLatestTimestamp(existing.last_written_at, s.last_written_at);
       if (!existing.scopes.includes(s.scope)) {
         existing.scopes.push(s.scope);
         existing.scopeCount = existing.scopes.length;
@@ -122,6 +138,7 @@ export function aggregateCacheScopes(
       bytes: s.bytes,
       hits: s.hits,
       misses: s.misses,
+      last_written_at: s.last_written_at?.trim() || undefined,
       scopes: [s.scope],
       scopeCount: 1,
       routeName,

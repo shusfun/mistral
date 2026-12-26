@@ -1,4 +1,5 @@
-import { formatBytes, normalizeUiLang } from "@shared/design-system/errors";
+import { normalizeUiLang } from "@shared/design-system/errors";
+import { formatBytes } from "@shared/design-system/format";
 import type { ManagerLocale } from "./i18n";
 import type { CatalogAsset, DeploymentView, OperationItem } from "./types";
 

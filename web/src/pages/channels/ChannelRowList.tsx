@@ -1,8 +1,6 @@
 // 渠道路由列表渲染：表头 + 可拖动行（# / 渠道 / 模型 / 状态 / 最近测试 / 行尾操作与更多菜单）。
 import type { RefObject } from "preact";
 import { Button, IconPlay, IconRefresh, IconTrash, Switch } from "@shared/design-system";
-import { humanizeChannelKind } from "../../format";
-import { effectiveProtocol, protocolLabel } from "../../llm-api";
 import { LOCAL_ROUTE_ID, type ChannelView, type RouteHealth } from "../../llm-types";
 import type { RouteId, StatusResponse } from "../../types";
 import { IconArrowDown, IconArrowUp, IconEdit, IconGrip, IconPower } from "../../ui/icons";
@@ -17,6 +15,7 @@ import {
 } from "./channel-errors";
 import {
   compactErrorPhrase,
+  formatChannelRowTypeTag,
   formatLastTestSummary,
   getLocalRowControls,
   shouldShowKindTag,
@@ -76,6 +75,7 @@ export function ChannelRowList({
   onTest,
   onEdit,
   onFetchModels,
+  onShowDetails,
   onRequestDelete,
   onNavigate,
 }: {
@@ -106,6 +106,7 @@ export function ChannelRowList({
   onTest: (ch: ChannelView) => void;
   onEdit: (ch: ChannelView) => void;
   onFetchModels: (ch: ChannelView) => void;
+  onShowDetails: (row: RouteRow) => void;
   onRequestDelete: (ch: ChannelView) => void;
   onNavigate: (route: RouteId, subPath?: string) => void;
 }) {
@@ -155,7 +156,6 @@ export function ChannelRowList({
         {rowEntries.map(({ row, isLocal, ch, h, lastTest, local, status }, index) => {
           const isActivePrimary = row.id === activeServingId;
           const statusLabel = isActivePrimary ? (en ? "OK · active" : "正常 · 正在承接") : status.text;
-          const proto = ch ? effectiveProtocol(ch) : undefined;
           const name = isLocal ? (en ? "Local model" : "本地模型") : ch!.label || hostOf(ch!.base_url);
           const enabled = isLocal ? localDeployed && row.inRoute : Boolean(ch!.enabled && row.inRoute);
           const isEditingRow = Boolean(!isLocal && editingChannelId === row.id);
@@ -178,13 +178,8 @@ export function ChannelRowList({
           const lastTestInfo = !isLocal
             ? formatLastTestSummary(lastTest, { channelLabel: ch!.label, model: ch!.model, kind: ch!.kind, en, now })
             : null;
-          const kindLabel = isLocal
-            ? humanizeChannelKind("local", lang)
-            : humanizeChannelKind(ch!.kind, lang);
+          const kindLabel = formatChannelRowTypeTag(isLocal, ch?.kind, en);
           const showKindTag = shouldShowKindTag(name, kindLabel);
-          const hasProtoTag = Boolean(
-            (proto?.protocol && proto.protocol !== "deepl") || (ch?.kind === "llm" && ch.protocol === "auto"),
-          );
           const modelEmpty = isLocal && !data.settings.model;
           const canMoveUp = row.inRoute && index > 0;
           const canMoveDown = row.inRoute && index < inRouteLen - 1;
@@ -241,15 +236,15 @@ export function ChannelRowList({
               <span
                 class="rt-order"
                 aria-label={
-                  metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "–"
+                  metrics.orderLabels[row.id] && metrics.orderLabels[row.id] !== "—"
                     ? en
                       ? `Position ${metrics.orderLabels[row.id]}`
                       : `第 ${metrics.orderLabels[row.id]} 位`
                     : undefined
                 }
-                aria-hidden={metrics.orderLabels[row.id] === "–" ? "true" : undefined}
+                aria-hidden={metrics.orderLabels[row.id] === "—" ? "true" : undefined}
               >
-                {metrics.orderLabels[row.id] ?? "–"}
+                {metrics.orderLabels[row.id] ?? "—"}
               </span>
 
               <div class="ch-channel-cell">
@@ -257,27 +252,9 @@ export function ChannelRowList({
                   <span class="rt-name" title={name}>
                     {name}
                   </span>
-                  {showKindTag || hasProtoTag ? (
+                  {showKindTag ? (
                     <span class="rt-tags">
-                      {showKindTag ? <Tag>{kindLabel}</Tag> : null}
-                      {proto?.protocol && proto.protocol !== "deepl" ? (
-                        <Tag
-                          tone={proto.detected ? "accent" : undefined}
-                          title={proto.detected ? (en ? "Auto-detected" : "自动探测") : undefined}
-                        >
-                          {protocolLabel(proto.protocol)}
-                        </Tag>
-                      ) : ch?.kind === "llm" && ch.protocol === "auto" ? (
-                        <Tag
-                          title={
-                            en
-                              ? "Not probed yet. The protocol will be remembered after the first successful request."
-                              : "还没探测成功，第一次请求成功后会记住协议"
-                          }
-                        >
-                          {en ? "Auto" : "自动探测"}
-                        </Tag>
-                      ) : null}
+                      <Tag>{kindLabel}</Tag>
                     </span>
                   ) : null}
                 </div>
@@ -425,6 +402,11 @@ export function ChannelRowList({
                           ]
                         : []),
                       {
+                        key: "details",
+                        label: en ? "Details" : "详情",
+                        onSelect: () => onShowDetails(row),
+                      },
+                      {
                         key: "deployments",
                         label: localControls.deployLabel,
                         icon: <IconEdit size={14} />,
@@ -436,6 +418,11 @@ export function ChannelRowList({
                   <Menu
                     label={en ? `More actions for ${name}` : `${name}的更多操作`}
                     items={[
+                      {
+                        key: "details",
+                        label: en ? "Details" : "详情",
+                        onSelect: () => onShowDetails(row),
+                      },
                       ...(ch!.kind === "llm"
                         ? [
                             {

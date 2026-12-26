@@ -193,10 +193,99 @@ export function settingsResetPayload(opts?: {
   return payload;
 }
 
+/**
+ * 对应后端 POST /api/v1/settings/reset（internal/app/http_settings.go:321-330）的字段集合。
+ * 注意：此清单必须与后端 settingsReset 源码及注释严格一致。
+ */
+export const SETTINGS_RESET_FIELDS = [
+  "theme",
+  "backend",
+  "auto_start",
+  "idle_minutes",
+  "mirrors",
+  "max_running_deployments",
+  "cold_start_fastlane",
+  "cache_fallback_any",
+  "default_target_lang",
+  "cache_budget_bytes",
+  "screenshot_hotkey",
+  "launch_at_login",
+  "cloud_image_confirmed",
+] as const;
+
+export const SETTINGS_PRESERVED_FIELDS = [
+  "channels",
+  "route_order",
+  "token",
+  "allowed_extensions",
+  "protected_terms",
+  "glossary_curate",
+  "language",
+  "deployments",
+  "model",
+  "engine",
+  "highest_seen_version",
+  "update_release_epoch",
+  "translation_cache",
+] as const;
+
+const RESET_FIELD_LABELS: Record<(typeof SETTINGS_RESET_FIELDS)[number], { zh: string; en: string }> = {
+  theme: { zh: "主题", en: "theme" },
+  backend: { zh: "加速后端（引擎停止时）", en: "backend (when stopped)" },
+  auto_start: { zh: "按需自动启动", en: "auto-start" },
+  idle_minutes: { zh: "空闲自动停止时间", en: "idle stop timeout" },
+  mirrors: { zh: "下载镜像", en: "download mirrors" },
+  max_running_deployments: { zh: "同时运行实例上限", en: "max running deployments" },
+  cold_start_fastlane: { zh: "冷启动快通道", en: "cold-start fast lane" },
+  cache_fallback_any: { zh: "跨渠道缓存回退", en: "cache fallback" },
+  default_target_lang: { zh: "默认目标语言", en: "default target language" },
+  cache_budget_bytes: { zh: "缓存空间上限", en: "cache budget" },
+  screenshot_hotkey: { zh: "截图快捷键", en: "screenshot shortcut" },
+  launch_at_login: { zh: "开机静默启动", en: "launch at login" },
+  cloud_image_confirmed: { zh: "云端识图确认", en: "cloud image confirmation" },
+};
+
+const PRESERVED_FIELD_LABELS: Record<(typeof SETTINGS_PRESERVED_FIELDS)[number], { zh: string; en: string }> = {
+  channels: { zh: "渠道", en: "channels" },
+  route_order: { zh: "渠道顺序", en: "channel order" },
+  token: { zh: "访问 Token", en: "access token" },
+  allowed_extensions: { zh: "额外允许的扩展 ID", en: "extra allowed extensions" },
+  protected_terms: { zh: "全局保留原文术语", en: "protected terms" },
+  glossary_curate: { zh: "术语整理设置", en: "glossary curate settings" },
+  language: { zh: "界面语言", en: "interface language" },
+  deployments: { zh: "实例配置", en: "deployments" },
+  model: { zh: "模型引用", en: "model references" },
+  engine: { zh: "运行时引用", en: "engine references" },
+  highest_seen_version: { zh: "已见最高版本", en: "highest seen version" },
+  update_release_epoch: { zh: "更新纪元", en: "update release epoch" },
+  translation_cache: { zh: "翻译缓存数据", en: "translation cache data" },
+};
+
+/** 用户认得出的内部字段合并成一项，不把「更新纪元」这类实现细节直接列给用户。 */
+const INTERNAL_PRESERVED = new Set(["highest_seen_version", "update_release_epoch", "model", "engine"]);
+
+/** 重置确认弹窗分组：将被重置 / 会保留，每项一条，便于核对。 */
+export function buildResetConfirmSections(opts?: {
+  pluginMode?: boolean;
+  lang?: "zh-CN" | "en";
+}): { title: string; items: string[] }[] {
+  const en = opts?.lang === "en";
+  const resetKeys = SETTINGS_RESET_FIELDS.filter((k) => !(opts?.pluginMode && k === "launch_at_login"));
+  const preserved = SETTINGS_PRESERVED_FIELDS.filter((k) => !INTERNAL_PRESERVED.has(k)).map(
+    (k) => PRESERVED_FIELD_LABELS[k][en ? "en" : "zh"],
+  );
+  preserved.push(en ? "installed models, runtimes and update records" : "已装模型、运行时与更新记录");
+  return [
+    { title: en ? "Will reset" : "将被重置", items: resetKeys.map((k) => RESET_FIELD_LABELS[k][en ? "en" : "zh"]) },
+    { title: en ? "Will keep" : "会保留", items: preserved },
+  ];
+}
+
 export interface LastCheckSummaryInput {
   checkedAt: number | null;
   status:
     | "never"
+    | "checked"
     | "already_current"
     | "available"
     | "running"
@@ -218,11 +307,24 @@ export function formatLastCheckText(
   }
   const rel = formatRelativeFn(input.checkedAt, lang);
   const title = formatRelativeTitleFn(input.checkedAt, lang);
-  const ver = input.version ? ` ${input.version}` : "";
+  const rawVer = (input.version || "").trim();
+  const ver = rawVer ? ` ${rawVer}` : "";
+  if (input.status === "checked") {
+    return {
+      text: rawVer ? (en ? `${rel} (${rawVer})` : `${rel}（${rawVer}）`) : rel,
+      title,
+    };
+  }
   let suffix = "";
   switch (input.status) {
     case "already_current":
-      suffix = en ? "Up to date" : "已是最新";
+      suffix = en
+        ? rawVer
+          ? `Up to date (${rawVer})`
+          : "Up to date"
+        : rawVer
+          ? `已是最新（${rawVer}）`
+          : "已是最新";
       break;
     case "available":
       suffix = en ? `Update available${ver}` : `发现新版本${ver}`;

@@ -29,8 +29,10 @@
 }
 
 .ui-status[data-state="queued"] .ui-dot {
-  background: var(--status-queued);
-  box-shadow: 0 0 0 2px var(--status-queued-soft);
+  background: transparent;
+  border: 1.5px solid var(--status-queued);
+  box-sizing: border-box;
+  box-shadow: none;
 }
 
 .ui-status[data-state="attention"] {
@@ -200,6 +202,28 @@
 
 .ui-table-menu-col {
   width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  text-align: end;
+}
+
+.ui-table-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ui-table-actions > :last-child {
+  flex: none;
+  min-width: 48px;
+  text-align: center;
+}
+
+.ui-table td[data-action-col="true"]:not(.ui-table-menu-col) {
   text-align: end;
 }
 
@@ -506,6 +530,42 @@
   line-height: var(--line-height);
 }
 
+.ui-danger-confirm-sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.ui-danger-confirm-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.ui-danger-confirm-section-title {
+  margin: 0;
+  font-size: var(--font-sm);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.ui-danger-confirm-list {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  color: var(--color-muted);
+  font-size: var(--font-sm);
+  line-height: var(--line-height);
+}
+
+@media (max-width: 560px) {
+  .ui-danger-confirm-sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .ui-danger-confirm-input {
   display: flex;
   flex-direction: column;
@@ -612,6 +672,40 @@
 .ui-page-tab-count[data-tone="attention"] {
   background: var(--status-attention);
   color: var(--palette-on-accent);
+}
+
+/* ---------- 左侧 3px 状态强调条（7 态） ---------- */
+.ui-status-accent[data-state] {
+  border-inline-start: 3px solid var(--status-unknown);
+}
+
+.ui-status-accent[data-state="ok"] {
+  border-inline-start-color: var(--status-ok);
+}
+
+.ui-status-accent[data-state="active"] {
+  border-inline-start-color: var(--status-active);
+}
+
+.ui-status-accent[data-state="queued"] {
+  border-inline-start-color: var(--status-queued);
+}
+
+.ui-status-accent[data-state="attention"] {
+  border-inline-start-color: var(--status-attention);
+}
+
+.ui-status-accent[data-state="fault"] {
+  border-inline-start-color: var(--status-fault);
+}
+
+.ui-status-accent[data-state="off"] {
+  border-inline-start-color: var(--status-off);
+}
+
+.ui-status-accent[data-state="unknown"] {
+  border-inline-start-color: var(--status-unknown);
+}
 
 /* 危险区：设置类页面里独立的危险操作块，用危险色细边框和标题与普通分组区分（页面里不准直接写状态色，统一走这里）。 */
 .ui-danger-zone .setting-card {

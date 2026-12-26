@@ -183,9 +183,13 @@ export function TranslationGroup({
     ? en
       ? `Today ${formatCount(usage.today_cloud_requests, uiLang)} (${formatCount(usage.today_cloud_tokens, uiLang)} tokens) · ${formatCount(usage.total_cloud_requests, uiLang)} total`
       : `今日 ${formatCount(usage.today_cloud_requests, uiLang)} 次（${formatCount(usage.today_cloud_tokens, uiLang)} Token）· 累计 ${formatCount(usage.total_cloud_requests, uiLang)} 次`
-    : en
-      ? "Unknown"
-      : "未知";
+    : data.translation_store?.state === "not_opened"
+      ? en
+        ? "No usage yet"
+        : "暂无用量（还没有翻译过）"
+      : en
+        ? "Unknown"
+        : "未知";
 
   const fastlaneBlockReason = metrics.fastlaneEffective
     ? ""

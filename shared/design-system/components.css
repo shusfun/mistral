@@ -643,6 +643,11 @@ label.field,
   background: color-mix(in srgb, var(--color-accent) 90%, var(--palette-black));
 }
 
+.switch-control:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
 .switch-thumb {
   width: 14px;
   height: 14px;
@@ -686,7 +691,8 @@ label.field,
   color: var(--color-text);
 }
 
-.ds-segmented button[aria-pressed="true"] {
+.ds-segmented button[aria-pressed="true"],
+.ds-segmented button[aria-selected="true"] {
   background: var(--color-raised);
   color: var(--color-text);
   font-weight: var(--weight-bold);

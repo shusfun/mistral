@@ -99,7 +99,6 @@ test("WE1-R5a #2: 降级态「主」徽章跟配置主渠道走，「正在承�
     now,
     locale: "zh-CN",
     uiLang: "zh-CN",
-    latencyMap: new Map([["ch_b", 42]]),
   });
 
   const rowA = rows.find((r) => r.id === "ch_a")!;
@@ -120,13 +119,12 @@ test("WE1-R5a #2: 降级态「主」徽章跟配置主渠道走，「正在承�
   const emptyRows = buildChannelHealthRows({
     data: emptyData,
     routeRows: [{ id: "local", inRoute: true }],
-    orderLabels: { local: "–" },
+    orderLabels: { local: "—" },
     health: {},
     ready: false,
     now,
     locale: "zh-CN",
     uiLang: "zh-CN",
-    latencyMap: new Map(),
   });
   assert.equal(emptyRows[0].isPrimary, false, "未部署的本地模型不应挂「主」徽章");
   assert.equal(emptyRows[0].statusText, "未部署");

@@ -419,7 +419,7 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             size="sm"
             variant="ghost"
             aria-pressed={camera.zoom === 1}
-            title={en ? "Actual size (100%)" : "实际大小 (100%)"}
+            title={en ? "Actual size (100%)" : "实际大小（100%）"}
             onClick={() => zoomTo(() => 1)}
           >
             {en ? "Actual size" : "实际大小"}
@@ -468,8 +468,8 @@ function ImageViewer({ image }: { image: PreviewImage }) {
             size="sm"
             variant="ghost"
             icon={<IconClose size={14} />}
-            title={en ? "Close (Esc)" : "关闭 (Esc)"}
-            aria-label={en ? "Close preview (Esc)" : "关闭预览 (Esc)"}
+            title={en ? "Close (Esc)" : "关闭（Esc）"}
+            aria-label={en ? "Close preview (Esc)" : "关闭预览（Esc）"}
             onClick={handleClose}
           >
             {en ? "Close" : "关闭"}
