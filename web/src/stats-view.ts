@@ -1,5 +1,5 @@
 import { resolveError } from "@shared/design-system/errors";
-import { formatDuration } from "./format";
+import { formatDuration } from "@shared/design-system/format";
 import type { ChannelView } from "./llm-types";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "./types";
 
@@ -94,6 +94,32 @@ export function formatStatsRate(rate: number | null | undefined, en: boolean): s
 
 export function formatStatsDuration(ms: number | null | undefined): string {
   return formatDuration(ms);
+}
+
+/** 翻译统计耗时：请求数为 0 或 p50 为 0/空/非有限值时显示「—」。 */
+export function formatStatsLatency(
+  row: { request_count?: number; p50_ms?: number | null },
+  lang: "zh-CN" | "en",
+): string {
+  if (row.request_count === 0) return "—";
+  if (typeof row.p50_ms !== "number" || !Number.isFinite(row.p50_ms) || row.p50_ms <= 0) {
+    return "—";
+  }
+  return formatDuration(row.p50_ms, lang);
+}
+
+/** 翻译统计一般/较慢耗时对：无有效 p50 或请求数为 0 时显示「—」。 */
+export function formatStatsLatencyPair(
+  row: { request_count?: number; p50_ms?: number | null; p95_ms?: number | null },
+  lang: "zh-CN" | "en",
+): string {
+  const p50 = formatStatsLatency(row, lang);
+  if (p50 === "—") return "—";
+  const p95 =
+    typeof row.p95_ms === "number" && Number.isFinite(row.p95_ms) && row.p95_ms > 0
+      ? formatDuration(row.p95_ms, lang)
+      : "—";
+  return `${p50} / ${p95}`;
 }
 
 export function formatStatsEmptyMessage(window: StatsWindow, en: boolean): string {

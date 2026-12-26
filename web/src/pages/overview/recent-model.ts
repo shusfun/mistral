@@ -1,4 +1,5 @@
-// 最近活动纯逻辑：来源列去重（避免「缓存 · 缓存」）、最近单渠道耗时提取。
+// 最近活动纯逻辑：来源列去重（避免「缓存 · 缓存」）、最近单渠道耗时提取、错误术语统一。
+import { resolveError } from "@shared/design-system/errors";
 import { LOCAL_ROUTE_ID, type ChannelView } from "../../llm-types";
 import { formatSourceKindLabel } from "../../overview-view";
 import type { LiveRecentSegment } from "../../types";
@@ -64,6 +65,15 @@ export function formatRecentSource(
     title,
     tone: seg.route_id === LOCAL_ROUTE_ID || kind === "local" ? "local" : srcFallback.tone,
   };
+}
+
+/** 将最近活动错误解析为用户文案，并将总览语境中的「路由」统一为「渠道」。 */
+export function formatRecentError(err: unknown, uiLang: "zh-CN" | "en"): string {
+  const msg = resolveError(err, uiLang).message;
+  if (uiLang === "en") {
+    return msg.replace(/\broute\b/gi, (m) => (m[0] === "R" ? "Channel" : "channel"));
+  }
+  return msg.replace(/路由/g, "渠道");
 }
 
 /** 从最近活动列表中提取每个路由最近一次有效耗时（ms）。 */

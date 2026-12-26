@@ -5,6 +5,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  margin-bottom: var(--space-3);
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -13,12 +14,10 @@
 
 .ov-hero[data-tone="attention"] {
   border-color: var(--color-border-strong);
-  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .ov-hero[data-tone="fault"] {
   border-color: var(--color-border-strong);
-  box-shadow: inset 3px 0 0 var(--color-text);
 }
 
 .ov-hero-main {
@@ -255,9 +254,8 @@
 
 .ov-page .ui-table th.ui-table-menu-col,
 .ov-page .ui-table td.ui-table-menu-col {
-  width: 56px;
-  padding-inline-start: var(--space-2);
-  padding-inline-end: var(--space-4);
+  width: 40px;
+  padding-inline: var(--space-1);
   overflow: visible;
   text-overflow: clip;
   text-align: center;

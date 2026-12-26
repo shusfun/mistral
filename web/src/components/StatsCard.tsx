@@ -16,6 +16,8 @@ import {
   formatStatsClientName,
   formatStatsEmptyMessage,
   formatStatsErrorLabel,
+  formatStatsLatency,
+  formatStatsLatencyPair,
   formatStatsRouteName,
   isDeletedStatsRoute,
   isNonSegmentRequestRow,
@@ -237,10 +239,7 @@ export function StatsCard({
       key: "latency",
       header: en ? "Typical / slow" : "一般 / 较慢耗时",
       align: "end",
-      render: (rt) =>
-        rt.p50_ms > 0
-          ? `${formatDuration(rt.p50_ms, uiLang)} / ${formatDuration(rt.p95_ms, uiLang)}`
-          : "–",
+      render: (rt) => formatStatsLatencyPair(rt, uiLang),
     },
     {
       key: "fallback",
@@ -313,19 +312,22 @@ export function StatsCard({
       key: "latency",
       header: en ? "Typical latency" : "一般耗时",
       align: "end",
-      render: (c) => (
-        <span
-          title={
-            c.p50_ms > 0
-              ? en
-                ? `Typical ${formatDuration(c.p50_ms, uiLang)} · Slow ${formatDuration(c.p95_ms, uiLang)}`
-                : `一般 ${formatDuration(c.p50_ms, uiLang)} · 较慢 ${formatDuration(c.p95_ms, uiLang)}`
-              : undefined
-          }
-        >
-          {formatDuration(c.p50_ms, uiLang)}
-        </span>
-      ),
+      render: (c) => {
+        const latencyText = formatStatsLatency(c, uiLang);
+        return (
+          <span
+            title={
+              latencyText !== "—"
+                ? en
+                  ? `Typical ${formatDuration(c.p50_ms, uiLang)} · Slow ${formatDuration(c.p95_ms, uiLang)}`
+                  : `一般 ${formatDuration(c.p50_ms, uiLang)} · 较慢 ${formatDuration(c.p95_ms, uiLang)}`
+                : undefined
+            }
+          >
+            {latencyText}
+          </span>
+        );
+      },
     },
     {
       key: "primary_route",

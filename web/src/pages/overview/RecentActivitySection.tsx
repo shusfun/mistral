@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { Button, IconChevronRight, resolveError } from "@shared/design-system";
+import { Button, IconChevronRight } from "@shared/design-system";
 import { formatDuration, formatRelative, formatRelativeTitle } from "@shared/design-system/format";
 import { classifyChannelErrorTone } from "../../channel-status";
 import type { ChannelView } from "../../llm-types";
@@ -8,7 +8,7 @@ import type { LiveRecentSegment } from "../../types";
 import { DataTable, type Column } from "../../ui/data-table";
 import { EmptyState, Section } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
-import { clampRelativeNow, formatRecentSource } from "./recent-model";
+import { clampRelativeNow, formatRecentError, formatRecentSource } from "./recent-model";
 
 const DEFAULT_VISIBLE_ROWS = 5;
 
@@ -39,7 +39,7 @@ export function RecentActivitySection({
   const visibleRows = showAll ? recentSegments : recentSegments.slice(0, DEFAULT_VISIBLE_ROWS);
   const canExpandMore = recentSegments.length > DEFAULT_VISIBLE_ROWS;
   const inflightCoalescedText = formatMergedInflightText(inflightCoalesced, en);
-  const fallbackCount = recentSegments.filter((s) => s.fallback).length;
+  const fallbackCount = recentSegments.filter((s) => s.fallback && !s.error).length;
   const latestSeg = recentSegments[0];
 
   const columns: Column<LiveRecentSegment>[] = [
@@ -96,10 +96,10 @@ export function RecentActivitySection({
       key: "result",
       header: en ? "Result" : "结果",
       align: "end",
-      width: "120px",
+      width: "140px",
       render: (seg) => {
         if (seg.error) {
-          const msg = resolveError(seg.error, uiLang).message;
+          const msg = formatRecentError(seg.error, uiLang);
           const short = compactReason(msg);
           const tone = classifyChannelErrorTone(seg.error) === "warn" ? "attention" : "fault";
           return (
@@ -116,9 +116,9 @@ export function RecentActivitySection({
         if (seg.fallback) {
           return (
             <StatusText
-              state="attention"
+              state="ok"
               dot={false}
-              label={en ? "Fallback" : "已回退"}
+              label={en ? "Served by backup" : "备用承接"}
               lang={uiLang}
             />
           );
@@ -192,8 +192,8 @@ export function RecentActivitySection({
                   ? "No recent segments yet"
                   : "暂无最近活动记录"
                 : en
-                  ? `${fallbackCount} fallback(s) · Latest ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`
-                  : `${fallbackCount} 次回退 · 最新 ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`}
+                  ? `${fallbackCount} served by backup · Latest ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`
+                  : `${fallbackCount} 段由备用渠道承接 · 最新 ${formatRelative(latestSeg?.ts, uiLang, clampRelativeNow(now, latestSeg?.ts))}`}
             </span>
           </span>
           <span class="ui-muted">{en ? "Expand" : "展开"}</span>
