@@ -2562,15 +2562,6 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
   line-height: 1.4;
 }
 
-.lm-status-detail {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .lm-instances-table .ui-table tbody td {
   height: auto;
   min-height: 44px;

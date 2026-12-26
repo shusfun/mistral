@@ -65,7 +65,7 @@ func classifyEngineFailure(code, detail, logTail string) (category, summary stri
 	case "engine_start_failed":
 		return "engine_start_failed", "引擎进程启动失败，可在运行日志查看原因。"
 	default:
-		return "engine_exited", "引擎异常退出，请展开日志查看详情或改用 CPU 重试。"
+		return "engine_exited", "引擎异常退出，可在运行日志查看原因。"
 	}
 }
 
