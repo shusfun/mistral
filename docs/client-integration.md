@@ -74,15 +74,17 @@ handshakeMiddleware -> wrapMiddleware -> clientAPIGate -> mux
 
 豁免路径与方法：`/healthz` 与 `OPTIONS` 跳过 `clientAPIGate`（`internal/app/handshake.go:56-59`）。
 
-当明确上报的版本过旧时，返回 HTTP `426 Upgrade Required`，JSON 响应体字段为（`internal/app/handshake.go:65-73`）：
+当明确上报的版本过旧时，返回 HTTP `426 Upgrade Required`，JSON 响应体与 `fail()` 同形，版本信息放在 `error` 对象内（`internal/app/handshake.go:65-74`、`internal/app/app.go:477-479`）：
 
 ```json
 {
-  "error": "client_api_too_old",
-  "client_api_version": 0,
-  "server_api_version": 1,
-  "min_client_api_version": 1,
-  "server_version": "v0.2.12"
+  "error": {
+    "code": "client_api_too_old",
+    "client_api_version": 0,
+    "server_api_version": 1,
+    "min_client_api_version": 1,
+    "server_version": "v0.2.12"
+  }
 }
 ```
 
@@ -90,7 +92,7 @@ handshakeMiddleware -> wrapMiddleware -> clientAPIGate -> mux
 
 ```json
 {
-  "error": "invalid_client_api_version"
+  "error": { "code": "invalid_client_api_version" }
 }
 ```
 
@@ -131,12 +133,12 @@ handshakeMiddleware -> wrapMiddleware -> clientAPIGate -> mux
 
 ## 3. 错误码表
 
-仅列出本指南涉及且源码真实存在的错误码。注意 `clientAPIGate` 直接写字符串 `{"error":"<code>"}`（`internal/app/handshake.go:62,66-72`），而 `fail(...)` 输出嵌套对象 `{"error":{"code":"<code>"}}`（`internal/app/app.go:477-479`）。
+仅列出本指南涉及且源码真实存在的错误码。所有错误体统一为 `{"error":{"code":"<code>", ...}}`（`internal/app/app.go:477-479`、`internal/app/handshake.go:62,67-74`），客户端读 `error.code`。
 
 | 错误码 | HTTP 状态 | 响应体形状 | 触发条件 | 代码位置 |
 | --- | --- | --- | --- | --- |
-| `client_api_too_old` | `426` | `{"error":"client_api_too_old","client_api_version":...,"server_api_version":...,"min_client_api_version":...,"server_version":...}` | 显式上报的 `X-Mistral-Client-API-Version` 低于 `minClientAPIVersion` | `internal/app/handshake.go:65-73` |
-| `invalid_client_api_version` | `400` | `{"error":"invalid_client_api_version"}` | `X-Mistral-Client-API-Version` 非空但不是合法整数 | `internal/app/handshake.go:61-64` |
+| `client_api_too_old` | `426` | `{"error":{"code":"client_api_too_old","client_api_version":...,"server_api_version":...,"min_client_api_version":...,"server_version":...}}` | 显式上报的 `X-Mistral-Client-API-Version` 低于 `minClientAPIVersion` | `internal/app/handshake.go:65-74` |
+| `invalid_client_api_version` | `400` | `{"error":{"code":"invalid_client_api_version"}}` | `X-Mistral-Client-API-Version` 非空但不是合法整数 | `internal/app/handshake.go:61-64` |
 | `host_rejected` | `403` | `{"error":{"code":"host_rejected"}}` | `Host` 头不是 `localhost` 或回环 IP | `internal/app/http.go:330-339` |
 | `origin_rejected` | `403` | `{"error":{"code":"origin_rejected"}}` | `Origin` 不合法、扩展 ID 未放行、跨站来源不匹配，或预检路径不在扩展 CORS 白名单 | `internal/app/http.go:340-370`、`internal/app/client_pairing.go:330-348,510-514` |
 
