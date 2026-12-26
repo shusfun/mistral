@@ -3,12 +3,10 @@
 786	extension/src/inpage/overlay.ts
 587	extension/src/manager-client.ts
 716	extension/src/options-app/ReadingSection.tsx
-592	internal/app/extension_bundle.go
 632	internal/app/ocr.go
 608	internal/app/translate.go
 686	internal/download/fetch.go
 639	internal/store/packs.go
-619	web/src/App.tsx
 742	web/src/pages/ConnectionPage.tsx
 1159	web/src/pages/DeploymentsPage.tsx
 671	web/src/pages/ModelsPage.tsx

@@ -313,6 +313,7 @@ export interface StatusResponse {
   cold_start_fastlane?: boolean;
   cache_fallback_any?: boolean;
   route_health?: Record<string, RouteHealth>;
+  glossary?: { pending: number };
   ocr: OCRStatus;
   operations: OperationItem[];
   platform: string;
