@@ -23,6 +23,7 @@ import { SavedHint } from "../../ui/saved-hint";
 import { StatusText } from "../../ui/status-text";
 import {
   deriveLegacyDirView,
+  deriveOcrStatusView,
   type LegacyDirState,
   type SettingsItemId,
 } from "./model";
@@ -165,6 +166,17 @@ export function StorageGroup({
     formatBytes,
     { estimated: data.ocr.download_bytes_estimated ?? true },
   );
+  const ocrView = deriveOcrStatusView(
+    {
+      installed: data.ocr.installed,
+      running: data.ocr.running,
+      engine: data.ocr.engine,
+      diskBytes: data.ocr.disk_bytes,
+      downloadSizeLabel: ocrSizeLabel,
+    },
+    uiLang,
+    formatBytes,
+  );
 
   return (
     <SettingGroup
@@ -185,31 +197,15 @@ export function StorageGroup({
         <div class="mg-setting-row-block">
           <SettingRow
             title={en ? "Local OCR engine" : "本地 OCR 引擎"}
-            description={
-              data.ocr.installed
-                ? en
-                  ? `${data.ocr.engine} · ${formatBytes(data.ocr.disk_bytes, uiLang)}`
-                  : `${data.ocr.engine} · 占用 ${formatBytes(data.ocr.disk_bytes, uiLang)}`
-                : en
-                  ? `Needed for image and screenshot translation. Download size: ${ocrSizeLabel}.`
-                  : `图片和截图翻译需要它，下载体积${ocrSizeLabel}。`
-            }
+            description={ocrView.description}
           >
-            {data.ocr.installed ? (
-              <div class="st-row-control-wrap">
-                <StatusText
-                  state={data.ocr.running ? "ok" : "off"}
-                  label={
-                    data.ocr.running
-                      ? en
-                        ? "Installed · Warm"
-                        : "已安装 · 已就绪"
-                      : en
-                        ? "Installed · Idle"
-                        : "已安装 · 空闲"
-                  }
-                  lang={uiLang}
-                />
+            <div class="st-row-control-wrap">
+              <StatusText
+                state={ocrView.state}
+                label={ocrView.statusLabel}
+                lang={uiLang}
+              />
+              {data.ocr.installed ? (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -220,25 +216,25 @@ export function StorageGroup({
                 >
                   {en ? "Remove" : "移除"}
                 </Button>
-              </div>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<IconDownload size={14} />}
-                disabled={ocrRunning}
-                busy={store.isBusy("updates:ocr-dl")}
-                onClick={() => void handleInstallOcr()}
-              >
-                {ocrRunning
-                  ? en
-                    ? "Installing…"
-                    : "安装中…"
-                  : en
-                    ? "Install"
-                    : "安装"}
-              </Button>
-            )}
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<IconDownload size={14} />}
+                  disabled={ocrRunning}
+                  busy={store.isBusy("updates:ocr-dl")}
+                  onClick={() => void handleInstallOcr()}
+                >
+                  {ocrRunning
+                    ? en
+                      ? "Installing…"
+                      : "安装中…"
+                    : en
+                      ? "Install"
+                      : "安装"}
+                </Button>
+              )}
+            </div>
           </SettingRow>
           {ocrOp &&
           (ocrOp.state === "running" ||

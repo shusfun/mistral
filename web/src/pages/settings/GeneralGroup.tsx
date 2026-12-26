@@ -207,6 +207,7 @@ export function GeneralGroup({
           >
             <SavedHint token={hotkeySave.hintToken} lang={uiLang} />
             <TextInput
+              class="st-hotkey-input"
               placeholder="Alt+Shift+A"
               value={hotkey}
               disabled={hotkeySave.saving}

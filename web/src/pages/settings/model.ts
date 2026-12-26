@@ -242,3 +242,106 @@ export function formatLastCheckText(
   }
   return { text: `${rel} · ${suffix}`, title };
 }
+
+export interface TargetLangMeta {
+  code: string;
+  zhLabel: string;
+  enLabel: string;
+}
+
+export interface TargetLangOption {
+  value: string;
+  label: string;
+  title: string;
+}
+
+/** 生成默认目标语言下拉选项：标签只显示语言名，语言代码放在 title。 */
+export function buildTargetLangOptions(
+  languages: readonly TargetLangMeta[],
+  en: boolean,
+): TargetLangOption[] {
+  return languages.map((l) => ({
+    value: l.code,
+    label: en ? l.enLabel : l.zhLabel,
+    title: l.code,
+  }));
+}
+
+export interface ColdStartView {
+  disabled: boolean;
+  note: string;
+  showChannelsLink: boolean;
+  tagLabel?: string;
+}
+
+/** 冷启动快通道视图模型：有阻塞原因时禁用开关并提示「暂不可用：<原因>」。 */
+export function deriveColdStartView(
+  blockReason: string,
+  en: boolean,
+): ColdStartView {
+  const reason = blockReason.trim();
+  if (reason) {
+    return {
+      disabled: true,
+      note: en ? `Unavailable: ${reason}` : `暂不可用：${reason}`,
+      showChannelsLink: true,
+      tagLabel: en ? "Inactive" : "未生效",
+    };
+  }
+  return {
+    disabled: false,
+    note: en
+      ? "While the local model is starting, paragraphs on screen go to the next available channel first."
+      : "本地模型启动期间，当前屏幕段落先交给下一个可用渠道。",
+    showChannelsLink: false,
+  };
+}
+
+export interface OcrStatusInput {
+  installed: boolean;
+  running?: boolean;
+  engine?: string | null;
+  diskBytes?: number | null;
+  downloadSizeLabel: string;
+}
+
+export interface OcrStatusView {
+  state: "ok" | "off";
+  statusLabel: string;
+  description: string;
+}
+
+/** 本地 OCR 引擎状态行文案：未安装直说「未安装 · 下载…」，已安装直说「已安装 · 占用…」。 */
+export function deriveOcrStatusView(
+  input: OcrStatusInput,
+  lang: "zh-CN" | "en",
+  formatBytesFn: (bytes: number | null | undefined, lang?: string | null) => string,
+): OcrStatusView {
+  const en = lang === "en";
+  if (!input.installed) {
+    const size = input.downloadSizeLabel.trim();
+    return {
+      state: "off",
+      statusLabel: en
+        ? `Not installed · Download ${size}`
+        : `未安装 · 下载${size}`,
+      description: en
+        ? "Needed for image and screenshot translation."
+        : "图片和截图翻译需要它。",
+    };
+  }
+  const occupied = formatBytesFn(input.diskBytes, lang);
+  const engineName = (input.engine ?? "").trim();
+  const runLabel = input.running
+    ? en
+      ? "Warm"
+      : "已就绪"
+    : en
+      ? "Idle"
+      : "空闲";
+  return {
+    state: input.running ? "ok" : "off",
+    statusLabel: en ? `Installed · ${occupied}` : `已安装 · 占用 ${occupied}`,
+    description: engineName ? `${engineName} · ${runLabel}` : runLabel,
+  };
+}

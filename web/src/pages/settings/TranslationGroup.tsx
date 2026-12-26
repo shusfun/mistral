@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  Button,
   Select,
   SettingGroup,
   SettingRow,
@@ -23,7 +24,12 @@ import { FaultBanner } from "../../ui/fault-banner";
 import { Menu } from "../../ui/overlays";
 import { SavedHint } from "../../ui/saved-hint";
 import { Tag } from "../../ui/primitives";
-import { shouldCommitSetting, type SettingsItemId } from "./model";
+import {
+  buildTargetLangOptions,
+  deriveColdStartView,
+  shouldCommitSetting,
+  type SettingsItemId,
+} from "./model";
 import { useFieldSave } from "./useSettingSave";
 
 export function TranslationGroup({
@@ -170,10 +176,7 @@ export function TranslationGroup({
     }
   };
 
-  const targetLangOptions = sharedRules.targetLanguages.map((l) => ({
-    value: l.code,
-    label: en ? `${l.enLabel} (${l.code})` : `${l.zhLabel}（${l.code}）`,
-  }));
+  const targetLangOptions = buildTargetLangOptions(sharedRules.targetLanguages, en);
 
   const usage = data.translation_store?.usage;
   const usageDesc = usage
@@ -192,6 +195,7 @@ export function TranslationGroup({
         hasAvailableCloud: metrics.hasAvailableCloud,
         en,
       });
+  const coldStartView = deriveColdStartView(fastlaneBlockReason, en);
 
   return (
     <SettingGroup
@@ -227,12 +231,14 @@ export function TranslationGroup({
         >
           <div class="st-row-control-wrap wide">
             <SavedHint token={langSave.hintToken} lang={uiLang} />
-            <Select
-              value={defaultTargetLang}
-              options={targetLangOptions}
-              disabled={langSave.saving}
-              onValueChange={handleTargetLang}
-            />
+            <span class="st-select-title-wrap" title={defaultTargetLang}>
+              <Select
+                value={defaultTargetLang}
+                options={targetLangOptions}
+                disabled={langSave.saving}
+                onValueChange={handleTargetLang}
+              />
+            </span>
           </div>
         </SettingRow>
       ) : null}
@@ -242,17 +248,27 @@ export function TranslationGroup({
           title={
             <span class="st-row-control-wrap">
               <span>{en ? "Cold-start fast lane" : "冷启动快通道"}</span>
-              {!metrics.fastlaneEffective ? (
-                <Tag tone="muted">{en ? "Inactive" : "未生效"}</Tag>
+              {coldStartView.tagLabel ? (
+                <Tag tone="muted">{coldStartView.tagLabel}</Tag>
               ) : null}
             </span>
           }
           description={
-            metrics.fastlaneEffective
-              ? en
-                ? "While the local model is starting, paragraphs on screen go to the next available channel first."
-                : "本地模型启动期间，当前屏幕段落先交给下一个可用渠道。"
-              : fastlaneBlockReason
+            <span class="st-coldstart-desc">
+              <span>{coldStartView.note}</span>
+              {coldStartView.showChannelsLink ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  class="st-inline-link"
+                  onClick={() => {
+                    location.hash = "#channels";
+                  }}
+                >
+                  {en ? "Adjust in Channels" : "去渠道页调整"}
+                </Button>
+              ) : null}
+            </span>
           }
           error={fastlaneSave.error}
         >
@@ -260,7 +276,7 @@ export function TranslationGroup({
             <SavedHint token={fastlaneSave.hintToken} lang={uiLang} />
             <Switch
               checked={fastlane}
-              disabled={!metrics.fastlaneEffective || fastlaneSave.saving}
+              disabled={coldStartView.disabled || fastlaneSave.saving}
               onChange={handleFastlane}
             />
           </div>
