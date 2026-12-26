@@ -383,12 +383,15 @@ export function TermsTab({
         )}
       </Section>
 
-      <ProtectedTermsSection
-        globalTerms={resp?.protected_terms_global}
-        limits={resp?.protected_terms_limits}
-        uiLang={uiLang}
-        onReload={onReload}
-      />
+      {/* 首屏请求返回前不渲染：否则 globalTerms 为 undefined 会闪出「没能读取」横幅。 */}
+      {resp ? (
+        <ProtectedTermsSection
+          globalTerms={resp.protected_terms_global}
+          limits={resp.protected_terms_limits}
+          uiLang={uiLang}
+          onReload={onReload}
+        />
+      ) : null}
 
       <Dialog
         open={addOpen}
