@@ -1023,8 +1023,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "No matching runtime release asset found for this platform and backend.",
   },
   supplement_repository_required: {
-    zh: "官方源缺少当前平台资产，且当前构建未配置补充运行时仓库。",
-    en: "Official release lacks an asset for this platform and no supplemental repository is configured.",
+    zh: "官方下载源没有适合本机的运行时版本，重试不会成功；可改用 CPU 版本，或等待新版本发布。",
+    en: "The official source has no runtime build for this machine, so retrying will not help. Try the CPU build or wait for a new release.",
   },
   invalid_model_revision: {
     zh: "模型仓库返回的修订版本标识不合法。",

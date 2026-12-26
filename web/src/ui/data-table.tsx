@@ -205,7 +205,8 @@ export function DataTable<T>({
     (rows.length === 0 && empty !== undefined) ||
     (hasQueryFeatures && queryResult.filteredTotal === 0 && hasActiveFilter);
   const showBulkBar = selectable && effectiveSelected.size > 0;
-  const showPaginationBar = showControls && hasPagination && queryResult.filteredTotal > 0;
+  // 只有一页时不显示分页条（两个禁用按钮只占地方）。
+  const showPaginationBar = showControls && hasPagination && queryResult.pageCount > 1;
 
   const clearFilters = () => {
     setSearchText("");
