@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -447,18 +446,51 @@ func TestSupplementalDownloadRequiresValidSignature(t *testing.T) {
 		assertDirEmptyOrMissing(t, a.ensureOCRSupervisor().dir)
 	})
 
-	t.Run("official_berth_root_pubkey_accepted_as_configured_key", func(t *testing.T) {
+	t.Run("real_release_pubkey_verifies_v0212_fixture_and_rejects_berth_root", func(t *testing.T) {
 		const officialBerthRootPubKey = "9krUqPngIbbmnxwTCg3UC9pp2AkuzelVbLbc8PCIU1o="
+		keyBytes, err := os.ReadFile(filepath.Join("..", "..", "berth", "update-public-key.txt"))
+		if err != nil {
+			t.Fatalf("read berth/update-public-key.txt: %v", err)
+		}
+		releasePubKeyB64 := strings.TrimSpace(string(keyBytes))
+		releasePub, err := base64.StdEncoding.DecodeString(releasePubKeyB64)
+		if err != nil || len(releasePub) != ed25519.PublicKeySize {
+			t.Fatalf("invalid release public key: len=%d err=%v", len(releasePub), err)
+		}
+		berthPub, err := base64.StdEncoding.DecodeString(officialBerthRootPubKey)
+		if err != nil || len(berthPub) != ed25519.PublicKeySize {
+			t.Fatalf("invalid berth root public key fixture: len=%d err=%v", len(berthPub), err)
+		}
+
+		sumsData, err := os.ReadFile(filepath.Join("..", "update", "testdata", "v0.2.12", "SHA256SUMS"))
+		if err != nil {
+			t.Fatalf("read v0.2.12 SHA256SUMS: %v", err)
+		}
+		sigRaw, err := os.ReadFile(filepath.Join("..", "update", "testdata", "v0.2.12", "SHA256SUMS.sig"))
+		if err != nil {
+			t.Fatalf("read v0.2.12 SHA256SUMS.sig: %v", err)
+		}
+		sigBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigRaw)))
+		if err != nil || len(sigBytes) != ed25519.SignatureSize {
+			t.Fatalf("invalid v0.2.12 signature: len=%d err=%v", len(sigBytes), err)
+		}
+
+		if !ed25519.Verify(ed25519.PublicKey(releasePub), sumsData, sigBytes) {
+			t.Fatalf("mistral release pubkey %s failed to verify real v0.2.12 SHA256SUMS.sig", releasePubKeyB64)
+		}
+		if ed25519.Verify(ed25519.PublicKey(berthPub), sumsData, sigBytes) {
+			t.Fatalf("Berth root pubkey must not verify real mistral v0.2.12 SHA256SUMS.sig")
+		}
+		if err := validateSupplementalSigningKey(releasePubKeyB64); err != nil {
+			t.Fatalf("validateSupplementalSigningKey rejected release pubkey: %v", err)
+		}
+
 		tmp := filepath.Join(t.TempDir(), "sample.zip")
 		if err := os.WriteFile(tmp, validZip, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := update.VerifyFileSignature(tmp, []byte(validSig), officialBerthRootPubKey)
-		if err == nil || err.Error() != "asset_signature_invalid" {
-			t.Fatalf("expected official Berth root pubkey to decode as valid Ed25519 key and reject non-matching sig with asset_signature_invalid, got: %v", err)
-		}
-		if _, err := io.ReadAll(bytes.NewReader(validZip)); err != nil {
-			t.Fatal(err)
+		if err := update.VerifyFileSignature(tmp, []byte(validSig), releasePubKeyB64); err == nil || err.Error() != "asset_signature_invalid" {
+			t.Fatalf("expected mistral release pubkey to reject ephemeral test sig with asset_signature_invalid, got: %v", err)
 		}
 	})
 }

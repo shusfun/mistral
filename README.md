@@ -44,7 +44,7 @@ Go / Wails v3.1.0 桌面本地模型与网页翻译工作台，通过独立的 [
 - **打包与安装**：
   - Windows：`pwsh -File scripts/berth-plugin-pack.ps1`（支持 `-SkipWebBuild`、`-Version`、`-SupplementRepository`、`-UpdatePublicKey`）
   - macOS：`sh scripts/berth-plugin-pack.sh`（支持 `SKIP_WEB_BUILD=1`、`VERSION`、`SUPPLEMENT_REPOSITORY`、`UPDATE_PUBLIC_KEY`）
-  - 打包脚本构建前清空 stage 目录，默认带 `-tags production`、注入清单中的 `version` 与 `repo`（作为 `SupplementRepository` 供 OCR 与补充推理引擎下载，保留 `UpdateRepository` 为空）、并强制校验注入 `UPDATE_PUBLIC_KEY`（缺公钥或非 32 字节 Base64 Ed25519 公钥直接失败；补充推理引擎与 OCR 下载一律验签）；同时在打包前构建/校验 `internal/app/static/index.html`。
+  - 打包脚本构建前清空 stage 目录，默认带 `-tags production`、注入清单中的 `version` 与 `repo`（作为 `SupplementRepository` 供 OCR 与补充推理引擎下载，保留 `UpdateRepository` 为空）、并默认从仓内唯一来源文件 `berth/update-public-key.txt` 读取 mistral 自己的发布公钥注入 `UPDATE_PUBLIC_KEY`（若通过 `-UpdatePublicKey` 或环境变量 `UPDATE_PUBLIC_KEY` 传入与该文件不一致的值直接失败；补充推理引擎与 OCR 下载一律验签）；同时在打包前构建/校验 `internal/app/static/index.html`。
   - 默认流为 `github:<owner>/<repo>`（由清单 `repo` 转小写推出），可通过 `BERTH_PLUGIN_STREAM` 覆盖；透传 `BERTH_PLUGIN_SEQUENCE`、`BERTH_PLUGIN_PREVIOUS`、`BERTH_PLUGIN_EXPIRES`（`github:` 与 `https://` 流必须提供 sequence 或 previous，默认有效期 90 天）。
   - 支持两阶段打包：`BERTH_PLUGIN_UNSIGNED=1`（或 `-Unsigned`）调 `berth plugin pack --unsigned --manifest berth/berth-plugin.json` 产出无私钥平台产物；汇总签名阶段调 `berth plugin sign --manifest berth/berth-plugin.json --artifacts ... --stream ... --root-key-file ... --publisher-key-file ...`。若设置了 `BERTH_PLUGIN_SIGNING_DIR` 但缺密钥或找不到 `berth`，脚本非 0 退出。
 

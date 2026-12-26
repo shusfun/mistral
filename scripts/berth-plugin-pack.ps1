@@ -24,10 +24,14 @@ if (-not $repoRoot) {
 }
 
 $manifestPath = Join-Path $repoRoot "berth\berth-plugin.json"
+$updatePublicKeyPath = Join-Path $repoRoot "berth\update-public-key.txt"
 $pagePath = Join-Path $repoRoot "berth\page\index.html"
 $staticIndex = Join-Path $repoRoot "internal\app\static\index.html"
 if (-not (Test-Path $manifestPath)) {
     throw "未找到插件清单: $manifestPath"
+}
+if (-not (Test-Path $updatePublicKeyPath)) {
+    throw "未找到 UPDATE_PUBLIC_KEY 来源文件: $updatePublicKeyPath"
 }
 if (-not (Test-Path $pagePath)) {
     throw "未找到插件页面: $pagePath"
@@ -49,10 +53,15 @@ if (-not $Version) {
 if (-not $SupplementRepository) {
     $SupplementRepository = [string]$manifest.repo
 }
-$UpdatePublicKey = if ($UpdatePublicKey) { $UpdatePublicKey.Trim() } else { "" }
-if (-not $UpdatePublicKey) {
-    throw "缺少 UPDATE_PUBLIC_KEY（请通过 -UpdatePublicKey 或环境变量 UPDATE_PUBLIC_KEY 传入 Base64 编码的 32 字节 Ed25519 公钥）。"
+$expectedUpdatePublicKey = (Get-Content -LiteralPath $updatePublicKeyPath -Raw -Encoding UTF8).Trim()
+if (-not $expectedUpdatePublicKey -or $expectedUpdatePublicKey.IndexOfAny([char[]]@("`r", "`n")) -ge 0) {
+    throw "berth\update-public-key.txt 必须包含单行有效的 Base64 编码 32 字节 Ed25519 公钥。"
 }
+$requestedUpdatePublicKey = if ($UpdatePublicKey) { $UpdatePublicKey.Trim() } else { "" }
+if ($requestedUpdatePublicKey -and $requestedUpdatePublicKey -cne $expectedUpdatePublicKey) {
+    throw "传入的 UPDATE_PUBLIC_KEY 与 $updatePublicKeyPath 不一致，拒绝打包。"
+}
+$UpdatePublicKey = $expectedUpdatePublicKey
 try {
     $pubKeyBytes = [Convert]::FromBase64String($UpdatePublicKey)
 } catch {
