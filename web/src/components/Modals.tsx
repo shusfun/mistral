@@ -115,7 +115,10 @@ export function LoginModal({
       title={t(locale, "loginTitle")}
       labelledById="login-modal-title"
       onClose={dismiss}
+      dirty={tokenInput.trim() !== ""}
+      lang={uiLang}
     >
+      {(requestCancel) => (
       <form onSubmit={handleSubmit}>
         <p class="muted">{t(locale, "loginHint")}</p>
         <FeedbackBanner scope="login-modal" lang={uiLang} inline />
@@ -135,11 +138,12 @@ export function LoginModal({
           >
             {t(locale, "connectBtn")}
           </Button>
-          <Button type="button" variant="ghost" onClick={dismiss}>
+          <Button type="button" variant="ghost" onClick={requestCancel}>
             {t(locale, "cancelBtn")}
           </Button>
         </div>
       </form>
+      )}
     </Dialog>
   );
 }

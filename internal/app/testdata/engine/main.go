@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var termToken = regexp.MustCompile(`__QY9\d{3}__`)
 
 func main() {
 	args := os.Args[1:]
@@ -59,8 +62,11 @@ func main() {
 			os.Exit(7)
 		}
 		var p struct {
-			Model  string `json:"model"`
-			Stream bool   `json:"stream"`
+			Model    string `json:"model"`
+			Stream   bool   `json:"stream"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
 		}
 		if json.NewDecoder(r.Body).Decode(&p) != nil || p.Model != "engine-model" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || !strings.HasPrefix(r.Header.Get("traceparent"), "00-") {
 			http.Error(w, "invalid proxy", 400)
@@ -77,8 +83,16 @@ func main() {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: [DONE]\n\n")
 			return
 		}
+		// Term placeholders are echoed, as a model that keeps them would; "drop-terms" asks for one that does not.
+		reply := "你好"
+		if len(p.Messages) > 0 && !strings.Contains(p.Messages[len(p.Messages)-1].Content, "drop-terms") {
+			for _, token := range termToken.FindAllString(p.Messages[len(p.Messages)-1].Content, -1) {
+				reply += " " + token
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"你好"},"finish_reason":"stop"}]}`)
+		out, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": reply}, "finish_reason": "stop"}}})
+		_, _ = w.Write(out)
 	})
 	if err := http.ListenAndServe("127.0.0.1:"+value("--port"), nil); err != nil {
 		os.Exit(4)

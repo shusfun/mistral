@@ -4,19 +4,162 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/shusfun/mistral/internal/catalog"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 )
+
+var validManagerRoutes = map[string]bool{
+	"overview":   true,
+	"translate":  true,
+	"instances":  true,
+	"models":     true,
+	"channels":   true,
+	"cache":      true,
+	"device":     true,
+	"connection": true,
+	"activity":   true,
+	"updates":    true,
+}
+
+func normalizeManagerRouteAlias(raw string) string {
+	route := strings.TrimSpace(raw)
+	route = strings.TrimPrefix(route, "#")
+	if route == "settings" {
+		return "updates"
+	}
+	return route
+}
+
+func extractOriginHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+func (a *App) requestLogAuthMeta(r *http.Request) (authKind, clientType string) {
+	expected := a.token()
+	token := ""
+	usedCookie := false
+	if value := r.Header.Get("Authorization"); strings.HasPrefix(value, "Bearer ") {
+		token = strings.TrimPrefix(value, "Bearer ")
+	}
+	if token == "" {
+		if c, e := r.Cookie("mistral_session"); e == nil && c.Value != "" {
+			token = c.Value
+			usedCookie = true
+		}
+	}
+	if expected == "" || token == "" {
+		return "none", "none"
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+		if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
+			if r.Header.Get("X-Mistral-UI") != "1" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+				origin := r.Header.Get("Origin")
+				if u, ok := parseStrictOrigin(origin); !ok || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, r.Host) {
+					return "none", "none"
+				}
+			}
+		}
+		if r.Header.Get("X-Mistral-UI") == "1" || usedCookie {
+			return "admin", "manager"
+		}
+		return "admin", "api"
+	}
+	if !usedCookie {
+		if g, ok := a.findClientGrantByBearer(r, token); ok {
+			return "extension", g.ClientType
+		}
+	}
+	return "none", "none"
+}
+
+var ssePingInterval = 15 * time.Second
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, allowUnknown bool, v any) (int, string) {
+	if r.Body == nil {
+		return 400, "invalid_json"
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	if !allowUnknown {
+		d.DisallowUnknownFields()
+	}
+	if err := d.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return 413, "payload_too_large"
+		}
+		return 400, "invalid_json"
+	}
+	if err := d.Decode(&struct{}{}); err != io.EOF {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return 413, "payload_too_large"
+		}
+		return 400, "invalid_json"
+	}
+	return 0, ""
+}
+
+func decodeStrict(w http.ResponseWriter, r *http.Request, maxBytes int64, v any) (int, string) {
+	return decodeJSONBody(w, r, maxBytes, false, v)
+}
+
+func decodeCompat(w http.ResponseWriter, r *http.Request, maxBytes int64, v any) (int, string) {
+	return decodeJSONBody(w, r, maxBytes, true, v)
+}
+
+func parseStrictOrigin(raw string) (*url.URL, bool) {
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return nil, false
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f {
+			return nil, false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" {
+		return nil, false
+	}
+	switch u.Scheme {
+	case "http", "https":
+		if !strings.EqualFold(raw, u.Scheme+"://"+u.Host) {
+			return nil, false
+		}
+		return u, true
+	case "chrome-extension":
+		if u.Port() != "" || !strings.EqualFold(raw, "chrome-extension://"+u.Host) {
+			return nil, false
+		}
+		return u, true
+	default:
+		return nil, false
+	}
+}
+
+func extensionCORSAllowedPath(path string) bool {
+	return extensionAllowedRoutes[path] ||
+		path == "/api/v1/extension/pair/request" ||
+		path == "/api/v1/extension/pair/poll"
+}
 
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -36,13 +179,41 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/ui-events", a.auth(a.uiEvents))
 	mux.HandleFunc("GET /api/v1/status", a.auth(a.status))
 	mux.HandleFunc("POST /api/v1/manager/show", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Route string `json:"route"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
+				fail(w, status, code)
+				return
+			}
+		}
+		route := normalizeManagerRouteAlias(body.Route)
+		if route != "" && !validManagerRoutes[route] {
+			fail(w, 400, "invalid_route")
+			return
+		}
 		a.mu.Lock()
 		d := a.desktop
 		a.mu.Unlock()
 		if d != nil {
-			d.Show()
+			if route != "" {
+				if sr, ok := d.(interface{ ShowRoute(string) }); ok {
+					sr.ShowRoute(route)
+				} else {
+					d.Show()
+				}
+			} else {
+				d.Show()
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "opened": "window"})
+			return
 		}
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		if err := a.OpenBrowserRoute(route); err != nil {
+			fail(w, http.StatusServiceUnavailable, "manager_window_unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "opened": "browser"})
 	}))
 	mux.HandleFunc("GET /api/v1/recommend", a.auth(a.recommend))
 	mux.HandleFunc("GET /api/v1/capabilities", a.auth(a.capabilities))
@@ -60,6 +231,18 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/storage/legacy/cleanup", a.auth(a.legacyStorageCleanupHandler))
 	mux.HandleFunc("GET /api/v1/store/status", a.auth(a.storeStatusHandler))
 	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
+	mux.HandleFunc("GET /api/v1/cache/stats", a.auth(a.cacheStatsHandler))
+	mux.HandleFunc("GET /api/v1/stats", a.auth(a.statsHandler))
+	mux.HandleFunc("GET /api/v1/overview/live", a.auth(a.overviewLiveHandler))
+	mux.HandleFunc("GET /api/v1/glossary", a.auth(a.glossaryListHandler))
+	mux.HandleFunc("POST /api/v1/glossary/save", a.auth(a.glossarySaveHandler))
+	mux.HandleFunc("POST /api/v1/glossary/delete", a.auth(a.glossaryDeleteHandler))
+	mux.HandleFunc("POST /api/v1/glossary/adopt", a.auth(a.glossaryAdoptHandler))
+	mux.HandleFunc("POST /api/v1/glossary/reject", a.auth(a.glossaryRejectHandler))
+	mux.HandleFunc("POST /api/v1/glossary/import", a.auth(a.glossaryImportHandler))
+	mux.HandleFunc("POST /api/v1/glossary/curate/config", a.auth(a.glossaryCurateConfigHandler))
+	mux.HandleFunc("POST /api/v1/glossary/curate/run", a.auth(a.glossaryCurateRunHandler))
+	mux.HandleFunc("POST /api/v1/glossary/batches/undo", a.auth(a.glossaryBatchUndoHandler))
 	mux.HandleFunc("POST /api/v1/cache/clear", a.auth(a.cacheClearHandler))
 	mux.HandleFunc("POST /api/v1/usage/clear", a.auth(a.usageClearHandler))
 	mux.HandleFunc("GET /api/v1/packs", a.auth(a.packsListHandler))
@@ -72,7 +255,12 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/revisions", a.auth(a.revisionsHandler))
 	mux.HandleFunc("GET /api/v1/revisions/history", a.auth(a.revisionsHistoryHandler))
 	mux.HandleFunc("POST /api/v1/revisions/delete", a.auth(a.revisionsDeleteHandler))
-	mux.HandleFunc("POST /api/v1/cloud/test", a.auth(a.cloudTestHandler))
+	mux.HandleFunc("GET /api/v1/channels", a.auth(a.channelsListHandler))
+	mux.HandleFunc("POST /api/v1/channels/save", a.auth(a.channelsSaveHandler))
+	mux.HandleFunc("POST /api/v1/channels/delete", a.auth(a.channelsDeleteHandler))
+	mux.HandleFunc("POST /api/v1/channels/order", a.auth(a.channelsOrderHandler))
+	mux.HandleFunc("POST /api/v1/channels/models", a.auth(a.channelsModelsHandler))
+	mux.HandleFunc("POST /api/v1/channels/test", a.auth(a.channelsTestHandler))
 	mux.HandleFunc("POST /api/v1/extension/pair/request", a.extensionPairRequest)
 	mux.HandleFunc("GET /api/v1/extension/pair/poll", a.extensionPairPoll)
 	mux.HandleFunc("POST /api/v1/extension/pair/approve", a.auth(a.extensionPairApprove))
@@ -104,8 +292,8 @@ func (a *App) Handler() http.Handler {
 			ID      string `json:"id"`
 			Version string `json:"version"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		if err := a.deleteModel(v.ID, v.Version); err != nil {
@@ -113,6 +301,8 @@ func (a *App) Handler() http.Handler {
 			return
 		}
 		_ = a.save()
+		a.root().invalidateTempStorageCache()
+		a.root().notifyEventSubscribers()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/v1/models/rollback", a.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +327,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().notifyEventSubscribers()
 		a.status(w, r)
 	}))
 	mux.HandleFunc("POST /api/v1/runtime/select", a.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +336,8 @@ func (a *App) Handler() http.Handler {
 			Version string `json:"version"`
 			Backend string `json:"backend"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		a.lifecycle.Lock()
@@ -179,6 +370,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().notifyEventSubscribers()
 		a.status(w, r)
 	}))
 	mux.HandleFunc("POST /api/v1/runtime/start", a.auth(a.runtimeAction("start")))
@@ -202,6 +394,7 @@ func (a *App) Handler() http.Handler {
 		}
 		a.mu.Unlock()
 		_ = a.save()
+		a.root().notifyEventSubscribers()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/v1/settings", a.auth(a.settings))
@@ -213,6 +406,7 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "settings_write_failed")
 			return
 		}
+		a.root().closeHTTPSSE()
 		a.setCookie(w)
 		writeJSON(w, 200, map[string]string{"token": a.token()})
 	}))
@@ -227,14 +421,15 @@ func (a *App) Handler() http.Handler {
 		var v struct {
 			ID string `json:"id"`
 		}
-		if decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
+		if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+			fail(w, status, code)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"ok": a.cancelOperation(v.ID)})
 	}))
 	mux.HandleFunc("POST /api/v1/update/check", a.auth(a.updateCheck))
 	mux.HandleFunc("POST /api/v1/update/install", a.auth(a.updateInstall))
+	mux.HandleFunc("POST /api/v1/update/restart", a.auth(a.updateRestart))
 	mux.HandleFunc("/", a.auth(a.routeProxy))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trace := r.Header.Get("traceparent")
@@ -246,42 +441,83 @@ func (a *App) Handler() http.Handler {
 		requestID := randomToken()[:16]
 		w.Header().Set("X-Request-ID", requestID)
 		rw := &recordingWriter{ResponseWriter: w}
-		w = rw
+		if !isDesktopInProcessRequest(r) {
+			if _, ok := w.(http.Flusher); ok {
+				w = &flushingRecordingWriter{recordingWriter: rw}
+			} else {
+				w = rw
+			}
+		} else {
+			w = rw
+		}
 		started := time.Now()
 		defer func() {
-			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", time.Since(started).Milliseconds())
+			durMs := time.Since(started).Milliseconds()
+			if rw.status >= 400 {
+				authKind, clientType := a.requestLogAuthMeta(r)
+				slog.Info("http.request",
+					"traceId", trace[3:35],
+					"spanId", trace[36:52],
+					"requestId", requestID,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", rw.status,
+					"durationMs", durMs,
+					"authKind", authKind,
+					"clientType", clientType,
+					"inProcess", isDesktopInProcessRequest(r),
+					"originHost", extractOriginHost(r.Header.Get("Origin")),
+					"ua", truncateRunes(r.UserAgent(), 64),
+				)
+				return
+			}
+			slog.Info("http.request", "traceId", trace[3:35], "spanId", trace[36:52], "requestId", requestID, "method", r.Method, "path", r.URL.Path, "status", rw.status, "durationMs", durMs)
 		}()
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host
 		}
-		ip := net.ParseIP(host)
-		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		normHost := strings.TrimSuffix(strings.ToLower(host), ".")
+		ip := net.ParseIP(normHost)
+		if normHost != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			fail(w, 403, "host_rejected")
 			return
 		}
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			u, err := url.Parse(origin)
+			u, ok := parseStrictOrigin(origin)
 			allowed := false
-			if err == nil {
+			emitCORS := false
+			if ok {
 				if u.Scheme == "chrome-extension" {
 					allowed = a.allowedExtensionID(u.Host)
-				} else if u.Host == r.Host && (u.Scheme == "http" || u.Scheme == "https") {
+					emitCORS = allowed && extensionCORSAllowedPath(r.URL.Path)
+				} else if (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
 					allowed = true
+					emitCORS = true
 				}
 			}
 			if !allowed {
 				fail(w, 403, "origin_rejected")
 				return
 			}
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
-		}
-		if r.Method == "OPTIONS" {
+			if emitCORS {
+				canonicalOrigin := u.Scheme + "://" + u.Host
+				w.Header().Set("Access-Control-Allow-Origin", canonicalOrigin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, traceparent, X-Request-ID, X-Mistral-UI")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Mistral-Model-Revision, Retry-After")
+			}
+			if r.Method == "OPTIONS" {
+				if !emitCORS {
+					fail(w, 403, "origin_rejected")
+					return
+				}
+				w.WriteHeader(204)
+				return
+			}
+		} else if r.Method == "OPTIONS" {
 			w.WriteHeader(204)
 			return
 		}
@@ -321,10 +557,10 @@ func (a *App) allowedExtensionID(extID string) bool {
 	return false
 }
 
-func (a *App) authorized(r *http.Request) bool {
+func (a *App) authIdentity(r *http.Request) (kind string, callerID string) {
 	expected := a.token()
 	if expected == "" {
-		return false
+		return "", ""
 	}
 	token := ""
 	usedCookie := false
@@ -338,27 +574,44 @@ func (a *App) authorized(r *http.Request) bool {
 		}
 	}
 	if token == "" {
-		return false
+		return "", ""
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
-		if !usedCookie && a.authorizedExtensionToken(r, token) {
-			return true
+		if !usedCookie {
+			if g, ok := a.authorizedExtensionGrant(r, token); ok {
+				return "client", "grant:" + g.ID
+			}
 		}
-		return false
+		return "", ""
 	}
 	// Protect Cookie-authenticated state-changing requests against cross-port localhost CSRF (M-S13).
 	if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 		if r.Header.Get("X-Mistral-UI") == "1" || r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			return true
+			return "admin", "admin"
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			if u, err := url.Parse(origin); err == nil && u.Host == r.Host && (u.Scheme == "http" || u.Scheme == "https") {
-				return true
+			if u, ok := parseStrictOrigin(origin); ok && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
+				return "admin", "admin"
 			}
 		}
-		return false
+		return "", ""
 	}
-	return true
+	return "admin", "admin"
+}
+
+func (a *App) authorized(r *http.Request) bool {
+	kind, _ := a.authIdentity(r)
+	return kind != ""
+}
+
+func (a *App) isAdminRequest(r *http.Request) bool {
+	kind, _ := a.authIdentity(r)
+	return kind == "admin"
+}
+
+func (a *App) callerIdentity(r *http.Request) string {
+	_, id := a.authIdentity(r)
+	return id
 }
 func (a *App) auth(f http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -400,12 +653,13 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	c := a.config
-	hasCloudKey := c.CloudAPIKey != ""
-	hasDeepLKey := c.DeepLKey != ""
+	channelViews := make([]ChannelView, len(c.Channels))
+	for i, ch := range c.Channels {
+		channelViews[i] = channelToView(ch)
+	}
 	c.Token = ""
-	c.CloudAPIKey = ""
-	c.DeepLKey = ""
-	c.ExtensionTokens = nil
+	c.Channels = nil
+	c.ClientTokens = nil
 	s := a.state
 	recovered := a.recoveredFromBackup
 	evicted := append([]string(nil), a.evictedDeployments...)
@@ -428,10 +682,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var updateResult map[string]any
-	if b, e := os.ReadFile(filepath.Join(a.dataDir, "update-status.json")); e == nil {
-		_ = json.Unmarshal(b, &updateResult)
-	}
+	updateResult := a.cachedUpdateStatus()
 	views := a.deploymentViews()
 	fingerprint := ""
 	for _, v := range views {
@@ -441,31 +692,41 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var storeStat any
-	if st := a.root().ensureTranslationStore(); st != nil {
-		storeStat = st.Status()
+	if ss, ok := a.root().cachedStoreStatus(); ok {
+		storeStat = ss
 	}
-	writeJSON(w, 200, map[string]any{
+	health := a.root().routeHealthSnapshot()
+	resp := map[string]any{
 		"status":                s,
 		"settings":              c,
-		"has_cloud_key":         hasCloudKey,
-		"has_deepl_key":         hasDeepLKey,
+		"channels":              channelViews,
+		"route_order":           c.RouteOrder,
+		"cold_start_fastlane":   c.ColdStartFastlane,
+		"cache_fallback_any":    c.CacheFallbackAny,
+		"route_health":          health,
+		"primary_route":         a.root().primaryRouteForRouting("", health),
 		"recovered_from_backup": recovered,
 		"evicted_deployments":   evicted,
-		"temp_storage":          scanTempStorage(a.dataDir),
+		"temp_storage":          a.cachedTempStorage(),
 		"translation_store":     storeStat,
-		"extension":             a.root().extensionStatusSnapshot(),
+		"extension":             a.root().extensionStatusSnapshotFor(a.isAdminRequest(r)),
 		"extension_version":     a.root().ExtensionBundleVersion(),
 		"ocr":                   a.root().ensureOCRSupervisor().Status(),
 		"operations":            ops,
 		"platform":              runtime.GOOS + "/" + runtime.GOARCH,
 		"version":               Version,
+		"instance":              a.instance(),
 		"model_revision":        revision,
 		"deployment_revision":   fingerprint,
 		"deployments":           views,
 		"endpoint":              "http://" + a.addr,
 		"selected_backend":      selectedBackend,
 		"update_result":         updateResult,
-	})
+	}
+	if UpdateRepository != "" {
+		resp["update_release_url"] = "https://github.com/" + UpdateRepository + "/releases/latest"
+	}
+	writeJSON(w, 200, resp)
 }
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	var v struct {
@@ -479,25 +740,17 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		Mirrors               *[]string `json:"mirrors"`
 		AllowedExtensions     *[]string `json:"allowed_extensions"`
 		MaxRunningDeployments *int      `json:"max_running_deployments"`
-		CloudAPIURL           *string   `json:"cloud_api_url"`
-		CloudAPIKey           *string   `json:"cloud_api_key"`
-		ClearCloudKey         *bool     `json:"clear_cloud_key"`
-		CloudModel            *string   `json:"cloud_model"`
-		CloudServiceType      *string   `json:"cloud_service_type"`
-		DeepLURL              *string   `json:"deepl_url"`
-		DeepLKey              *string   `json:"deepl_key"`
-		ClearDeepLKey         *bool     `json:"clear_deepl_key"`
-		DailyRequestLimit     *int64    `json:"daily_request_limit"`
-		DailyTokenLimit       *int64    `json:"daily_token_limit"`
+		ColdStartFastlane     *bool     `json:"cold_start_fastlane"`
+		CacheFallbackAny      *bool     `json:"cache_fallback_any"`
 		DefaultTargetLang     *string   `json:"default_target_lang"`
+		ProtectedTerms        *[]string `json:"protected_terms"`
 		CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
-		TranslateRouting      *string   `json:"translate_routing"`
 		ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
 		LaunchAtLogin         *bool     `json:"launch_at_login"`
 		CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 	}
-	if err := decode(r, &v); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Theme != nil && *v.Theme != "system" && *v.Theme != "light" && *v.Theme != "dark" {
@@ -518,35 +771,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.MaxRunningDeployments != nil && (*v.MaxRunningDeployments < 0 || *v.MaxRunningDeployments > 32) {
 		fail(w, 400, "invalid_tuning")
-		return
-	}
-	if v.TranslateRouting != nil && *v.TranslateRouting != "local-first" && *v.TranslateRouting != "local-only" && *v.TranslateRouting != "cloud-only" {
-		fail(w, 400, "invalid_routing")
-		return
-	}
-	if v.CloudAPIURL != nil && strings.TrimSpace(*v.CloudAPIURL) != "" {
-		u, e := url.Parse(strings.TrimSpace(*v.CloudAPIURL))
-		if e != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) || u.Host == "" || u.User != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-	}
-	if v.CloudServiceType != nil && *v.CloudServiceType != "chat" && *v.CloudServiceType != "deepl" {
-		fail(w, 400, "invalid_service_type")
-		return
-	}
-	if v.DeepLURL != nil && strings.TrimSpace(*v.DeepLURL) != "" {
-		if _, e := ResolveDeepLEndpoint(*v.DeepLURL, ""); e != nil {
-			fail(w, 400, "invalid_endpoint")
-			return
-		}
-	}
-	if v.DailyRequestLimit != nil && (*v.DailyRequestLimit < 0 || *v.DailyRequestLimit > 100_000_000) {
-		fail(w, 400, "invalid_quota_limit")
-		return
-	}
-	if v.DailyTokenLimit != nil && (*v.DailyTokenLimit < 0 || *v.DailyTokenLimit > 100_000_000_000) {
-		fail(w, 400, "invalid_quota_limit")
 		return
 	}
 	if v.CacheBudgetBytes != nil && (*v.CacheBudgetBytes < 32<<20 || *v.CacheBudgetBytes > 16<<30) {
@@ -611,44 +835,22 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if v.MaxRunningDeployments != nil {
 		a.config.MaxRunningDeployments = *v.MaxRunningDeployments
 	}
-	if v.CloudAPIURL != nil {
-		a.config.CloudAPIURL = strings.TrimSpace(*v.CloudAPIURL)
+	if v.ColdStartFastlane != nil {
+		a.config.ColdStartFastlane = *v.ColdStartFastlane
 	}
-	if v.ClearCloudKey != nil && *v.ClearCloudKey {
-		a.config.CloudAPIKey = ""
-	} else if v.CloudAPIKey != nil && strings.TrimSpace(*v.CloudAPIKey) != "" {
-		a.config.CloudAPIKey = strings.TrimSpace(*v.CloudAPIKey)
-	}
-	if v.CloudModel != nil {
-		a.config.CloudModel = strings.TrimSpace(*v.CloudModel)
-	}
-	if v.CloudServiceType != nil {
-		a.config.CloudServiceType = *v.CloudServiceType
-	}
-	if v.DeepLURL != nil {
-		a.config.DeepLURL = strings.TrimSpace(*v.DeepLURL)
-	}
-	if v.ClearDeepLKey != nil && *v.ClearDeepLKey {
-		a.config.DeepLKey = ""
-	} else if v.DeepLKey != nil && strings.TrimSpace(*v.DeepLKey) != "" {
-		a.config.DeepLKey = strings.TrimSpace(*v.DeepLKey)
-	}
-	if v.DailyRequestLimit != nil {
-		a.config.DailyRequestLimit = *v.DailyRequestLimit
-	}
-	if v.DailyTokenLimit != nil {
-		a.config.DailyTokenLimit = *v.DailyTokenLimit
+	if v.CacheFallbackAny != nil {
+		a.config.CacheFallbackAny = *v.CacheFallbackAny
 	}
 	if v.DefaultTargetLang != nil && strings.TrimSpace(*v.DefaultTargetLang) != "" {
 		a.config.DefaultTargetLang = NormalizeRuleLang(*v.DefaultTargetLang)
+	}
+	if v.ProtectedTerms != nil {
+		a.config.ProtectedTerms = cleanProtectedTerms(*v.ProtectedTerms)
 	}
 	var updatedBudget int64
 	if v.CacheBudgetBytes != nil {
 		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
 		updatedBudget = *v.CacheBudgetBytes
-	}
-	if v.TranslateRouting != nil {
-		a.config.TranslateRouting = *v.TranslateRouting
 	}
 	if v.ScreenshotHotkey != nil {
 		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
@@ -671,6 +873,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if updatedBudget > 0 {
 		if st := a.root().ensureTranslationStore(); st != nil {
 			st.SetBudgetBytes(updatedBudget)
+			a.root().invalidateStoreStatusCache()
 		}
 	}
 	if err := a.save(); err != nil {
@@ -685,29 +888,67 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			desktop.RefreshMenus()
 		}
 	}
+	a.root().notifyEventSubscribers()
 	a.status(w, r)
 }
 func (a *App) events(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	f, ok := w.(http.Flusher)
-	if !ok {
+	if isDesktopInProcessRequest(r) {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
 		return
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		b, _ := json.Marshal(map[string]any{"status": a.stateSnapshot(), "operations": a.operationSnapshot(), "deployments": a.deploymentViews(), "extension_version": a.root().ExtensionBundleVersion(), "extension": a.root().extensionStatusSnapshot()})
-		if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", b); err != nil {
-			return
+	f, ok := w.(http.Flusher)
+	if !ok {
+		fail(w, http.StatusNotImplemented, "streaming_unsupported")
+		return
+	}
+	isAdmin := a.isAdminRequest(r)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sub, unsub := a.subscribeSSE(isAdmin)
+	defer unsub()
+	flushPending := func() bool {
+		statusFrame, liveFrame, ping, closed := sub.drain()
+		if closed {
+			return false
 		}
-		f.Flush()
+		wrote := false
+		if statusFrame != nil {
+			if _, err := w.Write(statusFrame); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if liveFrame != nil {
+			if _, err := w.Write(liveFrame); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if ping && !wrote {
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return false
+			}
+			wrote = true
+		}
+		if wrote {
+			f.Flush()
+		}
+		return true
+	}
+	if !flushPending() {
+		return
+	}
+	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-a.closed:
 			return
-		case <-tick.C:
+		case <-sub.notify:
+			if !flushPending() {
+				return
+			}
 		}
 	}
 }
@@ -729,7 +970,7 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 		models, e := a.catalogModels(ctx, r.URL.Query().Get("repository"), r.URL.Query().Get("refresh") == "1")
 		result <- modelResult{models, e}
 	}()
-	engine, e := a.engineAsset(ctx, backend)
+	engine, resolution, e := a.engineAssetWithResolution(ctx, backend)
 	mr := <-result
 	models, me := mr.models, mr.err
 	errs := map[string]string{}
@@ -739,7 +980,15 @@ func (a *App) assetList(w http.ResponseWriter, r *http.Request) {
 	if me != nil {
 		errs["models"] = me.Error()
 	}
-	writeJSON(w, 200, map[string]any{"engine": engine, "models": models, "errors": errs})
+	writeJSON(w, 200, map[string]any{
+		"engine":            engine,
+		"models":            models,
+		"errors":            errs,
+		"backend_requested": resolution.Requested,
+		"backend_resolved":  resolution.Resolved,
+		"backend_reason":    resolution.Reason,
+		"backend_gpu":       resolution.GPUName,
+	})
 }
 func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 	a.taskStart.Lock()
@@ -750,8 +999,8 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 		Repository string `json:"repository"`
 		Backend    string `json:"backend"`
 	}
-	if decode(r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if v.Kind != "engine" && v.Kind != "model" {
@@ -763,14 +1012,11 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 	if v.Backend != "" {
 		backend = v.Backend
 	}
-	for _, op := range a.operations {
-		if (op.Kind == "install" || op.Kind == "update" || op.Kind == "fallback_cpu") && op.State == "running" {
-			a.mu.Unlock()
-			fail(w, 409, "installation_in_progress")
-			return
-		}
-	}
 	a.mu.Unlock()
+	if conflict, ok := a.exclusiveTaskConflict("install"); ok {
+		failTaskConflict(w, conflict)
+		return
+	}
 	trace := r.Header.Get("traceparent")
 	op := a.operation("install", trace, func(ctx context.Context, id string) error {
 		a.changeOp(id, func(o *Operation) {
@@ -805,26 +1051,23 @@ func (a *App) installAsset(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) managerLogs(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	tok := a.config.Token
-	ck := a.config.CloudAPIKey
-	a.mu.Unlock()
-	logs := ""
-	if f, e := os.Open(filepath.Join(a.dataDir, "manager.log")); e == nil {
-		defer f.Close()
-		info, _ := f.Stat()
-		if info != nil && info.Size() > 64<<10 {
-			_, _ = f.Seek(-(64 << 10), 2)
-		}
-		b := make([]byte, 64<<10)
-		n, _ := f.Read(b)
-		logs = string(b[:n])
-		if tok != "" {
-			logs = strings.ReplaceAll(logs, tok, "[redacted]")
-		}
-		if ck != "" {
-			logs = strings.ReplaceAll(logs, ck, "[redacted]")
+	dataDir := a.dataDir
+	secrets := make([]string, 0, len(a.config.Channels)+len(a.config.ClientTokens)+1)
+	if a.config.Token != "" {
+		secrets = append(secrets, a.config.Token)
+	}
+	for _, ch := range a.config.Channels {
+		if ch.APIKey != "" {
+			secrets = append(secrets, ch.APIKey)
 		}
 	}
+	for _, g := range a.config.ClientTokens {
+		if g.Token != "" {
+			secrets = append(secrets, g.Token)
+		}
+	}
+	a.mu.Unlock()
+	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
 	writeJSON(w, 200, map[string]string{"logs": logs})
 }
 func (a *App) devices(w http.ResponseWriter, r *http.Request) {

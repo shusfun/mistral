@@ -25,7 +25,7 @@ import (
 
 const (
 	ocrReleaseTag            = "ocr-v1.4.4"
-	ocrEstimatedArchiveBytes = 138 * 1024 * 1024 // Rounded up from the 137.1 MiB release archive
+	ocrEstimatedArchiveBytes = 137 * 1024 * 1024 // Rounded to nearest MiB from the 137.06 MiB release archive
 	ocrRequiredDiskBytes     = 640 * 1024 * 1024 // Archive + 358.2 MiB unpacked runtime + headroom
 	ocrIdleTimeout           = 10 * time.Minute
 )
@@ -134,7 +134,11 @@ type OCRSupervisor struct {
 	dir            string
 	proc           *ocrProcess
 	lastUse        time.Time
+	archiveBytes   int64  // Exact release archive size once resolved from metadata
 	customExecPath string // Optional override for offline integration tests
+	diskBytesCache int64
+	diskBytesValid bool
+	lastInstalled  bool
 }
 
 func newOCRSupervisor(a *App) *OCRSupervisor {
@@ -203,6 +207,25 @@ func (o *OCRSupervisor) dirDiskBytes() int64 {
 	return total
 }
 
+func (o *OCRSupervisor) setArchiveBytes(size int64) {
+	if o == nil || size <= 0 {
+		return
+	}
+	o.mu.Lock()
+	o.archiveBytes = size
+	o.mu.Unlock()
+}
+
+func (o *OCRSupervisor) invalidateDiskBytes() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.diskBytesValid = false
+	o.diskBytesCache = 0
+	o.mu.Unlock()
+}
+
 func (o *OCRSupervisor) Status() map[string]any {
 	if o == nil {
 		return map[string]any{"installed": false, "running": false, "state": "not_installed"}
@@ -210,6 +233,14 @@ func (o *OCRSupervisor) Status() map[string]any {
 	o.mu.Lock()
 	_, _, installed := o.findInstalledBinaryLocked()
 	running := o.proc != nil
+	cachedArchiveBytes := o.archiveBytes
+	if installed != o.lastInstalled {
+		o.diskBytesValid = false
+		o.diskBytesCache = 0
+		o.lastInstalled = installed
+	}
+	diskValid := o.diskBytesValid
+	diskBytes := o.diskBytesCache
 	o.mu.Unlock()
 
 	state := "not_installed"
@@ -218,19 +249,33 @@ func (o *OCRSupervisor) Status() map[string]any {
 	} else if installed {
 		state = "installed"
 	}
-	var diskBytes int64
-	if installed {
+	if installed && !diskValid {
 		diskBytes = o.dirDiskBytes()
+		o.mu.Lock()
+		if o.lastInstalled == installed {
+			o.diskBytesCache = diskBytes
+			o.diskBytesValid = true
+		}
+		o.mu.Unlock()
+	} else if !installed {
+		diskBytes = 0
+	}
+	downloadBytes := int64(ocrEstimatedArchiveBytes)
+	estimated := true
+	if cachedArchiveBytes > 0 {
+		downloadBytes = cachedArchiveBytes
+		estimated = false
 	}
 	return map[string]any{
-		"installed":        installed,
-		"running":          running,
-		"state":            state,
-		"download_bytes":   int64(ocrEstimatedArchiveBytes),
-		"disk_bytes":       diskBytes,
-		"engine":           "RapidOCR v1.4.4 + PP-OCRv4 ONNX (CPU)",
-		"license":          "Apache-2.0 (RapidOCR & PP-OCRv4) / MIT (ONNX Runtime) / PSF (Python)",
-		"platform_capture": runtime.GOOS == "windows",
+		"installed":                installed,
+		"running":                  running,
+		"state":                    state,
+		"download_bytes":           downloadBytes,
+		"download_bytes_estimated": estimated,
+		"disk_bytes":               diskBytes,
+		"engine":                   "RapidOCR v1.4.4 + PP-OCRv4 ONNX (CPU)",
+		"license":                  "Apache-2.0 (RapidOCR & PP-OCRv4) / MIT (ONNX Runtime) / PSF (Python)",
+		"platform_capture":         runtime.GOOS == "windows",
 	}
 }
 
@@ -266,6 +311,9 @@ func (o *OCRSupervisor) Delete() error {
 	if err := os.RemoveAll(o.dir); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	o.diskBytesValid = false
+	o.diskBytesCache = 0
+	o.lastInstalled = false
 	return nil
 }
 
@@ -523,6 +571,9 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	if err != nil {
 		return err
 	}
+	if asset.Size > 0 {
+		sup.setArchiveBytes(asset.Size)
+	}
 	root.mu.Lock()
 	mirrors := append([]string(nil), root.config.Mirrors...)
 	root.mu.Unlock()
@@ -592,6 +643,8 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 		return err
 	}
 	_ = os.Remove(destArchive)
+	sup.invalidateDiskBytes()
+	root.invalidateTempStorageCache()
 	slog.Info("ocr.installed", "dir", sup.dir)
 	return nil
 }
@@ -602,22 +655,38 @@ func (a *App) ocrStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) ocrInstall(w http.ResponseWriter, r *http.Request) {
-	root := a.root()
-	root.taskStart.Lock()
-	defer root.taskStart.Unlock()
-	root.mu.Lock()
-	for _, op := range root.operations {
-		if (op.Kind == "ocr_install" || op.Kind == "install" || op.Kind == "update") && op.State == "running" {
-			root.mu.Unlock()
-			fail(w, 409, "installation_in_progress")
+	var req struct {
+		Source string `json:"source"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if status, code := decodeStrict(w, r, 4096, &req); status != 0 {
+			fail(w, status, code)
 			return
 		}
 	}
-	root.mu.Unlock()
+	source := strings.TrimSpace(req.Source)
+	if source != "" && source != "translate" && source != "settings" {
+		fail(w, 400, "invalid_source")
+		return
+	}
+	root := a.root()
+	root.taskStart.Lock()
+	defer root.taskStart.Unlock()
+	if conflict, ok := root.exclusiveTaskConflict("ocr_install"); ok {
+		failTaskConflict(w, conflict)
+		return
+	}
 	trace := r.Header.Get("traceparent")
 	op := root.operation("ocr_install", trace, func(ctx context.Context, id string) error {
+		if source != "" {
+			root.changeOp(id, func(o *Operation) { o.Source = source })
+		}
 		return root.installOCRBundle(ctx, id)
 	})
+	if source != "" {
+		op.Source = source
+		root.changeOp(op.ID, func(o *Operation) { o.Source = source })
+	}
 	writeJSON(w, 202, op)
 }
 
@@ -627,5 +696,7 @@ func (a *App) ocrDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "operation_failed")
 		return
 	}
+	a.root().invalidateTempStorageCache()
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, sup.Status())
 }

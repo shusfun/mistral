@@ -11,19 +11,30 @@ import (
 	"strings"
 )
 
+type OCRLineGeom struct {
+	Box   [4]float64     `json:"box"`
+	Quad  *[4][2]float64 `json:"quad,omitempty"`
+	Angle float64        `json:"angle,omitempty"`
+}
+
 type OCRParagraph struct {
-	Merged string
-	Raw    string
-	Box    *[4]float64
+	Merged   string
+	Raw      string
+	Box      *[4]float64
+	Lines    []OCRLineGeom
+	Verbatim bool
 }
 
 type ocrLineGeom struct {
-	text   string
-	x0, y0 float64
-	x1, y1 float64
-	w, h   float64
-	cx, cy float64
-	hasBox bool
+	text    string
+	x0, y0  float64
+	x1, y1  float64
+	w, h    float64
+	cx, cy  float64
+	hasBox  bool
+	quad    *[4][2]float64
+	angle   float64
+	members []ocrLineGeom
 }
 
 func decodeImageDimensions(imgBytes []byte) (int, int) {
@@ -37,6 +48,23 @@ func decodeImageDimensions(imgBytes []byte) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
+func isFinitePoint(pt [2]float64) bool {
+	return !math.IsNaN(pt[0]) && !math.IsInf(pt[0], 0) && !math.IsNaN(pt[1]) && !math.IsInf(pt[1], 0)
+}
+
+func computeQuadAngle(quad [4][2]float64) float64 {
+	dx := ((quad[1][0] - quad[0][0]) + (quad[2][0] - quad[3][0])) * 0.5
+	dy := ((quad[1][1] - quad[0][1]) + (quad[2][1] - quad[3][1])) * 0.5
+	if dx == 0 && dy == 0 {
+		return 0
+	}
+	angle := math.Atan2(dy, dx)
+	if math.IsNaN(angle) || math.IsInf(angle, 0) || math.Abs(angle) < 1e-4 {
+		return 0
+	}
+	return math.Round(angle*10000) / 10000
+}
+
 func toLineGeom(ln OCRLine) (ocrLineGeom, bool) {
 	txt := strings.TrimSpace(ln.Text)
 	if txt == "" {
@@ -45,9 +73,18 @@ func toLineGeom(ln OCRLine) (ocrLineGeom, bool) {
 	if len(ln.Box) < 2 {
 		return ocrLineGeom{text: txt, hasBox: false}, true
 	}
-	x0, y0 := ln.Box[0][0], ln.Box[0][1]
+	validPts := make([][2]float64, 0, len(ln.Box))
+	for _, pt := range ln.Box {
+		if isFinitePoint(pt) {
+			validPts = append(validPts, pt)
+		}
+	}
+	if len(validPts) < 2 {
+		return ocrLineGeom{text: txt, hasBox: false}, true
+	}
+	x0, y0 := validPts[0][0], validPts[0][1]
 	x1, y1 := x0, y0
-	for _, pt := range ln.Box[1:] {
+	for _, pt := range validPts[1:] {
 		if pt[0] < x0 {
 			x0 = pt[0]
 		}
@@ -63,6 +100,13 @@ func toLineGeom(ln OCRLine) (ocrLineGeom, bool) {
 	}
 	w := math.Max(1, x1-x0)
 	h := math.Max(1, y1-y0)
+	var quad *[4][2]float64
+	var angle float64
+	if len(validPts) == 4 && len(ln.Box) == 4 {
+		q := [4][2]float64{validPts[0], validPts[1], validPts[2], validPts[3]}
+		quad = &q
+		angle = computeQuadAngle(q)
+	}
 	return ocrLineGeom{
 		text:   txt,
 		x0:     x0,
@@ -74,6 +118,8 @@ func toLineGeom(ln OCRLine) (ocrLineGeom, bool) {
 		cx:     (x0 + x1) / 2,
 		cy:     (y0 + y1) / 2,
 		hasBox: true,
+		quad:   quad,
+		angle:  angle,
 	}, true
 }
 
@@ -140,24 +186,37 @@ func mergeSameVisualRow(lines []ocrLineGeom) []ocrLineGeom {
 	for _, row := range rows {
 		sort.SliceStable(row, func(i, j int) bool { return row[i].x0 < row[j].x0 })
 		acc := row[0]
-		for _, nxt := range row[1:] {
-			acc.text = MergeTwoLines(acc.text, nxt.text)
-			if nxt.x0 < acc.x0 {
-				acc.x0 = nxt.x0
+		if len(row) > 1 {
+			members := make([]ocrLineGeom, 0, len(row))
+			for _, item := range row {
+				if len(item.members) > 0 {
+					members = append(members, item.members...)
+				} else {
+					members = append(members, item)
+				}
 			}
-			if nxt.y0 < acc.y0 {
-				acc.y0 = nxt.y0
+			for _, nxt := range row[1:] {
+				acc.text = MergeTwoLines(acc.text, nxt.text)
+				if nxt.x0 < acc.x0 {
+					acc.x0 = nxt.x0
+				}
+				if nxt.y0 < acc.y0 {
+					acc.y0 = nxt.y0
+				}
+				if nxt.x1 > acc.x1 {
+					acc.x1 = nxt.x1
+				}
+				if nxt.y1 > acc.y1 {
+					acc.y1 = nxt.y1
+				}
+				acc.w = math.Max(1, acc.x1-acc.x0)
+				acc.h = math.Max(1, acc.y1-acc.y0)
+				acc.cx = (acc.x0 + acc.x1) / 2
+				acc.cy = (acc.y0 + acc.y1) / 2
 			}
-			if nxt.x1 > acc.x1 {
-				acc.x1 = nxt.x1
-			}
-			if nxt.y1 > acc.y1 {
-				acc.y1 = nxt.y1
-			}
-			acc.w = math.Max(1, acc.x1-acc.x0)
-			acc.h = math.Max(1, acc.y1-acc.y0)
-			acc.cx = (acc.x0 + acc.x1) / 2
-			acc.cy = (acc.y0 + acc.y1) / 2
+			acc.quad = nil
+			acc.angle = 0
+			acc.members = members
 		}
 		merged = append(merged, acc)
 	}
@@ -222,6 +281,61 @@ func splitBandIntoColumns(band []ocrLineGeom, medH float64) [][]ocrLineGeom {
 	return nonEmpty
 }
 
+func clampNorm(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return math.Round(v*10000) / 10000
+}
+
+func normalizeParagraphLines(group []ocrLineGeom, canvasW, canvasH float64) []OCRLineGeom {
+	if len(group) == 0 || canvasW <= 0 || canvasH <= 0 {
+		return nil
+	}
+	var out []OCRLineGeom
+	appendOne := func(g ocrLineGeom) {
+		if !g.hasBox {
+			return
+		}
+		item := OCRLineGeom{
+			Box: [4]float64{
+				clampNorm(g.x0 / canvasW),
+				clampNorm(g.y0 / canvasH),
+				clampNorm(g.x1 / canvasW),
+				clampNorm(g.y1 / canvasH),
+			},
+			Angle: g.angle,
+		}
+		if g.quad != nil {
+			q := [4][2]float64{}
+			for i, pt := range g.quad {
+				q[i] = [2]float64{
+					clampNorm(pt[0] / canvasW),
+					clampNorm(pt[1] / canvasH),
+				}
+			}
+			item.Quad = &q
+		}
+		out = append(out, item)
+	}
+	for _, g := range group {
+		if len(g.members) > 0 {
+			for _, m := range g.members {
+				appendOne(m)
+			}
+		} else {
+			appendOne(g)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func normalizeUnionBox(group []ocrLineGeom, canvasW, canvasH float64) *[4]float64 {
 	if len(group) == 0 || canvasW <= 0 || canvasH <= 0 {
 		return nil
@@ -253,20 +367,11 @@ func normalizeUnionBox(group []ocrLineGeom, canvasW, canvasH float64) *[4]float6
 	if !hasAny {
 		return nil
 	}
-	clamp := func(v float64) float64 {
-		if v < 0 {
-			return 0
-		}
-		if v > 1 {
-			return 1
-		}
-		return math.Round(v*10000) / 10000
-	}
 	box := [4]float64{
-		clamp(x0 / canvasW),
-		clamp(y0 / canvasH),
-		clamp(x1 / canvasW),
-		clamp(y1 / canvasH),
+		clampNorm(x0 / canvasW),
+		clampNorm(y0 / canvasH),
+		clampNorm(x1 / canvasW),
+		clampNorm(y1 / canvasH),
 	}
 	return &box
 }
@@ -305,12 +410,39 @@ func segmentColumnBlocks(colLines []ocrLineGeom) [][]ocrLineGeom {
 		baseGap = medianFloat(intraGaps)
 	}
 
+	_, matchersErr := ensureRebuildMatchers()
+	type fenceState struct {
+		char   rune
+		length int
+	}
+	var fence *fenceState
+	if matchersErr == nil {
+		if open, ok := parseFenceMarkerGo(rows[0].text); ok {
+			fence = &fenceState{char: open.char, length: open.length}
+		}
+	}
+
 	var blocks [][]ocrLineGeom
 	cur := []ocrLineGeom{rows[0]}
 
 	for i := 1; i < len(rows); i++ {
 		prev := rows[i-1]
 		nxt := rows[i]
+		if fence != nil {
+			cur = append(cur, nxt)
+			if isClosingFenceGo(nxt.text, fence.char, fence.length) {
+				fence = nil
+			}
+			continue
+		}
+		if matchersErr == nil {
+			if open, ok := parseFenceMarkerGo(nxt.text); ok {
+				blocks = append(blocks, cur)
+				cur = []ocrLineGeom{nxt}
+				fence = &fenceState{char: open.char, length: open.length}
+				continue
+			}
+		}
 		gap := nxt.y0 - prev.y1
 
 		gapJump := gap > math.Max(0.75*medH, baseGap*1.85+0.15*medH)
@@ -365,7 +497,7 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 		out := make([]OCRParagraph, len(rebuilt))
 		mergedParts := make([]string, len(rebuilt))
 		for i, rp := range rebuilt {
-			out[i] = OCRParagraph{Merged: rp.Merged, Raw: rp.Raw}
+			out[i] = OCRParagraph{Merged: rp.Merged, Raw: rp.Raw, Verbatim: rp.Verbatim}
 			mergedParts[i] = rp.Merged
 		}
 		sep := "\n\n"
@@ -420,11 +552,15 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 	// Partition into spanning banners and multi-column bands
 	var orderedColumns [][]ocrLineGeom
 	var currentBand []ocrLineGeom
+	hasMultiColumn := false
 	flushBand := func() {
 		if len(currentBand) == 0 {
 			return
 		}
 		cols := splitBandIntoColumns(currentBand, medH)
+		if len(cols) > 1 {
+			hasMultiColumn = true
+		}
 		orderedColumns = append(orderedColumns, cols...)
 		currentBand = nil
 	}
@@ -438,6 +574,9 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 		}
 	}
 	flushBand()
+	if !hasMultiColumn {
+		orderedColumns = [][]ocrLineGeom{geoms}
+	}
 
 	var out []OCRParagraph
 	var rawAllLines []string
@@ -446,14 +585,29 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 	for _, col := range orderedColumns {
 		if preserveLineBreaks {
 			rows := mergeSameVisualRow(col)
-			for _, r := range rows {
+			rowLines := make([]string, len(rows))
+			for i, r := range rows {
+				rowLines[i] = r.text
 				rawAllLines = append(rawAllLines, r.text)
-				mergedAll = append(mergedAll, r.text)
+			}
+			subRebuilt := RebuildParagraphs(strings.Join(rowLines, "\n"), true)
+			lineCursor := 0
+			for _, sp := range subRebuilt {
+				cnt := strings.Count(sp.Raw, "\n") + 1
+				end := lineCursor + cnt
+				if end > len(rows) {
+					end = len(rows)
+				}
+				subSlice := rows[lineCursor:end]
+				lineCursor = end
 				out = append(out, OCRParagraph{
-					Merged: r.text,
-					Raw:    r.text,
-					Box:    normalizeUnionBox([]ocrLineGeom{r}, canvasW, canvasH),
+					Merged:   sp.Merged,
+					Raw:      sp.Raw,
+					Box:      normalizeUnionBox(subSlice, canvasW, canvasH),
+					Lines:    normalizeParagraphLines(subSlice, canvasW, canvasH),
+					Verbatim: sp.Verbatim,
 				})
+				mergedAll = append(mergedAll, sp.Merged)
 			}
 			continue
 		}
@@ -469,9 +623,11 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 			subRebuilt := RebuildParagraphs(blkRaw, false)
 			if len(subRebuilt) == 1 {
 				out = append(out, OCRParagraph{
-					Merged: subRebuilt[0].Merged,
-					Raw:    subRebuilt[0].Raw,
-					Box:    normalizeUnionBox(blk, canvasW, canvasH),
+					Merged:   subRebuilt[0].Merged,
+					Raw:      subRebuilt[0].Raw,
+					Box:      normalizeUnionBox(blk, canvasW, canvasH),
+					Lines:    normalizeParagraphLines(blk, canvasW, canvasH),
+					Verbatim: subRebuilt[0].Verbatim,
 				})
 				mergedAll = append(mergedAll, subRebuilt[0].Merged)
 				continue
@@ -487,9 +643,11 @@ func SegmentOCRLines(lines []OCRLine, imgWidth, imgHeight int, preserveLineBreak
 				subSlice := blk[lineCursor:end]
 				lineCursor = end
 				out = append(out, OCRParagraph{
-					Merged: sp.Merged,
-					Raw:    sp.Raw,
-					Box:    normalizeUnionBox(subSlice, canvasW, canvasH),
+					Merged:   sp.Merged,
+					Raw:      sp.Raw,
+					Box:      normalizeUnionBox(subSlice, canvasW, canvasH),
+					Lines:    normalizeParagraphLines(subSlice, canvasW, canvasH),
+					Verbatim: sp.Verbatim,
 				})
 				mergedAll = append(mergedAll, sp.Merged)
 			}

@@ -6,22 +6,57 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shusfun/mistral/internal/store"
 )
 
+const (
+	maxTranslationSegments     = 256
+	maxTranslationSegmentChars = 8000
+	maxTranslationTotalChars   = 64000
+)
+
+func isLocalRouteEnabled(cfg Config) bool {
+	for _, id := range cfg.RouteOrder {
+		if strings.TrimSpace(id) == "local" {
+			return true
+		}
+	}
+	return false
+}
+
+func routeRetryAfterSeconds(root *App, routeID string, err error) int {
+	if d := routeErrorRetryAfter(err); d > 0 {
+		return int(math.Ceil(d.Seconds()))
+	}
+	if routeID != "" {
+		br := root.ensureBreakers()
+		h := br.snapshot(routeID, true)
+		if h.State == "cooldown" && h.Until != nil {
+			if rem := h.Until.Sub(br.nowTime()); rem > 0 {
+				return int(math.Ceil(rem.Seconds()))
+			}
+		}
+	}
+	return 0
+}
+
 type TranslateSegmentResult struct {
-	Source      string      `json:"source"`
-	RawSource   string      `json:"raw_source,omitempty"`
-	Box         *[4]float64 `json:"box,omitempty"`
-	Translation string      `json:"translation,omitempty"`
-	Channel     string      `json:"channel,omitempty"`
-	Error       string      `json:"error,omitempty"`
+	Source      string        `json:"source"`
+	RawSource   string        `json:"raw_source,omitempty"`
+	Box         *[4]float64   `json:"box,omitempty"`
+	Lines       []OCRLineGeom `json:"lines,omitempty"`
+	Translation string        `json:"translation,omitempty"`
+	Channel     string        `json:"channel,omitempty"`
+	SourceKind  string        `json:"source_kind,omitempty"`
+	Error       string        `json:"error,omitempty"`
 }
 
 type TranslateRequest struct {
@@ -44,18 +79,8 @@ type TranslateResponse struct {
 	OCRMs                     int64                    `json:"ocr_ms,omitempty"`
 	FallbackReason            string                   `json:"fallback_reason,omitempty"`
 	ModelUsed                 string                   `json:"model_used,omitempty"`
+	DetectedSourceLang        string                   `json:"detected_source_lang,omitempty"`
 	CloudConfirmationRequired bool                     `json:"cloud_confirmation_required,omitempty"`
-}
-
-func splitDesktopParagraphs(text string) []string {
-	rebuilt := RebuildParagraphs(text, false)
-	out := make([]string, 0, len(rebuilt))
-	for _, p := range rebuilt {
-		if p.Merged != "" {
-			out = append(out, p.Merged)
-		}
-	}
-	return out
 }
 
 func extractChatCompletionText(body []byte) (string, error) {
@@ -91,60 +116,79 @@ func extractChatCompletionText(body []byte) (string, error) {
 }
 
 func (a *App) callChatModelSingle(ctx context.Context, endpoint, bearer, modelID, promptModel, source, targetLang, trace string) (string, error) {
-	prompt, err := BuildTranslationPrompt(promptModel, []string{source}, targetLang)
-	if err != nil {
-		return "", err
-	}
-	reqPayload := map[string]any{
-		"model": modelID,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
-		"temperature": 0.1,
-		"stream":      false,
-	}
-	encoded, err := json.Marshal(reqPayload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	if trace != "" {
-		req.Header.Set("traceparent", trace)
-	}
-	client := &http.Client{Timeout: 90 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", errors.New("engine_connection_failed")
-	}
-	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", errors.New("invalid_response")
-	}
-	if resp.StatusCode != 200 {
-		if bearer == "" && resp.StatusCode >= http.StatusInternalServerError {
-			return "", errors.New("engine_inference_failed")
+	doAttempt := func(strict bool) (string, error) {
+		prompt, err := BuildTranslationPromptWithOptions(promptModel, []string{source}, targetLang, PromptOptions{StrictRetry: strict})
+		if err != nil {
+			return "", err
 		}
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return "", errors.New("cloud_key_required")
+		messages := make([]map[string]string, 0, 2)
+		if strings.TrimSpace(prompt.System) != "" {
+			messages = append(messages, map[string]string{"role": "system", "content": prompt.System})
 		}
-		return "", errors.New("operation_failed")
+		messages = append(messages, map[string]string{"role": "user", "content": prompt.User})
+		reqPayload := map[string]any{
+			"model":       modelID,
+			"messages":    messages,
+			"temperature": 0.1,
+			"stream":      false,
+		}
+		encoded, err := json.Marshal(reqPayload)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(encoded))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if trace != "" {
+			req.Header.Set("traceparent", trace)
+		}
+		client := newUpstreamHTTPClient(90 * time.Second)
+		resp, err := client.Do(req)
+		if err != nil {
+			if bearer == "" && !isTimeoutError(err) {
+				return "", errors.New("engine_connection_failed")
+			}
+			return "", classifyUpstreamTransportError(ctx, err)
+		}
+		defer resp.Body.Close()
+		respBytes, err := readUpstreamBody(resp.Body)
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode != 200 {
+			if bearer == "" && resp.StatusCode >= http.StatusInternalServerError {
+				return "", errors.New("engine_inference_failed")
+			}
+			if resp.StatusCode == 401 || resp.StatusCode == 403 {
+				return "", errors.New("cloud_key_required")
+			}
+			return "", errors.New("operation_failed")
+		}
+		translated, err := extractChatCompletionText(respBytes)
+		if err != nil {
+			return "", err
+		}
+		if looksLikeNonTranslationWithTerms(source, translated, targetLang, a.customProtectedTerms()) {
+			if bearer == "" {
+				return "", errLocalNonTranslation
+			}
+			return "", errors.New(errCodeCloudNonTranslation)
+		}
+		if !validTranslatedSegmentPlaceholders(source, translated) {
+			return "", errors.New("invalid_response")
+		}
+		return translated, nil
 	}
-	translated, err := extractChatCompletionText(respBytes)
-	if err != nil {
-		return "", err
+	translated, err := doAttempt(false)
+	if err != nil && !SingleTextModel(promptModel) && ctx.Err() == nil && (err.Error() == errCodeCloudNonTranslation || errors.Is(err, errLocalNonTranslation)) {
+		translated, err = doAttempt(true)
 	}
-	if !ValidTranslatedSegment(source, translated) {
-		return "", errors.New("invalid_response")
-	}
-	return translated, nil
+	return translated, err
 }
 
 func (a *App) reserveTranslationEngine(readyOnly bool) (*engineProcess, error) {
@@ -182,7 +226,7 @@ func (a *App) translateLocalSegment(ctx context.Context, process *engineProcess,
 	modelName := a.config.Model
 	a.state.Requests++
 	a.mu.Unlock()
-	translation, err := a.root().callChatModelSingle(ctx, process.target+"/v1/chat/completions", "", process.modelID, modelName, source, targetLang, trace)
+	translation, err := a.root().translateChatWithSplit(ctx, "local", process.target+"/v1/chat/completions", "", process.modelID, modelName, source, targetLang, trace)
 	return translation, modelName, err
 }
 
@@ -210,9 +254,8 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	logStage("translate.start", "started", -1)
 	var req TranslateRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<20))
-	if err := dec.Decode(&req); err != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeCompat(w, r, 24<<20, &req); status != 0 {
+		fail(w, status, code)
 		return
 	}
 
@@ -220,28 +263,37 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	cfg := root.config
 	root.mu.Unlock()
 
+	explicitModel := strings.TrimSpace(req.Model)
+	if explicitModel != "" {
+		if _, err := root.resolveDeployment(explicitModel); err != nil {
+			fail(w, 404, "deployment_unknown")
+			return
+		}
+	}
+
 	routing := strings.TrimSpace(req.Routing)
-	if routing == "" {
-		routing = cfg.TranslateRouting
-	}
-	if routing == "" {
-		routing = "local-first"
-	}
-	if routing != "local-first" && routing != "local-only" && routing != "cloud-only" {
+	if routing != "" && routing != "local-first" && routing != "local-only" && routing != "cloud-only" && routing != "auto" {
 		fail(w, 400, "invalid_routing")
 		return
 	}
-	if req.ReadyOnly {
-		if routing == "cloud-only" {
-			logStage("model.ready_only", "skipped", -1)
-			fail(w, 409, "translation_model_not_ready")
-			return
-		}
+	explicitLocalOnly := routing == "local-only"
+	if explicitLocalOnly && !isLocalRouteEnabled(cfg) {
+		fail(w, 503, "local_route_disabled")
+		return
+	}
+	if req.ReadyOnly && routing != "cloud-only" {
 		routing = "local-only"
+	}
+	scopes, routes, planTarget := root.resolveRoutePlan(routing, req.Model)
+	cloudConfigured := false
+	for _, rt := range routes {
+		if rt.kind != "local" {
+			cloudConfigured = true
+			break
+		}
 	}
 	imageInput := strings.TrimSpace(req.ImageBase64) != ""
 	imageDerived := imageInput || req.OCRDerived
-	cloudConfigured := isCloudConfigured(cfg)
 	canSendCloud := func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
@@ -254,8 +306,8 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			_ = root.save()
 		}
 	}()
-	translateCloud := func(source, targetLang string) (string, error) {
-		if imageDerived && cloudConfigured && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
+	translateCloudRoute := func(rt routeEntry, source, targetLang string, matchedGlossary []store.GlossaryEntry, segStat *segmentStatTracker) (string, string, error) {
+		if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
 			root.mu.Lock()
 			if !root.config.CloudImageConfirmed {
 				root.config.CloudImageConfirmed = true
@@ -266,13 +318,53 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 				logStage("ocr.privacy_confirmation", "accepted", -1)
 			}
 		}
-		return root.translateViaCloud(r.Context(), cfg, source, targetLang, trace)
+		br := root.ensureBreakers()
+		ok, isProbe := br.allow(rt.id)
+		if !ok {
+			return "", "", errors.New("route_unavailable")
+		}
+		chLim := root.ensureChannelLimiter(rt.id)
+		chSem := chLim.sem
+		waiter := chSem.reserve(0)
+		if err := chSem.wait(r.Context(), waiter); err != nil {
+			if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			return "", "", errors.New("cancelled")
+		}
+		defer chSem.release()
+		tr, _, detectedLang, callsMade, err := root.translateViaChannelWithGlossaryCalls(r.Context(), rt.channel, "", source, targetLang, trace, matchedGlossary)
+		if segStat != nil && callsMade > 0 {
+			segStat.req(rt.id, rt.model, callsMade)
+		}
+		if err != nil {
+			if isPermanentRouteError(err) {
+				br.recordPermanentDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey))
+			} else if isTransientRouteError(err) {
+				br.recordTransientDetail(rt.id, err.Error(), routeErrorDetail(err, rt.channel.APIKey), routeErrorRetryAfter(err))
+				if isAdaptiveBackoffError(err) && chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+					root.notifyEventSubscribers()
+				}
+			} else if isProbe {
+				br.releaseProbe(rt.id)
+			}
+			return "", "", err
+		}
+		br.recordSuccess(rt.id)
+		if chLim.recordSuccess() {
+			root.notifyEventSubscribers()
+		}
+		return tr, detectedLang, nil
 	}
 
 	srcLang := NormalizeRuleLang(req.SourceLang)
 	tgtLang := NormalizeRuleLang(req.TargetLang)
 	if tgtLang == "auto" || tgtLang == "*" {
-		tgtLang = "zh-CN"
+		if strings.TrimSpace(cfg.DefaultTargetLang) != "" {
+			tgtLang = NormalizeRuleLang(cfg.DefaultTargetLang)
+		} else {
+			tgtLang = "zh-CN"
+		}
 	}
 	var target *App
 	var process *engineProcess
@@ -308,15 +400,6 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			startDone = make(chan error, 1)
 			go func() { startDone <- target.ensureEngine(startCtx, trace) }()
 		}
-	}
-	if req.ReadyOnly {
-		prepareLocal()
-		if localErr != nil {
-			logStage("model.ready_only", "skipped", -1)
-			fail(w, 409, "translation_model_not_ready")
-			return
-		}
-		logStage("model.ready_only", "hit", -1)
 	}
 	firstInference := true
 	translateLocal := func(source string, index int) (string, string, error) {
@@ -365,7 +448,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		imgW, imgH := decodeImageDimensions(imgBytes)
-		if !req.ReadyOnly && routing != "cloud-only" && imgW > 0 && imgH > 0 {
+		if !req.ReadyOnly && root.shouldWarmLocal(routing, planTarget) && imgW > 0 && imgH > 0 {
 			prepareLocal()
 			if startDone != nil {
 				logStage("model.ocr_overlap", "started", -1)
@@ -394,19 +477,21 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(builtParagraphs) == 0 && inputText != "" {
-		norm := strings.ReplaceAll(strings.ReplaceAll(inputText, "\r\n", "\n"), "\r", "\n")
+		norm := strings.ReplaceAll(strings.ReplaceAll(req.Text, "\r\n", "\n"), "\r", "\n")
 		for _, ln := range strings.Split(norm, "\n") {
 			if strings.TrimSpace(ln) != "" {
 				rawLineCount++
 			}
 		}
-		rebuilt := RebuildParagraphs(inputText, req.PreserveLines)
+		// Pass req.Text (not TrimSpace'd inputText) so leading indentation on an opening fence line is preserved verbatim.
+		rebuilt := RebuildParagraphs(req.Text, req.PreserveLines)
 		builtParagraphs = make([]OCRParagraph, 0, len(rebuilt))
 		for _, rp := range rebuilt {
 			if rp.Merged != "" {
 				builtParagraphs = append(builtParagraphs, OCRParagraph{
-					Merged: rp.Merged,
-					Raw:    rp.Raw,
+					Merged:   rp.Merged,
+					Raw:      rp.Raw,
+					Verbatim: rp.Verbatim,
 				})
 			}
 		}
@@ -438,38 +523,86 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if len(builtParagraphs) > 128 {
-		logStage("translate.end", "input_limit", -1)
-		fail(w, 400, "translation_input_limit")
-		return
-	}
+	// Verbatim fenced code blocks are never routed, billed, or cached, so exclude them from translation limits.
+	translatableCount := 0
 	totalRunes := 0
 	for _, bp := range builtParagraphs {
-		segRunes := len([]rune(bp.Merged))
-		if segRunes > 8000 {
+		if bp.Verbatim {
+			continue
+		}
+		translatableCount++
+		segRunes := utf8.RuneCountInString(bp.Merged)
+		if segRunes > maxTranslationSegmentChars {
 			logStage("translate.end", "input_limit", -1)
-			fail(w, 400, "translation_input_limit")
+			fail(w, 400, "translation_segment_too_long")
 			return
 		}
 		totalRunes += segRunes
 	}
-	if totalRunes > 32000 {
+	if translatableCount > maxTranslationSegments {
 		logStage("translate.end", "input_limit", -1)
-		fail(w, 400, "translation_input_limit")
+		fail(w, 400, "translation_too_many_segments")
+		return
+	}
+	if totalRunes > maxTranslationTotalChars {
+		logStage("translate.end", "input_limit", -1)
+		fail(w, 400, "translation_total_too_long")
 		return
 	}
 
+	// Validate ready_only strictly after input validation (item 9).
+	if req.ReadyOnly {
+		if strings.TrimSpace(req.Routing) == "cloud-only" {
+			logStage("model.ready_only", "skipped", -1)
+			fail(w, 409, "translation_model_not_ready")
+			return
+		}
+		prepareLocal()
+		if localErr != nil {
+			logStage("model.ready_only", "skipped", -1)
+			fail(w, 409, "translation_model_not_ready")
+			return
+		}
+		logStage("model.ready_only", "hit", -1)
+	}
+
 	st := root.ensureTranslationStore()
-	prefScope, fallScope, localSc, cloudSc, _ := root.resolveScopes(routing, req.Model)
 	lookupOpts := store.LookupOptions{
-		PreferredScope: prefScope,
-		FallbackScope:  fallScope,
+		Scopes:         scopes,
+		FallbackAny:    cfg.CacheFallbackAny,
 		DictionaryOnly: req.ReadyOnly,
+		MinCacheTier:   root.minCacheTierForRouting(routing),
 	}
 	results := make([]TranslateSegmentResult, len(builtParagraphs))
 	var fallbackReason string
 	var modelUsed string
+	var detectedSourceLang string
+	var firstFailChannel, firstFailRouteID string
+	var firstFailErrObj error
 
+	type pendingItem struct {
+		idx             int
+		seg             string
+		rawSrc          string
+		item            OCRParagraph
+		matchedGlossary []store.GlossaryEntry
+		segSuffix       string
+		segStat         *segmentStatTracker
+		prefilledTr     string
+		prefilledOK     bool
+		prefilledErr    error
+	}
+	var pending []pendingItem
+
+	type nonVerbatimItem struct {
+		idx     int
+		seg     string
+		rawSrc  string
+		item    OCRParagraph
+		meta    segmentMeta
+		segStat *segmentStatTracker
+	}
+	nonVerbatim := make([]nonVerbatimItem, 0, len(builtParagraphs))
 	for i, item := range builtParagraphs {
 		seg := item.Merged
 		rawSrc := item.Raw
@@ -480,91 +613,344 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			logStage("translate.end", "cancelled", i)
 			return
 		}
-		logStage("dictionary.lookup", "started", i)
-		if st != nil {
-			if lk, lkErr := st.LookupBatch(r.Context(), []store.LookupItem{{
-				Source:     seg,
+		if item.Verbatim {
+			root.recordStatVerbatim(r, seg)
+			logStage("segment.end", "verbatim", i)
+			results[i] = TranslateSegmentResult{
+				Source:      seg,
+				RawSource:   rawSrc,
+				Box:         item.Box,
+				Lines:       item.Lines,
+				Translation: seg,
+				Channel:     "verbatim",
+				SourceKind:  "verbatim",
+			}
+			continue
+		}
+		meta := root.computeSegmentMeta(tgtLang, seg, nil, false)
+		nonVerbatim = append(nonVerbatim, nonVerbatimItem{
+			idx:    i,
+			seg:    seg,
+			rawSrc: rawSrc,
+			item:   item,
+			meta:   meta,
+		})
+	}
+
+	var lookupRes store.LookupResult
+	var lookupOK bool
+	if st != nil && len(nonVerbatim) > 0 {
+		lookupItems := make([]store.LookupItem, len(nonVerbatim))
+		itemScopes := make([][]string, len(nonVerbatim))
+		hasCustomScopes := false
+		for k, nv := range nonVerbatim {
+			lookupItems[k] = store.LookupItem{
+				Source:     nv.seg,
 				SourceLang: srcLang,
 				TargetLang: tgtLang,
 				Domain:     "*",
-			}}, lookupOpts); lkErr == nil && lk.Hits > 0 && lk.Translations[0] != nil {
-				ch := "cache"
-				switch {
-				case lk.Sources[0] == "user":
-					ch = "revision"
-				case strings.HasPrefix(lk.Sources[0], "pack:"):
-					ch = "dictionary"
+			}
+			if nv.meta.glossaryDigest != "" {
+				itemScopes[k] = itemScopesWithGlossarySuffix(scopes, nv.meta.glossaryDigest)
+				hasCustomScopes = true
+			}
+		}
+		batchOpts := lookupOpts
+		if hasCustomScopes {
+			batchOpts.ItemScopes = itemScopes
+		}
+		if lk, lkErr := st.LookupBatch(r.Context(), lookupItems, batchOpts); lkErr == nil {
+			lookupRes = lk
+			lookupOK = true
+		}
+	}
+
+	for k, nv := range nonVerbatim {
+		logStage("dictionary.lookup", "started", nv.idx)
+		if lookupOK && k < len(lookupRes.Translations) && lookupRes.Translations[k] != nil {
+			src := ""
+			if k < len(lookupRes.Sources) {
+				src = lookupRes.Sources[k]
+			}
+			ch := "cache"
+			switch {
+			case src == "user":
+				ch = "revision"
+			case strings.HasPrefix(src, "pack:"):
+				ch = "dictionary"
+			}
+			logStage("dictionary.lookup", ch, nv.idx)
+			root.recordStatLookupHit(r, nv.seg, src)
+			results[nv.idx] = TranslateSegmentResult{
+				Source:      nv.seg,
+				RawSource:   nv.rawSrc,
+				Box:         nv.item.Box,
+				Lines:       nv.item.Lines,
+				Translation: *lookupRes.Translations[k],
+				Channel:     ch,
+			}
+			continue
+		}
+		pending = append(pending, pendingItem{
+			idx:             nv.idx,
+			seg:             nv.seg,
+			rawSrc:          nv.rawSrc,
+			item:            nv.item,
+			matchedGlossary: nv.meta.glossaryMatches,
+			segSuffix:       nv.meta.glossaryDigest,
+			segStat:         root.newSegmentStat(r, nv.seg, 1),
+		})
+	}
+
+	// Pre-translate multi-segment batches on the first currently available route when it is a batchable cloud LLM channel.
+	brAll := root.ensureBreakers()
+	batchRouteIdx := -1
+	for rIdx, rt := range routes {
+		if brAll.isRouteAvailableNow(rt.id) {
+			batchRouteIdx = rIdx
+			break
+		}
+	}
+	if batchRouteIdx >= 0 && canBatchCloudRoute(routes[batchRouteIdx]) && canSendCloud() && len(pending) > 1 {
+		rt := routes[batchRouteIdx]
+		// Deduplicate identical source+glossary pairs so sync multi-segment batching translates each unique line once.
+		type syncGroup struct {
+			leaderPendingIdx int
+			memberIdxs       []int
+		}
+		groups := make([]syncGroup, 0, len(pending))
+		groupByKey := make(map[string]int, len(pending))
+		for k, p := range pending {
+			gKey := p.seg + "\x00" + p.segSuffix
+			if gi, exists := groupByKey[gKey]; exists {
+				groups[gi].memberIdxs = append(groups[gi].memberIdxs, k)
+			} else {
+				groupByKey[gKey] = len(groups)
+				groups = append(groups, syncGroup{leaderPendingIdx: k, memberIdxs: []int{k}})
+			}
+		}
+		planItems := make([]batchPlanItem, len(groups))
+		for gi, g := range groups {
+			planItems[gi] = batchPlanItem{Priority: 0, Runes: utf8.RuneCountInString(pending[g.leaderPendingIdx].seg)}
+		}
+		for _, pb := range planCloudBatches(planItems) {
+			if len(pb) < 2 {
+				continue
+			}
+			if imageDerived && req.ConfirmCloudImage && !req.ReadyOnly && !confirmCloudSave {
+				root.mu.Lock()
+				if !root.config.CloudImageConfirmed {
+					root.config.CloudImageConfirmed = true
+					confirmCloudSave = true
 				}
-				logStage("dictionary.lookup", ch, i)
-				results[i] = TranslateSegmentResult{
-					Source:      seg,
-					RawSource:   rawSrc,
-					Box:         item.Box,
-					Translation: *lk.Translations[0],
-					Channel:     ch,
+				root.mu.Unlock()
+				if confirmCloudSave {
+					logStage("ocr.privacy_confirmation", "accepted", -1)
+				}
+			}
+			br := root.ensureBreakers()
+			ok, isProbe := br.allowOrWaitProbe(r.Context(), rt.id)
+			if !ok {
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledErr = errors.New("route_unavailable")
+					}
 				}
 				continue
 			}
+			chLim := root.ensureChannelLimiter(rt.id)
+			waiter := chLim.sem.reserve(0)
+			if err := chLim.sem.wait(r.Context(), waiter); err != nil {
+				if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledErr = errors.New("cancelled")
+					}
+				}
+				continue
+			}
+			sources := make([]string, len(pb))
+			glossaryLists := make([][]store.GlossaryEntry, len(pb))
+			for j, gi := range pb {
+				pk := groups[gi].leaderPendingIdx
+				sources[j] = pending[pk].seg
+				glossaryLists[j] = pending[pk].matchedGlossary
+			}
+			bRes := root.translateCloudBatchOpts(r.Context(), rt.channel, "", sources, tgtLang, trace, glossaryLists, true, true)
+			pending[groups[pb[0]].leaderPendingIdx].segStat.req(rt.id, rt.model, bRes.calls)
+			if bRes.err != nil {
+				if isPermanentRouteError(bRes.err) {
+					br.recordPermanentDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey))
+				} else if isTransientRouteError(bRes.err) {
+					br.recordTransientDetail(rt.id, bRes.err.Error(), routeErrorDetail(bRes.err, rt.channel.APIKey), routeErrorRetryAfter(bRes.err))
+					if isAdaptiveBackoffError(bRes.err) && chLim.recordBackoff(br.cooldownUntil(rt.id)) {
+						root.notifyEventSubscribers()
+					}
+				} else if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				chLim.sem.release()
+				for _, gi := range pb {
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].segStat.fail(rt.id, rt.model, bRes.err)
+						pending[k].prefilledErr = bRes.err
+					}
+				}
+				continue
+			}
+			if bRes.parsed.wholeFailed {
+				if isProbe {
+					br.releaseProbe(rt.id)
+				}
+				chLim.sem.release()
+				continue
+			}
+			validCount := 0
+			for j, gi := range pb {
+				if bRes.parsed.valid[j] {
+					validCount++
+					for _, k := range groups[gi].memberIdxs {
+						pending[k].prefilledTr = bRes.parsed.translations[j]
+						pending[k].prefilledOK = true
+					}
+				}
+			}
+			br.recordSuccess(rt.id)
+			if chLim.recordSuccessWeight(validCount) {
+				root.notifyEventSubscribers()
+			}
+			chLim.sem.release()
+		}
+	}
+
+	for _, p := range pending {
+		i := p.idx
+		seg := p.seg
+		rawSrc := p.rawSrc
+		item := p.item
+		matchedGlossary := p.matchedGlossary
+		segSuffix := p.segSuffix
+		segStat := p.segStat
+		if r.Context().Err() != nil {
+			logStage("translate.end", "cancelled", i)
+			return
 		}
 		logStage("model.request", routing, i)
 
-		switch routing {
-		case "local-only":
-			tr, mUsed, err := translateLocal(seg, i)
-			if err != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
-			} else {
-				modelUsed = mUsed
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
-				if st != nil && localSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
-				}
+		var firstFail string
+		var bestErr error
+		var bestCh, bestRouteID string
+		var gotTr, gotCh, gotModel, gotScope, gotDetectedLang string
+		needCloudConfirm := false
+		recordCandidate := func(ch, routeID string, err error) {
+			if err == nil {
+				return
 			}
-		case "cloud-only":
-			if cloudConfigured && !canSendCloud() {
+			if routeErrorPriority(err) > routeErrorPriority(bestErr) {
+				bestErr = err
+				bestCh = ch
+				bestRouteID = routeID
+			}
+		}
+		for rIdx, rt := range routes {
+			if rIdx == batchRouteIdx && p.prefilledOK {
+				segStat.ok(rt.id, rt.model)
+				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+					if missed := countGlossaryMisses(p.prefilledTr, matchedGlossary); missed > 0 {
+						segStat.termMissed(rt.id, rt.model, missed)
+					}
+				}
+				gotTr = p.prefilledTr
+				gotCh = "cloud"
+				gotModel = rt.model
+				gotScope = rt.scope
+				if rt.kind != "deepl" && segSuffix != "" {
+					gotScope = rt.scope + segSuffix
+				}
+				break
+			}
+			if rIdx == batchRouteIdx && p.prefilledErr != nil {
+				firstFail = p.prefilledErr.Error()
+				recordCandidate("cloud", rt.id, p.prefilledErr)
+				continue
+			}
+			if rt.kind == "local" {
+				segStat.req("local", rt.model, 1)
+				tr, mUsed, err := translateLocal(seg, i)
+				if err == nil {
+					segStat.ok("local", mUsed)
+					gotTr = tr
+					gotCh = "local"
+					gotModel = mUsed
+					gotScope = rt.scope
+					break
+				}
+				segStat.fail("local", "", err)
+				logStage("model.local_failed", err.Error(), i)
+				if firstFail == "" && rIdx == 0 {
+					firstFail = err.Error()
+				}
+				recordCandidate("local", "local", err)
+				continue
+			}
+			if !canSendCloud() {
+				needCloudConfirm = true
+				recordCandidate("cloud", rt.id, errors.New("cloud_image_confirmation_required"))
+				continue
+			}
+			cTr, cDetected, err := translateCloudRoute(rt, seg, tgtLang, matchedGlossary, segStat)
+			if err == nil {
+				segStat.ok(rt.id, rt.model)
+				if rt.kind != "deepl" && len(matchedGlossary) > 0 {
+					if missed := countGlossaryMisses(cTr, matchedGlossary); missed > 0 {
+						segStat.termMissed(rt.id, rt.model, missed)
+					}
+				}
+				gotTr = cTr
+				gotCh = "cloud"
+				gotModel = rt.model
+				gotScope = rt.scope
+				if rt.kind != "deepl" && segSuffix != "" {
+					gotScope = rt.scope + segSuffix
+				}
+				gotDetectedLang = cDetected
+				break
+			}
+			segStat.fail(rt.id, rt.model, err)
+			if firstFail == "" && rIdx == 0 {
+				firstFail = err.Error()
+			}
+			recordCandidate("cloud", rt.id, err)
+		}
+
+		if gotTr != "" {
+			modelUsed = gotModel
+			if detectedSourceLang == "" && gotDetectedLang != "" {
+				detectedSourceLang = gotDetectedLang
+			}
+			if firstFail != "" && fallbackReason == "" {
+				fallbackReason = firstFail
+			}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Lines: item.Lines, Translation: gotTr, Channel: gotCh}
+			if st != nil && gotScope != "" {
+				_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: gotTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: gotCh, Scope: gotScope}})
+			}
+		} else {
+			if needCloudConfirm && cloudConfigured {
 				cloudConfirmationRequired = true
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: "cloud_image_confirmation_required"}
-				break
 			}
-			tr, err := translateCloud(seg, tgtLang)
-			if err != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: err.Error()}
-			} else {
-				modelUsed = cloudModelLabel(cfg)
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "cloud"}
-				if st != nil && cloudSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
-				}
+			errCode := "no_available_route"
+			if bestErr != nil {
+				errCode = bestErr.Error()
 			}
-		default: // local-first
-			tr, mUsed, localErr := translateLocal(seg, i)
-			if localErr == nil {
-				modelUsed = mUsed
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: tr, Channel: "local"}
-				if st != nil && localSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: tr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "local", Scope: localSc}})
-				}
-				break
+			if firstFailErrObj == nil || routeErrorPriority(bestErr) > routeErrorPriority(firstFailErrObj) {
+				firstFailChannel = bestCh
+				firstFailRouteID = bestRouteID
+				firstFailErrObj = bestErr
 			}
-			logStage("model.local_failed", localErr.Error(), i)
-			if !cloudConfigured || !canSendCloud() {
-				cloudConfirmationRequired = cloudConfirmationRequired || cloudConfigured
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: localErr.Error()}
-				break
-			}
-			cTr, cloudErr := translateCloud(seg, tgtLang)
-			if cloudErr != nil {
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Error: cloudErr.Error()}
-			} else {
-				if fallbackReason == "" {
-					fallbackReason = localErr.Error()
-				}
-				modelUsed = cloudModelLabel(cfg)
-				results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Translation: cTr, Channel: "cloud"}
-				if st != nil && cloudSc != "" {
-					_ = st.EnqueueModelCache([]store.ModelCacheEntry{{Source: seg, Translation: cTr, SourceLang: srcLang, TargetLang: tgtLang, Channel: "cloud", Scope: cloudSc}})
-				}
-			}
+			results[i] = TranslateSegmentResult{Source: seg, RawSource: rawSrc, Box: item.Box, Lines: item.Lines, Error: errCode}
 		}
 		outcome := results[i].Channel
 		if results[i].Error != "" {
@@ -575,6 +961,9 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 	anySuccess := false
 	firstErr := ""
+	if firstFailErrObj != nil {
+		firstErr = firstFailErrObj.Error()
+	}
 	for _, rItem := range results {
 		if rItem.Translation != "" {
 			anySuccess = true
@@ -587,7 +976,10 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		logStage("translate.end", "cloud_confirmation_required", -1)
 	} else if !anySuccess && firstErr != "" {
 		if ocrText == "" {
-			logStage("translate.end", "failed", -1)
+			slog.Warn("translation.stage", "traceId", traceID, "phase", "translate.end", "outcome", "failed", "channel", firstFailChannel, "route_id", firstFailRouteID, "error", firstErr, "durationMs", time.Since(started).Milliseconds(), "code.file.path", "internal/app/translate.go", "code.function.name", "translateDesktop")
+			if ra := routeRetryAfterSeconds(root, firstFailRouteID, firstFailErrObj); ra > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(ra))
+			}
 			fail(w, 503, firstErr)
 			return
 		}
@@ -603,6 +995,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		OCRMs:                     ocrMs,
 		FallbackReason:            fallbackReason,
 		ModelUsed:                 modelUsed,
+		DetectedSourceLang:        detectedSourceLang,
 		CloudConfirmationRequired: cloudConfirmationRequired,
 	})
 }

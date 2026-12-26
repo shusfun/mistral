@@ -57,8 +57,8 @@ func (a *App) preparing(id string) bool {
 
 func (a *App) prepareDeployment(w http.ResponseWriter, r *http.Request) {
 	var v PrepareRequest
-	if decode(r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	a.taskStart.Lock()

@@ -142,5 +142,94 @@
         "raw": "And be one traveler, long I stood"
       }
     ]
+  },
+  {
+    "id": "fenced-code-with-indent-and-blank-line",
+    "description": "Closed fenced code block stays one verbatim paragraph with indentation and blank lines preserved",
+    "input": "```js\n  function add(a, b) {\n\n    return a + b;\n  }\n```",
+    "preserveLineBreaks": false,
+    "expected": [
+      {
+        "merged": "```js\n  function add(a, b) {\n\n    return a + b;\n  }\n```",
+        "raw": "```js\n  function add(a, b) {\n\n    return a + b;\n  }\n```",
+        "verbatim": true
+      }
+    ]
+  },
+  {
+    "id": "fenced-code-unclosed",
+    "description": "Unclosed fence treats everything from opening fence line to end of input as one verbatim paragraph",
+    "input": "Intro line.\n\n```python\ndef greet(name):\n\n    print(name)",
+    "preserveLineBreaks": false,
+    "expected": [
+      {
+        "merged": "Intro line.",
+        "raw": "Intro line."
+      },
+      {
+        "merged": "```python\ndef greet(name):\n\n    print(name)",
+        "raw": "```python\ndef greet(name):\n\n    print(name)",
+        "verbatim": true
+      }
+    ]
+  },
+  {
+    "id": "fenced-code-surrounded-by-prose",
+    "description": "Prose paragraphs before and after a fenced code block merge normally while the code block stays verbatim",
+    "input": "Before the snippet,\nlines merge normally.\n```ts\nconst x = 1;\n  return x;\n```\nAfter the snippet,\nlines merge normally.",
+    "preserveLineBreaks": false,
+    "expected": [
+      {
+        "merged": "Before the snippet, lines merge normally.",
+        "raw": "Before the snippet,\nlines merge normally."
+      },
+      {
+        "merged": "```ts\nconst x = 1;\n  return x;\n```",
+        "raw": "```ts\nconst x = 1;\n  return x;\n```",
+        "verbatim": true
+      },
+      {
+        "merged": "After the snippet, lines merge normally.",
+        "raw": "After the snippet,\nlines merge normally."
+      }
+    ]
+  },
+  {
+    "id": "fenced-code-preserve-line-breaks",
+    "description": "preserveLineBreaks mode still groups fenced code blocks verbatim without trimming or dropping blank lines",
+    "input": "Line one\nLine two\n\n```sh\n  echo hi\n\n  echo bye\n```\n\nLine three",
+    "preserveLineBreaks": true,
+    "expected": [
+      {
+        "merged": "Line one",
+        "raw": "Line one"
+      },
+      {
+        "merged": "Line two",
+        "raw": "Line two"
+      },
+      {
+        "merged": "```sh\n  echo hi\n\n  echo bye\n```",
+        "raw": "```sh\n  echo hi\n\n  echo bye\n```",
+        "verbatim": true
+      },
+      {
+        "merged": "Line three",
+        "raw": "Line three"
+      }
+    ]
+  },
+  {
+    "id": "fenced-code-tilde-matching-delimiter",
+    "description": "Tilde fence stays open across inner backtick fence lines until the matching closing tilde fence",
+    "input": "~~~md\n```js\n  const a = 1;\n```\n~~~",
+    "preserveLineBreaks": false,
+    "expected": [
+      {
+        "merged": "~~~md\n```js\n  const a = 1;\n```\n~~~",
+        "raw": "~~~md\n```js\n  const a = 1;\n```\n~~~",
+        "verbatim": true
+      }
+    ]
   }
 ]

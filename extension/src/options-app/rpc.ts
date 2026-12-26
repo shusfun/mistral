@@ -92,12 +92,6 @@ export function scopedRpc(trace: Trace) {
     );
   return {
     send: request,
-    db: <T = any>(
-      operation: string,
-      args: unknown[] = [],
-      parent = trace,
-      options: RpcOptions = {},
-    ) => request<T>("DATABASE", { operation, args, trace: parent }, options),
   };
 }
 
@@ -163,74 +157,6 @@ export async function grantOriginsOnce(
     throw new Error("PERMISSION_DENIED");
   }
 }
-
-export interface ProviderPreset {
-  id: string;
-  labelZh: string;
-  labelEn: string;
-  serviceType: "chat" | "deepl";
-  url: string;
-  model: string;
-}
-
-export const PROVIDER_PRESETS: ProviderPreset[] = [
-  {
-    id: "siliconflow-hy",
-    labelZh: "SiliconFlow · Hunyuan-MT-7B（推荐）",
-    labelEn: "SiliconFlow · Hunyuan-MT-7B",
-    serviceType: "chat",
-    url: "https://api.siliconflow.cn/v1/chat/completions",
-    model: "tencent/Hunyuan-MT-7B",
-  },
-  {
-    id: "openai",
-    labelZh: "OpenAI · gpt-4o-mini",
-    labelEn: "OpenAI · gpt-4o-mini",
-    serviceType: "chat",
-    url: "https://api.openai.com/v1/chat/completions",
-    model: "gpt-4o-mini",
-  },
-  {
-    id: "deepseek",
-    labelZh: "DeepSeek · deepseek-chat",
-    labelEn: "DeepSeek · deepseek-chat",
-    serviceType: "chat",
-    url: "https://api.deepseek.com/v1/chat/completions",
-    model: "deepseek-chat",
-  },
-  {
-    id: "gemini",
-    labelZh: "Google Gemini（OpenAI 兼容接口）",
-    labelEn: "Google Gemini (OpenAI-compatible)",
-    serviceType: "chat",
-    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    model: "gemini-2.5-flash",
-  },
-  {
-    id: "openrouter",
-    labelZh: "OpenRouter · qwen/qwen-2.5-72b-instruct",
-    labelEn: "OpenRouter · qwen/qwen-2.5-72b-instruct",
-    serviceType: "chat",
-    url: "https://openrouter.ai/api/v1/chat/completions",
-    model: "qwen/qwen-2.5-72b-instruct",
-  },
-  {
-    id: "deepl-pro",
-    labelZh: "DeepL API Pro",
-    labelEn: "DeepL API Pro",
-    serviceType: "deepl",
-    url: "https://api.deepl.com/v2/translate",
-    model: "deepl",
-  },
-  {
-    id: "deepl-free",
-    labelZh: "DeepL API Free",
-    labelEn: "DeepL API Free",
-    serviceType: "deepl",
-    url: "https://api-free.deepl.com/v2/translate",
-    model: "deepl",
-  },
-];
 
 export function applyThemeDom(theme?: string) {
   const root = document.documentElement;

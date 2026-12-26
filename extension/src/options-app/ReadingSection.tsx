@@ -25,6 +25,8 @@ import {
 } from "@shared/design-system";
 import sharedRules from "@shared/translation-rules.json";
 import type { SiteRule, TranslationStyleConfig } from "../types";
+import { DEFAULT_UI_LANG, resolvePageError } from "../inpage/errors-lite";
+import { formatRoutingLabel } from "./format-labels";
 import {
   applyThemeDom,
   grantOriginsOnce,
@@ -33,12 +35,13 @@ import {
 } from "./rpc";
 import type { SettingsView, Theme } from "./types";
 
+// Mirrors the in-page fallbacks in src/inpage/marks.ts (quiet margin-note look).
 const DEFAULT_STYLE: Required<TranslationStyleConfig> = {
   preset: "default",
-  opacity: 0.92,
-  gapPx: 3,
-  strokePx: 3,
-  insetPx: 7,
+  opacity: 0.9,
+  gapPx: 4,
+  strokePx: 2,
+  insetPx: 8,
 };
 
 export function ReadingSection({
@@ -62,7 +65,7 @@ export function ReadingSection({
   );
   const [theme, setTheme] = useState<Theme>(config["ui.theme"] || "system");
   const [locale, setLocale] = useState<"zh-CN" | "en">(
-    config["ui.locale"] || "zh-CN",
+    config["ui.locale"] || DEFAULT_UI_LANG,
   );
   const [progressVisible, setProgressVisible] = useState<boolean>(
     config["ui.progressVisible"] !== false,
@@ -71,6 +74,7 @@ export function ReadingSection({
     ...DEFAULT_STYLE,
     ...(config["ui.translationStyle"] || {}),
   });
+  const [readingDirty, setReadingDirty] = useState(false);
 
   // Per-site rule form state
   const [siteOrigin, setSiteOrigin] = useState("");
@@ -95,18 +99,29 @@ export function ReadingSection({
   );
   const [commands, setCommands] = useState<chrome.commands.Command[]>([]);
 
+  // Keep immediate appearance prefs synced without clobbering unsaved reading drafts (E-11).
   useEffect(() => {
+    setTheme(config["ui.theme"] || "system");
+    setLocale(config["ui.locale"] || DEFAULT_UI_LANG);
+    setProgressVisible(config["ui.progressVisible"] !== false);
+  }, [config["ui.theme"], config["ui.locale"], config["ui.progressVisible"]]);
+
+  useEffect(() => {
+    if (readingDirty) return;
     setMode(config.mode);
     setTargetLang(config.targetLang || "zh-CN");
     setTranslateAttributes(config.translateAttributes !== false);
-    setTheme(config["ui.theme"] || "system");
-    setLocale(config["ui.locale"] || "zh-CN");
-    setProgressVisible(config["ui.progressVisible"] !== false);
     setStyleCfg({
       ...DEFAULT_STYLE,
       ...(config["ui.translationStyle"] || {}),
     });
-  }, [config]);
+  }, [
+    config.mode,
+    config.targetLang,
+    config.translateAttributes,
+    config["ui.translationStyle"],
+    readingDirty,
+  ]);
 
   useEffect(() => {
     try {
@@ -144,6 +159,7 @@ export function ReadingSection({
         });
         onSavedConfig(await rpc.send<SettingsView>("PRIVATE"));
       });
+      setReadingDirty(false);
       toast(
         en ? "Reading preferences saved." : "阅读、目标语言与译文样式已保存。",
         "success",
@@ -202,9 +218,30 @@ export function ReadingSection({
         let normalizedOrigin: string;
         try {
           const u = new URL(siteOrigin.trim());
+          if (u.protocol !== "http:" && u.protocol !== "https:") {
+            throw new Error("INVALID_SITE_URL");
+          }
           normalizedOrigin = u.origin;
         } catch {
-          throw new Error("INVALID_ENDPOINT");
+          feedbackStore.setBanner("reading", {
+            tone: "error",
+            message: resolvePageError("INVALID_SITE_URL", lang).message,
+            autoDismissMs: 0,
+          });
+          return;
+        }
+        const trimmedSelector = siteSkipSelector.trim();
+        if (trimmedSelector) {
+          try {
+            document.createDocumentFragment().querySelector(trimmedSelector);
+          } catch {
+            feedbackStore.setBanner("reading", {
+              tone: "error",
+              message: resolvePageError("INVALID_SELECTOR", lang).message,
+              autoDismissMs: 0,
+            });
+            return;
+          }
         }
         const rule: SiteRule = {
           mode: siteBehavior,
@@ -214,9 +251,7 @@ export function ReadingSection({
             ? { sourceLang: siteSourceLang.trim() }
             : {}),
           ...(siteArticleOnly ? { articleOnly: true } : {}),
-          ...(siteSkipSelector.trim()
-            ? { skipSelector: siteSkipSelector.trim() }
-            : {}),
+          ...(trimmedSelector ? { skipSelector: trimmedSelector } : {}),
         };
         await runTracedUiOp("site-rule-save", async (t) => {
           if (siteBehavior === "auto") {
@@ -267,9 +302,22 @@ export function ReadingSection({
     );
   };
 
+  const savedStyle: Required<TranslationStyleConfig> = {
+    ...DEFAULT_STYLE,
+    ...(config["ui.translationStyle"] || {}),
+  };
+  const isReadingDirty =
+    mode !== config.mode ||
+    targetLang !== (config.targetLang || "zh-CN") ||
+    translateAttributes !== (config.translateAttributes !== false) ||
+    styleCfg.opacity !== savedStyle.opacity ||
+    styleCfg.gapPx !== savedStyle.gapPx ||
+    styleCfg.strokePx !== savedStyle.strokePx ||
+    styleCfg.insetPx !== savedStyle.insetPx;
+
   const targetLangOptions = sharedRules.targetLanguages.map((l) => ({
     value: l.code,
-    label: en ? `${l.enLabel} (${l.code})` : `${l.zhLabel} (${l.code})`,
+    label: en ? l.enLabel : l.zhLabel,
   }));
 
   return (
@@ -282,6 +330,7 @@ export function ReadingSection({
           <Button
             size="sm"
             variant="primary"
+            disabled={!isReadingDirty}
             busy={store.isBusy("reading:save")}
             onClick={handleSaveReading}
           >
@@ -296,7 +345,10 @@ export function ReadingSection({
           <Select
             value={targetLang}
             options={targetLangOptions}
-            onValueChange={(v) => setTargetLang(v)}
+            onValueChange={(v) => {
+              setReadingDirty(true);
+              setTargetLang(v);
+            }}
           />
         </SettingRow>
 
@@ -314,7 +366,10 @@ export function ReadingSection({
         >
           <SegmentedControl
             value={mode}
-            onChange={(v) => setMode(v)}
+            onChange={(v) => {
+              setReadingDirty(true);
+              setMode(v);
+            }}
             options={[
               { value: "chinese", label: en ? "Translated" : "仅译文" },
               { value: "bilingual", label: en ? "Bilingual" : "双语对照" },
@@ -323,16 +378,19 @@ export function ReadingSection({
         </SettingRow>
 
         <SettingRow
-          title={en ? "Translate UI attributes" : "翻译输入框提示与无障碍属性"}
+          title={en ? "Translate UI attributes" : "翻译输入框提示与悬停提示"}
           description={
             en
-              ? "Includes placeholder, title, alt, and aria-label"
-              : "包含 placeholder、title、alt 与 aria-label"
+              ? "Includes placeholder and title"
+              : "包含输入框提示文字与悬停说明"
           }
         >
           <Switch
             checked={translateAttributes}
-            onChange={(v) => setTranslateAttributes(v)}
+            onChange={(v) => {
+              setReadingDirty(true);
+              setTranslateAttributes(v);
+            }}
           />
         </SettingRow>
       </SettingGroup>
@@ -342,16 +400,17 @@ export function ReadingSection({
           en ? "Bilingual Typography & Live Preview" : "双语对照排版微调与预览"
         }
       >
-        <div class="grid">
+        <div class="qy-grid-2">
           <Slider
             label={en ? "Opacity" : "译文不透明度"}
             min={0.5}
             max={1}
             step={0.02}
             value={styleCfg.opacity}
-            onValueInput={(value) =>
-              setStyleCfg((current) => ({ ...current, opacity: value }))
-            }
+            onValueInput={(value) => {
+              setReadingDirty(true);
+              setStyleCfg((current) => ({ ...current, opacity: value }));
+            }}
           />
           <Slider
             label={en ? "Spacing" : "上下间距"}
@@ -360,9 +419,10 @@ export function ReadingSection({
             step={1}
             unit="px"
             value={styleCfg.gapPx}
-            onValueInput={(value) =>
-              setStyleCfg((current) => ({ ...current, gapPx: value }))
-            }
+            onValueInput={(value) => {
+              setReadingDirty(true);
+              setStyleCfg((current) => ({ ...current, gapPx: value }));
+            }}
           />
           <Slider
             label={en ? "Bar width" : "引线粗细"}
@@ -371,9 +431,10 @@ export function ReadingSection({
             step={1}
             unit="px"
             value={styleCfg.strokePx}
-            onValueInput={(value) =>
-              setStyleCfg((current) => ({ ...current, strokePx: value }))
-            }
+            onValueInput={(value) => {
+              setReadingDirty(true);
+              setStyleCfg((current) => ({ ...current, strokePx: value }));
+            }}
           />
           <Slider
             label={en ? "Left inset" : "左侧缩进"}
@@ -382,9 +443,10 @@ export function ReadingSection({
             step={1}
             unit="px"
             value={styleCfg.insetPx}
-            onValueInput={(value) =>
-              setStyleCfg((current) => ({ ...current, insetPx: value }))
-            }
+            onValueInput={(value) => {
+              setReadingDirty(true);
+              setStyleCfg((current) => ({ ...current, insetPx: value }));
+            }}
           />
         </div>
         <div class="copy-box" style={{ marginTop: "10px", display: "block" }}>
@@ -395,7 +457,7 @@ export function ReadingSection({
                 display: "block",
                 opacity: styleCfg.opacity,
                 marginBlockStart: `${styleCfg.gapPx}px`,
-                borderInlineStart: `${styleCfg.strokePx}px solid var(--color-accent)`,
+                borderInlineStart: `${styleCfg.strokePx}px solid color-mix(in srgb, currentColor 28%, transparent)`,
                 paddingInlineStart: `${styleCfg.insetPx}px`,
               }}
             >
@@ -403,18 +465,23 @@ export function ReadingSection({
             </span>
           </p>
         </div>
-        <div class="actions" style={{ marginBottom: 0 }}>
-          <Button size="sm" onClick={() => setStyleCfg({ ...DEFAULT_STYLE })}>
-            {en ? "Reset Style" : "恢复默认样式"}
-          </Button>
+        <div class="actions" style={{ marginBottom: 0, alignItems: "center" }}>
           <Button
             size="sm"
-            variant="primary"
-            busy={store.isBusy("reading:save")}
-            onClick={handleSaveReading}
+            onClick={() => {
+              setReadingDirty(true);
+              setStyleCfg({ ...DEFAULT_STYLE });
+            }}
           >
-            {en ? "Apply Style" : "保存样式"}
+            {en ? "Reset Style" : "恢复默认样式"}
           </Button>
+          {isReadingDirty ? (
+            <span class="hint" style={{ margin: 0 }}>
+              {en
+                ? "Click 'Save Preferences' above to apply."
+                : "修改后点击上方「保存阅读设置」生效。"}
+            </span>
+          ) : null}
         </div>
       </Disclosure>
 
@@ -467,7 +534,6 @@ export function ReadingSection({
           <>
             <Button
               size="sm"
-              variant="primary"
               icon={<IconFileText size={14} />}
               onClick={() => {
                 window.open(chrome.runtime.getURL("pdf.html"), "_blank");
@@ -534,19 +600,26 @@ export function ReadingSection({
             <Button
               size="sm"
               variant="ghost"
-              onClick={async () => {
-                const snap = lastRemovedSite;
-                setLastRemovedSite(null);
-                await runTracedUiOp("undo-remove-site", async (t) => {
-                  const rpc = scopedRpc(t);
-                  await rpc.send("SAVE_SITE_RULE", snap);
-                  onSavedConfig(await rpc.send<SettingsView>("PRIVATE"));
-                });
-                toast(
-                  en ? `Restored ${snap.origin}.` : `已恢复 ${snap.origin}`,
-                  "success",
-                );
-              }}
+              busy={store.isBusy("reading:site-undo")}
+              onClick={() =>
+                void runTracked(
+                  { key: "reading:site-undo", scope: "reading", lang },
+                  async () => {
+                    const snap = lastRemovedSite;
+                    await runTracedUiOp("undo-remove-site", async (t) => {
+                      const rpc = scopedRpc(t);
+                      await rpc.send("SAVE_SITE_RULE", snap);
+                      onSavedConfig(await rpc.send<SettingsView>("PRIVATE"));
+                    });
+                    // Clear undo snapshot only after restoration succeeds (E-11).
+                    setLastRemovedSite(null);
+                    toast(
+                      en ? `Restored ${snap.origin}.` : `已恢复 ${snap.origin}`,
+                      "success",
+                    );
+                  },
+                )
+              }
             >
               {en ? "Undo remove" : `撤销移除（${lastRemovedSite.origin}）`}
             </Button>
@@ -596,9 +669,18 @@ export function ReadingSection({
             value={siteRouting}
             options={[
               { value: "", label: en ? "Global default" : "跟随全局" },
-              { value: "local-first", label: en ? "Local-first" : "本地优先" },
-              { value: "local-only", label: en ? "Local-only" : "仅本地" },
-              { value: "cloud-only", label: en ? "Cloud-only" : "仅云端" },
+              {
+                value: "local-first",
+                label: formatRoutingLabel("local-first", lang),
+              },
+              {
+                value: "local-only",
+                label: formatRoutingLabel("local-only", lang),
+              },
+              {
+                value: "cloud-only",
+                label: formatRoutingLabel("cloud-only", lang),
+              },
             ]}
             onValueChange={(v) =>
               setSiteRouting(
@@ -608,7 +690,9 @@ export function ReadingSection({
           />
           <TextInput
             label={en ? "Source language" : "指定源语言（可选）"}
-            placeholder="auto"
+            placeholder={
+              en ? "e.g. en (blank = auto)" : "如 en（留空自动检测）"
+            }
             value={siteSourceLang}
             onValueInput={(v) => setSiteSourceLang(v)}
           />
@@ -673,9 +757,13 @@ export function ReadingSection({
                           ? "Translated"
                           : "仅译文"
                         : "",
-                    rule.routing || "",
+                    rule.routing ? formatRoutingLabel(rule.routing, lang) : "",
                     rule.articleOnly ? (en ? "Article only" : "仅正文") : "",
-                    rule.skipSelector ? `Skip: ${rule.skipSelector}` : "",
+                    rule.skipSelector
+                      ? en
+                        ? `Skip: ${rule.skipSelector}`
+                        : `跳过：${rule.skipSelector}`
+                      : "",
                   ]
                     .filter(Boolean)
                     .join(" · ")}

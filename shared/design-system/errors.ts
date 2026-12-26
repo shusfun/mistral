@@ -112,6 +112,18 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "本地管理器正在安装更新并重启，请稍候数秒后再试。",
     en: "Local manager is installing an update and restarting. Please wait a few seconds.",
   },
+  tokenizer_local_fallback: {
+    zh: "未找到本地分词器且补下载失败，本次已退回在线获取分词器（可能拖慢冷启动或受网络影响）。",
+    en: "Local tokenizer is missing and could not be downloaded; fell back to online tokenizer resolution (cold starts may be slower).",
+  },
+  tokenizer_metadata_missing: {
+    zh: "未能获取分词器文件的校验信息，请稍后重试。",
+    en: "Could not retrieve tokenizer file metadata. Please retry shortly.",
+  },
+  tokenizer_invalid: {
+    zh: "下载的分词器文件无效或为空，已清理。",
+    en: "The downloaded tokenizer file is invalid or empty and was discarded.",
+  },
   MANAGER_UNPAIRED: {
     zh: "轻译扩展尚未与本地管理器配对，请发起配对并在管理器窗口中确认。",
     en: "Qingyi extension is not paired with mistral yet. Request pairing and approve it in the manager window.",
@@ -153,8 +165,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "System credential decryption (DPAPI) failed. Reconfigure your Token or API Key.",
   },
   invalid_routing: {
-    zh: "调用策略无效，请选择本地优先、仅本地或仅云端。",
-    en: "Invalid routing policy. Select local-first, local-only, or cloud-only.",
+    zh: "调用策略无效，请选择按路由表、仅本地或仅云端。",
+    en: "Invalid routing policy. Select route order, local only, or cloud only.",
   },
   invalid_endpoint: {
     zh: "云端服务地址格式无效，非本机地址必须使用 HTTPS。",
@@ -162,8 +174,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     field: "cloudApiUrl",
   },
   INVALID_ROUTING: {
-    zh: "调用策略无效，请选择本地优先、仅本地或仅云端。",
-    en: "Invalid routing policy. Choose local-first, local-only, or cloud-only.",
+    zh: "调用策略无效，请选择按路由表、仅本地或仅云端。",
+    en: "Invalid routing policy. Choose route order, local only, or cloud only.",
     field: "routing",
   },
   INVALID_LOCAL_CONFIG: {
@@ -501,10 +513,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "模型返回的译文丢失或打乱了占位符，已保留原文以确保排版安全。",
     en: "Returned translation altered required placeholders; original text kept.",
   },
-  DAILY_QUOTA_REACHED: {
-    zh: "今日云端用量已达设定的上限，云端请求已暂停（本地模型不受影响）。",
-    en: "Daily cloud usage limit reached; cloud requests are paused (local models continue normally).",
-  },
   LOCAL_TOKEN_REQUIRED: {
     zh: "请先填写本地管理器 mistral 的访问 Token。",
     en: "Enter the local mistral access token in settings first.",
@@ -706,6 +714,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "模型返回了空内容，请检查部署状态或提示词。",
     en: "Model returned an empty response.",
   },
+  cloud_non_translation: {
+    zh: "云端模型返回了非译文内容（如拒答或复述指令），已重试一次仍无效，请稍后重试或切换渠道。",
+    en: "Cloud model returned a non-translation reply (e.g., refusal or echoed instructions) even after retrying. Retry or switch channels.",
+  },
   chooseModel: {
     zh: "请先选择一个模型后再保存或部署。",
     en: "Select a model before saving or deploying.",
@@ -857,12 +869,12 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "The data directory is locked by another running mistral instance.",
   },
   operation_failed: {
-    zh: "操作执行失败，可展开查看详细技术原因。",
-    en: "Operation failed. Expand technical details for the underlying cause.",
+    zh: "后台任务未能完成，请重试。",
+    en: "Background task failed. Please retry.",
   },
   install_engine_and_model_first: {
-    zh: "尚未安装所需的推理运行时或模型权重，请点击“部署并启动”自动准备，或前往“模型”页下载。",
-    en: "Required runtime engine or model weights are not installed yet. Use Deploy & Start or download them on the Models page.",
+    zh: "尚未安装本地推理运行时或模型权重。请先安装本地模型，或配置云端渠道。",
+    en: "Local runtime or model weights are not installed yet. Install a local model first, or configure a cloud channel.",
   },
   engine_missing: {
     zh: "未找到匹配的 mistral.rs 运行时文件，请重新下载对应后端的运行时。",
@@ -1096,6 +1108,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "当前为本地开发构建，未配置在线自更新仓库（正式发行版才启用自更新）。",
     en: "Self-update repository is not configured in this development build.",
   },
+  updater_unavailable: {
+    zh: "更新组件暂时不可用，请重启 mistral 后重试。",
+    en: "The updater is temporarily unavailable. Restart mistral and try again.",
+  },
   update_key_unconfigured: {
     zh: "当前构建未内置更新签名公钥，无法执行签名自更新。",
     en: "Update verification public key is not configured in this build.",
@@ -1221,14 +1237,68 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "WebView2 runtime was still not detected after installation.",
   },
   cloud_key_required: {
-    zh: "请先在设置中填写并保存云端服务的 API Key。",
-    en: "Configure and save the cloud service API key in Settings first.",
+    zh: "还没填 API Key。请在「渠道」页填写并保存。",
+    en: "No API key is configured. Enter and save one in Channels.",
     auth: true,
     field: "cloudKey",
   },
+  cloud_auth_rejected: {
+    zh: "服务拒绝了这个 API Key（HTTP 401/403），请检查 Key 或访问权限。",
+    en: "The service rejected this API key (HTTP 401/403). Check the key and its permissions.",
+    auth: true,
+    field: "cloudKey",
+  },
+  deepl_key_required: {
+    zh: "还没填 DeepL API Key。请在「渠道」页填写并保存。",
+    en: "No DeepL API key is configured. Enter and save one in Channels.",
+    auth: true,
+    field: "deeplKey",
+  },
+  deepl_auth_rejected: {
+    zh: "DeepL 拒绝了这个 API Key（HTTP 401/403），请检查 Key 是否有效。",
+    en: "DeepL rejected this API key (HTTP 401/403). Check that the key is valid.",
+    auth: true,
+    field: "deeplKey",
+  },
   cloud_not_configured: {
-    zh: "尚未完成云端服务配置（API 地址、模型与 Key），请前往“设置”填写。",
-    en: "Cloud translation API is not configured yet. Configure URL, model, and API key in Settings.",
+    zh: "尚未完成云端渠道配置（服务地址、模型与 Key），请前往「渠道」页填写。",
+    en: "Cloud channel is not configured yet. Configure address, model, and API key in Channels.",
+  },
+  route_unavailable: {
+    zh: "所选路由当前不可用，请检查渠道状态或稍后重试。",
+    en: "The selected route is currently unavailable. Check channel status or try again later.",
+  },
+  no_available_route: {
+    zh: "当前没有可用的翻译路由，请先在「渠道」页启用并配置至少一个渠道或本地模型。",
+    en: "No translation route is currently available. Enable and configure at least one channel or local model in Channels.",
+  },
+  translation_failed: {
+    zh: "翻译失败，请稍后重试。",
+    en: "Translation failed. Please try again.",
+  },
+  local_route_disabled: {
+    zh: "当前请求仅使用本地模型，但本地模型未加入路由或已停用。请前往「渠道」页启用本地模型。",
+    en: "This request requires the local model, but it is not enabled in the route. Enable it in Channels.",
+  },
+  deepl_unsupported_lang: {
+    zh: "DeepL 不支持当前语言组合，请换用大模型渠道或本地模型。",
+    en: "DeepL does not support this language pair. Use an LLM channel or the local model.",
+  },
+  channel_not_found: {
+    zh: "这个渠道已经被删除，请刷新页面。",
+    en: "This channel no longer exists. Refresh the page.",
+  },
+  pairing_not_found: {
+    zh: "这个配对请求已经过期，请在客户端里重新发起。",
+    en: "This pairing request has expired. Start again from the client.",
+  },
+  invalid_params: {
+    zh: "渠道参数超出允许范围，请检查后重试。",
+    en: "Channel parameters are out of range. Check them and try again.",
+  },
+  invalid_translation: {
+    zh: "译文格式无效或打乱了占位符，请重新编辑。",
+    en: "Invalid translation or altered placeholders. Please edit again.",
   },
   ocr_not_installed: {
     zh: "尚未下载本地 OCR 识别运行时，请确认下载后再使用图片/截图翻译。",
@@ -1239,8 +1309,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "OCR runtime is currently installing or starting.",
   },
   ocr_failed: {
-    zh: "图片文字识别（OCR）失败，请重试或在设置中检查 OCR 运行时状态。",
-    en: "Optical character recognition (OCR) failed. Retry or check OCR runtime status in Settings.",
+    zh: "图片文字识别（OCR）失败，请重试或在「更新与设置」中检查 OCR 运行时状态。",
+    en: "Optical character recognition (OCR) failed. Retry or check OCR runtime status in Updates & Settings.",
   },
   ocr_image_too_large: {
     zh: "图片超过 16 MiB 或约 3200 万像素，请缩小后重试。",
@@ -1266,9 +1336,25 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "词库或修订超过单次同步上限，本次未同步；原有副本保持不变。",
     en: "Dictionary or revisions exceed the sync limit. Existing copies were retained.",
   },
-  translation_input_limit: {
-    zh: "一次最多翻译 128 段，请分批提交；本次没有发送翻译请求。",
-    en: "Translate up to 128 paragraphs at a time. Split the input into smaller batches.",
+  translation_input_empty: {
+    zh: "没有可翻译的内容。",
+    en: "There is no text to translate.",
+  },
+  translation_too_many_segments: {
+    zh: "一次最多翻译 256 段，请分批提交。",
+    en: "Translate up to 256 paragraphs at a time. Split the input into smaller batches.",
+  },
+  translation_segment_too_long: {
+    zh: "单段内容超过 8000 个字符上限，请拆分后再试。",
+    en: "A single paragraph exceeds the 8,000-character limit. Split it and try again.",
+  },
+  translation_total_too_long: {
+    zh: "单次请求总长度超过 64000 个字符上限，请分批提交。",
+    en: "Total text exceeds the 64,000-character limit per request. Split it into smaller batches.",
+  },
+  invalid_stream_id: {
+    zh: "翻译会话标识无效，请重试。",
+    en: "Invalid translation stream ID. Please retry.",
   },
   credential_store_failed: {
     zh: "无法保存到系统钥匙串，请检查钥匙串访问权限。",
@@ -1277,6 +1363,106 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   autostart_failed: {
     zh: "开机自启项写入失败，请检查系统权限设置。",
     en: "Failed to update login auto-start registration.",
+  },
+
+  // --- E1 新错误码（上游错误细分） ---
+  cloud_upstream_forbidden: {
+    zh: "该渠道拒绝访问这个模型，请换一个模型，或联系服务商开通。",
+    en: "This channel denied access to the model. Switch models or contact your provider.",
+  },
+  cloud_quota_exhausted: {
+    zh: "余额或额度已用尽，请充值或更换其他渠道。",
+    en: "Quota or balance exhausted. Top up your account or switch channels.",
+  },
+  deepl_quota_exceeded: {
+    zh: "DeepL 字符额度已用尽，请升级套餐或换用其他渠道。",
+    en: "DeepL character quota exceeded. Upgrade your plan or switch channels.",
+  },
+  cloud_param_unsupported: {
+    zh: "该模型不支持当前请求参数，自动适配后仍失败，请检查模型或协议设置。",
+    en: "This model rejected an unsupported parameter even after auto-adaptation. Check the model or protocol settings.",
+  },
+  cloud_bad_request: {
+    zh: "渠道拒绝了请求参数，请核对模型名称与接口兼容性。",
+    en: "The channel rejected the request parameters. Check the model name and endpoint compatibility.",
+  },
+
+  // --- 扩展共享错误码 ---
+  PAIRING_EXPIRED: {
+    zh: "配对请求已过期，请重新发起配对。",
+    en: "Pairing request expired. Please start pairing again.",
+  },
+  TRANSLATION_FAILED: {
+    zh: "翻译未成功，请稍后重试或打开管理器排查。",
+    en: "Translation failed. Retry or inspect mistral.",
+  },
+  LOCAL_RUNTIME_LOADING: {
+    zh: "本地模型正在加载权重，请稍候…",
+    en: "Local model is loading weights; please wait…",
+  },
+  INVALID_SELECTOR: {
+    zh: "跳过 CSS 选择器语法无效，请检查后重试。",
+    en: "Invalid CSS selector syntax.",
+  },
+  INVALID_SITE_URL: {
+    zh: "站点地址仅支持 http:// 或 https:// 网址。",
+    en: "Site URL must use http:// or https://.",
+  },
+  admin_required: {
+    zh: "此操作仅限管理员执行。",
+    en: "Administrator access is required for this action.",
+  },
+  glossary_limit_reached: {
+    zh: "术语表已达 2000 条上限，请先删除或驳回部分词条后再新增。",
+    en: "Glossary limit of 2000 entries reached. Remove or reject entries before adding more.",
+  },
+  glossary_invalid_entry: {
+    zh: "术语或译名不能为空，且需符合长度限制。",
+    en: "Term and translation must be non-empty and within length limits.",
+  },
+  glossary_entry_not_found: {
+    zh: "找不到对应的术语词条，请刷新列表后重试。",
+    en: "Glossary entry not found. Refresh the list and try again.",
+  },
+  glossary_term_exists: {
+    zh: "该目标语言下已存在相同术语，请直接编辑现有词条。",
+    en: "A glossary entry for this term already exists in the target language. Edit the existing entry instead.",
+  },
+  payload_too_large: {
+    zh: "请求内容超出大小限制，请拆分后重试。",
+    en: "Request payload exceeds the size limit. Split it into smaller batches and retry.",
+  },
+  purge_scan_no_progress: {
+    zh: "缓存清理扫描未取得进展，已中止以避免死循环，请检查本地数据库状态。",
+    en: "Cache purge scan made no progress and was stopped to avoid looping. Check local database health.",
+  },
+  streaming_unsupported: {
+    zh: "当前运行通道不支持 HTTP SSE 流式推送，请改用原生事件桥或普通请求。",
+    en: "This transport does not support HTTP SSE streaming. Use the native event bridge or a standard request.",
+  },
+  glossary_batch_not_found: {
+    zh: "找不到对应的整理批次记录。",
+    en: "Glossary curation batch not found.",
+  },
+  glossary_batch_already_undone: {
+    zh: "该整理批次已经撤销过了。",
+    en: "This curation batch has already been undone.",
+  },
+  glossary_invalid_curate_config: {
+    zh: "术语整理设置无效，请检查频率、时间窗与每日调用上限（0–500）。",
+    en: "Invalid curation settings. Check frequency, schedule window, and daily call limit (0–500).",
+  },
+  glossary_curate_running: {
+    zh: "术语整理正在进行中，请稍候完成后再试。",
+    en: "Glossary curation is already running. Please wait for it to finish.",
+  },
+  glossary_curate_invalid_json: {
+    zh: "整理模型返回的 JSON 格式无效，本次未写入任何词条。",
+    en: "Curate model returned invalid JSON; no glossary entries were written.",
+  },
+  curate_model_unavailable: {
+    zh: "所选整理模型当前不可用，已跳过本次整理。",
+    en: "The selected curation model is unavailable; this run was skipped.",
   },
 };
 
@@ -1297,12 +1483,20 @@ function matchDynamicHttpCode(
 ): { message: string; auth?: boolean } | null {
   const en = lang === "en";
   let m =
-    /^(LOCAL_HTTP_|HTTP_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
+    /^(local_http_|LOCAL_HTTP_|HTTP_|http_|PACK_HTTP_|RELEASE_HTTP_|DEEPL_HTTP_)(\d{3})$/.exec(
       code,
     );
   if (m) {
     const prefix = m[1];
     const status = Number(m[2]);
+    if (prefix === "local_http_") {
+      return {
+        auth: status === 401 || status === 403,
+        message: en
+          ? `Local mistral encountered an error (HTTP ${status}). Restart mistral and try again.`
+          : `本地 mistral 出错了（HTTP ${status}），请重启 mistral 后重试。`,
+      };
+    }
     const isLocal = prefix === "LOCAL_HTTP_";
     const isPack = prefix === "PACK_HTTP_";
     const isRelease = prefix === "RELEASE_HTTP_";
@@ -1533,8 +1727,8 @@ export function resolveError(
   return {
     code: candidate || "UNKNOWN_ERROR",
     message: en
-      ? "Operation could not be completed. Expand technical details for the raw cause."
-      : "操作未能完成，可展开下方详情查看具体原因。",
+      ? "Operation could not be completed. Please retry."
+      : "操作未能完成，请重试。",
     raw,
     isCancelled: false,
     isAuthError: false,

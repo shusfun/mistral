@@ -168,6 +168,11 @@ func cancelGuard(path string) {
 		t.State = "cancelled"
 		_ = writeTransaction(path, t)
 	}
+	if pointer := launchPointer(); pointer != "" {
+		if b, err := os.ReadFile(pointer); err == nil && string(b) == path {
+			_ = os.Remove(pointer)
+		}
+	}
 	_ = os.Unsetenv(transactionEnv)
 }
 
@@ -184,6 +189,14 @@ func RestoreLaunch() (bool, error) {
 	}
 	t, e := readTransaction(path)
 	if e != nil {
+		if os.Getenv(transactionEnv) == "" && errors.Is(e, os.ErrNotExist) {
+			if pointer := launchPointer(); pointer != "" {
+				if b, err := os.ReadFile(pointer); err == nil && string(b) == path {
+					_ = os.Remove(pointer)
+				}
+			}
+			return false, nil
+		}
 		return false, e
 	}
 	exe, e := os.Executable()

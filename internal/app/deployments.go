@@ -121,12 +121,44 @@ func (a *App) deploymentViews() []DeploymentView {
 			s.State = "failed"
 			s.CooldownUntil = nil
 		}
-		b, _ := json.Marshal([]any{revision, d.Backend, d.Tuning})
-		sum := sha256.Sum256(b)
-		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: hex.EncodeToString(sum[:]), Path: path, ModelName: name})
+		fp := a.cachedDeploymentFingerprint(revision, d.Backend, d.Tuning)
+		result = append(result, DeploymentView{Deployment: d, Default: child == a, Status: s, Revision: revision, Fingerprint: fp, Path: path, ModelName: name})
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
+}
+
+func (a *App) cachedDeploymentFingerprint(revision, backend string, tuning Tuning) string {
+	root := a.root()
+	type fpKey struct {
+		revision string
+		backend  string
+		tuning   Tuning
+	}
+	keyStruct := fpKey{revision: revision, backend: backend, tuning: tuning}
+	keyJSON, _ := json.Marshal(keyStruct)
+	keyStr := string(keyJSON)
+
+	root.deployFPMu.Lock()
+	if root.deployFPCache != nil {
+		if fp, ok := root.deployFPCache[keyStr]; ok {
+			root.deployFPMu.Unlock()
+			return fp
+		}
+	}
+	root.deployFPMu.Unlock()
+
+	b, _ := json.Marshal([]any{revision, backend, tuning})
+	sum := sha256.Sum256(b)
+	fp := hex.EncodeToString(sum[:])
+
+	root.deployFPMu.Lock()
+	if root.deployFPCache == nil || len(root.deployFPCache) >= 64 {
+		root.deployFPCache = make(map[string]string, 8)
+	}
+	root.deployFPCache[keyStr] = fp
+	root.deployFPMu.Unlock()
+	return fp
 }
 func validateTuning(t Tuning) error {
 	if t.GPUUtil < 0 || t.GPUUtil > 1 || t.BatchTokens < 0 || t.BatchTokens > 1048576 {
@@ -149,8 +181,8 @@ func (a *App) putDeployment(w http.ResponseWriter, r *http.Request) {
 	a.taskStart.Lock()
 	defer a.taskStart.Unlock()
 	var d Deployment
-	if decode(r, &d) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &d); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if a.preparing(d.ID) {
@@ -246,8 +278,8 @@ func (a *App) rollbackDeployment(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	a.mu.Lock()
@@ -276,8 +308,8 @@ func (a *App) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	var v struct {
 		ID string `json:"id"`
 	}
-	if decode(r, &v) != nil {
-		fail(w, 400, "invalid_json")
+	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+		fail(w, status, code)
 		return
 	}
 	if a.preparing(v.ID) {
@@ -320,9 +352,11 @@ func (a *App) runtimeAction(kind string) http.HandlerFunc {
 			ID    string `json:"id"`
 			Model string `json:"model"`
 		}
-		if r.ContentLength != 0 && decode(r, &v) != nil {
-			fail(w, 400, "invalid_json")
-			return
+		if r.ContentLength != 0 {
+			if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
+				fail(w, status, code)
+				return
+			}
 		}
 		if v.ID == "" {
 			v.ID = v.Model
@@ -355,8 +389,8 @@ func (a *App) runtimeAction(kind string) http.HandlerFunc {
 			}
 			return nil
 		})
-		op.DeploymentID = v.ID
-		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = v.ID })
+		op.DeploymentID = canonical
+		a.changeOp(op.ID, func(o *Operation) { o.DeploymentID = canonical })
 		writeJSON(w, 202, op)
 	}
 }
@@ -376,6 +410,11 @@ func (a *App) routeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.URL.Query().Get("instance")
 	if r.URL.Path == "/v1/chat/completions" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			fail(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
 		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 		var p struct {
 			Model string `json:"model"`

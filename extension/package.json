@@ -1,11 +1,12 @@
 {
   "name": "qingyi-extension",
-  "version": "0.2.0",
+  "version": "0.2.12",
   "private": true,
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
     "build": "node scripts/build.mjs",
+    "preview:dev": "vite --port 19855 --strictPort",
     "test": "node --import tsx --test tests/*.test.ts scripts/*.test.mjs",
     "format": "prettier --write ../shared src tests scripts static options.html pdf.html vite.config.ts package.json",
     "format:check": "prettier --check ../shared src tests scripts static options.html pdf.html vite.config.ts package.json"

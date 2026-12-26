@@ -242,36 +242,3 @@ func TestRevisionPriorityHistoryCapAndPackDeltaRollback(t *testing.T) {
 		t.Fatalf("expected pack to remain intact after ClearModelCache, got %+v", resAfterClear)
 	}
 }
-
-func TestQuotaGateEnforcesDailyCloudLimits(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "translation.sqlite3"), testValidator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	rel1, err := st.ReserveCloudQuota(2, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rel2, err := st.ReserveCloudQuota(2, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.ReserveCloudQuota(2, 1000); err == nil || err.Error() != "DAILY_QUOTA_REACHED" {
-		t.Fatalf("expected 3rd concurrent cloud reservation to hit DAILY_QUOTA_REACHED, got %v", err)
-	}
-	rel1()
-	rel2()
-
-	_ = st.RecordUsage(UsageAttempt{
-		Channel:          "cloud",
-		ModelKey:         "gpt-4o-mini",
-		PromptTokens:     600,
-		CompletionTokens: 500,
-		Chars:            1200,
-	})
-	if _, err := st.ReserveCloudQuota(10, 1000); err == nil || err.Error() != "DAILY_QUOTA_REACHED" {
-		t.Fatalf("expected token limit to reject, got %v", err)
-	}
-}

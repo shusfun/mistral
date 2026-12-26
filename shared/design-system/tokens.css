@@ -7,7 +7,7 @@
   --palette-panel: #ffffff;
   --palette-raised: #ffffff;
   --palette-ink: #111827;
-  --palette-muted: #6b7280;
+  --palette-muted: #5f6672;
   --palette-line: rgba(15, 23, 42, 0.08);
   --palette-line-strong: rgba(15, 23, 42, 0.15);
   --palette-accent: #dc2626;
@@ -15,7 +15,7 @@
   --palette-on-accent: #ffffff;
   --palette-good: #16a34a;
   --palette-bad: #dc2626;
-  --palette-warn: #d97706;
+  --palette-warn: #a14906;
   --palette-info: #2563eb;
 
   --color-bg: var(--palette-canvas);

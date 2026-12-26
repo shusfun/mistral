@@ -3,35 +3,48 @@ import {
   Button,
   DataList,
   FeedbackBanner,
+  IconListChecks,
   IconRefresh,
   IconSquare,
   SettingGroup,
-  formatBytes,
-  resolveError,
+  feedbackStore,
   runTracked,
-  toast,
   useFeedbackStore,
 } from "@shared/design-system";
 import { api, isDesktopMode, nativeCommand } from "../api";
+import { OperationProgress } from "../components/OperationProgress";
+import { t, toUiLang, type ManagerLocale } from "../i18n";
 import {
-  formatOpKind,
-  formatRuntimeState,
-  formatStep,
-  t,
-  toUiLang,
-  type ManagerLocale,
-} from "../i18n";
-import type { OperationItem } from "../types";
+  canRetryOperation,
+  findConflictingRunningOp,
+  formatConflictMessage,
+  resolveTaskTriggerError,
+  routeForOperation,
+} from "../long-task";
+import {
+  formatOperationCompletedText,
+  formatOperationKind,
+  formatOperationState,
+  formatOperationTitle,
+} from "../operation-labels";
+import { formatVersionLabel } from "../update-check";
+import type { OperationItem, RouteId } from "../types";
+import { EmptyState, PageHeader } from "../ui/primitives";
 
 export function ActivityPage({
   operations,
   locale,
+  active = true,
   onRefresh,
+  onNavigate,
 }: {
   operations: OperationItem[];
   locale: ManagerLocale;
+  active?: boolean;
   onRefresh: () => Promise<void>;
+  onNavigate?: (route: RouteId) => void;
 }) {
+  void active;
   const store = useFeedbackStore();
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
@@ -42,13 +55,19 @@ export function ActivityPage({
   );
   const runningCount = sorted.filter((o) => o.state === "running").length;
 
+  const goToSourcePage = (op: OperationItem) => {
+    const target = routeForOperation(op);
+    if (onNavigate) onNavigate(target);
+    else window.location.hash = `#${target}`;
+  };
+
   const handleCancelOp = (op: OperationItem) =>
     runTracked(
       { key: `op:cancel:${op.id}`, scope: "activity", lang: uiLang },
       async () => {
+        feedbackStore.clearBanner("activity");
         await api("/api/v1/tasks/cancel", { id: op.id });
         await onRefresh();
-        toast(en ? "Task cancelled." : "已取消后台任务。", "info");
       },
     );
 
@@ -57,64 +76,53 @@ export function ActivityPage({
     runTracked(
       { key: `op:retry:${op.id}`, scope: "activity", lang: uiLang },
       async () => {
-        if (op.kind === "prepare" && op.prepare) {
-          await api("/api/v1/deployments/prepare", op.prepare);
-        } else if (op.kind === "fallback_cpu") {
-          const q = op.deployment_id
-            ? `?model=${encodeURIComponent(op.deployment_id)}`
-            : "";
-          await api(`/api/v1/runtime/fallback-cpu${q}`, {});
-        } else if (op.kind === "ocr_install") {
-          await api("/api/v1/ocr/install", {});
-        } else if (op.kind === "install" && op.asset_kind) {
-          await api("/api/v1/assets/install", {
-            kind: op.asset_kind,
-            id: op.asset_id || "",
-            repository: op.repository || "",
-          });
-        } else if (op.kind === "update") {
-          if (isDesktopMode) await nativeCommand("update");
-          else await api("/api/v1/update/install", {});
+        try {
+          feedbackStore.clearBanner("activity");
+          if (op.kind === "prepare" && op.prepare) {
+            await api("/api/v1/deployments/prepare", op.prepare);
+          } else if (op.kind === "fallback_cpu") {
+            await api("/api/v1/runtime/fallback-cpu", {
+              id: op.deployment_id || "",
+            });
+          } else if (op.kind === "ocr_install") {
+            await api(
+              "/api/v1/ocr/install",
+              op.source === "translate" || op.source === "settings"
+                ? { source: op.source }
+                : {},
+            );
+          } else if (op.kind === "install" && op.asset_kind) {
+            await api("/api/v1/assets/install", {
+              kind: op.asset_kind,
+              id: op.asset_id || "",
+              repository: op.repository || "",
+            });
+          } else if (op.kind === "update") {
+            if (isDesktopMode) {
+              await nativeCommand("update", JSON.stringify({ force: false }));
+            } else {
+              await api("/api/v1/update/install", { force: false });
+            }
+          }
+          await onRefresh();
+        } catch (err) {
+          const resolved = resolveTaskTriggerError(err, uiLang);
+          if (!resolved.cancelled) {
+            feedbackStore.setBanner("activity", {
+              tone: "error",
+              message: resolved.message,
+              detail: resolved.detail,
+            });
+          }
         }
-        await onRefresh();
-        toast(en ? "Retrying task…" : "已重新发起任务…", "info");
       },
     );
 
-  // M-10 & M-28: Format file-count progress vs byte progress cleanly
-  const formatOpProgressText = (op: OperationItem): string => {
-    const stepText = formatStep(locale, op.step);
-    const isFileCount = op.kind === "import" || op.step === "importing";
-    if (op.total > 0) {
-      if (isFileCount) {
-        return en
-          ? `${stepText ? stepText + " · " : ""}${op.progress} / ${op.total} file(s)`
-          : `${stepText ? stepText + " · " : ""}${op.progress} / ${op.total} 个文件`;
-      }
-      const pct = Math.min(100, Math.round((op.progress / op.total) * 100));
-      return `${stepText ? stepText + " · " : ""}${formatBytes(op.progress, uiLang)} / ${formatBytes(op.total, uiLang)} (${pct}%)`;
-    }
-    if (op.state === "running") {
-      return stepText || (en ? "Working…" : "正在处理…");
-    }
-    return stepText;
-  };
-
-  const canRetry = (op: OperationItem) =>
-    (op.state === "failed" ||
-      op.state === "cancelled" ||
-      op.state === "interrupted") &&
-    (op.kind === "prepare" ||
-      op.kind === "install" ||
-      op.kind === "fallback_cpu" ||
-      op.kind === "ocr_install");
-
   return (
     <section class="panel mg-section">
-      <div class="mg-page-head">
-        <div class="mg-page-title-group">
-          <h1 class="mg-page-title">{t(locale, "navActivity")}</h1>
-          <Badge tone={runningCount > 0 ? "info" : "neutral"}>
+      <PageHeader
+        title={t(locale, "navActivity")}
+        meta={<><Badge tone={runningCount > 0 ? "info" : "neutral"}>
             {runningCount > 0
               ? en
                 ? `${runningCount} Running`
@@ -122,52 +130,72 @@ export function ActivityPage({
               : en
                 ? `${sorted.length} Total`
                 : `共 ${sorted.length} 条`}
-          </Badge>
-        </div>
-        <Button
+          </Badge></>}
+        actions={<><Button
           size="sm"
           icon={<IconRefresh size={13} />}
           onClick={() => void onRefresh()}
         >
           {en ? "Refresh" : "刷新"}
-        </Button>
-      </div>
+        </Button></>}
+      />
 
       <FeedbackBanner scope="activity" lang={uiLang} />
 
       <SettingGroup
         description={
           en
-            ? "Interrupted downloads keep verified .part chunks and resume automatically on retry."
-            : "中断或取消的下载会保留已完成分片（.part），点击重试即可断点续传。"
+            ? "Audit history of downloads, installs, imports, updates and deployments. Live progress is shown on each originating page."
+            : "记录下载、安装、导入、更新与部署的历史记录。进行中的任务可在对应发起页就地查看进度与取消。"
         }
         padded
       >
-        <DataList
+        {!sorted.length ? (
+          <EmptyState
+            compact
+            icon={<IconListChecks size={20} />}
+            title={en ? "No records yet" : "还没有任务记录"}
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (onNavigate) onNavigate("models");
+                  else window.location.hash = "#models";
+                }}
+              >
+                {en ? "Browse models" : "去模型与运行时"}
+              </Button>
+            }
+          >
+            {en
+              ? "Downloads, installs and deployments are recorded here as history."
+              : "下载、安装和部署等历史操作会记录在这里。"}
+          </EmptyState>
+        ) : null}
+        {sorted.length ? <DataList
           items={sorted}
           getKey={(op) => op.id}
           emptyMessage={
-            en ? "No background tasks yet." : "暂无后台下载、导入或更新记录。"
+            en ? "No history records yet." : "暂无历史操作记录。"
           }
           lang={uiLang}
           renderItem={(op) => {
             const badgeTone =
               op.state === "running"
                 ? "info"
-                : op.state === "success"
-                  ? "success"
-                  : op.state === "failed"
-                    ? "error"
-                    : "neutral";
-            const badgeText = formatRuntimeState(locale, op.state);
-            const progressLabel = formatOpProgressText(op);
-            const pct =
-              op.total > 0
-                ? Math.min(
-                    100,
-                    Math.max(2, Math.round((op.progress / op.total) * 100)),
-                  )
-                : 0;
+                : op.state === "pending_restart"
+                  ? "warning"
+                  : op.state === "success"
+                    ? "success"
+                    : op.state === "failed"
+                      ? "error"
+                      : "neutral";
+            const badgeText = formatOperationState(op.state, uiLang);
+            const opKindLabel = formatOperationKind(op.kind, uiLang);
+            const conflict = canRetryOperation(op)
+              ? findConflictingRunningOp(op, sorted)
+              : undefined;
 
             return (
               <div style={{ width: "100%" }}>
@@ -182,22 +210,15 @@ export function ActivityPage({
                       }}
                     >
                       <strong>
-                        {formatOpKind(locale, op.kind)}
-                        {op.asset_id
-                          ? ` · ${op.asset_id}`
-                          : op.deployment_id
-                            ? ` · ${op.deployment_id}`
-                            : ""}
+                        {formatOperationTitle(op, uiLang)}
                       </strong>
                       <Badge tone={badgeTone}>{badgeText}</Badge>
                     </div>
                     <p class="hint" style={{ margin: "4px 0 0" }}>
                       {[
-                        progressLabel,
                         op.repository
                           ? `${en ? "Repo" : "仓库"}: ${op.repository}`
                           : "",
-                        op.detail || "",
                         new Date(op.updated_at).toLocaleString(),
                       ]
                         .filter(Boolean)
@@ -206,6 +227,13 @@ export function ActivityPage({
                   </div>
 
                   <div class="actions" style={{ margin: 0 }}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => goToSourcePage(op)}
+                    >
+                      {en ? "Open" : "前往"}
+                    </Button>
                     {op.state === "running" ? (
                       <Button
                         size="sm"
@@ -217,13 +245,18 @@ export function ActivityPage({
                         {en ? "Cancel" : "取消"}
                       </Button>
                     ) : null}
-                    {canRetry(op) ? (
+                    {canRetryOperation(op) ? (
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant="secondary"
                         icon={<IconRefresh size={13} />}
                         busy={store.isBusy(`op:retry:${op.id}`)}
-                        disabled={runningCount > 0}
+                        disabled={Boolean(conflict)}
+                        title={
+                          conflict
+                            ? formatConflictMessage(conflict.kind, uiLang)
+                            : undefined
+                        }
                         onClick={() => void handleRetryOp(op)}
                       >
                         {en ? "Retry" : "重试"}
@@ -232,46 +265,26 @@ export function ActivityPage({
                   </div>
                 </div>
 
-                {op.state === "running" ? (
-                  <div class="mg-progress-track">
-                    <div
-                      class={`mg-progress-fill${op.total <= 0 ? " indeterminate" : ""}`}
-                      style={op.total > 0 ? { width: `${pct}%` } : undefined}
-                    />
-                  </div>
-                ) : null}
-
-                {op.state === "cancelled" ? (
-                  <p class="hint" style={{ marginTop: "6px" }}>
-                    {en
-                      ? "Cancelled. Previously installed assets remain intact."
-                      : "已取消，先前安装的模型与运行时保持完整。"}
-                  </p>
-                ) : op.error ? (
-                  <div
-                    class="feedback-banner"
-                    data-tone={op.state === "interrupted" ? "warning" : "error"}
-                    style={{ marginTop: "8px", marginBottom: 0 }}
-                  >
-                    <div>
-                      <span>{resolveError(op.error, uiLang).message}</span>
-                    </div>
-                    {op.error.includes(":") ? (
-                      <details style={{ marginTop: "6px" }}>
-                        <summary>
-                          <span>{en ? "Technical details" : "展开原始原因"}</span>
-                        </summary>
-                        <div class="ds-disclosure-body">
-                          <pre>{op.error}</pre>
-                        </div>
-                      </details>
-                    ) : null}
-                  </div>
-                ) : null}
+                <OperationProgress
+                  op={op}
+                  kindLabel={opKindLabel}
+                  compact
+                  hideHeader
+                  lang={uiLang}
+                  successDetail={
+                    op.state === "success"
+                      ? op.kind === "update" && op.step === "already_current"
+                        ? en
+                          ? `You're on the latest version${formatVersionLabel(op.asset_id) ? ` (${formatVersionLabel(op.asset_id)})` : ""}`
+                          : `已是最新版本${formatVersionLabel(op.asset_id) ? ` ${formatVersionLabel(op.asset_id)}` : ""}`
+                        : formatOperationCompletedText(opKindLabel, uiLang)
+                      : undefined
+                  }
+                />
               </div>
             );
           }}
-        />
+        /> : null}
       </SettingGroup>
     </section>
   );
