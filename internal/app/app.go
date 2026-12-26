@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/shusfun/mistral/internal/auth"
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/store"
 )
@@ -198,6 +199,7 @@ type App struct {
 	pairRate                 *pairRateState
 	pendingPairings          map[string]*PairingTicket
 	clientPresence           map[string]*clientPresenceEntry
+	authStore                *auth.Store
 	pendingScopeMigrations   []store.LegacyScopeMapping
 	eventsMu                 sync.Mutex
 	eventSubs                map[chan struct{}]struct{}
@@ -437,9 +439,9 @@ func (a *App) AttachLock(lock *DataDirLock) {
 	a.dataLock = lock
 }
 
-func (a *App) token() string        { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
+func (a *App) token() string         { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
 func (a *App) Done() <-chan struct{} { return a.closed }
-func (a *App) stateSnapshot() State { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
+func (a *App) stateSnapshot() State  { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
 // SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
 // isolating host resources, disabling self-update endpoints, and managing the
