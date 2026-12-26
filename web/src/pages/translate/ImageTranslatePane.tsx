@@ -17,7 +17,7 @@ import { OperationProgress } from "../../components/OperationProgress";
 import { formatOperationKind } from "../../operation-labels";
 import { formatOcrSizeLabel } from "../../translate-input";
 import type { StreamSegmentItem } from "../../translate-stream";
-import type { OCRStatus, OperationItem } from "../../types";
+import type { OCRStatus, OperationItem, RouteId } from "../../types";
 import { FaultBanner } from "../../ui/fault-banner";
 import { StatusText } from "../../ui/status-text";
 import {
@@ -70,6 +70,7 @@ export function ImageTranslatePane({
   onSourceTextChange,
   onRetrySegment,
   onOverlayError,
+  onNavigate,
 }: {
   hidden: boolean;
   uiLang: "zh-CN" | "en";
@@ -110,6 +111,7 @@ export function ImageTranslatePane({
   onSourceTextChange: (value: string) => void;
   onRetrySegment: (seg: StreamSegmentItem) => void;
   onOverlayError: (message: string) => void;
+  onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
   const ocrInstalling = ocrOp?.state === "running";
   const showOcrNotice = shouldShowOcrNotice({
@@ -154,6 +156,7 @@ export function ImageTranslatePane({
         onCaptureScreen={onCaptureScreen}
         onInstallOcr={onInstallOcr}
         onCancelOcr={onCancelOcr}
+        onNavigate={onNavigate}
       />
     );
   }

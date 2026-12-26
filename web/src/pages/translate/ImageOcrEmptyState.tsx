@@ -1,8 +1,9 @@
 import { Button, IconCamera, IconDownload, IconImage } from "@shared/design-system";
 import { isDesktopMode } from "../../api";
 import { OperationProgress } from "../../components/OperationProgress";
-import { formatOperationKind } from "../../operation-labels";
-import type { OCRStatus, OperationItem } from "../../types";
+import { resolveOcrEmptyActions } from "../../fault-actions";
+import { formatOcrFailureMessage, formatOperationKind } from "../../operation-labels";
+import type { OCRStatus, OperationItem, RouteId } from "../../types";
 import { EmptyState } from "../../ui/primitives";
 
 export function ImageOcrEmptyState({
@@ -22,6 +23,7 @@ export function ImageOcrEmptyState({
   onCaptureScreen,
   onInstallOcr,
   onCancelOcr,
+  onNavigate,
 }: {
   hidden: boolean;
   uiLang: "zh-CN" | "en";
@@ -39,11 +41,49 @@ export function ImageOcrEmptyState({
   onCaptureScreen: () => void;
   onInstallOcr: () => void;
   onCancelOcr: () => void;
+  onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
   const ocrInstalling = ocrOp?.state === "running";
 
+  const renderOcrFaultActions = (message: string, compact = false) => {
+    const actions = resolveOcrEmptyActions(message, en).filter(
+      (a) => a.kind === "retry" || Boolean(onNavigate && a.route),
+    );
+    if (actions.length === 0) return null;
+    return (
+      <div class="mg-image-empty-actions">
+        {actions.map((act) =>
+          act.kind === "retry" ? (
+            <Button
+              key={act.kind}
+              size={compact ? "sm" : undefined}
+              variant="secondary"
+              busy={ocrInstallBusy}
+              disabled={ocrInstalling}
+              onClick={onInstallOcr}
+            >
+              {act.label}
+            </Button>
+          ) : (
+            <Button
+              key={act.kind}
+              size={compact ? "sm" : undefined}
+              variant="secondary"
+              onClick={() => act.route && onNavigate?.(act.route, act.subPath)}
+            >
+              {act.label}
+            </Button>
+          ),
+        )}
+      </div>
+    );
+  };
+
   const renderOcrControlBlock = () => {
     if (showOpProgress && ocrOp) {
+      const isFailure = ocrOp.state === "failed" || ocrOp.state === "interrupted";
+      const opMessage = isFailure && ocrOp.error ? formatOcrFailureMessage(ocrOp.error, uiLang) : "";
+      const opAction = opMessage ? renderOcrFaultActions(opMessage, true) : undefined;
       return (
         <div class="mg-image-empty-progress">
           <OperationProgress
@@ -53,8 +93,9 @@ export function ImageOcrEmptyState({
             lang={uiLang}
             busyCancel={ocrCancelBusy}
             busyRetry={ocrInstallBusy}
+            action={opAction}
             onCancel={ocrOp.state === "running" ? onCancelOcr : undefined}
-            onRetry={ocrOp.state !== "running" ? onInstallOcr : undefined}
+            onRetry={!opAction && ocrOp.state !== "running" ? onInstallOcr : undefined}
           />
         </div>
       );
@@ -64,16 +105,7 @@ export function ImageOcrEmptyState({
         <EmptyState
           icon={<IconDownload size={24} />}
           title={en ? "OCR installation failed" : "本地 OCR 引擎安装失败"}
-          action={
-            <Button
-              variant="secondary"
-              busy={ocrInstallBusy}
-              disabled={ocrInstalling}
-              onClick={onInstallOcr}
-            >
-              {en ? "Retry" : "重试"}
-            </Button>
-          }
+          action={renderOcrFaultActions(ocrInstallError)}
         >
           {ocrInstallError}
         </EmptyState>

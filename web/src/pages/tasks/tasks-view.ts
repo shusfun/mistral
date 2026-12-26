@@ -5,10 +5,11 @@ import {
   formatRelative,
   formatRelativeTitle,
 } from "@shared/design-system/format";
+import { requiredFaultActions, type FaultActionKind } from "../../fault-actions";
 import { getDeploymentDisplayName } from "../../deployment-ops";
 import { humanizeBackend } from "../../format";
 import { formatCurateSkipReason } from "../../glossary-view";
-import { routeForOperation } from "../../long-task";
+import { canRetryOperation, isRetryableInstallError, routeForOperation } from "../../long-task";
 import { humanizeModelName } from "../../model-names";
 import {
   formatOcrFailureMessage,
@@ -214,45 +215,58 @@ function hasDistinctDetail(op: OperationItem, kindLabel: string, title: string):
   return true;
 }
 
+export function canRetryTaskOperation(
+  op: Pick<OperationItem, "kind" | "state" | "error" | "step" | "prepare" | "asset_kind">,
+): boolean {
+  if (op.kind === "start" && (op.state === "failed" || op.state === "interrupted")) {
+    return isRetryableInstallError(op.error);
+  }
+  if (!canRetryOperation(op)) return false;
+  if (op.kind === "prepare") return Boolean(op.prepare);
+  if (op.kind === "install") return Boolean(op.asset_kind);
+  return true;
+}
+
+function sanitizeNonRetryableSummary(text: string, targetLabel: string, en: boolean): string {
+  const { required, forbidden } = requiredFaultActions(text);
+  if (forbidden.includes("retry") || !required.includes("retry")) return text;
+  if (en) {
+    const base = text.replace(/[,;.]?\s*(?:please\s+)?retry\.?/gi, "").trim();
+    const target = targetLabel.replace(/^Open\s+/i, "");
+    return `${base}${base.endsWith(".") ? "" : "."} Open ${target} to handle this.`;
+  }
+  const cleaned = text.replace(/：可重试、/g, "：").replace(/[，,、；;：:]?\s*(?:请|可)?重试[。.]?$/g, "").replace(/重试/g, "").replace(/[，,；;：:。]+$/, "").trim();
+  const guide = `请点「${targetLabel}」处理。`;
+  return cleaned ? `${cleaned}，${guide}` : guide;
+}
+
 export function formatTaskSummary(op: OperationItem, lang?: string | null): string {
   const uiLang = normalizeUiLang(lang);
   const en = uiLang === "en";
-  if (op.state === "running") {
-    return formatRunningSummary(op, uiLang);
-  }
-  if (op.state === "pending_restart") {
-    return formatOperationStep(op.step, uiLang);
-  }
+  if (op.state === "running") return formatRunningSummary(op, uiLang);
+  if (op.state === "pending_restart") return formatOperationStep(op.step, uiLang);
   if (op.state === "failed" || op.state === "interrupted") {
+    let text = "";
     if (op.error?.trim()) {
-      return op.kind === "ocr_install"
-        ? formatOcrFailureMessage(op.error, uiLang)
-        : resolveError(op.error, uiLang).message;
+      text = op.kind === "ocr_install" ? formatOcrFailureMessage(op.error, uiLang) : resolveError(op.error, uiLang).message;
+    } else if (op.state === "interrupted") {
+      text = en ? "Interrupted before completion" : "任务已中断";
+    } else {
+      const kindLabel = formatOperationKind(op.kind, uiLang);
+      text = hasDistinctDetail(op, kindLabel, formatOperationTitle(op, uiLang)) ? op.detail!.trim() : en ? "Task failed" : "任务执行失败";
     }
-    if (op.state === "interrupted") return en ? "Interrupted before completion" : "任务已中断";
-    const kindLabel = formatOperationKind(op.kind, uiLang);
-    if (hasDistinctDetail(op, kindLabel, formatOperationTitle(op, uiLang))) return op.detail!.trim();
-    return en ? "Task failed" : "任务执行失败";
+    return canRetryTaskOperation(op) ? text : sanitizeNonRetryableSummary(text, taskTargetDestination(op, uiLang).label, en);
   }
-  if (op.state === "cancelled") {
-    return en ? "Cancelled" : "已取消";
-  }
+  if (op.state === "cancelled") return en ? "Cancelled" : "已取消";
   if (op.state === "success") {
     if (op.kind === "update" && op.step === "already_current") {
       const version = formatVersionLabel(op.asset_id);
-      if (en) {
-        return version ? `Already on latest version ${version}` : "Already on latest version";
-      }
+      if (en) return version ? `Already on latest version ${version}` : "Already on latest version";
       return version ? `已是最新版本 ${version}` : "已是最新版本";
     }
-    if (isGlossaryCurateSkippedStep(op.step)) {
-      return formatCurateSkipReason(op.step, en);
-    }
+    if (isGlossaryCurateSkippedStep(op.step)) return formatCurateSkipReason(op.step, en);
     const kindLabel = formatOperationKind(op.kind, uiLang);
-    const title = formatOperationTitle(op, uiLang);
-    if (op.kind === "glossary_curate" && hasDistinctDetail(op, kindLabel, title)) {
-      return op.detail!.trim();
-    }
+    if (op.kind === "glossary_curate" && hasDistinctDetail(op, kindLabel, formatOperationTitle(op, uiLang))) return op.detail!.trim();
     return en ? "Completed" : "已完成";
   }
   return en ? "Unknown" : "未知";
@@ -293,14 +307,53 @@ export function formatTaskTitle(
   return title.split(rawAssetId).join(human);
 }
 
-const BACKEND_TASK_KINDS = new Set(["prepare", "start", "restart", "fallback_cpu"]);
-
 export function formatTaskBackend(op: Pick<OperationItem, "backend">, lang?: string | null): string {
   return humanizeBackend(op.backend, undefined, lang);
 }
 
 export function shouldShowTaskBackend(op: Pick<OperationItem, "kind" | "asset_kind" | "backend">): boolean {
-  return Boolean((op.backend || "").trim()) || (op.kind === "install" && op.asset_kind === "engine") || BACKEND_TASK_KINDS.has(op.kind);
+  return Boolean((op.backend || "").trim());
+}
+
+export function formatTaskSubtitle(op: OperationItem, statusLabel: string, lang?: string | null): string {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const summary = taskSummaryLine(op, statusLabel, uiLang);
+  const backendLabel = shouldShowTaskBackend(op) ? `${en ? "Backend" : "后端"}：${formatTaskBackend(op, uiLang)}` : "";
+  if (summary && backendLabel) return `${summary.replace(/[。.]+$/, "")} · ${backendLabel}`;
+  return summary || backendLabel;
+}
+
+export interface TaskRowAction {
+  faultKind?: FaultActionKind;
+  label: string;
+  route?: RouteId;
+  subPath?: string;
+}
+
+export function buildTaskRowFaultView(op: OperationItem, statusLabel: string, lang?: string | null): { summary: string; subtitle: string; retryable: boolean; actions: TaskRowAction[] } {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const summary = formatTaskSummary(op, uiLang);
+  const subtitle = formatTaskSubtitle(op, statusLabel, uiLang);
+  const { required, forbidden } = requiredFaultActions(summary);
+  const retryable = canRetryTaskOperation(op) && !forbidden.includes("retry");
+  const target = taskTargetDestination(op, uiLang);
+  const actions: TaskRowAction[] = [];
+  if (retryable) actions.push({ faultKind: "retry", label: en ? "Retry" : "重试" });
+  if (required.includes("open-settings-advanced") || op.kind === "ocr_install") {
+    actions.push({ faultKind: "open-settings-advanced", label: en ? "Switch mirror" : "换下载镜像", route: "settings", subPath: "advanced" });
+  }
+  if (required.includes("open-logs")) {
+    const keyword = op.kind === "ocr_install" ? "ocr" : (op.id || "").trim() || op.kind;
+    actions.push({ faultKind: "open-logs", label: en ? "View logs" : "查看日志", route: "tasks", subPath: `logs/${keyword}` });
+  }
+  if (op.kind !== "ocr_install") {
+    actions.push({ faultKind: target.route === "local-models" ? "open-local-models" : undefined, label: target.label, route: target.route, subPath: target.subPath });
+  } else if (required.includes("open-local-models")) {
+    actions.push({ faultKind: "open-local-models", label: en ? "Open Local models" : "去本地模型", route: "local-models", subPath: "models" });
+  }
+  return { summary, subtitle, retryable, actions };
 }
 
 export function taskSummaryLine(
@@ -436,102 +489,56 @@ export function splitLogLines(text: string): string[] {
 }
 
 function buildLineParts(line: string, needle: string): { parts: LogPart[]; hit: boolean } {
-  if (!needle) {
-    return { parts: [{ text: line, hit: false }], hit: false };
-  }
+  if (!needle) return { parts: [{ text: line, hit: false }], hit: false };
   const lowerNeedle = needle.toLowerCase();
-  const needleLen = lowerNeedle.length;
-  if (needleLen === 0) {
-    return { parts: [{ text: line, hit: false }], hit: false };
-  }
+  if (!lowerNeedle.length) return { parts: [{ text: line, hit: false }], hit: false };
   const lowerLine = line.toLowerCase();
-  // Safe literal search for strings whose lowercasing preserves length.
   if (lowerLine.length === line.length) {
     const parts: LogPart[] = [];
     let cursor = 0;
     let found = false;
     while (cursor < line.length) {
       const idx = lowerLine.indexOf(lowerNeedle, cursor);
-      if (idx === -1) {
-        parts.push({ text: line.slice(cursor), hit: false });
-        break;
-      }
+      if (idx === -1) { parts.push({ text: line.slice(cursor), hit: false }); break; }
       found = true;
-      if (idx > cursor) {
-        parts.push({ text: line.slice(cursor, idx), hit: false });
-      }
-      const nextCursor = idx + needleLen;
+      if (idx > cursor) parts.push({ text: line.slice(cursor, idx), hit: false });
+      const nextCursor = idx + lowerNeedle.length;
       parts.push({ text: line.slice(idx, nextCursor), hit: true });
       cursor = Math.max(nextCursor, cursor + 1);
     }
-    if (!found) {
-      return { parts: [{ text: line, hit: false }], hit: false };
-    }
-    return { parts, hit: true };
+    return found ? { parts, hit: true } : { parts: [{ text: line, hit: false }], hit: false };
   }
   // Fallback when Unicode case folding changes string length (e.g., İ).
-  if (lowerLine.includes(lowerNeedle)) {
-    return { parts: [{ text: line, hit: true }], hit: true };
-  }
-  return { parts: [{ text: line, hit: false }], hit: false };
+  return lowerLine.includes(lowerNeedle)
+    ? { parts: [{ text: line, hit: true }], hit: true }
+    : { parts: [{ text: line, hit: false }], hit: false };
 }
 
-export function highlightLogLines(
-  text: string,
-  needle: string,
-  opts?: { onlyMatched?: boolean },
-): HighlightedLogLine[] {
+export function highlightLogLines(text: string, needle: string, opts?: { onlyMatched?: boolean }): HighlightedLogLine[] {
   const lines = splitLogLines(text);
   const query = needle.trim();
   const onlyMatched = opts?.onlyMatched ?? true;
   const result: HighlightedLogLine[] = [];
-
   for (let i = 0; i < lines.length; i += 1) {
-    const raw = lines[i];
-    if (!query) {
-      result.push({ lineNo: i + 1, parts: [{ text: raw, hit: false }] });
-      continue;
-    }
-    const { parts, hit } = buildLineParts(raw, query);
-    if (hit || !onlyMatched) {
-      result.push({ lineNo: i + 1, parts });
-    }
+    if (!query) { result.push({ lineNo: i + 1, parts: [{ text: lines[i], hit: false }] }); continue; }
+    const { parts, hit } = buildLineParts(lines[i], query);
+    if (hit || !onlyMatched) result.push({ lineNo: i + 1, parts });
   }
   return result;
 }
 
-export function buildLogView(
-  text: string,
-  needle: string,
-  mode: LogFilterMode,
-  maxLines = MAX_LOG_LINES,
-): LogViewResult {
+export function buildLogView(text: string, needle: string, mode: LogFilterMode, maxLines = MAX_LOG_LINES): LogViewResult {
   const allLines = splitLogLines(text);
   const query = needle.trim();
   let matchCount = 0;
   const filtered: HighlightedLogLine[] = [];
-
   for (let i = 0; i < allLines.length; i += 1) {
-    const raw = allLines[i];
-    if (!query) {
-      filtered.push({ lineNo: i + 1, parts: [{ text: raw, hit: false }] });
-      continue;
-    }
-    const { parts, hit } = buildLineParts(raw, query);
+    if (!query) { filtered.push({ lineNo: i + 1, parts: [{ text: allLines[i], hit: false }] }); continue; }
+    const { parts, hit } = buildLineParts(allLines[i], query);
     if (hit) matchCount += 1;
-    if (hit || mode === "all") {
-      filtered.push({ lineNo: i + 1, parts });
-    }
+    if (hit || mode === "all") filtered.push({ lineNo: i + 1, parts });
   }
-
   const limit = maxLines > 0 ? maxLines : MAX_LOG_LINES;
   const truncated = filtered.length > limit;
-  const visible = truncated ? filtered.slice(filtered.length - limit) : filtered;
-
-  return {
-    lines: visible,
-    totalLines: allLines.length,
-    matchCount: query ? matchCount : 0,
-    truncated,
-  };
+  return { lines: truncated ? filtered.slice(filtered.length - limit) : filtered, totalLines: allLines.length, matchCount: query ? matchCount : 0, truncated };
 }
