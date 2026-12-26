@@ -10,7 +10,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(HERE, "..");
 const NEW_TERMS_TABLE_PATH = path.join(WEB_ROOT, "src", "pages", "glossary", "TermsTable.tsx");
 const NEW_VIEW_PATH = path.join(WEB_ROOT, "src", "pages", "glossary", "glossary-page-view.ts");
-const LEGACY_SECTION_PATH = path.join(WEB_ROOT, "src", "components", "GlossarySection.tsx");
 
 function makeEntry(
   id: number,
@@ -53,11 +52,8 @@ const TEN_PLUS_TWO_REJECTED: GlossaryEntryView[] = [
   makeEntry(12, "rejected-noise-b", { source: "seed", status: "rejected" }),
 ];
 
-test("B2 root cause evidence: legacy GlossarySection clamps table to maxHeight=440px", () => {
-  const legacySrc = fs.readFileSync(LEGACY_SECTION_PATH, "utf8");
-  assert.match(legacySrc, /maxHeight="440px"/);
-});
-
+// 根因（旧 GlossarySection 给表格设 maxHeight=440px + sticky 表头，第 10 行被裁切）的证据用例
+// 随旧文件在 575f096 同批删除；下面两条锁住新页行为。
 test("B2: new TermsTable removes maxHeight so all 10 rows render without clipping", () => {
   assert.equal(
     fs.existsSync(NEW_TERMS_TABLE_PATH),
