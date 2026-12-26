@@ -321,8 +321,8 @@ export function TermsTab({
     {
       key: "audit-active",
       label: en
-        ? `AI clean active (${stats.autoActive})`
-        : `AI 清洗已生效术语（${stats.autoActive}）`,
+        ? `AI clean auto-generated terms (${stats.autoActive})`
+        : `AI 清洗自动生成的词条（${stats.autoActive}）`,
       disabled: stats.autoActive <= 0 || curateRunning || store.isBusy("glossary:audit-active"),
       onSelect: () => void handleAuditActive(),
     },

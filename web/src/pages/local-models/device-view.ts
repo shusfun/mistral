@@ -1,4 +1,5 @@
 import { formatBytes, normalizeUiLang, resolveError } from "@shared/design-system/errors";
+import { isRetryableInstallError } from "../../long-task";
 import { formatBackend, type ManagerLocale } from "../../i18n";
 import type { DeviceInfoResponse, OperationItem } from "../../types";
 import type { StatusState } from "../../ui/status-text";
@@ -227,6 +228,8 @@ export interface RuntimeFailureView {
   impact: string;
   primaryAction: "fallback-cpu" | "retry";
   canFallbackCpu: boolean;
+  /** 已是 CPU 版本时，重试是否可能成功；false 时故障条不给重试按钮。 */
+  retryable: boolean;
   primaryLabel: string;
   assetId: string;
   detail?: string;
@@ -288,6 +291,7 @@ export function runtimeFailureView(
     impact,
     primaryAction,
     canFallbackCpu,
+    retryable: isRetryableInstallError(op.error),
     primaryLabel,
     assetId,
     detail,

@@ -179,9 +179,14 @@ export function instanceStatusView(
   }
 
   if (st === "failed" || st === "cooldown") {
-    const reason = dep.status.error
-      ? resolveError(dep.status.error, uiLang).message
-      : formatRuntimeState(locale, st);
+    const onCpu = (dep.status.backend || dep.backend || "").toLowerCase() === "cpu";
+    const reason = dep.status.error === "engine_exited" && onCpu
+      ? en
+        ? "Engine exited: open its log from the row menu, then start it again."
+        : "引擎异常退出：可在「…」里查看日志后重新启动。"
+      : dep.status.error
+        ? resolveError(dep.status.error, uiLang).message
+        : formatRuntimeState(locale, st);
     return {
       state: "fault",
       label: formatRuntimeState(locale, st),

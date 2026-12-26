@@ -350,7 +350,7 @@ export function RuntimeTab({
                 </Button>
               </span>
             }
-            action={{
+            action={!failureView.canFallbackCpu && !failureView.retryable ? undefined : {
               label: failureView.primaryLabel,
               onClick: () =>
                 failureView.canFallbackCpu

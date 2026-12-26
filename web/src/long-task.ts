@@ -150,6 +150,16 @@ export const NON_RETRYABLE_UPDATE_ERRORS: ReadonlySet<string> = new Set([
   "update_link_rejected",
 ]);
 
+/** 安装类任务里重试也不会成功的错误（缺的是发布资产或配置，不是网络抖动）。 */
+export const NON_RETRYABLE_INSTALL_ERRORS: ReadonlySet<string> = new Set([
+  "supplement_repository_required",
+]);
+
+export function isRetryableInstallError(error?: string | null): boolean {
+  const code = (error || "").trim().split(":")[0];
+  return !code || !NON_RETRYABLE_INSTALL_ERRORS.has(code);
+}
+
 export function isRetryableUpdateError(error?: string | null): boolean {
   if (!error) return true;
   const code = error.trim().split(":")[0];
@@ -288,6 +298,9 @@ export function canRetryOperation(
   if (op.kind === "update") {
     if (op.step === "already_current") return false;
     return op.state === "failed" ? isRetryableUpdateError(op.error) : true;
+  }
+  if ((op.kind === "install" || op.kind === "ocr_install") && op.state === "failed") {
+    return isRetryableInstallError(op.error);
   }
   return (
     op.kind === "prepare" ||
