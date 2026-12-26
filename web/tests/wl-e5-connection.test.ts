@@ -16,17 +16,20 @@ test("WL-E5 #11: ClientsTab 计数统一为「N 个有效，M 个在线」", () 
     false,
     "ClientsTab 不应再写「共 N 个有效」",
   );
-  assert.match(src, /\$\{clients\.length\} 个有效，\$\{onlineCount\} 个在线/);
-  assert.match(src, /\$\{clients\.length\} active, \$\{onlineCount\} online/);
+  // WL 视觉复审 C #4 规则变更：有效/在线计数只在页头写一处（ConnectionPage），表格工具栏不再重复，
+  // 只在列表含待审批行时说明「含 N 个待审批」。
+  const page = readFileSync(resolve(srcRoot, "pages/ConnectionPage.tsx"), "utf8");
+  assert.match(page, /个有效，\$\{onlineCount\} 个在线/);
+  assert.doesNotMatch(src, /个有效，\$\{onlineCount\} 个在线/);
+  assert.match(src, /含 \$\{pending\.length\} 个待审批/);
 });
 
 test("WL-E5 #11: 900 宽下客户端列表副行允许换行且不截断", () => {
   const cssPath = resolve(srcRoot, "pages/connection/connection.css");
   assert.equal(existsSync(cssPath), true, "缺少 web/src/pages/connection/connection.css");
   const css = readFileSync(cssPath, "utf8");
-  const mqStart = css.indexOf("@media (max-width: 900px)");
-  assert.ok(mqStart >= 0, "缺少 @media (max-width: 900px)");
-  const narrow = css.slice(mqStart);
+  // WL 视觉复审 C #3 规则变更：1280 宽也被截断，副行改为任何宽度都换行，不再限定 900 媒体查询。
+  const narrow = css;
   assert.match(narrow, /\.conn-row-sub\s*\{[^}]*white-space\s*:\s*normal/);
   assert.match(narrow, /\.conn-row-sub\s*\{[^}]*text-overflow\s*:\s*clip/);
   assert.equal(/\.conn-row-sub\s*\{[^}]*line-clamp\s*:/.test(narrow), false, "副行不应被 line-clamp 截断");

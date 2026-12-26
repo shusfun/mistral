@@ -110,7 +110,7 @@ function joinSubtitleParts(
   const parts: string[] = [];
   if (exe) parts.push(exe);
   if (signer?.trim()) parts.push(signer.trim());
-  if (parent) parts.push(en ? `started by ${parent}` : `由 ${parent} 启动`);
+  if (parent) parts.push(en ? `started by\u00a0${parent}` : `由\u00a0${parent}\u00a0启动`);
   return parts.length > 0 ? parts.join(" · ") : en ? "Unknown program" : "未知程序";
 }
 
@@ -155,7 +155,7 @@ function formatPendingSubtitle(
 ): string {
   const exe = fullPath ? ticket.requester?.exe?.trim() ?? "" : exeBaseName(ticket.requester?.exe);
   const reqText = joinSubtitleParts(exe, ticket.requester?.signer, undefined, en);
-  const codeText = en ? `Code ${ticket.code}` : `核对码 ${ticket.code}`;
+  const codeText = en ? `Code\u00a0${ticket.code}` : `核对码\u00a0${ticket.code}`;
   return `${reqText} · ${codeText}`;
 }
 

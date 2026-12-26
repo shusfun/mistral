@@ -399,10 +399,13 @@ export function ClientsTab({
             onChange={(next) => setFilter(next)}
           />
           <span class="ui-muted ui-num conn-filter-count">
+            {/* 有效数与在线数页头已写，这里不重复；只说明列表里多出来的待审批行（WL 视觉复审 C #4）。 */}
             {filter === "active"
-              ? en
-                ? `${clients.length} active, ${onlineCount} online`
-                : `${clients.length} 个有效，${onlineCount} 个在线`
+              ? pending.length > 0
+                ? en
+                  ? `Includes ${pending.length} pending`
+                  : `含 ${pending.length} 个待审批`
+                : null
               : filter === "ended"
                 ? en
                   ? `${clients.length} ended`
