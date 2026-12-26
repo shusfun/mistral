@@ -243,10 +243,32 @@ test("showManagerDesktopOrWeb surfaces PLUGIN_MANAGED_UI on 409 without opening 
     );
   }) as typeof fetch;
 
-  await assert.rejects(
-    showManagerDesktopOrWeb("http://127.0.0.1:19820", "tok", "", fetchImpl),
-    /PLUGIN_MANAGED_UI/,
-  );
+  let tabCreated = false;
+  const prevChrome = (globalThis as any).chrome;
+  (globalThis as any).chrome = {
+    tabs: {
+      create: async () => {
+        tabCreated = true;
+      },
+    },
+  };
+  try {
+    const result = await showManagerDesktopOrWeb(
+      "http://127.0.0.1:19820",
+      "tok",
+      "",
+      fetchImpl,
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, "plugin_managed_ui");
+    assert.equal(tabCreated, false);
+  } finally {
+    if (prevChrome === undefined) {
+      delete (globalThis as any).chrome;
+    } else {
+      (globalThis as any).chrome = prevChrome;
+    }
+  }
 
   const health = await probeManagerHealth("http://127.0.0.1:19820", fetchImpl, 90_000);
   assert.equal(health.ok, true);

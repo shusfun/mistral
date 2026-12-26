@@ -1,8 +1,6 @@
-1358	extension/src/background.ts
-1679	extension/src/content.ts
-786	extension/src/inpage/overlay.ts
-587	extension/src/manager-client.ts
-716	extension/src/options-app/ReadingSection.tsx
+1251	extension/src/background.ts
+1652	extension/src/content.ts
+773	extension/src/inpage/overlay.ts
 632	internal/app/ocr.go
 608	internal/app/translate.go
 686	internal/download/fetch.go

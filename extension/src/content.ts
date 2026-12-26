@@ -1,10 +1,8 @@
 import { newTrace, childTrace, validTrace } from "./trace";
 import {
-  extractTokenSlices,
   MiB,
   normalizeLang,
   normalizeSource,
-  validTranslation,
   type Trace,
 } from "./types";
 import { ByteLRU } from "./memory";
@@ -24,20 +22,25 @@ import {
 } from "./dom-collect";
 import { createInPageOverlay } from "./inpage/overlay";
 import {
-  ANNOTATION_BLOCK_CSS,
-  ANNOTATION_INLINE_CSS,
-  ANNOTATION_RUN_CSS,
   createErrorMark,
   createPendingMark,
   placeMark,
 } from "./inpage/marks";
 import {
-  describeOrigin,
-  displaySource,
   originFromLookupSource,
-  originFromSegment,
   type TranslationOrigin,
 } from "./inpage/origin";
+import {
+  applyTranslationStyleVars,
+  getShadowRootAny,
+  wakingNoticeCopy,
+  type Unit,
+} from "./inpage/content-helpers";
+import { renderUnitWithDeps } from "./inpage/render-unit";
+import { showPauseErrorNotice } from "./inpage/pause-notice";
+import { createSelectionTranslator } from "./inpage/selection-translate";
+import { dispatchStreamUnits } from "./inpage/stream-units";
+import { attachHoverController } from "./inpage/hover-controller";
 import {
   addBoundedDirtyRoot,
   buildPageMemoryKey,
@@ -119,21 +122,6 @@ async function send(
   return r.data;
 }
 
-function getShadowRootAny(
-  el: Element,
-  overlayHost: Element,
-): ShadowRoot | null {
-  if (el === overlayHost) return null;
-  if (el instanceof HTMLElement && chrome.dom?.openOrClosedShadowRoot) {
-    try {
-      return chrome.dom.openOrClosedShadowRoot(el);
-    } catch {
-      return el.shadowRoot;
-    }
-  }
-  return el.shadowRoot;
-}
-
 async function launch() {
   const isTopFrame = window === window.top;
   let info = await send("PUBLIC");
@@ -186,32 +174,6 @@ async function launch() {
       source,
     });
   }
-
-  type Unit = {
-    kind: "element" | "inline-run" | "attribute";
-    key: string;
-    el: Element;
-    anchorNode?: Node;
-    attrName?: string;
-    originalAttr?: string;
-    parts: TextPart[];
-    source: string;
-    translation?: string;
-    showingOriginal?: boolean;
-    annotation?: HTMLElement;
-    // Presentation only: pending placeholder or error dot at the end of the paragraph.
-    mark?: HTMLElement;
-    origin?: TranslationOrigin;
-    errorCode?: string;
-    priority: 0 | 1 | 2;
-    dispatched: boolean;
-    queued?: { streamId: string; index: number; priority: number };
-    failed?: boolean;
-    disconnectRetries?: number;
-    lookupRetries?: number;
-    version: number;
-    isConnected(): boolean;
-  };
 
   let unitsByElement = new WeakMap<Element, Unit[]>();
   let textPartsByNode = new WeakMap<Text, TextPart>();
@@ -340,41 +302,6 @@ async function launch() {
     }
   }
 
-  function applyTranslationStyleVars(styleCfg: any) {
-    const rootStyle = document.documentElement?.style;
-    if (!rootStyle) return;
-    if (!styleCfg || typeof styleCfg !== "object") {
-      rootStyle.removeProperty("--qingyi-translation-gap");
-      rootStyle.removeProperty("--qingyi-translation-stroke");
-      rootStyle.removeProperty("--qingyi-translation-inset");
-      rootStyle.removeProperty("--qingyi-translation-opacity");
-      return;
-    }
-    if (styleCfg.gapPx !== undefined) {
-      rootStyle.setProperty(
-        "--qingyi-translation-gap",
-        `${Number(styleCfg.gapPx) || 4}px`,
-      );
-    }
-    if (styleCfg.strokePx !== undefined) {
-      rootStyle.setProperty(
-        "--qingyi-translation-stroke",
-        `${Number(styleCfg.strokePx) || 0}px`,
-      );
-    }
-    if (styleCfg.insetPx !== undefined) {
-      rootStyle.setProperty(
-        "--qingyi-translation-inset",
-        `${Number(styleCfg.insetPx) || 8}px`,
-      );
-    }
-    if (styleCfg.opacity !== undefined) {
-      rootStyle.setProperty(
-        "--qingyi-translation-opacity",
-        String(styleCfg.opacity),
-      );
-    }
-  }
   applyTranslationStyleVars(info.translationStyle);
 
   const overlay = createInPageOverlay(
@@ -980,166 +907,29 @@ async function launch() {
     t: Trace,
     origin?: TranslationOrigin,
   ): boolean {
-    const start = performance.now();
-    if (
-      unit.version !== version ||
-      !unit.isConnected() ||
-      (unit.kind !== "attribute" &&
-        !unit.parts.every(
-          (p) => unit.el.contains(p.node) && p.node.data === p.current,
-        ))
-    ) {
-      return false;
-    }
-
-    if (!validTranslation(unit.source, value)) {
-      markUnitFailed(unit, "INVALID_TRANSLATION");
-      return false;
-    }
-
-    const targetLangAttr = normalizeLang(info.targetLang || "zh-CN");
-    const memKey = memKeyFor(unit.source);
-    pageMemory.set(memKey, value, unit.source.length + value.length + 64);
-    if (origin && origin.kind !== "memory") {
-      originMemory.set(memKey, origin, 128);
-    }
-    unit.origin =
-      origin?.kind === "memory" ? originMemory.get(memKey) || origin : origin;
-
-    if (unit.kind === "attribute" && unit.attrName) {
-      const cleanVal = value.replace(/__QY\d+__/g, "").trim();
-      unit.el.setAttribute(unit.attrName, cleanVal);
-      clearMark(unit);
-      if (unit.translation === undefined) renderedCount++;
-      unit.translation = value;
-      unit.failed = false;
-      return true;
-    }
-
-    const tokens = unit.parts.map((p) => p.token);
-    const slices = extractTokenSlices(tokens, value);
-    if (!slices) {
-      markUnitFailed(unit, "INVALID_TRANSLATION");
-      return false;
-    }
-
-    clearMark(unit);
-    unit.errorCode = undefined;
-    unit.annotation?.remove();
-    unit.annotation = undefined;
-    if (unit.translation === undefined) renderedCount++;
-    if (unit.failed) {
-      unit.failed = false;
-      failedCount = Math.max(0, failedCount - 1);
-    }
-    unit.translation = value;
-    unit.showingOriginal = false;
-
-    if (mode === "chinese") {
-      // 按译文里的出现顺序依次填回各文本节点：语序调换时保证读起来的顺序正确，
-      // 代价是行内样式可能落到相邻词上；按占位符名回填会把语义读反。
-      unit.parts.forEach((p, i) => {
-        const text = slices[i]?.text ?? "";
-        p.current = text;
-        p.node.data = text;
-      });
-      if (
-        unit.el instanceof HTMLElement &&
-        !unit.el.hasAttribute("data-qingyi-orig-lang")
-      ) {
-        unit.el.setAttribute(
-          "data-qingyi-orig-lang",
-          unit.el.getAttribute("lang") ?? "",
-        );
-        unit.el.setAttribute("lang", targetLangAttr);
-      }
-    } else {
-      const cleanText = value.replace(/__QY\d+__/g, "").trim();
-      const tag = unit.el.tagName;
-      const isInlineControl =
-        unit.kind === "inline-run" ||
-        (INLINE_INTERACTIVE_TAGS.has(tag) &&
-          (unit.source.length <= 42 ||
-            tag === "A" ||
-            tag === "BUTTON" ||
-            tag === "LABEL"));
-
-      // A segment the manager kept as written (terms, identifiers) needs no second copy under it.
-      if (cleanText !== unit.source.replace(/__QY\d+__/g, "").trim()) {
-        const annotation = document.createElement("span");
-        annotation.dataset.qingyi = "translation";
-        annotation.setAttribute("translate", "no");
-        annotation.setAttribute("lang", targetLangAttr);
-
-        const csDisplay = (() => {
-          try {
-            return getComputedStyle(unit.el).display;
-          } catch {
-            return "";
-          }
-        })();
-        const isFlexOrGrid = /(^|-)flex$|(^|-)grid$/.test(csDisplay);
-
-        if (
-          isInlineControl &&
-          unit.kind === "element" &&
-          (tag === "BUTTON" || tag === "A") &&
-          unit.source.length <= 28
-        ) {
-          annotation.style.cssText = ANNOTATION_INLINE_CSS;
-          annotation.textContent = `· ${cleanText}`;
-        } else if (unit.kind === "inline-run") {
-          annotation.style.cssText = isFlexOrGrid
-            ? ANNOTATION_INLINE_CSS
-            : ANNOTATION_RUN_CSS;
-          annotation.textContent = cleanText;
-        } else if (isFlexOrGrid) {
-          // Avoid disrupting flex/grid item alignment when the unit itself is a flex/grid container (E-05).
-          annotation.style.cssText =
-            csDisplay.includes("grid")
-              ? ANNOTATION_BLOCK_CSS + "grid-column:1 / -1;"
-              : ANNOTATION_INLINE_CSS;
-          annotation.textContent = cleanText;
-        } else {
-          annotation.style.cssText = ANNOTATION_BLOCK_CSS;
-          annotation.textContent = cleanText;
-        }
-
-        if (unit.kind === "inline-run" && isFlexOrGrid) {
-          // Find the inline element wrapping the last text part so the flex/grid parent keeps its child count (E-05).
-          const lastPartEl = unit.parts[unit.parts.length - 1]?.node.parentElement;
-          let targetChild: Element | null = lastPartEl || null;
-          while (targetChild && targetChild.parentNode !== unit.el) {
-            targetChild = targetChild.parentElement;
-          }
-          if (targetChild) {
-            targetChild.append(annotation);
-          } else if (
-            unit.anchorNode instanceof Element &&
-            unit.anchorNode.parentNode === unit.el
-          ) {
-            unit.anchorNode.append(annotation);
-          } else {
-            unit.el.append(annotation);
-          }
-        } else if (
-          unit.kind === "inline-run" &&
-          unit.anchorNode?.parentNode === unit.el
-        ) {
-          unit.el.insertBefore(annotation, unit.anchorNode.nextSibling);
-        } else {
-          unit.el.append(annotation);
-        }
-        unit.annotation = annotation;
-      }
-    }
-
-    emit(childTrace(t), "render.end", {
-      outcome: "success",
-      items: 1,
-      durationMs: performance.now() - start,
-    });
-    return true;
+    return renderUnitWithDeps(
+      {
+        getTargetLang: () => info.targetLang || "zh-CN",
+        getMode: () => mode,
+        memKeyFor,
+        pageMemory,
+        originMemory,
+        clearMark,
+        markUnitFailed,
+        onRenderedNew: () => {
+          renderedCount++;
+        },
+        onClearedFailed: () => {
+          failedCount = Math.max(0, failedCount - 1);
+        },
+        emit,
+      },
+      unit,
+      value,
+      version,
+      t,
+      origin,
+    );
   }
 
   function complete() {
@@ -1413,204 +1203,47 @@ async function launch() {
   }
 
   function streamUnits(picked: { u: Unit; p: number }[]) {
-    const token = generation;
-    const streamId = crypto.randomUUID();
-    const streamTrace = childTrace(trace!, { batchId: streamId });
-    const versions = picked.map(({ u }) => modelQueue.get(u) ?? u.version);
-    picked.forEach(({ u, p }, index) => {
-      modelQueue.delete(u);
-      u.queued = { streamId, index, priority: p };
-      queuedUnits.add(u);
-    });
-
-    const isEn = overlay.getLang() === "en";
-    if (runtimeLoading) {
-      updateProgress(
-        isEn ? "Waking local model…" : "正在唤醒本地模型…",
-        isEn
-          ? "Viewport segments use cloud fallback if configured"
-          : "视口内段落优先返回，其余段落就绪后逐段回填",
-        "neutral",
-      );
-    } else {
-      updateProgress(isEn ? "Streaming translations…" : "正在流式回填译文…");
-    }
-
-    let fatalError: string | undefined;
-    streamHandlers.set(streamId, (ev: StreamEvent) => {
-      if (token !== generation) return;
-      if (ev.type === "stage") {
-        const baseHint =
-          ev.stage === "loading_weights"
-            ? isEn
-              ? "Reading GGUF / safetensors into device memory"
-              : "正在载入模型权重至显存/内存"
-            : "";
-        const timingParts: string[] = [];
-        if (typeof ev.elapsed_ms === "number" && ev.elapsed_ms >= 0) {
-          timingParts.push(
-            isEn
-              ? `elapsed ${(ev.elapsed_ms / 1000).toFixed(1)}s`
-              : `已等待 ${(ev.elapsed_ms / 1000).toFixed(1)}s`,
-          );
-        }
-        if (typeof ev.estimated_ms === "number" && ev.estimated_ms > 0) {
-          timingParts.push(
-            isEn
-              ? `est. ${(ev.estimated_ms / 1000).toFixed(0)}s`
-              : `预计 ${(ev.estimated_ms / 1000).toFixed(0)}s`,
-          );
-        }
-        const hint = [baseHint, timingParts.join(" · ")].filter(Boolean).join(" · ");
-        updateProgress(
-          isEn ? "Loading local model…" : "本地模型加载权重中…",
-          hint,
-          "neutral",
-        );
-        return;
-      }
-      if (ev.type === "cancelled" || ev.type === "failed") {
-        const code = ev.type === "failed" ? ev.error || "translation_failed" : "CANCELLED";
-        for (const { u } of picked) {
-          if (u.translation === undefined && !u.failed && u.isConnected()) {
-            leaveManagerQueue(u);
-            const mk = memKeyFor(u.source);
-            if (ev.type === "failed") {
-              markUnitFailed(u, code);
-              fanoutInFlightFailure(mk, code);
-            } else {
-              releaseInFlight(mk);
-              u.dispatched = false;
-              clearMark(u);
-            }
-          }
-        }
-        updateProgress();
-        return;
-      }
-      if (ev.type === "segment") {
-        const u = picked[ev.index]?.u;
-        if (!u) return;
-        runtimeLoading = false;
-        leaveManagerQueue(u);
-        const mk = memKeyFor(u.source);
-        if (ev.translation) {
-          const origin = originFromSegment(ev);
-          renderUnit(u, ev.translation, versions[ev.index], streamTrace, origin);
-          fanoutInFlightSuccess(mk, ev.translation, origin);
-          updateProgress(
-            isEn ? "Translating…" : "正在逐段回填…",
-            "",
-            "neutral",
-          );
-        } else {
-          const code = ev.error || "translation_failed";
-          if (isFatalPageError(code)) {
-            // Cancel stream immediately on fatal errors instead of waiting for the batch to finish (E-12).
-            fatalError = code;
-            for (const { u: item } of picked) {
-              releaseInFlight(memKeyFor(item.source));
-              if (item.translation === undefined) {
-                item.dispatched = false;
-                clearMark(item);
-              }
-            }
-            pause("error", code);
-            return;
-          }
-          markUnitFailed(u, code);
-          fanoutInFlightFailure(mk, code);
-          updateProgress();
-        }
-        if (queuedUnits.size <= MODEL_REFILL) pumpModelQueue();
-      }
-    });
-
-    running++;
-    void send("TRANSLATE_STREAM", {
-      streamId,
-      segments: picked.map(({ u, p }, index) => ({
-        index,
-        source: u.source,
-        priority: p,
-      })),
-      sourceLang: document.documentElement.lang || "auto",
-      trace: streamTrace,
-    })
-      .then(() => {
-        if (token !== generation || fatalError) return;
-        // Clear pending placeholders and mark any segment that never received a result as failed (E-12).
-        for (const { u } of picked) {
-          if (u.translation === undefined && !u.failed && u.isConnected()) {
-            leaveManagerQueue(u);
-            markUnitFailed(u, "STREAM_INTERRUPTED");
-            fanoutInFlightFailure(memKeyFor(u.source), "STREAM_INTERRUPTED");
-          } else {
-            releaseInFlight(memKeyFor(u.source));
-          }
-        }
-        updateProgress();
-      })
-      .catch((err) => {
-        if (token !== generation || fatalError) return;
-        const code = err instanceof Error ? err.message : "translation_failed";
-        if (code === "EXTENSION_DISCONNECTED" && chrome.runtime?.id && !expectedReload) {
-          const retryable: Unit[] = [];
-          let maxAttempt = 0;
-          for (const { u } of picked) {
-            const mk = memKeyFor(u.source);
-            if (u.translation !== undefined) {
-              releaseInFlight(mk);
-              continue;
-            }
-            const prev = u.disconnectRetries ?? 0;
-            if (shouldRetryDisconnect(prev)) {
-              u.disconnectRetries = prev + 1;
-              maxAttempt = Math.max(maxAttempt, u.disconnectRetries);
-              u.dispatched = false;
-              pendingUnits.add(u);
-              retryable.push(u);
-              fanoutInFlightFailure(mk, "RETRY_WAIT");
-            } else {
-              markUnitFailed(u, "EXTENSION_DISCONNECTED");
-              fanoutInFlightFailure(mk, "EXTENSION_DISCONNECTED");
-            }
-          }
-          if (retryable.length > 0) {
-            scheduleRetryAfter(disconnectBackoffMs(maxAttempt), token);
-          } else {
-            updateProgress();
-          }
-          return;
-        }
-        for (const { u } of picked) {
-          releaseInFlight(memKeyFor(u.source));
-          if (u.translation === undefined) {
-            u.dispatched = false;
-            clearMark(u);
-          }
-        }
-        pause("error", code);
-      })
-      .finally(() => {
-        streamHandlers.delete(streamId);
-        for (const { u } of picked) {
-          if (u.queued?.streamId === streamId) leaveManagerQueue(u);
-        }
-        running = Math.max(0, running - 1);
-        if (active && token === generation) {
-          if (pendingUnits.size > 0) {
-            const retryWait = remainingRetryDelayMs(Date.now(), retryNotBefore);
-            if (retryWait > 0) {
-              scheduleRetryAfter(retryWait, token);
-            } else {
-              scheduleDispatch(0);
-            }
-          }
-          pumpModelQueue();
-          complete();
-        }
-      });
+    dispatchStreamUnits(
+      {
+        isTopFrame,
+        getGeneration: () => generation,
+        getTrace: () => trace,
+        isActive: () => active,
+        getRuntimeLoading: () => runtimeLoading,
+        setRuntimeLoading: (v) => {
+          runtimeLoading = v;
+        },
+        getRetryNotBefore: () => retryNotBefore,
+        incRunning: () => {
+          running++;
+        },
+        decRunning: () => {
+          running = Math.max(0, running - 1);
+        },
+        getLang: () => overlay.getLang(),
+        modelQueue,
+        queuedUnits,
+        pendingUnits,
+        streamHandlers,
+        isExpectedReload: () => expectedReload,
+        memKeyFor,
+        leaveManagerQueue,
+        clearMark,
+        markUnitFailed,
+        renderUnit,
+        releaseInFlight,
+        fanoutInFlightSuccess,
+        fanoutInFlightFailure,
+        updateProgress,
+        pause,
+        scheduleRetryAfter,
+        scheduleDispatch,
+        pumpModelQueue,
+        complete,
+        send,
+      },
+      picked,
+    );
   }
 
   let observer: MutationObserver | undefined;
@@ -1759,73 +1392,14 @@ async function launch() {
       return;
     }
     if (kind === "error" && errorCode) {
-      if (errorCode === "MANAGER_OFFLINE") {
-        updateProgress(
-          isEn ? "mistral Manager Not Running" : "mistral 管理器未运行",
-          isEn
-            ? "Launch mistral desktop app to enable translation"
-            : "请先打开桌面上的 mistral 管理器后再翻译网页",
-          "warning",
-          true,
-          isEn ? "Open Connection Guide" : "打开连接说明",
-          () => {
-            void send("OPEN_SETTINGS", { section: "manager" }).catch(() => {});
-          },
-        );
-        return;
-      }
-      if (errorCode === "MANAGER_UPDATING") {
-        updateProgress(
-          isEn ? "mistral Manager Updating" : "管理器正在更新重启",
-          isEn
-            ? "Wait a few seconds, then translate again"
-            : "稍候数秒重启完成后再次点击翻译即可",
-          "warning",
-          true,
-        );
-        return;
-      }
-      if (errorCode === "MANAGER_UNPAIRED") {
-        updateProgress(
-          isEn ? "Manager Not Paired Yet" : "尚未与 mistral 配对",
-          isEn
-            ? "Pair once in Qingyi Settings and approve in mistral"
-            : "首次使用需配对一次，无需复制粘贴 Token",
-          "warning",
-          true,
-          isEn ? "Pair Now" : "立即配对",
-          () => {
-            void send("OPEN_SETTINGS", { section: "manager" }).catch(() => {});
-          },
-        );
-        return;
-      }
-      const resolved = resolveError(errorCode, overlay.getLang());
-      const action = resolved.action;
-      updateProgress(
-        shortErrorTitle(errorCode, overlay.getLang()),
-        resolved.message,
-        resolved.isCancelled ? "neutral" : "error",
-        !resolved.isCancelled,
-        !resolved.isCancelled
-          ? action?.label || (isEn ? "Open mistral" : "打开管理器排查")
-          : undefined,
-        !resolved.isCancelled
-          ? () => {
-              if (action?.kind === "reload-page") {
-                window.location.reload();
-                return;
-              }
-              if (action?.kind === "open-settings") {
-                void send("OPEN_SETTINGS", {
-                  section: action.route || "manager",
-                }).catch(() => {});
-              } else {
-                openManagerWithFeedback(action?.route || "");
-              }
-            }
-          : undefined,
-      );
+      showPauseErrorNotice({
+        errorCode,
+        lang: overlay.getLang(),
+        isEn,
+        send,
+        openManagerWithFeedback,
+        updateProgress,
+      });
       return;
     }
     updateProgress(isEn ? "Paused" : "已暂停翻译", "", "neutral");
@@ -1924,317 +1498,15 @@ async function launch() {
     kick();
   }
 
-  async function runSelectionSession(sessionState: {
-    rawText: string;
-    customText?: string;
-    preserveLineBreaks: boolean;
-    rect: DOMRect;
-  }) {
-    const baseInput =
-      sessionState.customText !== undefined
-        ? sessionState.customText
-        : sessionState.rawText;
-    const rebuilt = rebuildParagraphs(baseInput, {
-      preserveLineBreaks: sessionState.preserveLineBreaks,
-    });
-    const items = rebuilt.filter((p) => p.merged.length > 0);
-    if (!items.length) return;
-
-    const sources = items.map((p) => p.merged);
-    const lookupIndices: number[] = [];
-    const outTexts: string[] = new Array(items.length).fill("");
-    items.forEach((p, idx) => {
-      if (p.verbatim) {
-        outTexts[idx] = p.merged;
-      } else {
-        lookupIndices.push(idx);
-      }
-    });
-
-    const joinedSource = sources.join(
-      sessionState.preserveLineBreaks ? "\n" : "\n\n",
-    );
-    const joiner = sessionState.preserveLineBreaks ? "\n" : "\n\n";
-    const hasLineBreaks = /\r|\n/.test(sessionState.rawText);
-
-    const commonCallbacks = {
-      hasLineBreaks,
-      preserveLineBreaks: sessionState.preserveLineBreaks,
-      canSaveRevision: items.length === 1 && lookupIndices.length === 1,
-      onTogglePreserveLines: (next: boolean) => {
-        void runSelectionSession({
-          ...sessionState,
-          customText: undefined,
-          preserveLineBreaks: next,
-        });
-      },
-      onRetranslateSource: (edited: string) => {
-        void runSelectionSession({
-          ...sessionState,
-          customText: edited,
-        });
-      },
-    };
-
-    if (lookupIndices.length === 0) {
-      overlay.showSelectionPopover({
-        rect: sessionState.rect,
-        source: joinedSource,
-        translation: outTexts.join(joiner),
-        origin: describeOrigin({ kind: "verbatim" }, overlay.getLang()),
-        ...commonCallbacks,
-      });
-      return;
-    }
-
-    overlay.showSelectionPopover({
-      rect: sessionState.rect,
-      source: joinedSource,
-      loading: true,
-      ...commonCallbacks,
-    });
-
-    const t = newTrace();
-    try {
-      const srcLang = document.documentElement.lang || "auto";
-      const lookupSources = lookupIndices.map((idx) => items[idx].merged);
-      const cached = await send("LOOKUP", {
-        sources: lookupSources,
-        sourceLang: srcLang,
-        trace: t,
-      });
-      const missingIdx: number[] = [];
-      let usedOrigin: TranslationOrigin = originFromLookupSource(
-        cached.sources?.find((x: string) => x && x !== "miss"),
-      );
-
-      lookupIndices.forEach((origIdx, k) => {
-        const hit = cached.translations?.[k];
-        if (hit) {
-          outTexts[origIdx] = hit;
-        } else {
-          missingIdx.push(origIdx);
-        }
-      });
-
-      let partialFailed = 0;
-      if (missingIdx.length > 0) {
-        const res = await send("TRANSLATE", {
-          sources: missingIdx.map((i) => items[i].merged),
-          sourceLang: srcLang,
-          priority: 0,
-          trace: t,
-        });
-        missingIdx.forEach((origIdx, j) => {
-          const tr = res.translations?.[j];
-          if (!tr) {
-            partialFailed++;
-            const segErr = resolveError(
-              res.errors?.[j] || "translation_failed",
-              overlay.getLang(),
-            );
-            outTexts[origIdx] =
-              overlay.getLang() === "en"
-                ? `[Failed: ${segErr.message}]`
-                : `[未译出：${segErr.message}]`;
-            return;
-          }
-          outTexts[origIdx] = tr;
-          usedOrigin = originFromSegment({
-            channel: res.channels?.[j],
-            source_kind: res.sourceKinds?.[j],
-            route_id: res.routes?.[j]?.id,
-            route_label: res.routes?.[j]?.label,
-            model: res.routes?.[j]?.model,
-          });
-        });
-        if (partialFailed === lookupIndices.length) {
-          throw new Error(res.errors?.find(Boolean) || "translation_failed");
-        }
-      }
-
-      overlay.showSelectionPopover({
-        rect: sessionState.rect,
-        source: joinedSource,
-        translation: outTexts.join(joiner),
-        origin: describeOrigin(usedOrigin, overlay.getLang()),
-        ...commonCallbacks,
-      });
-    } catch (err) {
-      const resolved = resolveError(err, overlay.getLang());
-      overlay.showSelectionPopover({
-        rect: sessionState.rect,
-        source: joinedSource,
-        error: resolved.message,
-        ...commonCallbacks,
-      });
-    }
-  }
-
-  async function handleSelectionTranslate() {
-    const sel = window.getSelection();
-    const rawText = sel?.toString().trim() || "";
-    if (!rawText || !sel || sel.rangeCount === 0) return;
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
-    await runSelectionSession({
-      rawText,
-      preserveLineBreaks: false,
-      rect,
-    });
-  }
-
-  let lastContextUnit: Unit | undefined;
-  let lastContextRect: DOMRect | undefined;
-
-  function findTranslatedUnitAt(target: EventTarget | null): Unit | undefined {
-    let el =
-      target instanceof Element
-        ? target
-        : (target as Node | null)?.parentElement;
-    while (el && el !== document.body) {
-      if (
-        el instanceof HTMLElement &&
-        el.dataset.qingyi === "translation" &&
-        el.parentElement
-      ) {
-        el = el.parentElement;
-      }
-      const list = unitsByElement.get(el);
-      const found = list?.find(
-        (u) => u.kind !== "attribute" && u.translation !== undefined,
-      );
-      if (found) return found;
-      el = el.parentElement;
-    }
-    return undefined;
-  }
-
-  document.addEventListener(
-    "contextmenu",
-    (e) => {
-      const u = findTranslatedUnitAt(e.target);
-      lastContextUnit = u;
-      lastContextRect = u ? u.el.getBoundingClientRect() : undefined;
-    },
-    true,
-  );
-
-  // Hover details: original text (translated-only mode) and where the translation came from.
-  let hoverUnit: Unit | undefined;
-  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
-
-  function originalText(unit: Unit) {
-    const joined = unit.parts.map((p) => p.original).join("");
-    return displaySource(joined || unit.source);
-  }
-
-  function showHoverFor(unit: Unit, pointerY: number) {
-    if (!unit.translation || !unit.isConnected()) return;
-    const anchor = unit.annotation || unit.el;
-    overlay.showHoverCard({
-      rect: anchor.getBoundingClientRect(),
-      pointerY,
-      source: unit.annotation ? undefined : originalText(unit),
-      origin: describeOrigin(unit.origin, overlay.getLang()),
-      onRevise: () =>
-        overlay.showRevisionEditor({
-          rect: unit.el.getBoundingClientRect(),
-          source: unit.source,
-          initialTranslation: unit.translation!,
-          onSaved: (newVal) => {
-            renderUnit(unit, newVal, unit.version, trace || newTrace(), {
-              kind: "revision",
-            });
-          },
-        }),
-    });
-  }
-
-  document.addEventListener(
-    "pointerover",
-    (e) => {
-      if (e.pointerType !== "mouse" || e.buttons !== 0 || !allUnits.size) {
-        return;
-      }
-      const target = e.target as Element | null;
-      // Bilingual: only the translation line opens details, so reading the original stays quiet.
-      const inAnnotation = target?.closest?.('[data-qingyi="translation"]');
-      const found = findTranslatedUnitAt(target);
-      const unit =
-        found && (found.annotation ? inAnnotation === found.annotation : true)
-          ? found
-          : undefined;
-      if (unit === hoverUnit) return;
-      hoverUnit = unit;
-      clearTimeout(hoverTimer);
-      if (!unit) {
-        hoverTimer = setTimeout(() => overlay.hideHoverCard(), 220);
-        return;
-      }
-      const y = e.clientY;
-      hoverTimer = setTimeout(() => showHoverFor(unit, y), 480);
-    },
-    { capture: true, passive: true },
-  );
-
-  document.addEventListener(
-    "focusin",
-    (e) => {
-      if (!allUnits.size) return;
-      const found = findTranslatedUnitAt(e.target);
-      if (!found || !found.translation) return;
-      clearTimeout(hoverTimer);
-      hoverUnit = found;
-      const r = found.el.getBoundingClientRect();
-      showHoverFor(found, r.top);
-    },
-    true,
-  );
-
-  addEventListener("keydown", (e) => {
-    if ((e as KeyboardEvent).key === "Escape") {
-      clearTimeout(hoverTimer);
-      hoverUnit = undefined;
-      overlay.hideHoverCard(true);
-    }
+  const handleSelectionTranslate = createSelectionTranslator(overlay, send);
+  const hoverCtrl = attachHoverController({
+    overlay,
+    allUnits,
+    getUnitsByElement: () => unitsByElement,
+    getTrace: () => trace,
+    renderUnit,
+    updateProgress,
   });
-
-  addEventListener(
-    "scroll",
-    () => {
-      clearTimeout(hoverTimer);
-      hoverUnit = undefined;
-      overlay.hideHoverCard(true);
-    },
-    { capture: true, passive: true },
-  );
-
-  function openInlineRevisionForLastTarget() {
-    const unit = lastContextUnit;
-    if (!unit || !unit.translation) {
-      const isEn = overlay.getLang() === "en";
-      updateProgress(
-        isEn
-          ? "Right-click a translated paragraph first"
-          : "请先在已翻译的段落上点击右键选择“修正此译文”",
-        "",
-        "neutral",
-        true,
-      );
-      return;
-    }
-    const rect = lastContextRect || unit.el.getBoundingClientRect();
-    overlay.showRevisionEditor({
-      rect,
-      source: unit.source,
-      initialTranslation: unit.translation,
-      onSaved: (newVal) => {
-        renderUnit(unit, newVal, unit.version, trace || newTrace(), {
-          kind: "revision",
-        });
-      },
-    });
-  }
 
   // Background tab continues translating at lower priority (ADR 0006 — never cancels on visibilitychange!)
   function onForegroundChanged(nowForeground: boolean) {
@@ -2294,7 +1566,9 @@ async function launch() {
         }
         return;
       case "edit-translation":
-        if (lastContextUnit || isTopFrame) openInlineRevisionForLastTarget();
+        if (hoverCtrl.hasLastContextUnit() || isTopFrame) {
+          hoverCtrl.openInlineRevisionForLastTarget();
+        }
         return;
       case "area-select":
         overlay.startAreaSelection();
@@ -2315,6 +1589,12 @@ async function launch() {
       case "extension-reloading":
         expectedReload = true;
         pause("error", "EXTENSION_RELOADED");
+        return;
+      case "notify-waking":
+        if (isTopFrame) {
+          const copy = wakingNoticeCopy(overlay.getLang() === "en");
+          updateProgress(copy.statusText, copy.hintText, "neutral");
+        }
         return;
       case "notify-error":
         if (isTopFrame && m.code) {

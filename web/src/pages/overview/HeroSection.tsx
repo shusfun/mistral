@@ -5,10 +5,12 @@ import type { OverviewHeroModel } from "./hero-model";
 
 export function HeroSection({
   hero,
+  note,
   uiLang,
   onNavigate,
 }: {
   hero: OverviewHeroModel;
+  note?: string | null;
   uiLang: "zh-CN" | "en";
   onNavigate: (route: RouteId, subPath?: string) => void;
 }) {
@@ -34,6 +36,7 @@ export function HeroSection({
           <h1 class="ov-hero-title">{hero.title}</h1>
         </div>
         {hero.detail ? <p class="ov-hero-detail">{hero.detail}</p> : null}
+        {note ? <p class="ov-hero-note">{note}</p> : null}
       </div>
       <Button
         variant="primary"

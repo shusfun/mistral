@@ -7,18 +7,11 @@ import "../ui/tokens-ladder.css";
 import "../ui/pages.css";
 import "./pdf.css";
 import {
-  Badge,
   Button,
   ConfirmHost,
   FeedbackBanner,
-  IconCopy,
   IconFileText,
-  IconSettings,
-  IconSquare,
-  IconTranslate,
   IconUpload,
-  SegmentedControl,
-  Select,
   ToastViewport,
   applyTheme,
   feedbackStore,
@@ -32,95 +25,17 @@ import { childTrace, newTrace } from "../trace";
 import { sendRpc, recordTrace } from "../options-app/rpc";
 import { splitSegments } from "../segments";
 import { rebuildPdfParagraphEntries } from "./paragraphs";
-import {
-  describeOrigin,
-  originFromSegment,
-  type TranslationOrigin,
-} from "../inpage/origin";
-import { DEFAULT_UI_LANG, resolvePageError } from "../inpage/errors-lite";
-import { StatusDot } from "../ui/status";
+import { originFromSegment } from "../inpage/origin";
+import { DEFAULT_UI_LANG } from "../inpage/errors-lite";
 import type { SettingsView } from "../options-app/types";
+import { PdfPageCard } from "./PdfPageCard";
+import { PdfToolbar } from "./PdfToolbar";
+import type { PdfPageData, PdfParagraph, PdfViewMode } from "./types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   typeof chrome !== "undefined" && chrome.runtime?.getURL
     ? chrome.runtime.getURL("assets/pdf.worker.min.mjs")
     : "./assets/pdf.worker.min.mjs";
-
-interface PdfParagraph {
-  id: string;
-  page: number;
-  source: string;
-  verbatim?: boolean;
-  translation?: string;
-  origin?: TranslationOrigin;
-  pending?: boolean;
-  error?: string;
-}
-
-interface PdfPageData {
-  pageNumber: number;
-  paragraphs: PdfParagraph[];
-}
-
-function PdfCanvasPreview({
-  pdfDoc,
-  pageNumber,
-}: {
-  pdfDoc: any;
-  pageNumber: number;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
-
-  useEffect(() => {
-    const el = canvasRef.current;
-    if (!el || visible || typeof IntersectionObserver === "undefined") return;
-    // Defer PDF canvas rasterization until page enters the viewport (E-14).
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "200px" },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible]);
-
-  useEffect(() => {
-    if (!visible || !pdfDoc) return;
-    let cancelled = false;
-    let renderTask: any = null;
-    void (async () => {
-      try {
-        const page = await pdfDoc.getPage(pageNumber);
-        if (cancelled || !canvasRef.current) return;
-        const viewport = page.getViewport({ scale: 1.15 });
-        const canvas = canvasRef.current;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        renderTask = page.render({ canvasContext: ctx, viewport });
-        await renderTask.promise;
-      } catch {
-        // ignore cancelled render
-      }
-    })();
-    return () => {
-      cancelled = true;
-      try {
-        renderTask?.cancel?.();
-      } catch {
-        // ignore cancel error
-      }
-    };
-  }, [pdfDoc, pageNumber, visible]);
-
-  return <canvas ref={canvasRef} class="pdf-canvas" />;
-}
 
 function PdfApp() {
   const store = useFeedbackStore();
@@ -131,9 +46,7 @@ function PdfApp() {
   const [lang, setLang] = useState<UiLang>(DEFAULT_UI_LANG);
   const langRef = useRef<UiLang>(lang);
   langRef.current = lang;
-  const [viewMode, setViewMode] = useState<
-    "bilingual" | "chinese" | "original"
-  >("bilingual");
+  const [viewMode, setViewMode] = useState<PdfViewMode>("bilingual");
   const [targetLang, setTargetLang] = useState("zh-CN");
   const [translatedLang, setTranslatedLang] = useState<string | null>(null);
   const [docTitle, setDocTitle] = useState("");
@@ -150,7 +63,8 @@ function PdfApp() {
     void (async () => {
       try {
         const cfg = await sendRpc<SettingsView>("PRIVATE");
-        const resolvedLang: UiLang = cfg["ui.locale"] === "en" ? "en" : DEFAULT_UI_LANG;
+        const resolvedLang: UiLang =
+          cfg["ui.locale"] === "en" ? "en" : DEFAULT_UI_LANG;
         langRef.current = resolvedLang;
         setLang(resolvedLang);
         applyTheme(cfg["ui.theme"] || "system");
@@ -196,63 +110,61 @@ function PdfApp() {
   ) => {
     const activeLang = overrideLang ?? langRef.current;
     const activeEn = activeLang === "en";
-    await runTracked({ key: "pdf:load", scope: "pdf", lang: activeLang }, async () => {
-      abortRef.current?.abort();
-      const prevDoc = pdfDocRef.current;
-      pdfDocRef.current = null;
-      if (prevDoc) {
-        await prevDoc.destroy?.().catch?.(() => {});
-      }
-      const loadingTask = pdfjsLib.getDocument({
-        ...src,
-      });
-      const doc = await loadingTask.promise;
-      pdfDocRef.current = doc;
-      setDocTitle(label);
+    await runTracked(
+      { key: "pdf:load", scope: "pdf", lang: activeLang },
+      async () => {
+        abortRef.current?.abort();
+        const prevDoc = pdfDocRef.current;
+        pdfDocRef.current = null;
+        if (prevDoc) {
+          await prevDoc.destroy?.().catch?.(() => {});
+        }
+        const loadingTask = pdfjsLib.getDocument({ ...src });
+        const doc = await loadingTask.promise;
+        pdfDocRef.current = doc;
+        setDocTitle(label);
 
-      const loadedPages: PdfPageData[] = [];
-      for (let p = 1; p <= doc.numPages; p++) {
-        const page = await doc.getPage(p);
-        const content = await page.getTextContent();
-        const rebuilt = rebuildPdfParagraphEntries(content.items);
-        const pageParagraphs: PdfParagraph[] = [];
-        let idx = 0;
-        for (const entry of rebuilt) {
-          if (entry.verbatim) {
-            pageParagraphs.push({
-              id: `p${p}-${idx++}`,
-              page: p,
-              source: entry.merged,
-              verbatim: true,
-            });
-          } else {
-            for (const text of splitSegments(entry.merged, 3000)) {
+        const loadedPages: PdfPageData[] = [];
+        for (let p = 1; p <= doc.numPages; p++) {
+          const page = await doc.getPage(p);
+          const content = await page.getTextContent();
+          const rebuilt = rebuildPdfParagraphEntries(content.items);
+          const pageParagraphs: PdfParagraph[] = [];
+          let idx = 0;
+          for (const entry of rebuilt) {
+            if (entry.verbatim) {
               pageParagraphs.push({
                 id: `p${p}-${idx++}`,
                 page: p,
-                source: text,
+                source: entry.merged,
+                verbatim: true,
               });
+            } else {
+              for (const text of splitSegments(entry.merged, 3000)) {
+                pageParagraphs.push({
+                  id: `p${p}-${idx++}`,
+                  page: p,
+                  source: text,
+                });
+              }
             }
           }
+          loadedPages.push({ pageNumber: p, paragraphs: pageParagraphs });
         }
-        loadedPages.push({
-          pageNumber: p,
-          paragraphs: pageParagraphs,
+        setPages(loadedPages);
+        setTranslatedLang(null);
+        const totalParas = loadedPages.reduce(
+          (acc, p) => acc + p.paragraphs.length,
+          0,
+        );
+        feedbackStore.setBanner("pdf", {
+          tone: "success",
+          message: activeEn
+            ? `Loaded "${label}" (${doc.numPages} page(s), ${totalParas} paragraph(s)).`
+            : `已加载「${label}」（共 ${doc.numPages} 页，提取 ${totalParas} 个段落）。`,
         });
-      }
-      setPages(loadedPages);
-      setTranslatedLang(null);
-      const totalParas = loadedPages.reduce(
-        (acc, p) => acc + p.paragraphs.length,
-        0,
-      );
-      feedbackStore.setBanner("pdf", {
-        tone: "success",
-        message: activeEn
-          ? `Loaded "${label}" (${doc.numPages} page(s), ${totalParas} paragraph(s)).`
-          : `已加载「${label}」（共 ${doc.numPages} 页，提取 ${totalParas} 个段落）。`,
-      });
-    });
+      },
+    );
   };
 
   const handleFileBytes = async (file: File) => {
@@ -379,7 +291,8 @@ function PdfApp() {
       }
     } catch (err) {
       if (!ac.signal.aborted) {
-        const errCode = err instanceof Error ? err.message : "translation_failed";
+        const errCode =
+          err instanceof Error ? err.message : "translation_failed";
         if (activeChunkIds.size > 0) {
           // Mark the failed batch paragraphs with the error so retry is visible per paragraph (E-14).
           const failedIds = activeChunkIds;
@@ -424,8 +337,8 @@ function PdfApp() {
   const untranslatedParagraphs = translatableParagraphs.filter(
     (p) => !p.translation,
   );
-  const translatedParagraphs = translatableParagraphs.filter(
-    (p) => Boolean(p.translation),
+  const translatedParagraphs = translatableParagraphs.filter((p) =>
+    Boolean(p.translation),
   );
   const langChanged =
     translatedLang !== null &&
@@ -474,143 +387,40 @@ function PdfApp() {
         }
       }}
     >
-      <header class="pdf-topbar">
-        <div class="pdf-topbar-left">
-          <span class="pdf-brand">
-            <img src="./icons/logo.svg" alt="" />
-            <span>{en ? "Qingyi PDF" : "轻译 · PDF 阅读"}</span>
-          </span>
-          {docTitle ? (
-            <>
-              <span class="muted">·</span>
-              <strong style={{ fontSize: "var(--font-sm)" }}>{docTitle}</strong>
-              <Badge tone="neutral">
-                {en ? `${pages.length}p` : `${pages.length} 页`}
-              </Badge>
-            </>
-          ) : null}
-          {progress ? (
-            <StatusDot tone="pending">
-              {en
-                ? `Translating ${progress.done} / ${progress.total}`
-                : `正在翻译 ${progress.done} / ${progress.total}`}
-            </StatusDot>
-          ) : null}
-        </div>
-
-        <div class="pdf-topbar-right">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,application/pdf"
-            style={{ display: "none" }}
-            onChange={(e) => void handleFilePick(e)}
-          />
-          {pages.length > 0 ? (
-            <>
-              <div class="pdf-topbar-select">
-                <Select
-                  aria-label={en ? "Target language" : "目标语言"}
-                  value={targetLang}
-                  disabled={translating}
-                  options={targetLangOptions}
-                  onValueChange={(v) => setTargetLang(v)}
-                />
-              </div>
-              <SegmentedControl
-                value={viewMode}
-                onChange={(v) => setViewMode(v)}
-                options={[
-                  { value: "bilingual", label: en ? "Bilingual" : "双语对照" },
-                  { value: "chinese", label: en ? "Translated" : "仅看译文" },
-                  { value: "original", label: en ? "Original" : "仅看原文" },
-                ]}
-              />
-            </>
-          ) : null}
-          <Button
-            size="sm"
-            icon={<IconUpload size={14} />}
-            busy={store.isBusy("pdf:load")}
-            disabled={translating}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {en ? "Open PDF" : "打开 PDF"}
-          </Button>
-          {pages.length > 0 ? (
-            <>
-              <Button
-                size="sm"
-                icon={<IconCopy size={14} />}
-                disabled={translating || translatedParagraphs.length === 0}
-                onClick={() => void handleCopyAll()}
-              >
-                {en ? "Copy all" : "复制全部译文"}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<IconTranslate size={14} />}
-                busy={translating}
-                disabled={
-                  !langChanged && untranslatedParagraphs.length === 0
-                }
-                onClick={() =>
-                  void translateParagraphSubset(
-                    langChanged
-                      ? translatableParagraphs
-                      : untranslatedParagraphs,
-                  )
-                }
-              >
-                {langChanged
-                  ? en
-                    ? `Retranslate (${translatableParagraphs.length})`
-                    : `重新翻译（${translatableParagraphs.length}）`
-                  : en
-                    ? `Translate (${untranslatedParagraphs.length})`
-                    : `翻译全文（${untranslatedParagraphs.length}）`}
-              </Button>
-              {translating ? (
-                <Button
-                  variant="danger"
-                  size="sm"
-                  icon={<IconSquare size={13} />}
-                  onClick={() => abortRef.current?.abort()}
-                >
-                  {en ? "Stop" : "停止"}
-                </Button>
-              ) : null}
-            </>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconSettings size={14} />}
-            onClick={() => {
-              // Open settings in a new tab so translated PDF state is never lost (E-14).
-              window.open(chrome.runtime.getURL("options.html"), "_blank", "noopener");
-            }}
-          >
-            {en ? "Settings" : "设置"}
-          </Button>
-        </div>
-        {progress ? (
-          <div
-            class="pdf-progress"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={progress.total}
-            aria-valuenow={progress.done}
-          >
-            <span
-              style={{
-                transform: `scaleX(${progress.total ? progress.done / progress.total : 0})`,
-              }}
-            />
-          </div>
-        ) : null}
-      </header>
+      <PdfToolbar
+        en={en}
+        docTitle={docTitle}
+        pageCount={pages.length}
+        progress={progress}
+        fileInputRef={fileInputRef}
+        loadingPdf={store.isBusy("pdf:load")}
+        translating={translating}
+        targetLang={targetLang}
+        targetLangOptions={targetLangOptions}
+        viewMode={viewMode}
+        translatedCount={translatedParagraphs.length}
+        untranslatedCount={untranslatedParagraphs.length}
+        translatableCount={translatableParagraphs.length}
+        langChanged={langChanged}
+        onFilePick={(e) => void handleFilePick(e)}
+        onTargetLangChange={setTargetLang}
+        onViewModeChange={setViewMode}
+        onCopyAll={() => void handleCopyAll()}
+        onTranslateAll={() =>
+          void translateParagraphSubset(
+            langChanged ? translatableParagraphs : untranslatedParagraphs,
+          )
+        }
+        onStop={() => abortRef.current?.abort()}
+        onOpenSettings={() => {
+          // Open settings in a new tab so translated PDF state is never lost (E-14).
+          window.open(
+            chrome.runtime.getURL("options.html"),
+            "_blank",
+            "noopener",
+          );
+        }}
+      />
 
       <main class="pdf-main">
         <FeedbackBanner scope="pdf" lang={lang} />
@@ -646,132 +456,19 @@ function PdfApp() {
           </div>
         ) : (
           pages.map((pg) => (
-            <section key={pg.pageNumber} class="pdf-page">
-              <div class="pdf-page-head">
-                <span class="pdf-page-no">
-                  {en ? `Page ${pg.pageNumber}` : `第 ${pg.pageNumber} 页`}
-                </span>
-                <span class="pdf-page-rule" aria-hidden="true" />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<IconTranslate size={13} />}
-                  disabled={
-                    translating ||
-                    pg.paragraphs.every(
-                      (p) => Boolean(p.translation) || Boolean(p.verbatim),
-                    )
-                  }
-                  onClick={() =>
-                    void translateParagraphSubset(
-                      pg.paragraphs.filter((p) => !p.translation && !p.verbatim),
-                    )
-                  }
-                >
-                  {en ? "Translate page" : "翻译本页"}
-                </Button>
-              </div>
-
-              <div class="pdf-columns" data-view={viewMode}>
-                <div class="pdf-figure">
-                  {pdfDocRef.current ? (
-                    <PdfCanvasPreview
-                      pdfDoc={pdfDocRef.current}
-                      pageNumber={pg.pageNumber}
-                    />
-                  ) : null}
-                </div>
-                <div class="pdf-text">
-                  {pg.paragraphs.length === 0 ? (
-                    <p class="pdf-note">
-                      {en
-                        ? "No selectable text on this page. Scanned pages can be translated with mistral's screenshot OCR."
-                        : "这一页没有可选中的文字，扫描页可以用 mistral 的截图识别翻译。"}
-                    </p>
-                  ) : (
-                    pg.paragraphs.map((para) => {
-                      if (para.verbatim) {
-                        return (
-                          <div
-                            key={para.id}
-                            class="pdf-para"
-                            data-state="verbatim"
-                          >
-                            <div class="pdf-para-verbatim-head">
-                              <Badge tone="neutral">{en ? "Code" : "代码"}</Badge>
-                            </div>
-                            <pre class="pdf-para-code"><code>{para.source}</code></pre>
-                          </div>
-                        );
-                      }
-                      const originText = describeOrigin(para.origin, lang);
-                      const state = para.translation
-                        ? "done"
-                        : para.pending
-                          ? "pending"
-                          : para.error
-                            ? "error"
-                            : "idle";
-                      return (
-                        <div key={para.id} class="pdf-para" data-state={state}>
-                          {viewMode !== "chinese" || !para.translation ? (
-                            <p class="pdf-para-src">{para.source}</p>
-                          ) : null}
-                          {viewMode !== "original" && para.translation ? (
-                            <p class="pdf-para-tr" lang={targetLang}>
-                              {para.translation}
-                            </p>
-                          ) : null}
-                          {viewMode !== "original" && para.pending ? (
-                            <span class="pdf-para-skeleton" aria-hidden="true">
-                              <span />
-                              <span />
-                            </span>
-                          ) : null}
-                          {state === "error" ? (
-                            <div class="pdf-para-error">
-                              <StatusDot tone="error">
-                                {resolvePageError(para.error, lang).message}
-                              </StatusDot>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={translating}
-                                onClick={() =>
-                                  void translateParagraphSubset([para])
-                                }
-                              >
-                                {en ? "Retry" : "重试"}
-                              </Button>
-                            </div>
-                          ) : null}
-                          {para.translation && originText ? (
-                            <div class="pdf-para-meta">
-                              <StatusDot
-                                tone={
-                                  originText.tone === "warning"
-                                    ? "warning"
-                                    : "idle"
-                                }
-                                title={originText.detail}
-                              >
-                                {originText.title}
-                                {originText.detail ? (
-                                  <span class="qy-mono">
-                                    {" "}
-                                    · {originText.detail}
-                                  </span>
-                                ) : null}
-                              </StatusDot>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </section>
+            <PdfPageCard
+              key={pg.pageNumber}
+              page={pg}
+              pdfDoc={pdfDocRef.current}
+              viewMode={viewMode}
+              targetLang={targetLang}
+              lang={lang}
+              en={en}
+              translating={translating}
+              onTranslateSubset={(subset) =>
+                void translateParagraphSubset(subset)
+              }
+            />
           ))
         )}
       </main>

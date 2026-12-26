@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,8 +111,11 @@ func (a *App) recordEngineFailureLocked(code, detail string, exitCode int, logTa
 	if countTowardsCooldown {
 		a.state.FailureCount++
 	}
+	category, summary := classifyEngineFailure(code, detail, logTail)
 	a.state.LastFailure = &FailureRecord{
 		Code:     code,
+		Category: category,
+		Summary:  summary,
 		Detail:   detail,
 		ExitCode: exitCode,
 		LogTail:  logTail,
@@ -327,57 +329,17 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		a.state.CooldownUntil = nil
 	}
 	p := a.engine
+	var dec BackendDecision
+	var path string
+	var effectiveTuning Tuning
 	if p == nil {
-		backend := a.config.Backend
-		if backend == "auto" {
-			backend = "cpu"
-			if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-				for _, in := range a.installed {
-					if in.Kind == "engine" && in.Backend == "metal" {
-						backend = "metal"
-						break
-					}
-				}
-			} else {
-				hasCUDAInstalled := false
-				for _, in := range a.installed {
-					if in.Kind == "engine" && in.Backend == "cuda" {
-						hasCUDAInstalled = true
-						break
-					}
-				}
-				if hasCUDAInstalled {
-					detectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-					dev := deviceDetector(detectCtx)
-					cancel()
-					if dev.CUDA {
-						backend = "cuda"
-					}
-				}
-			}
-			if backend == "cpu" && a.config.Engine != "" {
-				for _, in := range a.installed {
-					if in.Path == a.config.Engine {
-						backend = in.Backend
-					}
-				}
-			}
-		}
-		path := a.config.Engine
-		matched := false
-		for _, in := range a.installed {
-			if in.Kind == "engine" && in.Path == path && in.Backend == backend {
-				matched = true
-			}
-		}
-		if !matched {
-			path = ""
-			for _, in := range a.installed {
-				if in.Kind == "engine" && in.Backend == backend {
-					path = in.Path
-				}
-			}
-		}
+		a.mu.Unlock()
+		dec, path, effectiveTuning = a.resolveBackendDecision(ctx)
+		a.mu.Lock()
+		p = a.engine
+	}
+	if p == nil {
+		backend := dec.Backend
 		model := a.config.Model
 		var modelPath, revision string
 		in, ok := a.modelLocked(model, a.config.ModelVersion)
@@ -406,7 +368,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 			a.root().notifyEventSubscribers()
 			return errors.New("model_not_installed")
 		}
-		tuning := a.config.Tuning
+		tuning := effectiveTuning
 		memoryProfile := engineMemoryProfile{path, modelPath, revision, backend}
 		useMemoryOptions := backend != "cpu" && a.unsupportedEngineMemory != memoryProfile && (tuning.GPUUtil > 0 || tuning.KVCache != "")
 		if a.runtimeLog == nil {
@@ -649,7 +611,10 @@ func (a *App) readiness(p *engineProcess, trace string, launchStarted time.Time)
 				return
 			default:
 			}
-			req, _ := http.NewRequest("GET", p.target+"/v1/models", nil)
+			req, reqErr := http.NewRequestWithContext(context.Background(), "GET", p.target+"/v1/models", nil)
+			if reqErr != nil {
+				continue
+			}
 			req.Header.Set("traceparent", trace)
 			resp, err := c.Do(req)
 			if polls == 1 {
@@ -899,32 +864,30 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 		}
 		a.state.CooldownUntil = nil
 	}
-	backend := a.config.Backend
-	if backend == "auto" {
-		backend = "cpu"
-		if a.config.Engine != "" {
-			for _, in := range a.installed {
-				if in.Path == a.config.Engine {
-					backend = in.Backend
-				}
+	a.mu.Unlock()
+	dec, enginePath, _ := a.resolveBackendDecision(context.Background())
+	a.mu.Lock()
+	if isProcessReady(a.engine) && a.state.State == "running" {
+		a.mu.Unlock()
+		return "running"
+	}
+	if a.engine != nil || a.warmupPending {
+		a.mu.Unlock()
+		return "loading"
+	}
+	if a.state.CooldownUntil != nil {
+		if time.Now().UTC().Before(*a.state.CooldownUntil) {
+			notify := a.state.State != "cooldown"
+			a.state.State = "cooldown"
+			a.mu.Unlock()
+			if notify {
+				a.root().notifyEventSubscribers()
 			}
+			return "cooldown"
 		}
+		a.state.CooldownUntil = nil
 	}
-	enginePath := a.config.Engine
-	matched := false
-	for _, in := range a.installed {
-		if in.Kind == "engine" && in.Path == enginePath && in.Backend == backend {
-			matched = true
-		}
-	}
-	if !matched {
-		enginePath = ""
-		for _, in := range a.installed {
-			if in.Kind == "engine" && in.Backend == backend {
-				enginePath = in.Path
-			}
-		}
-	}
+	backend := dec.Backend
 	in, modelOK := a.modelLocked(a.config.Model, a.config.ModelVersion)
 	if enginePath == "" || !modelOK || in.Path == "" {
 		a.mu.Unlock()

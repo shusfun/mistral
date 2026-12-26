@@ -29,6 +29,7 @@ import { ClientDetailDrawer } from "./ClientDetailDrawer";
 import {
   buildClientColumns,
   buildClientTableRows,
+  canOpenExtensionDir,
   getClientDisplayName,
   policyLabel,
   type ClientTableRow,
@@ -177,7 +178,9 @@ export function ClientsTab({
     [filter, clients, ext?.grants],
   );
 
-  const openExtensionDir = () =>
+  const showOpenExtDir = canOpenExtensionDir({ pluginMode: data.plugin_mode });
+  const openExtensionDir = () => {
+    if (!showOpenExtDir) return;
     void runTracked({ key: "conn:open-ext-dir", scope: "connection", lang }, async () => {
       if (isDesktopMode) {
         await nativeCommand("open-extension-dir");
@@ -185,6 +188,7 @@ export function ClientsTab({
         await api("/api/v1/extension/open-dir", {});
       }
     });
+  };
 
   const handleReview = useCallback((requestId: string) => {
     window.dispatchEvent(new CustomEvent("mistral:review-pairing", { detail: requestId }));
@@ -336,9 +340,11 @@ export function ClientsTab({
           : "只需一次：在 Chrome、Edge 或 ego 的扩展页打开开发者模式，选「加载已解压的扩展程序」并选中这个目录。mistral 更新后，在扩展管理页点「刷新」即可应用新版本。"
       }
       actions={
-        <Button size="sm" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
-          {en ? "Open folder" : "打开目录"}
-        </Button>
+        showOpenExtDir ? (
+          <Button size="sm" icon={<IconExternalLink size={14} />} onClick={openExtensionDir}>
+            {en ? "Open folder" : "打开目录"}
+          </Button>
+        ) : undefined
       }
     >
       <CopyField
