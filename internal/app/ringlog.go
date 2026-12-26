@@ -28,12 +28,7 @@ func (r *ringLogBuffer) Append(chunk string, secrets ...string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	combined := r.data + chunk
-	for _, s := range secrets {
-		if s != "" {
-			combined = strings.ReplaceAll(combined, s, "[redacted]")
-		}
-	}
+	combined := redactSecretValues(r.data+chunk, secrets)
 	if len(combined) > r.capacity {
 		combined = combined[len(combined)-r.capacity:]
 	}

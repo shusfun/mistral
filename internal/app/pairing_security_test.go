@@ -128,7 +128,7 @@ func TestPairingCapRateLimitPopupCooldownAndPresence(t *testing.T) {
 		t.Fatalf("repeated pairing request popped up desktop %d times (want 1)", d.shows)
 	}
 
-	// Pending pairings capped at 32 (and global rate limit <= 30/min triggers 429).
+	// Pending pairings capped at 8 (and global rate limit <= 30/min triggers 429).
 	got429 := false
 	for i := 0; i < 40; i++ {
 		cid := "t3-flood-" + strings.Repeat("0", 4-len(itoa(i))) + itoa(i)
@@ -136,6 +136,9 @@ func TestPairingCapRateLimitPopupCooldownAndPresence(t *testing.T) {
 			`{"client_type":"t3_powertools","client_id":"`+cid+`","version":"1.0.0"}`,
 			map[string]string{"Content-Type": "application/json"})
 		if resp.Code == 429 {
+			if resp.Header().Get("Retry-After") == "" {
+				t.Fatalf("expected Retry-After header on 429 response")
+			}
 			got429 = true
 			break
 		}
@@ -151,8 +154,8 @@ func TestPairingCapRateLimitPopupCooldownAndPresence(t *testing.T) {
 		}
 	}
 	a.pairingMu.Unlock()
-	if pendingCount > 32 {
-		t.Fatalf("pending pairings exceeded cap 32: %d", pendingCount)
+	if pendingCount > maxPendingPairings {
+		t.Fatalf("pending pairings exceeded cap %d: %d", maxPendingPairings, pendingCount)
 	}
 }
 

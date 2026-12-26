@@ -56,8 +56,8 @@ func extractRawLegacySecrets(b []byte) rawLegacySecrets {
 	}
 	if rawCfg, err := json.Marshal(root.Config); err == nil {
 		var legacyCfg struct {
-			Token        string        `json:"token"`
-			ClientTokens []ClientGrant `json:"client_tokens"`
+			Token        string              `json:"token"`
+			ClientTokens []legacyClientGrant `json:"client_tokens"`
 		}
 		if json.Unmarshal(rawCfg, &legacyCfg) == nil {
 			out.data = persistedSecrets{

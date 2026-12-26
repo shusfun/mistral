@@ -41,6 +41,7 @@ func sanitizeErrorDetail(raw string, secrets ...string) string {
 	s = urlUserinfoRe.ReplaceAllString(s, "${1}[redacted]@")
 	s = secretQueryRe.ReplaceAllString(s, "${1}[redacted]")
 	s = bearerRe.ReplaceAllString(s, "${1}[redacted]")
+	s = clientTokenRe.ReplaceAllString(s, "[redacted]")
 	if utf8.RuneCountInString(s) > 200 {
 		runes := []rune(s)
 		s = string(runes[:200])
@@ -52,18 +53,13 @@ func (a *App) collectSecrets() []string {
 	root := a.root()
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	secrets := make([]string, 0, len(root.config.Channels)+len(root.config.ClientTokens)+1)
+	secrets := make([]string, 0, len(root.config.Channels)+1)
 	if root.config.Token != "" {
 		secrets = append(secrets, root.config.Token)
 	}
 	for _, ch := range root.config.Channels {
 		if ch.APIKey != "" {
 			secrets = append(secrets, ch.APIKey)
-		}
-	}
-	for _, g := range root.config.ClientTokens {
-		if g.Token != "" {
-			secrets = append(secrets, g.Token)
 		}
 	}
 	return secrets

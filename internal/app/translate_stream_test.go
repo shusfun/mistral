@@ -98,8 +98,8 @@ func TestStreamTranslateColdStartViewportCloudAndPairing(t *testing.T) {
 	rotReq.Header.Set("Authorization", "Bearer "+extToken)
 	rotW := httptest.NewRecorder()
 	h.ServeHTTP(rotW, rotReq)
-	if rotW.Code != 401 {
-		t.Fatalf("extension token must not access admin rotate endpoint, got %d", rotW.Code)
+	if rotW.Code != 403 || !strings.Contains(rotW.Body.String(), `"insufficient_scope"`) {
+		t.Fatalf("extension token must not access admin rotate endpoint, got %d %s", rotW.Code, rotW.Body.String())
 	}
 
 	// 2. Stream translation during cold start: priority 0 (viewport) goes to cloud immediately, priority 2 waits for local engine!

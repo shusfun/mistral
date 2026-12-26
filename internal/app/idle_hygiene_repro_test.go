@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/auth"
 )
 
 type fileStatSnapshot struct {
@@ -70,17 +72,14 @@ func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 
 	// Seed a paired extension token so heartbeat requests succeed without mutating state.json.
 	extToken := randomToken()
-	a.mu.Lock()
-	a.config.ClientTokens = []ClientGrant{{
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "grant-idle-test",
-		ClientType: clientTypeBrowserExtension,
+		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
 		Token:      extToken,
 		CreatedAt:  time.Now().UTC(),
-	}}
-	a.mu.Unlock()
-	if err := a.save(); err != nil {
-		t.Fatalf("save failed: %v", err)
+	}}); err != nil {
+		t.Fatalf("ImportLegacy failed: %v", err)
 	}
 
 	enableTestFileLogging(t, a)

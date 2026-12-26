@@ -103,6 +103,7 @@ func (c *statusCacheEntry[T]) invalidate() {
 type sseSubscriber struct {
 	isAdmin   bool
 	inProcess bool
+	grantID   string
 	notify    chan struct{}
 
 	mu            sync.Mutex
@@ -112,12 +113,8 @@ type sseSubscriber struct {
 	closed        bool
 }
 
-func newSSESubscriber(isAdmin, inProcess bool) *sseSubscriber {
-	return &sseSubscriber{
-		isAdmin:   isAdmin,
-		inProcess: inProcess,
-		notify:    make(chan struct{}, 1),
-	}
+func newSSESubscriber(isAdmin, inProcess bool, grantID string) *sseSubscriber {
+	return &sseSubscriber{isAdmin: isAdmin, inProcess: inProcess, grantID: grantID, notify: make(chan struct{}, 1)}
 }
 
 func (s *sseSubscriber) signal() {
@@ -313,7 +310,7 @@ func (a *App) notifyStatusAndLiveUrgent() {
 	}
 }
 
-func (a *App) closeHTTPSSE() {
+func (a *App) closeSSESubscribers(match func(*sseSubscriber) bool) {
 	root := a.root()
 	root.eventsMu.Lock()
 	h := root.hub
@@ -324,7 +321,7 @@ func (a *App) closeHTTPSSE() {
 	h.mu.Lock()
 	var toClose []*sseSubscriber
 	for sub := range h.subs {
-		if !sub.inProcess {
+		if match(sub) {
 			toClose = append(toClose, sub)
 			delete(h.subs, sub)
 		}
@@ -335,6 +332,12 @@ func (a *App) closeHTTPSSE() {
 	}
 	if len(toClose) > 0 {
 		h.wake()
+	}
+}
+func (a *App) closeHTTPSSE() { a.closeSSESubscribers(func(s *sseSubscriber) bool { return !s.inProcess }) }
+func (a *App) closeGrantSSE(grantID string) {
+	if grantID != "" {
+		a.closeSSESubscribers(func(s *sseSubscriber) bool { return s.grantID == grantID })
 	}
 }
 
@@ -354,7 +357,6 @@ func (a *App) buildSSEStatusData(isAdmin bool) []byte {
 
 	c.Token = ""
 	c.Channels = nil
-	c.ClientTokens = nil
 	revision := ""
 	for _, in := range a.installedSnapshot() {
 		if in.Kind == "model" && in.ID == c.Model && (c.ModelVersion == "" || c.ModelVersion == in.Version) {
@@ -409,13 +411,8 @@ func (a *App) buildLiveSnapshot(now time.Time) LiveSnapshot {
 	health := root.routeHealthSnapshot()
 	primary := root.primaryRouteForRouting("", health)
 
+	grantLabels := root.clientGrantLabels()
 	root.mu.Lock()
-	grantLabels := make(map[string]string, len(root.config.ClientTokens))
-	for _, g := range root.config.ClientTokens {
-		if g.Label != "" {
-			grantLabels[clientPresenceKey(g.ClientType, g.ClientID)] = g.Label
-		}
-	}
 	stats := root.stats
 	st := root.store
 	root.mu.Unlock()
@@ -481,10 +478,9 @@ func (a *App) nextSSEEdge(now time.Time) (time.Time, bool) {
 	for _, lim := range root.channelLimiters {
 		limiters = append(limiters, lim)
 	}
-	for _, g := range root.config.ClientTokens {
-		if p := root.clientPresence[clientPresenceKey(g.ClientType, g.ClientID)]; p != nil && !p.lastSeenAt.IsZero() {
-			exp := p.lastSeenAt.Add(5 * time.Minute)
-			consider(exp)
+	for _, p := range root.clientPresence {
+		if p != nil && !p.lastSeenAt.IsZero() {
+			consider(p.lastSeenAt.Add(clientPresenceOnlineWindow))
 		}
 	}
 	root.mu.Unlock()
@@ -516,13 +512,15 @@ func (a *App) nextSSEEdge(now time.Time) (time.Time, bool) {
 }
 
 func (a *App) subscribeSSE(isAdmin bool) (*sseSubscriber, func()) {
-	return a.subscribeSSERaw(isAdmin, false)
+	return a.subscribeSSERaw(isAdmin, false, "")
 }
-
-func (a *App) subscribeSSERaw(isAdmin, inProcess bool) (*sseSubscriber, func()) {
+func (a *App) subscribeSSEWithGrant(isAdmin bool, grantID string) (*sseSubscriber, func()) {
+	return a.subscribeSSERaw(isAdmin, false, grantID)
+}
+func (a *App) subscribeSSERaw(isAdmin, inProcess bool, grantID string) (*sseSubscriber, func()) {
 	root := a.root()
 	h := a.ensureSSEHub()
-	sub := newSSESubscriber(isAdmin, inProcess)
+	sub := newSSESubscriber(isAdmin, inProcess, grantID)
 
 	var initStatusData, initStatusFrame []byte
 	var initLiveData, initLiveFrame []byte
@@ -632,7 +630,7 @@ func (a *App) SubscribeDesktopEvents(onEvent func(event string, payload []byte))
 		return func() {}
 	}
 	root := a.root()
-	sub, baseUnsub := a.subscribeSSERaw(true, true)
+	sub, baseUnsub := a.subscribeSSERaw(true, true, "")
 	var cancelled atomic.Bool
 	var once sync.Once
 	done := make(chan struct{})

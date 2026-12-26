@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/shusfun/mistral/internal/auth"
 )
 
 func isolateTestEnv(t *testing.T) string {
@@ -71,12 +73,14 @@ func TestReproPluginModeNoKeychainOrDPAPI(t *testing.T) {
 		Protocol: "openai_chat",
 		APIKey:   "sk-plugin-plain-test-key",
 	}}
-	a.config.ClientTokens = []ClientGrant{{
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "g-plain",
-		ClientType: clientTypeBrowserExtension,
+		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
 		Token:      "ext-plugin-plain-token",
-	}}
+	}}); err != nil {
+		t.Fatalf("ImportLegacy failed: %v", err)
+	}
 	a.mu.Unlock()
 	if err := a.save(); err != nil {
 		t.Fatalf("save in plugin mode failed: %v", err)
@@ -114,7 +118,7 @@ func TestReproPluginModeNoKeychainOrDPAPI(t *testing.T) {
 	if sec.ChannelKeys["ch_plain"] != "sk-plugin-plain-test-key" {
 		t.Fatalf("channel_keys[ch_plain] = %q, want plaintext key", sec.ChannelKeys["ch_plain"])
 	}
-	if len(sec.ClientTokens) != 1 || sec.ClientTokens[0].Token != "ext-plugin-plain-token" {
-		t.Fatalf("client_tokens = %+v, want plaintext token", sec.ClientTokens)
+	if strings.Contains(string(raw), `"client_tokens"`) || strings.Contains(string(raw), "ext-plugin-plain-token") {
+		t.Fatalf("secrets.json must not persist client_tokens after auth.db migration: %s", raw)
 	}
 }

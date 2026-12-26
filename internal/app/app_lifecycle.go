@@ -125,9 +125,7 @@ func (a *App) ServeListener(l net.Listener) error {
 	srv := &http.Server{
 		Handler:           a.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return markNetworkConnContext(ctx)
-		},
+		ConnContext:       a.connContext,
 	}
 	go func() {
 		<-a.closed
@@ -145,6 +143,10 @@ func (a *App) ServeListener(l net.Listener) error {
 		return nil
 	}
 	return err
+}
+
+func (a *App) connContext(ctx context.Context, conn net.Conn) context.Context {
+	return withPeerConnContext(markNetworkConnContext(ctx), conn)
 }
 
 // existingTranslationStore returns the translation store if already opened or present on disk,
@@ -187,6 +189,8 @@ func (a *App) Close() {
 		a.mu.Lock()
 		st := a.store
 		a.store = nil
+		authSt := a.authStore
+		a.authStore = nil
 		for _, c := range a.cancels {
 			c()
 		}
@@ -196,6 +200,9 @@ func (a *App) Close() {
 		a.flushStatsOnClose(st)
 		if st != nil {
 			_ = st.Close()
+		}
+		if authSt != nil {
+			_ = authSt.Close()
 		}
 		_ = a.save()
 		if lock != nil {

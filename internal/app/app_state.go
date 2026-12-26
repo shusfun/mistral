@@ -30,12 +30,15 @@ type initialLoadResult struct {
 	secretsRecoveredFromBackup bool
 	secretsFilledFromLegacy    bool
 	secretsMigrated            bool
+	secretsHadClientTokens     bool
+	hasPendingClientRefs       bool
 	secretsReadOnly            bool
 	secretsArchived            bool
 	hasPendingSecrets          bool
 	pendingSecrets             persistedSecrets
 	pendingSecretsMask         secretFieldPresence
 	oldKeychainRefs            []legacyKeychainRef
+	legacyClientGrants         []legacyClientGrant
 	legacyStateHadSecrets      bool
 	legacyBakHadSecrets        bool
 	pathsChanged               bool
@@ -81,7 +84,7 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 			Config json.RawMessage `json:"config"`
 		}
 		_ = json.Unmarshal(rawState, &rawEnv)
-		if sm, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &d.Config, pluginMode); migErr == nil {
+		if sm, migClients, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &d.Config, pluginMode); migErr == nil {
 			res.scopeMappings = sm
 			res.stateMigrated = mig
 			if mig {
@@ -97,8 +100,8 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 						}
 					}
 				}
-				if len(d.Config.ClientTokens) > 0 && !legacy.presence.clientTokens {
-					legacy.data.ClientTokens = d.Config.ClientTokens
+				if len(migClients) > 0 && !legacy.presence.clientTokens {
+					legacy.data.ClientTokens = migClients
 					legacy.presence.clientTokens = true
 					res.legacyStateHadSecrets = true
 				}
@@ -128,9 +131,13 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 			Config json.RawMessage `json:"config"`
 		}
 		_ = json.Unmarshal(rawBak, &rawEnv)
-		if sm, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &bak.Config, pluginMode); migErr == nil {
+		if sm, migClients, mig, migErr := migratePersistedConfigForMode(rawEnv.Config, &bak.Config, pluginMode); migErr == nil {
 			res.scopeMappings = sm
 			res.stateMigrated = mig
+			if len(migClients) > 0 && !legacy.presence.clientTokens {
+				legacy.data.ClientTokens = migClients
+				legacy.presence.clientTokens = true
+			}
 		}
 		if resolvePersistedPaths(&bak, dir) {
 			res.pathsChanged = true
@@ -152,8 +159,9 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 	if secErr == nil {
 		sec = secLoaded
 		res.hasSecretsFile = true
+		res.secretsHadClientTokens = sec.presence.clientTokens
 		targetSchema := secretsSchemaForMode(pluginMode)
-		if sec.schema == targetSchema && !sec.hasPendingLegacy && !sec.recovery.transient && !sec.recovery.reset {
+		if sec.schema == targetSchema && !sec.presence.clientTokens && !sec.hasPendingLegacy && !sec.recovery.transient && !sec.recovery.reset {
 			if sum, sumErr := secretsDigestForSchema(sec.data, targetSchema); sumErr == nil {
 				res.secretsHash = sum
 				res.hasSecretsHash = true
@@ -165,6 +173,7 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 			slog.Warn("secrets.recovered_from_backup", "path", a.secretsPath, "cause", secErr)
 			sec = bakSec
 			res.hasSecretsFile = true
+			res.secretsHadClientTokens = sec.presence.clientTokens
 			res.secretsRecoveredFromBackup = true
 		} else {
 			if archived, archErr := archiveUnreadableSecrets(a.secretsPath); archErr == nil && archived != "" {
@@ -213,7 +222,16 @@ func (a *App) loadInitialState(dir string, pluginMode bool) (initialLoadResult, 
 				a.config.Channels[i].APIKey = k
 			}
 		}
-		a.config.ClientTokens = merged.ClientTokens
+		for _, g := range merged.ClientTokens {
+			if g.Token != "" && !isProtectedSecretRef(g.Token) {
+				res.legacyClientGrants = append(res.legacyClientGrants, g)
+			} else if isProtectedSecretRef(g.Token) {
+				res.hasPendingClientRefs = true
+			}
+		}
+		if pendingMask.clientTokens {
+			res.hasPendingClientRefs = true
+		}
 	}
 	return res, nil
 }
@@ -268,7 +286,6 @@ func stripConfigSecrets(cfg Config) Config {
 		cfg.Channels = chCopy
 	}
 	cfg.Token = ""
-	cfg.ClientTokens = nil
 	return cfg
 }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shusfun/mistral/internal/auth"
 	"github.com/shusfun/mistral/internal/store"
 )
 
@@ -18,15 +19,17 @@ func TestRegressionV0212_ExtensionCapabilitiesFastPath(t *testing.T) {
 	extToken := "ext-tok-v0212-cap"
 	a.mu.Lock()
 	a.config.Engine = `C:\nonexistent\should-not-run-mistralrs.exe`
-	a.config.ClientTokens = []ClientGrant{{
+	a.mu.Unlock()
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "grant-cap-1",
-		ClientType: clientTypeBrowserExtension,
+		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   extID,
 		Token:      extToken,
 		Label:      "Test Ext",
 		CreatedAt:  time.Now().UTC(),
-	}}
-	a.mu.Unlock()
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	h := a.Handler()
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19820/api/v1/capabilities", nil)
@@ -331,7 +334,14 @@ func TestRegressionV0212_AuditActiveHTTPProtectsManualAndSeed(t *testing.T) {
 func TestRegressionV0212_DiagnosticsRedactedAndComplete(t *testing.T) {
 	a := fixtureApp(t)
 	const apiKey = "sk-super-secret-diag-key-12345"
-	const extTok = "ext-super-secret-diag-token-67890"
+	extTok, _, err := a.authStore.Issue(auth.IssueRequest{
+		ClientType: auth.ClientTypeBrowserExtension,
+		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
+		Label:      "Diag Ext",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.mu.Lock()
 	a.config.Channels = []Channel{{
 		ID:       "ch_diag",
@@ -343,14 +353,6 @@ func TestRegressionV0212_DiagnosticsRedactedAndComplete(t *testing.T) {
 		Model:    "gpt-diag",
 		Enabled:  true,
 		Params:   defaultChannelParams(),
-	}}
-	a.config.ClientTokens = []ClientGrant{{
-		ID:         "grant-diag-1",
-		ClientType: clientTypeBrowserExtension,
-		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
-		Token:      extTok,
-		Label:      "Diag Ext",
-		CreatedAt:  time.Now().UTC(),
 	}}
 	a.mu.Unlock()
 

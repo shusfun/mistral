@@ -140,8 +140,8 @@ func TestPluginBackgroundMigrationFromLegacyKeychainToSchema2(t *testing.T) {
 	if a.token() != tokPlain || len(a.config.Channels) != 1 || a.config.Channels[0].APIKey != cloudPlain {
 		t.Fatalf("migrated values mismatch: tok=%q channels=%+v", a.token(), a.config.Channels)
 	}
-	if len(a.config.ClientTokens) != 1 || a.config.ClientTokens[0].Token != extPlain {
-		t.Fatalf("migrated client tokens mismatch: %+v", a.config.ClientTokens)
+	if _, err := a.authStore.Authenticate(extPlain, ""); err != nil {
+		t.Fatalf("migrated client token authenticate failed: %v", err)
 	}
 
 	afterRaw, err := os.ReadFile(secretsPath)
@@ -157,6 +157,9 @@ func TestPluginBackgroundMigrationFromLegacyKeychainToSchema2(t *testing.T) {
 	}
 	if strings.Contains(string(afterRaw), "keychain:") {
 		t.Fatalf("migrated secrets.json still contains keychain: ref: %s", afterRaw)
+	}
+	if strings.Contains(string(afterRaw), `"client_tokens"`) {
+		t.Fatalf("migrated secrets.json must not retain client_tokens: %s", afterRaw)
 	}
 
 	mu.Lock()

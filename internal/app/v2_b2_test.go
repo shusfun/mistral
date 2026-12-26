@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/auth"
 )
 
 func TestV2B2_AutoBackendSelectsCUDAAndFallsBackToCPUWhenMissing(t *testing.T) {
@@ -260,14 +262,14 @@ func TestV2B2_ManagerShowExtensionClientDoesNotLeakTicketAndHandlesFailure(t *te
 	defer a.Close()
 	extID := "epficbaecbjclndbkkkdoliihpnbdejm"
 	extToken := "ext-grant-secret-token"
-	a.mu.Lock()
-	a.config.ClientTokens = []ClientGrant{{
+	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
 		ID:         "g1",
-		ClientType: clientTypeBrowserExtension,
+		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   extID,
 		Token:      extToken,
-	}}
-	a.mu.Unlock()
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	w := doReq(a.Handler(), "POST", "http://127.0.0.1:19820/api/v1/manager/show", `{"route":"updates"}`, map[string]string{
 		"Authorization": "Bearer " + extToken,

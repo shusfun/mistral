@@ -69,7 +69,6 @@ type Config struct {
 	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
 	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
 	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
-	ClientTokens          []ClientGrant         `json:"-"`
 	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
 	LaunchAtLogin         bool                  `json:"launch_at_login,omitempty"`
 	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
@@ -217,6 +216,8 @@ type App struct {
 	extensionInstallDir      string
 }
 
+var authStoreOptionsForTest func(*auth.Options)
+
 func randomToken() string {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -284,6 +285,27 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	authOpts := auth.Options{OnEnd: a.onClientGrantEnded}
+	if authStoreOptionsForTest != nil {
+		authStoreOptionsForTest(&authOpts)
+	}
+	authStore, err := auth.Open(dir, authOpts)
+	if err != nil {
+		return nil, err
+	}
+	a.authStore = authStore
+	openSucceeded := false
+	defer func() {
+		if !openSucceeded && a.authStore != nil {
+			_ = a.authStore.Close()
+			a.authStore = nil
+		}
+	}()
+	if len(loaded.legacyClientGrants) > 0 {
+		if err := a.importLegacyClientGrants(loaded.legacyClientGrants); err != nil {
+			return nil, err
+		}
+	}
 	a.pendingScopeMigrations = loaded.scopeMappings
 	if loaded.secretsReadOnly {
 		a.secretsReadOnly = true
@@ -318,7 +340,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	targetSecSchema := secretsSchemaForMode(pluginMode)
 	currentSecHash, secHashErr := secretsDigestForSchema(secretsFromConfig(a.config), targetSecSchema)
 	secretsNeedsSave := !a.secretsReadOnly && (!loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
-		loaded.secretsMigrated || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash)
+		loaded.secretsMigrated || (loaded.secretsHadClientTokens && !loaded.hasPendingClientRefs) || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash)
 	if !a.secretsReadOnly {
 		if secretsNeedsSave {
 			if loaded.credRec.reset && !loaded.secretsArchived {
@@ -335,7 +357,9 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 						continue
 					}
 					seen[ref] = true
-					_ = hooks.deleteKeychain(ref.svc, ref.account)
+					if delErr := hooks.deleteKeychain(ref.svc, ref.account); delErr != nil {
+						slog.Warn("credentials.keychain_delete_failed", "service", ref.svc, "account", ref.account, "reason", delErr.Error())
+					}
 				}
 			}
 		} else {
@@ -372,6 +396,7 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 			a.startPluginCredentialMigration()
 		}
 	}
+	openSucceeded = true
 	return a, nil
 }
 
@@ -387,7 +412,6 @@ func cloneConfig(cfg Config) Config {
 		gc := *cfg.GlossaryCurate
 		cp.GlossaryCurate = &gc
 	}
-	cp.ClientTokens = append([]ClientGrant(nil), cfg.ClientTokens...)
 	return cp
 }
 

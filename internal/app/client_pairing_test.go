@@ -119,9 +119,9 @@ func TestT3PowerToolsPairingValidationAndPresence(t *testing.T) {
 	var t3Ver, extVer string
 	for _, g := range grants {
 		if g["client_type"] == clientTypeT3PowerTools {
-			t3Ver, _ = g["reported_version"].(string)
+			t3Ver, _ = g["client_version"].(string)
 		} else if g["client_type"] == clientTypeBrowserExtension {
-			extVer, _ = g["reported_version"].(string)
+			extVer, _ = g["client_version"].(string)
 		}
 	}
 	if t3Ver != "9.9.9" || extVer != "0.2.0" {
@@ -134,7 +134,7 @@ func TestT3PowerToolsPairingValidationAndPresence(t *testing.T) {
 	rCh.Host = "127.0.0.1:19820"
 	rCh.Header.Set("Authorization", "Bearer "+t3Token)
 	h.ServeHTTP(chRec, rCh)
-	if chRec.Code != 401 {
-		t.Fatalf("t3 token must not access /api/v1/channels, got %d", chRec.Code)
+	if chRec.Code != 403 {
+		t.Fatalf("t3 token must not access /api/v1/channels, got %d %s", chRec.Code, chRec.Body.String())
 	}
 }

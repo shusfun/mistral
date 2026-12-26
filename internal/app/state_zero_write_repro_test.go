@@ -63,9 +63,8 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsRaw, err := json.MarshalIndent(persistedSecrets{
-		Schema:          secretsSchemaVersionPlugin,
-		Token:           protTok,
-		ClientTokens: []ClientGrant{},
+		Schema: secretsSchemaVersionPlugin,
+		Token:  protTok,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
