@@ -141,8 +141,22 @@ export function UpdateGroup({
     });
   };
 
+  const updateResult = data.update_result as
+    | { last_checked_at?: unknown; last_checked_version?: unknown }
+    | undefined;
+  const persistedCheckedAtRaw =
+    typeof updateResult?.last_checked_at === "string" ? updateResult.last_checked_at.trim() : "";
+  const persistedCheckedAtParsed = persistedCheckedAtRaw ? Date.parse(persistedCheckedAtRaw) : Number.NaN;
+  const persistedCheckedAt = Number.isFinite(persistedCheckedAtParsed)
+    ? persistedCheckedAtParsed
+    : null;
+  const persistedCheckedVersion =
+    typeof updateResult?.last_checked_version === "string"
+      ? formatVersionLabel(updateResult.last_checked_version)
+      : "";
   const lastCheckedTs =
     freshCheck?.checkedAt ??
+    persistedCheckedAt ??
     (updateOp?.updated_at ? Date.parse(updateOp.updated_at) : null);
   const lastStatus =
     updateCard.kind === "none"
@@ -150,12 +164,14 @@ export function UpdateGroup({
         ? freshCheck.result.available
           ? "available"
           : "already_current"
-        : "never"
+        : persistedCheckedAt !== null
+          ? "checked"
+          : "never"
       : updateCard.kind;
   const lastCheckVersion =
     updateCard.kind === "pending_restart"
       ? updateCard.version
-      : availableLabel || undefined;
+      : availableLabel || persistedCheckedVersion || undefined;
   const lastCheckView = formatLastCheckText(
     {
       checkedAt: lastCheckedTs !== null && Number.isFinite(lastCheckedTs) ? lastCheckedTs : null,

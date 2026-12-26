@@ -108,7 +108,7 @@ export function StorageGroup({
 
   const handleRemoveOcr = async () => {
     const ok = await confirmAction({
-      message: en ? "Remove the local OCR engine?" : "移除本地 OCR 引擎？",
+      message: en ? "Delete the local OCR engine?" : "删除本地 OCR 引擎？",
       danger: true,
       lang: uiLang,
     });
@@ -214,7 +214,7 @@ export function StorageGroup({
                   busy={store.isBusy("updates:ocr-del")}
                   onClick={() => void handleRemoveOcr()}
                 >
-                  {en ? "Remove" : "移除"}
+                  {en ? "Delete" : "删除"}
                 </Button>
               ) : (
                 <Button

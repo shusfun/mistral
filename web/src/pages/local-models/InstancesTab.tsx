@@ -37,8 +37,8 @@ import { EmptyState, IconButton, Section } from "../../ui/primitives";
 import { StatusText } from "../../ui/status-text";
 import { InstanceExpandedRow } from "./InstanceExpandedRow";
 import {
-  formatInstanceFootprint,
-  formatInstancePort,
+  formatInstanceFootprintCell,
+  formatInstancePortCell,
   formatInstanceSubtitle,
   instancePrimaryAction,
   instancePrimaryActionLabel,
@@ -301,20 +301,28 @@ export function InstancesTab({
       header: en ? "Footprint" : "占用",
       priority: "secondary",
       width: "156px",
-      render: (d) => (
-        <span class="ui-num">{formatInstanceFootprint(d, installedModels, uiLang)}</span>
-      ),
+      render: (d) => {
+        const cell = formatInstanceFootprintCell(d, installedModels, uiLang);
+        return (
+          <span class={cell.missing ? "ui-num ui-muted" : "ui-num"} title={cell.title}>
+            {cell.text}
+          </span>
+        );
+      },
     },
     {
       key: "port",
       header: en ? "Port" : "端口",
       priority: "secondary",
       width: "76px",
-      render: (d) => (
-        <span class={d.status.state === "running" ? "ui-muted" : "ui-mono ui-muted"}>
-          {formatInstancePort(d, uiLang)}
-        </span>
-      ),
+      render: (d) => {
+        const cell = formatInstancePortCell(d, uiLang);
+        return (
+          <span class={cell.missing ? "ui-mono ui-muted" : "ui-mono ui-num"} title={cell.title}>
+            {cell.text}
+          </span>
+        );
+      },
     },
     {
       key: "actions",

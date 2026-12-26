@@ -180,7 +180,7 @@ export function ProtectedTermsSection({
               <span key={term} class="glp-protected-tag">
                 <Tag>{term}</Tag>
                 <IconButton
-                  label={en ? `Remove ${term}` : `移除 ${term}`}
+                  label={en ? `Delete ${term}` : `删除 ${term}`}
                   icon={<IconClose size={12} />}
                   disabled={busy}
                   onClick={() => void handleRemove(term)}

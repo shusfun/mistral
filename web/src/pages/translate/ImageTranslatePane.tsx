@@ -288,8 +288,8 @@ export function ImageTranslatePane({
                 size="sm"
                 variant="ghost"
                 icon={<IconTrash size={14} />}
-                aria-label={en ? "Remove image" : "移除图片"}
-                title={en ? "Remove image" : "移除图片"}
+                aria-label={en ? "Delete image" : "删除图片"}
+                title={en ? "Delete image" : "删除图片"}
                 onClick={onRemoveImage}
               />
             </div>

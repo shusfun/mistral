@@ -111,9 +111,9 @@ test("WD-R1 #3 runtimeFailureView: 区分已装/未装影响文案与 CPU 回退
   assert.equal(freshFail.assetId, "llama-cpp-cuda-win-x64");
   assert.equal(freshFail.impact, "未安装运行时前无法启动本地模型");
 
-  // 已装 + 非 CPU 失败 → 即使 settings.backend 被切到 cpu，仍按失败任务的 asset_id 判断为可回退 CPU
+  // WH-E3 #9 业务规则变更：不再从 asset_id 猜后端，改为读 op.backend；显式 op.backend=cuda 时即使 settings.backend=cpu 仍可回退 CPU
   const updateFail = runtimeFailureView(
-    makeFailOp({ asset_id: "llama-cpp-cuda-win-x64" }),
+    makeFailOp({ asset_id: "llama-cpp-cuda-win-x64", backend: "cuda" }),
     { engine: "llama-server.exe", engine_version: "1.2.3", backend: "cpu" },
     "zh-CN",
   );
@@ -138,16 +138,16 @@ test("WD-R1 #3 runtimeFailureView: 区分已装/未装影响文案与 CPU 回退
   );
   assert.equal(updateFailNoVer?.impact, "更新失败，当前已安装版本仍可继续使用");
 
-  // 已是 CPU 失败（按 asset_id）→ 直达「重试」
-  const cpuAssetFail = runtimeFailureView(
-    makeFailOp({ asset_id: "llama-cpp-cpu-win-x64" }),
+  // WH-E3 #9 业务规则变更：不再从 asset_id 猜 CPU，改为读取 op.backend
+  const cpuBackendFail = runtimeFailureView(
+    makeFailOp({ asset_id: "llama-cpp-cpu-win-x64", backend: "cpu" }),
     { engine: "", backend: "auto" },
     "zh-CN",
   );
-  assert.ok(cpuAssetFail);
-  assert.equal(cpuAssetFail.canFallbackCpu, false);
-  assert.equal(cpuAssetFail.primaryAction, "retry");
-  assert.equal(cpuAssetFail.primaryLabel, "重试");
+  assert.ok(cpuBackendFail);
+  assert.equal(cpuBackendFail.canFallbackCpu, false);
+  assert.equal(cpuBackendFail.primaryAction, "retry");
+  assert.equal(cpuBackendFail.primaryLabel, "重试");
 
   // 已是 CPU 失败（无 asset_id，回退看 settings.backend）→ 直达「重试」
   const cpuSettingFail = runtimeFailureView(

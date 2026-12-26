@@ -87,8 +87,11 @@ Invoke-RestMethod -Method Post -Uri "${data.endpoint}/v1/chat/completions" \`
   -Headers @{ Authorization = "Bearer ${placeholderTok}" } \`
   -ContentType "application/json" -Body $body`;
 
-  const hasLoadedHint = tokenValue.trim().length >= 4 || Boolean(tokenHint.trim());
-  const displayToken = revealed && tokenValue ? tokenValue : tokenMaskHint(tokenValue, tokenHint, en);
+  const statusHint = (data.manager_token_hint || "").trim();
+  const effectiveHint = tokenHint || statusHint;
+  const hasLoadedHint = tokenValue.trim().length >= 4 || Boolean(effectiveHint);
+  const displayToken =
+    revealed && tokenValue ? tokenValue : tokenMaskHint(tokenValue, effectiveHint, en);
 
   return (
     <div class="conn-tab-body">
