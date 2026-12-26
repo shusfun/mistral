@@ -1,0 +1,165 @@
+/* WE2-E2 缓存页样式（仅使用设计变量，不含硬编码颜色与状态色变量） */
+.ch-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.ch-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.ch-metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ch-metric-label {
+  color: var(--color-muted);
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-metric-value {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--font-display);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-metric-value small {
+  color: var(--color-muted);
+  font-size: var(--font-xs);
+  font-weight: normal;
+  letter-spacing: 0;
+}
+
+.ch-metric-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-lookup-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-detail-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-3) var(--space-4);
+}
+
+.ch-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ch-detail-label {
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+}
+
+.ch-detail-value {
+  font-size: var(--font-sm);
+  color: var(--color-text);
+  word-break: break-word;
+}
+
+.ch-detail-scopes {
+  grid-column: 1 / -1;
+}
+
+.ch-detail-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-xs);
+  color: var(--color-muted);
+  word-break: break-all;
+}
+
+.ch-policy-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ch-budget-stepper {
+  width: 172px;
+  max-width: 100%;
+  flex: 0 1 172px;
+}
+
+.ch-budget-stepper .ds-stepper {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+}
+
+.ch-budget-stepper .ds-stepper input[type="number"] {
+  padding-inline: 10px 36px;
+  text-align: end;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.ch-budget-stepper .ds-stepper input[type="number"]::-webkit-outer-spin-button,
+.ch-budget-stepper .ds-stepper input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ch-budget-stepper .ds-stepper .ds-unit {
+  position: absolute;
+  inset-inline-end: 38px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  line-height: 1;
+}
+
+.ch-inline-error {
+  display: block;
+  margin-top: var(--space-1);
+}
+
+@media (max-width: 720px) {
+  .ch-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .ch-policy-control {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
