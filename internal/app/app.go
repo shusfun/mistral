@@ -21,7 +21,7 @@ import (
 	"github.com/shusfun/mistral/internal/store"
 )
 
-var Version = "0.2.12"
+var Version = "v0.2.12"
 var UpdateRepository = ""
 var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"
