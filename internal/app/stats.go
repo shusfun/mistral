@@ -1108,7 +1108,7 @@ func (a *App) ensureStats() *translationStats {
 		root.markLiveDirty()
 	}
 	collector.routeKindLookup = root.routeKind
-	if dbStore := root.ensureTranslationStore(); dbStore != nil {
+	if dbStore, _ := root.existingTranslationStore(); dbStore != nil {
 		collector.loadFromStore(dbStore, time.Now())
 	}
 

@@ -9,11 +9,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/shusfun/mistral/internal/store"
 )
 
 var UpdateTransaction string
@@ -116,8 +119,8 @@ func (a *App) ServeListener(l net.Listener) error {
 	a.addr = l.Addr().String()
 	if !a.isPluginMode() {
 		_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
+		_ = a.ensureTranslationStore()
 	}
-	_ = a.ensureTranslationStore()
 
 	srv := &http.Server{
 		Handler:           a.Handler(),
@@ -142,6 +145,25 @@ func (a *App) ServeListener(l net.Listener) error {
 		return nil
 	}
 	return err
+}
+
+// existingTranslationStore returns the translation store if already opened or present on disk,
+// avoiding eager creation of translation.sqlite3 on idle plugin startup.
+func (a *App) existingTranslationStore() (*store.Store, bool) {
+	root := a.root()
+	root.mu.Lock()
+	if root.store != nil {
+		st := root.store
+		root.mu.Unlock()
+		return st, true
+	}
+	dir := root.dataDir
+	root.mu.Unlock()
+	info, err := os.Stat(filepath.Join(dir, "translation.sqlite3"))
+	if err != nil || info.IsDir() {
+		return nil, false
+	}
+	return root.ensureTranslationStore(), true
 }
 
 func (a *App) Close() {

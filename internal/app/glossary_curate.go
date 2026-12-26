@@ -1939,7 +1939,10 @@ func (a *App) shouldAutoCurateNow(now time.Time) (bool, string) {
 	if cfg.ScheduleMode == "window" && !inScheduleWindow(now, cfg.WindowStart, cfg.WindowEnd) {
 		return false, "outside_window"
 	}
-	st := root.ensureTranslationStore()
+	st, exists := root.existingTranslationStore()
+	if !exists {
+		return false, "no_new_cloud_cache"
+	}
 	if st == nil {
 		return false, "storage_unavailable"
 	}
