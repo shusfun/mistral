@@ -142,3 +142,10 @@ export const IconChevronUpDown = (p: Props) => (
     <path d="m8 15 4 4 4-4" />
   </Svg>
 );
+
+export const IconPower = (p: Props) => (
+  <Svg {...p}>
+    <path d="M12 3v8" />
+    <path d="M6.4 6.6a8 8 0 1 0 11.2 0" />
+  </Svg>
+);

@@ -4,7 +4,6 @@ import {
   ConfirmHost,
   IconBookOpen,
   IconBox,
-  IconClose,
   IconDatabase,
   IconLayoutGrid,
   IconListChecks,
@@ -71,7 +70,7 @@ import { CachePage } from "./pages/CachePage";
 import { PairingDialog } from "./components/PairingDialog";
 import { computeNavBadges } from "./nav-badges";
 import { buildNavGroups, redirectLegacyHash } from "./routes";
-import { IconRoute, IconShield } from "./ui/icons";
+import { IconPower, IconRoute, IconShield } from "./ui/icons";
 import { IconButton, StatusDot } from "./ui/primitives";
 import type {
   CatalogAsset,
@@ -687,9 +686,10 @@ export function App() {
   );
   const versionLabel = data?.version ? `v${data.version.replace(/^v/, "")}` : "";
   const settingsLabel = t(locale, "navSettings");
+  const pendingText = en ? "Pending" : "待审批";
   const pendingLabel = en
-    ? `Pending ${activePendingCount}`
-    : `待审批 ${activePendingCount}`;
+    ? `${activePendingCount} pending approval`
+    : `${activePendingCount} 个待审批`;
   const quitLabel = en ? "Quit mistral" : "退出 mistral";
 
   return (
@@ -700,9 +700,10 @@ export function App() {
         <aside class="mg-sidebar" data-rail={isRail ? "true" : undefined}>
           <div class="mg-sidebar-head">
             <Brand />
-            {!isRail ? (
+            {(
               <StatusDot
                 tone={data && !needsAuth ? "ok" : initialLoading ? "busy" : "warn"}
+                title={isRail ? (data && !needsAuth ? t(locale, "connected") : initialLoading ? t(locale, "connecting") : t(locale, "unauthorized")) : undefined}
               >
                 {data && !needsAuth
                   ? t(locale, "connected")
@@ -710,7 +711,7 @@ export function App() {
                     ? t(locale, "connecting")
                     : t(locale, "unauthorized")}
               </StatusDot>
-            ) : null}
+            )}
           </div>
 
           <nav ref={navRef} class="mg-nav" aria-label={en ? "Sections" : "页面导航"}>
@@ -757,7 +758,7 @@ export function App() {
               >
                 <span class="mg-nav-btn-label">
                   <IconShield size={16} />
-                  <span class="mg-nav-text">{pendingLabel}</span>
+                  <span class="mg-nav-text">{pendingText}</span>
                 </span>
                 <span class="mg-nav-count" data-tone="fault">
                   {activePendingCount}
@@ -796,7 +797,7 @@ export function App() {
               <span class="mg-foot-quit">
                 <IconButton
                   label={quitLabel}
-                  icon={<IconClose size={14} />}
+                  icon={<IconPower size={16} />}
                   onClick={() => void handleQuitManager()}
                 />
               </span>
@@ -1043,7 +1044,7 @@ export function App() {
         onDismiss={dismissLogin}
       />
 
-      {data && !needsAuth ? (
+      {data && !needsAuth && data.settings.language ? (
         <PairingDialog
           pending={data.extension?.pending_pairings || []}
           en={en}

@@ -279,11 +279,13 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
   }
 
   .mg-sidebar-head {
+    flex-direction: column;
     justify-content: center;
+    gap: var(--space-1);
     padding: 0;
   }
 
-  .mg-sidebar-head .mistral-brand-name,
+  .mg-sidebar-head .mistral-brand > span,
   .mg-sidebar-head .ui-status-text {
     display: none;
   }
@@ -369,5 +371,11 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
   html.desktop:not(.fullscreen) .mg-main-scroll {
     margin-top: var(--titlebar-height);
     height: calc(100dvh - var(--titlebar-height));
+  }
+
+  .mg-foot-quit {
+    width: 100%;
+    height: 36px;
+    min-height: 36px;
   }
 }

@@ -14,7 +14,7 @@ const DICT = {
   "zh-CN": {
     workspaceSubtitle: "本地模型与桌面翻译工作台",
     navOverview: "概览",
-    navTranslate: "翻译工作台",
+    navTranslate: "翻译",
     navChannels: "渠道",
     navLocalModels: "本地模型",
     navGlossary: "词库与术语",
