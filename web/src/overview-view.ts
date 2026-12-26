@@ -299,9 +299,15 @@ export function formatSourceKindLabel(
     case "local":
       return { label: en ? "Local" : "本地", tone: "local" };
     case "cache":
+    case "cache_fallback":
+    case "cache-fallback":
       return { label: en ? "Cache" : "缓存", tone: "cache" };
     case "cache-template":
       return { label: en ? "Cache (template)" : "缓存（模板）", tone: "cache" };
+    case "revision":
+    case "manual":
+    case "human":
+      return { label: en ? "Edited" : "人工修订", tone: "muted" };
     case "term":
       return { label: en ? "Kept original" : "保留原文", tone: "muted" };
     case "verbatim":
@@ -346,7 +352,7 @@ export function formatRecentClientLabel(
     case "browser_extension":
       return en ? "Extension" : "轻译扩展";
     case "manager":
-      return en ? "Workbench" : "翻译工作台";
+      return en ? "Manager" : "管理台";
     case "api":
       return "API";
     case "curate":

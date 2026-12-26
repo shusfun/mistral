@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { IconChevronRight, SegmentedControl } from "@shared/design-system";
+import { Button, IconChevronRight, SegmentedControl } from "@shared/design-system";
+import {
+  formatCount,
+  formatDuration,
+  formatPercent,
+  formatRelative,
+  formatRelativeTitle,
+} from "@shared/design-system/format";
 import { api } from "../api";
 import { toUiLang, type ManagerLocale } from "../i18n";
 import { useLiveSnapshot } from "../live-context";
 import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
-import { formatCount } from "../llm-api";
 import {
   formatStatsClientName,
-  formatStatsDuration,
   formatStatsEmptyMessage,
   formatStatsErrorLabel,
-  formatStatsRate,
   formatStatsRouteName,
   isNonSegmentRequestRow,
   pickPrimaryRoute,
@@ -21,6 +25,7 @@ import {
 import { formatLiveSyncLabel } from "../overview-view";
 import type { ClientStatsView, RouteStatsView, StatsResponse, StatsWindow } from "../types";
 import { DataTable, type Column } from "../ui/data-table";
+import { FaultBanner } from "../ui/fault-banner";
 import { EmptyState, Section, Skeleton, StatusDot, Tag } from "../ui/primitives";
 
 export function StatsCard({
@@ -199,13 +204,13 @@ export function StatsCard({
       key: "requests",
       header: en ? "Requests" : "请求数",
       align: "end",
-      render: (rt) => (typeof rt.request_count === "number" ? formatCount(rt.request_count, en) : "–"),
+      render: (rt) => (typeof rt.request_count === "number" ? formatCount(rt.request_count, uiLang) : "–"),
     },
     {
       key: "segments",
       header: en ? "Segments" : "段数",
       align: "end",
-      render: (rt) => formatCount(rt.total_segments, en),
+      render: (rt) => formatCount(rt.total_segments, uiLang),
     },
     {
       key: "rate",
@@ -217,21 +222,23 @@ export function StatsCard({
         ) : rt.route_id === "cache" || rt.route_id === "term" || rt.route_id === "verbatim" ? (
           "–"
         ) : (
-          formatStatsRate(rt.success_rate, en)
+          formatPercent(rt.success_rate, uiLang)
         ),
     },
     {
       key: "latency",
-      header: en ? "p50 / p95" : "耗时 p50 / p95",
+      header: en ? "Typical / slow" : "一般 / 较慢耗时",
       align: "end",
       render: (rt) =>
-        rt.p50_ms > 0 ? `${formatStatsDuration(rt.p50_ms)} / ${formatStatsDuration(rt.p95_ms)}` : "–",
+        rt.p50_ms > 0
+          ? `${formatDuration(rt.p50_ms, uiLang)} / ${formatDuration(rt.p95_ms, uiLang)}`
+          : "–",
     },
     {
       key: "fallback",
       header: en ? "Fallback" : "回退",
       align: "end",
-      render: (rt) => (rt.fallback_count > 0 ? formatCount(rt.fallback_count, en) : "–"),
+      render: (rt) => (rt.fallback_count > 0 ? formatCount(rt.fallback_count, uiLang) : "–"),
     },
   ];
 
@@ -242,8 +249,9 @@ export function StatsCard({
       render: (c) => {
         const isOpen = expandedKey === c.client_key;
         return (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             class="stats-client-toggle"
             aria-expanded={isOpen ? "true" : "false"}
             onClick={(e) => {
@@ -253,7 +261,7 @@ export function StatsCard({
           >
             <IconChevronRight size={14} class={isOpen ? "stats-chevron open" : "stats-chevron"} />
             <span class="stats-client-name">{formatStatsClientName(c, en)}</span>
-          </button>
+          </Button>
         );
       },
     },
@@ -261,7 +269,7 @@ export function StatsCard({
       key: "requests",
       header: en ? "Requests" : "请求数",
       align: "end",
-      render: (c) => (typeof c.request_count === "number" ? formatCount(c.request_count, en) : "–"),
+      render: (c) => (typeof c.request_count === "number" ? formatCount(c.request_count, uiLang) : "–"),
     },
     {
       key: "segments",
@@ -269,10 +277,12 @@ export function StatsCard({
       align: "end",
       render: (c) => (
         <span class="stats-num-cell">
-          <span>{formatCount(c.total_segments, en)}</span>
+          <span>{formatCount(c.total_segments, uiLang)}</span>
           {c.cache_hits > 0 ? (
             <span class="stats-sub-meta">
-              {en ? `${formatCount(c.cache_hits, en)} cached` : `缓存 ${formatCount(c.cache_hits, en)}`}
+              {en
+                ? `${formatCount(c.cache_hits, uiLang)} cached`
+                : `缓存 ${formatCount(c.cache_hits, uiLang)}`}
             </span>
           ) : null}
         </span>
@@ -287,23 +297,25 @@ export function StatsCard({
           <span title={en ? "Non-translation request (no segments)" : "非翻译段落请求"}>–</span>
         ) : (
           <span class={c.failure_count > 0 ? "stats-rate-warn" : undefined}>
-            {formatStatsRate(c.success_rate, en)}
+            {formatPercent(c.success_rate, uiLang)}
           </span>
         ),
     },
     {
       key: "latency",
-      header: en ? "Latency (p50)" : "耗时 (p50)",
+      header: en ? "Typical latency" : "一般耗时",
       align: "end",
       render: (c) => (
         <span
           title={
             c.p50_ms > 0
-              ? `p50 ${formatStatsDuration(c.p50_ms)} · p95 ${formatStatsDuration(c.p95_ms)}`
+              ? en
+                ? `Typical ${formatDuration(c.p50_ms, uiLang)} · Slow ${formatDuration(c.p95_ms, uiLang)}`
+                : `一般 ${formatDuration(c.p50_ms, uiLang)} · 较慢 ${formatDuration(c.p95_ms, uiLang)}`
               : undefined
           }
         >
-          {formatStatsDuration(c.p50_ms)}
+          {formatDuration(c.p50_ms, uiLang)}
         </span>
       ),
     },
@@ -337,27 +349,27 @@ export function StatsCard({
       <div class="stats-detail-panel">
         <div class="stats-detail-meta">
           <span>
-            {en ? "Chars" : "字符数"}：{formatCount(c.chars, en)}
+            {en ? "Chars" : "字符数"}：{formatCount(c.chars, uiLang)}
           </span>
           <span>
-            {en ? "Cache hit rate" : "缓存命中率"}：{formatStatsRate(c.cache_hit_rate, en)}
+            {en ? "Cache hit rate" : "缓存命中率"}：{formatPercent(c.cache_hit_rate, uiLang)}
           </span>
           <span>
-            {en ? "Fallbacks" : "回退"}：{formatCount(c.fallback_count, en)}
+            {en ? "Fallbacks" : "回退"}：{formatCount(c.fallback_count, uiLang)}
           </span>
           {c.verbatim_count > 0 ? (
             <span>
-              {en ? "Code kept" : "代码块原样"}：{formatCount(c.verbatim_count, en)}
+              {en ? "Code kept" : "代码块原样"}：{formatCount(c.verbatim_count, uiLang)}
             </span>
           ) : null}
           {c.term_kept > 0 ? (
             <span>
-              {en ? "Kept original" : "保留原文"}：{formatCount(c.term_kept, en)}
+              {en ? "Kept original" : "保留原文"}：{formatCount(c.term_kept, uiLang)}
             </span>
           ) : null}
           {typeof c.term_missed === "number" && c.term_missed > 0 ? (
             <span>
-              {en ? "Term missed" : "术语未命中"}：{formatCount(c.term_missed, en)}
+              {en ? "Term missed" : "术语未命中"}：{formatCount(c.term_missed, uiLang)}
             </span>
           ) : null}
         </div>
@@ -376,7 +388,7 @@ export function StatsCard({
                 <li key={code} class="stats-error-item">
                   <span class="stats-error-desc">{formatStatsErrorLabel(code, uiLang)}</span>
                   <Tag tone="muted">{code}</Tag>
-                  <span class="stats-error-count">{formatCount(count, en)}</span>
+                  <span class="stats-error-count">{formatCount(count, uiLang)}</span>
                 </li>
               ))}
             </ul>
@@ -388,39 +400,50 @@ export function StatsCard({
 
   const syncLabel = sseConnected !== undefined ? formatLiveSyncLabel(sseConnected, en) : null;
 
+  const updatedText = stats?.window_end
+    ? (
+        <span title={formatRelativeTitle(stats.window_end, uiLang)}>
+          {`${en ? "Updated" : "更新于"} ${formatRelative(stats.window_end, uiLang)}`}
+        </span>
+      )
+    : null;
+
   return (
     <Section
-      title={
-        <span class="ov-section-title-row">
-          <span>{en ? "Translation stats" : "翻译统计"}</span>
-          {syncLabel ? <StatusDot tone={syncLabel.tone}>{syncLabel.text}</StatusDot> : null}
-        </span>
-      }
+      title={en ? "Translation stats" : "翻译统计"}
       description={
         summary.hasData
-          ? summary.totalSegments <= 0 && (summary.totalRequests ?? 0) > 0
-            ? en
-              ? `Non-segment requests only · ${formatCount(summary.totalRequests ?? 0, en)} requests${
-                  summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, en)} chars` : ""
-                }`
-              : `仅非翻译段落请求 · ${formatCount(summary.totalRequests ?? 0, en)} 次请求${
-                  summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, en)} 字符` : ""
-                }`
-            : en
-              ? `${formatCount(summary.totalSegments, en)} segments${
-                  summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} requests` : ""
-                } · ${formatCount(summary.totalChars, en)} chars${
-                  summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, en)} fallbacks` : ""
-                }${
-                  summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, en)} term missed` : ""
-                }`
-              : `共 ${formatCount(summary.totalSegments, en)} 段${
-                  summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, en)} 次请求` : ""
-                } · ${formatCount(summary.totalChars, en)} 字符${
-                  summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, en)} 次` : ""
-                }${
-                  summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, en)}` : ""
-                }`
+          ? (
+              <span class="ov-section-title-row">
+                <span>
+                  {summary.totalSegments <= 0 && (summary.totalRequests ?? 0) > 0
+                    ? en
+                      ? `Non-segment requests only · ${formatCount(summary.totalRequests ?? 0, uiLang)} requests${
+                          summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, uiLang)} chars` : ""
+                        }`
+                      : `仅非翻译段落请求 · ${formatCount(summary.totalRequests ?? 0, uiLang)} 次请求${
+                          summary.totalChars > 0 ? ` · ${formatCount(summary.totalChars, uiLang)} 字符` : ""
+                        }`
+                    : en
+                      ? `${formatCount(summary.totalSegments, uiLang)} segments${
+                          summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, uiLang)} requests` : ""
+                        } · ${formatCount(summary.totalChars, uiLang)} chars${
+                          summary.totalFallbacks > 0 ? ` · ${formatCount(summary.totalFallbacks, uiLang)} fallbacks` : ""
+                        }${
+                          summary.totalTermMissed > 0 ? ` · ${formatCount(summary.totalTermMissed, uiLang)} term missed` : ""
+                        }`
+                      : `共 ${formatCount(summary.totalSegments, uiLang)} 段${
+                          summary.totalRequests !== null ? ` · ${formatCount(summary.totalRequests, uiLang)} 次请求` : ""
+                        } · ${formatCount(summary.totalChars, uiLang)} 字符${
+                          summary.totalFallbacks > 0 ? ` · 回退 ${formatCount(summary.totalFallbacks, uiLang)} 次` : ""
+                        }${
+                          summary.totalTermMissed > 0 ? ` · 术语未命中 ${formatCount(summary.totalTermMissed, uiLang)}` : ""
+                        }`}
+                </span>
+                {updatedText}
+                {syncLabel ? <StatusDot tone={syncLabel.tone}>{syncLabel.text}</StatusDot> : null}
+              </span>
+            )
           : en
             ? "Grouped by client and channel. Kept for the last 48 hours."
             : "按客户端与渠道汇总，保留最近 48 小时。"
@@ -444,8 +467,15 @@ export function StatsCard({
           <Skeleton rows={2} height={44} label={en ? "Loading translation stats" : "正在加载翻译统计"} />
         </div>
       ) : errorText ? (
-        <div class="stats-pad stats-error-msg" role="status">
-          {errorText}
+        <div class="stats-pad">
+          <FaultBanner
+            tone="fault"
+            reason={errorText}
+            action={{
+              label: en ? "Retry" : "重试",
+              onClick: () => runFetch(true, false),
+            }}
+          />
         </div>
       ) : !summary.hasData ? (
         <div class={loading ? "stats-refreshing" : undefined} aria-busy={loading ? "true" : undefined}>

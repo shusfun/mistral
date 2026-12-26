@@ -22,7 +22,7 @@ export function formatStatsClientName(
       }
       return pairedClientTypeLabel(client.client_type, en);
     case "manager":
-      return en ? "Workbench" : "管理台工作台";
+      return en ? "Manager" : "管理台";
     case "api":
       return en ? "OpenAI-compatible API" : "OpenAI 兼容 API";
     case "glossary_curate":
