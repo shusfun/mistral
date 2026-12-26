@@ -19,7 +19,8 @@ import { toUiLang, type ManagerLocale } from "../i18n";
 import { useLiveSnapshot } from "../live-context";
 import { createStatsRefreshController, type StatsRefreshController } from "../live-data";
 import { LOCAL_ROUTE_ID, type RouteHealth } from "../llm-types";
-import { pickDeploymentFallbackOp, resolveTaskTriggerError } from "../long-task";
+import { pickDeploymentFallbackOp } from "../deployment-ops";
+import { resolveTaskTriggerError } from "../long-task";
 import { formatOperationKind } from "../operation-labels";
 import {
   hasActiveRouteCooldown,

@@ -424,6 +424,15 @@ input[type="search"]::-webkit-search-cancel-button {
 .ds-check-box input:checked + svg {
   opacity: 1;
 }
+/* 部分选中：实心底 + 中间一道横线（伪元素画在 input 上，不另加图标）。 */
+.ds-check-box input:indeterminate {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  background-image: linear-gradient(var(--color-on-accent), var(--color-on-accent));
+  background-size: 9px 2px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
 .ds-check-box input:focus-visible,
 .ds-slider input:focus-visible,
 .ds-tool:focus-visible {
@@ -1782,4 +1791,18 @@ section[hidden] {
     width: auto;
     max-width: min(100%, 220px);
   }
+}
+
+/* 弹窗里的危险确认按钮用红色实心（页面里的 danger 仍是描边，避免常用按钮旁出现大红块）。 */
+.modal-card button.danger,
+.modal-card .button.danger {
+  background: var(--color-danger);
+  border-color: transparent;
+  color: var(--palette-on-accent);
+}
+
+.modal-card button.danger:hover:not(:disabled),
+.modal-card .button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 88%, black);
+  border-color: transparent;
 }

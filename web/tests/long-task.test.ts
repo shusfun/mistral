@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  canRetryOperation,
   extractLatestInstallOp,
-  findConflictingRunningOp,
   formatBackendResolution,
-  formatConflictMessage,
   getDeploymentDisplayName,
   pickDeploymentFallbackOp,
   pickDeploymentPrepareOp,
+} from "../src/deployment-ops";
+import {
+  canRetryOperation,
+  findConflictingRunningOp,
+  formatConflictMessage,
   resolveExchangeHash,
   resolveTaskTriggerError,
   routeForOperation,

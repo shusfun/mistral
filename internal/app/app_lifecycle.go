@@ -219,7 +219,8 @@ const opProgressNotifyInterval = 100 * time.Millisecond
 
 func (a *App) operation(kind, trace string, run func(context.Context, string) error) Operation {
 	ctx, cancel := context.WithCancel(context.Background())
-	op := Operation{ID: randomToken()[:16], Kind: kind, State: "running", TraceID: trace, UpdatedAt: time.Now().UTC()}
+	now := time.Now().UTC()
+	op := Operation{ID: randomToken()[:16], Kind: kind, State: "running", TraceID: trace, UpdatedAt: now, StartedAt: &now}
 	a.mu.Lock()
 	a.operations = append(a.operations, op)
 	a.cancels[op.ID] = cancel

@@ -899,8 +899,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Failed to attach OS process supervision to the engine.",
   },
   engine_exited: {
-    zh: "推理引擎在加载或运行中异常退出，请在部署详情查看引擎最后输出日志，或尝试“改用 CPU”。",
-    en: "Inference engine exited unexpectedly. Check the engine log output in deployment details or switch to CPU.",
+    zh: "引擎异常退出：可改用 CPU，或在「…」里查看日志。",
+    en: "Inference engine exited unexpectedly. Open the instance row menu to view its log, or switch to CPU.",
   },
   model_load_timeout: {
     zh: "模型加载超过 5 分钟仍未就绪，已自动终止；建议检查显存余量或改用量化更小/CPU 配置。",
@@ -1023,8 +1023,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "No matching runtime release asset found for this platform and backend.",
   },
   supplement_repository_required: {
-    zh: "官方源缺少当前平台资产，且当前构建未配置补充运行时仓库。",
-    en: "Official release lacks an asset for this platform and no supplemental repository is configured.",
+    zh: "官方下载源没有适合本机的运行时版本，重试不会成功；可改用 CPU 版本，或等待新版本发布。",
+    en: "The official source has no runtime build for this machine, so retrying will not help. Try the CPU build or wait for a new release.",
   },
   invalid_model_revision: {
     zh: "模型仓库返回的修订版本标识不合法。",

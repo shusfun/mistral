@@ -205,7 +205,8 @@ export function DataTable<T>({
     (rows.length === 0 && empty !== undefined) ||
     (hasQueryFeatures && queryResult.filteredTotal === 0 && hasActiveFilter);
   const showBulkBar = selectable && effectiveSelected.size > 0;
-  const showPaginationBar = showControls && hasPagination && queryResult.filteredTotal > 0;
+  // 只有一页时不显示分页条（两个禁用按钮只占地方）。
+  const showPaginationBar = showControls && hasPagination && queryResult.pageCount > 1;
 
   const clearFilters = () => {
     setSearchText("");
@@ -250,6 +251,7 @@ export function DataTable<T>({
                 <th class="ui-table-check-col" scope="col">
                   <Checkbox
                     checked={allOnPageSelected}
+                    indeterminate={!allOnPageSelected && pageKeys.some((key) => effectiveSelected.has(key))}
                     disabled={pageKeys.length === 0}
                     label={<span class="ui-sr-only">{en ? "Select all on page" : "全选本页"}</span>}
                     onChange={() => updateSelection(toggleAllOnPage(effectiveSelected, pageKeys))}
@@ -387,6 +389,7 @@ export function DataTable<T>({
                     key={f.key}
                     type="button"
                     class="ui-table-filter-chip"
+                    title={f.title}
                     data-active={active ? "true" : undefined}
                     aria-pressed={active ? "true" : "false"}
                     onClick={() => {

@@ -144,6 +144,7 @@ export interface OperationItem {
   deployment_id?: string;
   prepare?: PrepareRequest;
   trace_id: string;
+  started_at?: string;
   updated_at: string;
 }
 
@@ -330,6 +331,7 @@ export interface StatusResponse {
   cold_start_fastlane?: boolean;
   cache_fallback_any?: boolean;
   route_health?: Record<string, RouteHealth>;
+  glossary?: { pending: number };
   ocr: OCRStatus;
   operations: OperationItem[];
   platform: string;

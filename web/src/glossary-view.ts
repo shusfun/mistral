@@ -83,12 +83,26 @@ export interface GlossaryBatchView {
   undone_at?: number;
 }
 
+export interface ProtectedTermsLimits {
+  max_items: number;
+  max_bytes: number;
+}
+
+export const DEFAULT_PROTECTED_TERMS_LIMITS: ProtectedTermsLimits = {
+  max_items: 500,
+  max_bytes: 64,
+};
+
 export interface GlossaryListResponse {
   target_lang: string;
   entries: GlossaryEntryView[];
   counts: GlossaryCountsView;
   limit: number;
+  /** 展示用去重视图（已剔除术语表 keep_original 同词），禁作整表回写基底。 */
   protected_terms: string[];
+  /** 全局保留原文完整列表，整表回写 POST /api/v1/settings 时必须以此为基底。 */
+  protected_terms_global?: string[];
+  protected_terms_limits?: ProtectedTermsLimits;
   curate_config: GlossaryCurateConfigView;
   curate_state: GlossaryCurateStateView;
   curate_schedule?: GlossaryCurateScheduleView;
@@ -240,7 +254,7 @@ export function formatGlossarySourceLabel(
     case "auto":
       return en ? "Auto" : "自动";
     case "seed":
-      return en ? "Seed" : "种子";
+      return en ? "Imported" : "导入";
   }
 }
 
@@ -466,4 +480,67 @@ export function resolveKeepOriginalToggleOff(
     return { save: false, enterInlineEdit: true };
   }
   return { save: true, enterInlineEdit: false };
+}
+
+export type ProtectedTermsOp =
+  | { type: "add"; term: string }
+  | { type: "remove"; term: string };
+
+export type NextProtectedTermsResult =
+  | { terms: string[] }
+  | { error: string; code: "empty" | "newline" | "too_long" | "duplicate" | "limit" | "missing" };
+
+export function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+/** 基于全局原表（protected_terms_global）组装下一份整表，区分大小写并校验上限。 */
+export function nextProtectedTerms(
+  globalTerms: readonly string[],
+  op: ProtectedTermsOp,
+  limits: ProtectedTermsLimits = DEFAULT_PROTECTED_TERMS_LIMITS,
+  en = false,
+): NextProtectedTermsResult {
+  const maxItems = limits.max_items > 0 ? limits.max_items : DEFAULT_PROTECTED_TERMS_LIMITS.max_items;
+  const maxBytes = limits.max_bytes > 0 ? limits.max_bytes : DEFAULT_PROTECTED_TERMS_LIMITS.max_bytes;
+  if (op.type === "remove") {
+    const idx = globalTerms.indexOf(op.term);
+    if (idx < 0) {
+      return {
+        code: "missing",
+        error: en ? "Term not found." : "未找到该保留词。",
+      };
+    }
+    const next = globalTerms.slice();
+    next.splice(idx, 1);
+    return { terms: next };
+  }
+  const term = (op.term || "").trim();
+  if (!term) {
+    return { code: "empty", error: en ? "Enter a term." : "请输入要保留的词。" };
+  }
+  if (/[\r\n]/.test(term)) {
+    return { code: "newline", error: en ? "Line breaks are not allowed." : "不能包含换行符。" };
+  }
+  if (utf8ByteLength(term) > maxBytes) {
+    return {
+      code: "too_long",
+      error: en
+        ? `Exceeds ${maxBytes} bytes and would be dropped by the server.`
+        : `超过 ${maxBytes} 字节，服务端会丢弃`,
+    };
+  }
+  if (globalTerms.includes(term)) {
+    return {
+      code: "duplicate",
+      error: en ? "Already in the list (case-sensitive)." : "已存在（区分大小写）",
+    };
+  }
+  if (globalTerms.length >= maxItems) {
+    return {
+      code: "limit",
+      error: en ? `Maximum ${maxItems} terms reached.` : `已达上限 ${maxItems} 个`,
+    };
+  }
+  return { terms: [...globalTerms, term] };
 }

@@ -113,6 +113,8 @@ type Operation struct {
 	Error        string          `json:"error,omitempty"`
 	TraceID      string          `json:"trace_id"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	// StartedAt 任务开始时刻；本字段之前落盘的旧记录为空，界面显示「未知」。
+	StartedAt *time.Time `json:"started_at,omitempty"`
 }
 
 type Installed struct {

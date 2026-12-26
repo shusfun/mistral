@@ -90,7 +90,15 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	reauthReq := a.root().reauthRequired
 	reauthReason := a.root().reauthReason
 	credPending := a.root().credentialsPending
+	// 只读已打开的翻译库，不为计数去懒创建（插件模式空闲零写入）。
+	glossaryStore := a.root().store
 	a.root().mu.Unlock()
+	glossaryPending := 0
+	if glossaryStore != nil {
+		if n, err := glossaryStore.CountGlossaryPending(); err == nil {
+			glossaryPending = n
+		}
+	}
 	backendDec := a.getBackendDecision()
 	if backendDec != nil && backendDec.Backend != "" && c.Backend == "auto" {
 		selectedBackend = backendDec.Backend
@@ -126,6 +134,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"backend_decision":      backendDec,
 		"update_result":         updateResult,
 		"plugin_mode":           pluginMode,
+		"glossary":              map[string]int{"pending": glossaryPending},
 	}
 	if isAdmin {
 		if rawTok := a.root().token(); rawTok != "" {
