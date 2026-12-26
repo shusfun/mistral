@@ -55,19 +55,19 @@ func TestHandshakeMiddlewareAndCORS(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("invalid json: %v (%s)", err, w.Body.String())
 		}
-		if body["error"] != "client_api_too_old" {
+		if errField(body, "code") != "client_api_too_old" {
 			t.Fatalf("expected error=client_api_too_old, got %+v", body)
 		}
-		if body["client_api_version"] != float64(0) {
+		if errField(body, "client_api_version") != float64(0) {
 			t.Fatalf("expected client_api_version=0, got %+v", body)
 		}
-		if body["server_api_version"] != float64(clientAPIVersion) {
+		if errField(body, "server_api_version") != float64(clientAPIVersion) {
 			t.Fatalf("expected server_api_version=%d, got %+v", clientAPIVersion, body)
 		}
-		if body["min_client_api_version"] != float64(minClientAPIVersion) {
+		if errField(body, "min_client_api_version") != float64(minClientAPIVersion) {
 			t.Fatalf("expected min_client_api_version=%d, got %+v", minClientAPIVersion, body)
 		}
-		if body["server_version"] != serverVersionTag() {
+		if errField(body, "server_version") != serverVersionTag() {
 			t.Fatalf("expected server_version=%q, got %+v", serverVersionTag(), body)
 		}
 	})
@@ -88,7 +88,7 @@ func TestHandshakeMiddlewareAndCORS(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if body["error"] != "client_api_too_old" || body["client_api_version"] != float64(-1) {
+		if errField(body, "code") != "client_api_too_old" || errField(body, "client_api_version") != float64(-1) {
 			t.Fatalf("unexpected body for -1: %+v", body)
 		}
 	})
@@ -150,7 +150,7 @@ func TestHandshakeMiddlewareAndCORS(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if body["error"] != "invalid_client_api_version" {
+		if errField(body, "code") != "invalid_client_api_version" {
 			t.Fatalf("expected error=invalid_client_api_version, got %+v", body)
 		}
 	})
@@ -263,4 +263,10 @@ func TestHandshakeHelpersAndWiringGuard(t *testing.T) {
 	if n := strings.Count(string(src), "handshakeMiddleware"); n != 1 {
 		t.Fatalf("expected handshakeMiddleware to appear exactly once in http.go, got %d", n)
 	}
+}
+
+// errField 读 fail() 同形错误体 {"error":{...}} 里的字段。
+func errField(body map[string]any, key string) any {
+	obj, _ := body["error"].(map[string]any)
+	return obj[key]
 }

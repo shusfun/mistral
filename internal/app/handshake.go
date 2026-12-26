@@ -59,17 +59,18 @@ func (a *App) clientAPIGate(next http.Handler) http.Handler {
 		}
 		_, _, apiVersion, explicit, valid := clientHandshakeFromRequest(r)
 		if !valid {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client_api_version"})
+			fail(w, http.StatusBadRequest, "invalid_client_api_version")
 			return
 		}
 		if explicit && apiVersion < minClientAPIVersion {
-			writeJSON(w, http.StatusUpgradeRequired, map[string]any{
-				"error":                  "client_api_too_old",
+			// 与 fail() 同形：扩展按 error.code 解析，版本信息放在 error 对象内。
+			writeJSON(w, http.StatusUpgradeRequired, map[string]any{"error": map[string]any{
+				"code":                   "client_api_too_old",
 				"client_api_version":     apiVersion,
 				"server_api_version":     clientAPIVersion,
 				"min_client_api_version": minClientAPIVersion,
 				"server_version":         serverVersionTag(),
-			})
+			}})
 			return
 		}
 		next.ServeHTTP(w, r)
