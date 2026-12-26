@@ -327,7 +327,7 @@ export function CachePage({
 
   const used = stats?.used_bytes ?? 0;
   const budget = stats?.budget_bytes ?? 0;
-  const clearAllCopy = buildClearAllConfirmCopy(totalEntries, used, lang);
+  const clearAllCopy = buildClearAllConfirmCopy(totalEntries, used, lang, hitSummary.startedAt);
 
   return (
     <section class="panel mg-section">
@@ -391,8 +391,8 @@ export function CachePage({
             title={en ? "By channel and model" : "按渠道和模型"}
             description={
               en
-                ? "Page hit rate uses translations since start. The table below shows per-channel store lookup hits."
-                : "上方命中率按自启动以来的翻译段计算；下表仅展示各渠道的存储查询命中明细。"
+                ? "Page hit rate uses translated segments since start. The table below shows per-channel store lookup hits (by lookup count)."
+                : "上方命中率按自启动以来的翻译段计算；下表仅展示各渠道的存储查询命中明细（按查询次数计）。"
             }
             flush
           >
@@ -410,16 +410,9 @@ export function CachePage({
                 rowMenu={rowMenu}
                 isExpanded={(r) => r.key === expandedKey}
                 renderExpanded={(r) => {
-                  const lookup = formatScopeLookupText(r.hits, r.misses, lang);
                   const lastWritten = formatCacheLastWritten(r.last_written_at, lang);
                   return (
                     <div class="ch-detail-panel">
-                      <div class="ch-detail-item">
-                        <span class="ch-detail-label">{en ? "Store lookup hits" : "存储查询命中"}</span>
-                        <span class="ch-detail-value" title={lookup.title}>
-                          {lookup.detail}
-                        </span>
-                      </div>
                       <div class="ch-detail-item">
                         <span class="ch-detail-label">{en ? "Last written" : "最近写入"}</span>
                         <span

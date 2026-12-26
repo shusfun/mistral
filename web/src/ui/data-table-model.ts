@@ -84,6 +84,20 @@ export function applyTableQuery<T>(
   };
 }
 
+export type DataTableRowTone = "fault" | "attention" | "accent";
+
+/** 统一宽窄屏行底色语义属性：显式 rowTone 优先，其次兼容现有 *-row-fault / *-row-pending 类名。 */
+export function resolveRowTone(
+  rowClass?: string,
+  explicitTone?: DataTableRowTone,
+): DataTableRowTone | undefined {
+  if (explicitTone) return explicitTone;
+  if (!rowClass) return undefined;
+  if (/\b\S*-row-fault\b/.test(rowClass)) return "fault";
+  if (/\b\S*-row-pending\b/.test(rowClass)) return "accent";
+  return undefined;
+}
+
 export function shouldShowControls(totalRows: number, threshold = 5): boolean {
   return totalRows >= threshold;
 }

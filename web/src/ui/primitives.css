@@ -195,6 +195,39 @@
   background: var(--status-fault-soft);
 }
 
+/* 提高禁用态按钮文字与描边对比度（仅使用语义变量）。 */
+.mg-shell button:disabled,
+.mg-shell .button:disabled,
+.modal-card button:disabled,
+.modal-card .button:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--color-muted) 88%, var(--color-text));
+  background: var(--color-sunken);
+  border-color: var(--color-border-strong);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.mg-shell button.primary:disabled,
+.mg-shell .button.primary:disabled,
+.modal-card button.primary:disabled,
+.modal-card .button.primary:disabled {
+  opacity: 0.72;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: transparent;
+}
+
+.mg-shell button.ghost:disabled,
+.mg-shell .button.ghost:disabled,
+.modal-card button.ghost:disabled,
+.modal-card .button.ghost:disabled {
+  opacity: 0.85;
+  color: var(--color-muted);
+  background: transparent;
+  border-color: transparent;
+}
+
 .ui-table-check-col {
   width: 40px;
   text-align: center;
@@ -205,6 +238,13 @@
   min-width: 44px;
   max-width: 44px;
   text-align: end;
+}
+
+.ui-table-wrap .ui-table th.ui-table-menu-col {
+  width: 56px;
+  min-width: 56px;
+  max-width: none;
+  white-space: nowrap;
 }
 
 .ui-table-actions {
@@ -249,6 +289,47 @@
 
 .ui-table tbody tr[data-selected="true"] td {
   background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+}
+
+/* 宽窄屏统一由 tr[data-tone] 绘制整行底色，避免窄屏 flex 两行布局下 td 收缩造成底色碎块。 */
+.ui-table tbody tr[data-tone="fault"] {
+  background: var(--status-fault-soft);
+}
+
+.ui-table tbody tr[data-tone="fault"] > td {
+  background: transparent;
+}
+
+.ui-table tbody tr[data-tone="fault"]:hover {
+  background: color-mix(in srgb, var(--status-fault-soft) 85%, var(--mg-hover));
+}
+
+.ui-table tbody tr[data-tone="fault"]:hover > td {
+  background: transparent;
+}
+
+.ui-table tbody tr[data-tone="attention"] {
+  background: var(--status-attention-soft);
+}
+
+.ui-table tbody tr[data-tone="attention"] > td {
+  background: transparent;
+}
+
+.ui-table tbody tr[data-tone="accent"] {
+  background: var(--color-accent-soft);
+}
+
+.ui-table tbody tr[data-tone="accent"] > td {
+  background: transparent;
+}
+
+.ui-table tbody tr[data-tone="accent"]:hover {
+  background: color-mix(in srgb, var(--color-accent-soft) 85%, var(--mg-hover));
+}
+
+.ui-table tbody tr[data-tone="accent"]:hover > td {
+  background: transparent;
 }
 
 .ui-table-cell-label {

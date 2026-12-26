@@ -21,7 +21,6 @@ import { llmApi } from "../../llm-api";
 import { LOCAL_ROUTE_ID, type ChannelsResponse } from "../../llm-types";
 import type { StatusResponse } from "../../types";
 import { FaultBanner } from "../../ui/fault-banner";
-import { Menu } from "../../ui/overlays";
 import { SavedHint } from "../../ui/saved-hint";
 import { Tag } from "../../ui/primitives";
 import {
@@ -295,18 +294,16 @@ export function TranslationGroup({
         >
           <div class="st-row-control-wrap">
             <SavedHint token={usageSave.hintToken} lang={uiLang} />
-            <Menu
-              label={en ? "More cloud usage actions" : "云端用量更多操作"}
-              items={[
-                {
-                  key: "reset-usage",
-                  label: en ? "Reset counters" : "计数清零",
-                  danger: true,
-                  disabled: resettingUsage || usageSave.saving,
-                  onSelect: () => void handleResetUsage(),
-                },
-              ]}
-            />
+            <Button
+              size="sm"
+              variant="secondary"
+              class="ui-btn-danger-outline"
+              disabled={resettingUsage || usageSave.saving}
+              busy={resettingUsage || usageSave.saving}
+              onClick={() => void handleResetUsage()}
+            >
+              {en ? "Reset counters" : "计数清零"}
+            </Button>
           </div>
         </SettingRow>
       ) : null}

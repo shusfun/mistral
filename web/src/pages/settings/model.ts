@@ -1,6 +1,8 @@
 // 设置页纯逻辑模型：默认值重置载荷、校验、文案格式化与即改即存判定。
 // 不依赖 Preact / DOM / api，便于 node 单测直接导入。
 
+import type { SettingsGroupId } from "./search-index";
+
 export {
   SETTINGS_GROUPS,
   buildSettingsSearchIndex,
@@ -164,10 +166,53 @@ export interface SettingsResetPayload {
   allowed_extensions: [];
 }
 
+export interface GroupOffset {
+  id: SettingsGroupId;
+  top: number;
+}
+
+/**
+ * 根据滚动位置计算当前高亮的设置分组：
+ * - scrollTop 接近 0（<= 2）时恒为首个可见分组（包括短页整屏可见的场景）；
+ * - 传入 scrollHeight 且滚动到底部（误差 2px 内）时取最后一个可见分组；
+ * - 否则取最后一个 top <= scrollTop + threshold 的分组；
+ * - 没有分组满足阈值时回退首个可见分组。
+ */
+export function pickActiveGroup(
+  groupTops: readonly GroupOffset[],
+  scrollTop: number,
+  viewportHeight: number,
+  threshold: number,
+  scrollHeight?: number,
+): SettingsGroupId | null {
+  if (groupTops.length === 0) return null;
+  if (!Number.isFinite(scrollTop) || scrollTop <= 2) {
+    return groupTops[0].id;
+  }
+  if (
+    scrollHeight !== undefined &&
+    Number.isFinite(scrollHeight) &&
+    scrollHeight > 0 &&
+    Number.isFinite(viewportHeight) &&
+    viewportHeight > 0 &&
+    scrollTop + viewportHeight >= scrollHeight - 2
+  ) {
+    return groupTops[groupTops.length - 1].id;
+  }
+  const cutoff = scrollTop + (Number.isFinite(threshold) ? threshold : 0);
+  let active = groupTops[0].id;
+  for (const item of groupTops) {
+    if (item.top <= cutoff) {
+      active = item.id;
+    }
+  }
+  return active;
+}
+
 /**
  * 对应后端默认值（internal/app/app.go:250-281、internal/app/app_state.go:243-251、
  * internal/app/plugin_bootstrap.go:20）。
- * 仅重置本页管理的设置字段；不含保留原文术语、渠道、Token 或其它页面字段。
+ * 仅重置本页管理的设置字段；不含保留原文术语、渠道、Token 或其他页面字段。
  * 插件模式下省略 launch_at_login（后端会返回 409 plugin_managed_lifecycle）。
  * 后端 POST /api/v1/settings 拒绝空 language，因此恢复为 "zh-CN"。
  */

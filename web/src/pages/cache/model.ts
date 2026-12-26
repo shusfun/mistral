@@ -96,20 +96,26 @@ export function usageMeterStyle(used: number, budget: number): { width: string; 
   };
 }
 
+/** 构造与顶卡一致的「命中 · 自 HH:MM 启动」标签。 */
+export function formatHitCardLabel(
+  startedAt: string | null | undefined,
+  lang?: string | null,
+): string {
+  const en = normalizeUiLang(lang) === "en";
+  const clock = formatStartClock(startedAt);
+  if (clock) {
+    return en ? `Hits · since ${clock}` : `命中 · 自 ${clock} 启动`;
+  }
+  return en ? "Hits · since start" : "命中 · 自启动";
+}
+
 /** 构造「命中 · 自 HH:MM 启动」指标卡文案。 */
 export function formatHitCardValue(
   summary: CacheHitSummary,
   lang?: string | null,
 ): { label: string; value: string; subtitle: string } {
   const en = normalizeUiLang(lang) === "en";
-  const clock = formatStartClock(summary.startedAt);
-  const label = clock
-    ? en
-      ? `Hits · since ${clock}`
-      : `命中 · 自 ${clock} 启动`
-    : en
-      ? "Hits · since start"
-      : "命中 · 自启动";
+  const label = formatHitCardLabel(summary.startedAt, lang);
 
   if (summary.ratio === null) {
     return {
@@ -157,7 +163,7 @@ export function formatScopeLookupText(
   return {
     ratio,
     lookups,
-    text: en ? `${hText} / ${lText} segs · ${pct}` : `${hText} / ${lText} 段 · ${pct}`,
+    text: en ? `${hText} / ${lText} lookups · ${pct}` : `${hText} / ${lText} 次 · ${pct}`,
     detail: `${hText} / ${lText} · ${pct}`,
     title: en
       ? `By store lookup: ${hText} hits / ${lText} lookups`
@@ -170,19 +176,21 @@ export function buildClearAllConfirmCopy(
   entries: number,
   usedBytes: number,
   lang?: string | null,
+  startedAt?: string | null,
 ): { title: string; confirmLabel: string; count: number; footprint: string; message: string } {
   const en = normalizeUiLang(lang) === "en";
   const safeEntries = Number.isFinite(entries) && entries > 0 ? entries : 0;
   const countText = formatCount(safeEntries, lang);
   const footprint = formatCacheBytes(usedBytes, lang);
+  const hitLabel = formatHitCardLabel(startedAt, lang);
   return {
     title: en ? "Clear all cache" : "清空全部缓存",
     confirmLabel: en ? "Clear all" : "清空全部",
     count: safeEntries,
     footprint,
     message: en
-      ? `This will delete ${countText} segments (${footprint}). It cannot be undone. Dictionaries and manual revisions are kept; per-channel store lookup stats reset to zero (the since-start hit rate is unaffected).`
-      : `将删除 ${countText} 段（${footprint}），不可恢复。词库与人工修订保留；各渠道的存储查询命中统计归零（「命中 · 自启动」不受影响）。`,
+      ? `This will delete ${countText} segments (${footprint}). It cannot be undone. Dictionaries and manual revisions are kept; per-channel store lookup stats reset to zero ("${hitLabel}" is unaffected).`
+      : `将删除 ${countText} 段（${footprint}），不可恢复。词库与人工修订保留；各渠道的存储查询命中统计归零（「${hitLabel}」不受影响）。`,
   };
 }
 

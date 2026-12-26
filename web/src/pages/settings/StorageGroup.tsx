@@ -288,7 +288,7 @@ export function StorageGroup({
             <SavedHint token={tempSave.hintToken} lang={uiLang} />
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               disabled={tempStorage.files === 0 || tempSave.saving}
               busy={tempSave.saving}
               onClick={() => void handleCleanupTemp()}
