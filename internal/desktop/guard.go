@@ -235,6 +235,7 @@ func RestoreLaunch() (bool, error) {
 	}
 	return t.Hidden, nil
 }
+
 // restoreTarget restores backup into target atomically. On Unix it prefers a
 // same-volume rename to avoid copying the binary and to preserve the backup
 // inode (and its OS execution/signature assessment metadata). On Windows (where
