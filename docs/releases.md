@@ -61,18 +61,15 @@
 
 ### GitHub Ruleset 配置清单
 
-以下为仓库维护者在 GitHub Settings → Rules → Rulesets 中手动配置的建议清单（仅记录，不在本地/CI 自动修改）：
+仓库在 GitHub Settings → Rules → Rulesets 中配置以下两个规则集（由维护者手动维护，本地与 CI 不修改）：
 
-- **Tag 规则集（目标：`refs/tags/v*`）**
-  - Restrict creations（仅维护者/管理员角色可创建 `v*` tag）；
-  - Restrict updates（禁止强推覆盖已有 `v*` tag，仅维护者紧急豁免）；
-  - Restrict deletions（禁止删除 `v*` tag）；
-  - 附注 tag 约束：若 GitHub Ruleset 当前规则类型不直接支持「禁止轻量 tag」，则由 CI 中 `cmd/release verify` 第 2 项（`附注 tag`）兜底拦截。
-- **`main` 分支保护规则集（目标：`refs/heads/main`）**
+- **发版 tag 保护（目标：`refs/tags/v*`）**
+  - Restrict creations、Restrict updates、Restrict deletions：`v*` tag 仅仓库管理员可创建、修改或删除；
+  - 附注 tag 约束：GitHub Ruleset 不区分轻量 tag，由 CI 中 `cmd/release verify` 第 2 项（`附注 tag`）拦截。
+- **main 保护（目标：`refs/heads/main`）**
   - Block force pushes（禁止强推）；
   - Restrict deletions（禁止删除 `main` 分支）；
-  - Require a pull request before merging（要求经 PR 合入，禁止直推）；
-  - Require status checks to pass before merging（要求必要的 CI 状态检查通过）。
+  - 不要求 PR 与状态检查：本仓库直接推送 `main`，发布质量由 tag 触发的 `cmd/release verify` 门禁把关。
 
 ## 更新签名与安全
 
