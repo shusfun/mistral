@@ -1,4 +1,4 @@
-import { formatBytes, normalizeUiLang } from "@shared/design-system/errors";
+import { formatBytes, normalizeUiLang, resolveError } from "@shared/design-system/errors";
 import type { OperationItem } from "./types";
 import { formatVersionLabel } from "./update-check";
 
@@ -325,4 +325,39 @@ export function pickOperation(
     }
   }
   return best;
+}
+
+function extractMissingSignatureAssetName(
+  op: Pick<OperationItem, "asset_id" | "detail" | "error">,
+): string {
+  const assetId = (op.asset_id || "").trim();
+  if (assetId) return assetId;
+  for (const raw of [op.detail, op.error]) {
+    const text = (raw || "").trim();
+    const prefix = "asset_signature_missing:";
+    if (text.startsWith(prefix)) {
+      const rest = text.slice(prefix.length).trim();
+      if (rest && rest !== "signature URL is missing") return rest;
+    }
+  }
+  return "";
+}
+
+/** 构造任务失败的人话文案；缺少签名时带出具体资产名。 */
+export function formatOperationErrorMessage(
+  op: Pick<OperationItem, "error" | "detail" | "asset_id">,
+  lang?: string | null,
+): string {
+  const uiLang = normalizeUiLang(lang);
+  const en = uiLang === "en";
+  const resolved = resolveError(op.error, uiLang);
+  if (resolved.code === "asset_signature_missing") {
+    const assetName = extractMissingSignatureAssetName(op);
+    if (assetName) {
+      return en
+        ? `The release package for this engine (${assetName}) is missing a signature and cannot be installed online yet. Already installed engines are unaffected.`
+        : `这个引擎的发布包（${assetName}）缺少签名，暂时不能在线安装；已经安装的引擎不受影响。`;
+    }
+  }
+  return resolved.message;
 }

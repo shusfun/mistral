@@ -670,6 +670,11 @@ const PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Asset signature verification failed. Installation aborted.",
     action: ACTION_MANAGER,
   },
+  asset_signature_missing: {
+    zh: "这个引擎的发布包缺少签名，暂时不能在线安装；已经安装的引擎不受影响。",
+    en: "This engine release package is missing a signature and cannot be installed online yet. Already installed engines are unaffected.",
+    action: ACTION_MANAGER,
+  },
   official_digest_missing: {
     zh: "缺少官方完整性摘要，无法安全安装该文件。",
     en: "Official integrity digest is missing; cannot install safely.",

@@ -34,12 +34,15 @@ func validateSupplementalSigningKey(pubKey string) error {
 	return nil
 }
 
-func (a *App) prepareSupplementalSignature(signatureURL string) error {
+func (a *App) prepareSupplementalSignature(signatureURL, assetName string) error {
 	if err := validateSupplementalSigningKey(UpdatePublicKey); err != nil {
 		return err
 	}
 	if strings.TrimSpace(signatureURL) == "" {
-		return errors.New("asset_signature_invalid: signature URL is missing")
+		if name := strings.TrimSpace(assetName); name != "" {
+			return fmt.Errorf("asset_signature_missing: %s", name)
+		}
+		return errors.New("asset_signature_missing: signature URL is missing")
 	}
 	return nil
 }
@@ -47,8 +50,8 @@ func (a *App) prepareSupplementalSignature(signatureURL string) error {
 // verifySupplementalAsset is the single runtime Ed25519 verification entry point
 // for all supplemental downloads (runtime engines and OCR bundles). On any failure
 // it deletes filePath before returning a readable error.
-func (a *App) verifySupplementalAsset(ctx context.Context, filePath, signatureURL string) error {
-	if err := a.prepareSupplementalSignature(signatureURL); err != nil {
+func (a *App) verifySupplementalAsset(ctx context.Context, filePath, signatureURL, assetName string) error {
+	if err := a.prepareSupplementalSignature(signatureURL, assetName); err != nil {
 		_ = safefs.Remove(filePath)
 		return err
 	}
@@ -118,9 +121,23 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	for _, m := range mirrors {
 		urls = append(urls, strings.TrimRight(m, "/")+"/"+asset.URL)
 	}
+	assetName := strings.TrimSpace(asset.Name)
+	if assetName == "" {
+		assetName = strings.TrimSpace(asset.ID)
+	}
+	if assetName != "" {
+		a.changeOp(id, func(o *Operation) {
+			if o.AssetKind == "" {
+				o.AssetKind = asset.Kind
+			}
+			if o.AssetID == "" || asset.Kind == "engine" {
+				o.AssetID = assetName
+			}
+		})
+	}
 	requireSig := (asset.Kind == "engine" && asset.Source != "official") || asset.Source == "supplement" || asset.SignatureURL != ""
 	if requireSig {
-		if err := a.prepareSupplementalSignature(asset.SignatureURL); err != nil {
+		if err := a.prepareSupplementalSignature(asset.SignatureURL, assetName); err != nil {
 			return err
 		}
 	}
@@ -156,7 +173,7 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	}
 	if requireSig {
 		a.changeOp(id, func(o *Operation) { o.Step = "verifying" })
-		if err = a.verifySupplementalAsset(ctx, downloadDest, asset.SignatureURL); err != nil {
+		if err = a.verifySupplementalAsset(ctx, downloadDest, asset.SignatureURL, assetName); err != nil {
 			return err
 		}
 		if err = safefs.Rename(downloadDest, dest); err != nil {

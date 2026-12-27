@@ -11,6 +11,7 @@ import {
 } from "@shared/design-system";
 import {
   formatOperationCompletedText,
+  formatOperationErrorMessage,
   formatOperationProgress,
   formatOperationState,
   formatOperationStep,
@@ -220,7 +221,7 @@ export function OperationProgress({
   const isInterrupted = op.state === "interrupted";
   const resolved = op.error ? resolveError(op.error, uiLang) : null;
   const errorMessage = resolved
-    ? resolved.message
+    ? formatOperationErrorMessage(op, uiLang)
     : isInterrupted
       ? en
         ? `${kindLabel} was interrupted. Retry to resume.`

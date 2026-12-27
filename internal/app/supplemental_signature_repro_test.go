@@ -292,8 +292,8 @@ func TestSupplementalDownloadRequiresValidSignature(t *testing.T) {
 		a := newSigMockApp(t, mux)
 		defer a.Close()
 		err := a.installResource(context.Background(), "op-eng-nosig", makeEngineAsset(validSHA, len(validZip), ""))
-		if err == nil || !strings.Contains(err.Error(), "asset_signature_invalid") {
-			t.Fatalf("expected asset_signature_invalid when signature URL is missing, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "asset_signature_missing") {
+			t.Fatalf("expected asset_signature_missing when signature URL is missing, got: %v", err)
 		}
 		assertDirEmptyOrMissing(t, filepath.Join(a.dataDir, "downloads"))
 		assertDirEmptyOrMissing(t, filepath.Join(a.dataDir, "engines"))

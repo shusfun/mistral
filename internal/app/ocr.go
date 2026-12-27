@@ -571,7 +571,11 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	if err != nil {
 		return err
 	}
-	if err := root.prepareSupplementalSignature(asset.SignatureURL); err != nil {
+	assetName := strings.TrimSpace(asset.Name)
+	if assetName == "" {
+		assetName = strings.TrimSpace(asset.ID)
+	}
+	if err := root.prepareSupplementalSignature(asset.SignatureURL, assetName); err != nil {
 		return err
 	}
 	if asset.Size > 0 {
@@ -613,7 +617,7 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 		return err
 	}
 	root.changeOp(opID, func(o *Operation) { o.Step = "verifying" })
-	if err := root.verifySupplementalAsset(ctx, unverifiedArchive, asset.SignatureURL); err != nil {
+	if err := root.verifySupplementalAsset(ctx, unverifiedArchive, asset.SignatureURL, assetName); err != nil {
 		return err
 	}
 	if err := safefs.Rename(unverifiedArchive, destArchive); err != nil {
