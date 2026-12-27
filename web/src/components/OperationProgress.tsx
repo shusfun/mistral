@@ -10,6 +10,7 @@ import {
 import {
   formatOcrFailureMessage,
   formatOperationCompletedText,
+  formatOperationErrorMessage,
   formatOperationProgress,
   formatOperationStatusLabel,
   formatOperationStep,
@@ -278,7 +279,7 @@ export function OperationProgress({
       : resolveError(op.error, uiLang)
     : null;
   const errorMessage = resolved
-    ? resolved.message
+    ? formatOperationErrorMessage(op, uiLang)
     : isInterrupted
       ? en
         ? `${kindLabel} was interrupted. Retry to resume.`

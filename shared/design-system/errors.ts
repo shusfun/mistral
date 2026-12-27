@@ -152,6 +152,10 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "补充运行时资产签名校验未通过，文件已移除。",
     en: "Supplemental runtime signature verification failed; the downloaded archive was removed.",
   },
+  asset_signature_missing: {
+    zh: "这个引擎的发布包缺少签名，暂时不能在线安装；已经安装的引擎不受影响。",
+    en: "This engine release package is missing a signature and cannot be installed online yet. Already installed engines are unaffected.",
+  },
   asset_url_invalid: {
     zh: "运行时资产下载地址不在受信任的发布源前缀内。",
     en: "Runtime asset download URL does not match the trusted release repository prefix.",

@@ -21,9 +21,11 @@ if [ -z "${GOARCH_TARGET:-}" ]; then
 fi
 
 MANIFEST_PATH="$REPO_ROOT/berth/berth-plugin.json"
+UPDATE_PUBLIC_KEY_FILE="$REPO_ROOT/berth/update-public-key.txt"
 PAGE_PATH="$REPO_ROOT/berth/page/index.html"
 STATIC_INDEX="$REPO_ROOT/internal/app/static/index.html"
 test -f "$MANIFEST_PATH"
+test -f "$UPDATE_PUBLIC_KEY_FILE"
 test -f "$PAGE_PATH"
 
 read_manifest_field() {
@@ -49,9 +51,30 @@ DEFAULT_STREAM="github:$(printf '%s' "$MANIFEST_REPO" | tr '[:upper:]' '[:lower:
 STREAM="$(printf '%s' "${BERTH_PLUGIN_STREAM:-$DEFAULT_STREAM}" | tr '[:upper:]' '[:lower:]')"
 VERSION="${VERSION:-$MANIFEST_VERSION}"
 SUPPLEMENT_REPOSITORY="${SUPPLEMENT_REPOSITORY:-$MANIFEST_REPO}"
-UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
-if [ -z "$UPDATE_PUBLIC_KEY" ]; then
-  echo "警告: 未设置 UPDATE_PUBLIC_KEY；补充推理引擎与 OCR 下载将跳过 Ed25519 签名校验。" >&2
+FILE_UPDATE_PUBLIC_KEY="$(tr -d '\r' < "$UPDATE_PUBLIC_KEY_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [ -z "$FILE_UPDATE_PUBLIC_KEY" ] || [ "$(printf '%s\n' "$FILE_UPDATE_PUBLIC_KEY" | wc -l | tr -d '[:space:]')" != "1" ]; then
+  echo "错误: berth/update-public-key.txt 必须包含单行有效的 Base64 编码 32 字节 Ed25519 公钥。" >&2
+  exit 1
+fi
+REQUESTED_UPDATE_PUBLIC_KEY="$(printf '%s' "${UPDATE_PUBLIC_KEY:-}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [ -n "$REQUESTED_UPDATE_PUBLIC_KEY" ] && [ "$REQUESTED_UPDATE_PUBLIC_KEY" != "$FILE_UPDATE_PUBLIC_KEY" ]; then
+  echo "错误: 传入的 UPDATE_PUBLIC_KEY 与 berth/update-public-key.txt 不一致，拒绝打包。" >&2
+  exit 1
+fi
+UPDATE_PUBLIC_KEY="$FILE_UPDATE_PUBLIC_KEY"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c "import base64, sys; k = base64.b64decode(sys.argv[1].strip(), validate=True); assert len(k) == 32" "$UPDATE_PUBLIC_KEY" || {
+    echo "错误: UPDATE_PUBLIC_KEY 不是有效的 32 字节 Base64 Ed25519 公钥。" >&2
+    exit 1
+  }
+elif command -v node >/dev/null 2>&1; then
+  node -e "const raw = (process.argv[1]||'').trim(); const b = Buffer.from(raw, 'base64'); if (b.length !== 32 || b.toString('base64') !== raw) process.exit(1);" "$UPDATE_PUBLIC_KEY" || {
+    echo "错误: UPDATE_PUBLIC_KEY 不是有效的 32 字节 Base64 Ed25519 公钥。" >&2
+    exit 1
+  }
+else
+  echo "错误: 缺少 python3 或 node 以校验 UPDATE_PUBLIC_KEY。" >&2
+  exit 1
 fi
 
 cd "$REPO_ROOT"

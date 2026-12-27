@@ -10,7 +10,6 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
 	"github.com/shusfun/mistral/internal/safefs"
-	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"log/slog"
 	"net"
@@ -572,6 +571,13 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	if err != nil {
 		return err
 	}
+	assetName := strings.TrimSpace(asset.Name)
+	if assetName == "" {
+		assetName = strings.TrimSpace(asset.ID)
+	}
+	if err := root.prepareSupplementalSignature(asset.SignatureURL, assetName); err != nil {
+		return err
+	}
 	if asset.Size > 0 {
 		sup.setArchiveBytes(asset.Size)
 	}
@@ -584,10 +590,17 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 		urls = append(urls, strings.TrimRight(m, "/")+"/"+asset.URL)
 	}
 	destArchive := filepath.Join(root.dataDir, "downloads", asset.Version+"-"+asset.ID)
+	unverifiedArchive := filepath.Join(root.dataDir, "downloads", ".unverified-"+asset.Version+"-"+asset.ID)
+	_ = safefs.Remove(unverifiedArchive)
+	defer func() {
+		_ = safefs.Remove(unverifiedArchive)
+		_ = safefs.Remove(destArchive)
+	}()
 	err = download.Download(ctx, download.Request{
+		HTTP:    root.client,
 		Headers: http.Header{"Traceparent": []string{root.operationTrace(opID)}},
 		URLs:    urls,
-		Dest:    destArchive,
+		Dest:    unverifiedArchive,
 		SHA256:  asset.SHA256,
 		MaxSize: max(asset.Size, 256<<20),
 		Idle:    60 * time.Second,
@@ -603,27 +616,12 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	if err != nil {
 		return err
 	}
-	if UpdatePublicKey != "" && asset.SignatureURL == "" {
-		return errors.New("asset_signature_invalid")
+	root.changeOp(opID, func(o *Operation) { o.Step = "verifying" })
+	if err := root.verifySupplementalAsset(ctx, unverifiedArchive, asset.SignatureURL, assetName); err != nil {
+		return err
 	}
-	if asset.SignatureURL != "" && UpdatePublicKey != "" {
-		sigReq, e := http.NewRequestWithContext(ctx, "GET", asset.SignatureURL, nil)
-		if e != nil {
-			return e
-		}
-		sResp, e := root.client.Do(sigReq)
-		if e != nil {
-			return e
-		}
-		sigBytes, rErr := io.ReadAll(io.LimitReader(sResp.Body, 4096))
-		_ = sResp.Body.Close()
-		if sResp.StatusCode != 200 || rErr != nil {
-			return errors.New("asset_signature_invalid")
-		}
-		if e = update.VerifyFileSignature(destArchive, sigBytes, UpdatePublicKey); e != nil {
-			_ = safefs.Remove(destArchive)
-			return e
-		}
+	if err := safefs.Rename(unverifiedArchive, destArchive); err != nil {
+		return err
 	}
 
 	root.changeOp(opID, func(o *Operation) { o.Step = "extracting" })

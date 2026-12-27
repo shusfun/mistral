@@ -24,10 +24,14 @@ if (-not $repoRoot) {
 }
 
 $manifestPath = Join-Path $repoRoot "berth\berth-plugin.json"
+$updatePublicKeyPath = Join-Path $repoRoot "berth\update-public-key.txt"
 $pagePath = Join-Path $repoRoot "berth\page\index.html"
 $staticIndex = Join-Path $repoRoot "internal\app\static\index.html"
 if (-not (Test-Path $manifestPath)) {
     throw "未找到插件清单: $manifestPath"
+}
+if (-not (Test-Path $updatePublicKeyPath)) {
+    throw "未找到 UPDATE_PUBLIC_KEY 来源文件: $updatePublicKeyPath"
 }
 if (-not (Test-Path $pagePath)) {
     throw "未找到插件页面: $pagePath"
@@ -49,8 +53,22 @@ if (-not $Version) {
 if (-not $SupplementRepository) {
     $SupplementRepository = [string]$manifest.repo
 }
-if (-not $UpdatePublicKey) {
-    Write-Warning "未设置 UPDATE_PUBLIC_KEY；补充推理引擎与 OCR 下载将跳过 Ed25519 签名校验。"
+$expectedUpdatePublicKey = (Get-Content -LiteralPath $updatePublicKeyPath -Raw -Encoding UTF8).Trim()
+if (-not $expectedUpdatePublicKey -or $expectedUpdatePublicKey.IndexOfAny([char[]]@("`r", "`n")) -ge 0) {
+    throw "berth\update-public-key.txt 必须包含单行有效的 Base64 编码 32 字节 Ed25519 公钥。"
+}
+$requestedUpdatePublicKey = if ($UpdatePublicKey) { $UpdatePublicKey.Trim() } else { "" }
+if ($requestedUpdatePublicKey -and $requestedUpdatePublicKey -cne $expectedUpdatePublicKey) {
+    throw "传入的 UPDATE_PUBLIC_KEY 与 $updatePublicKeyPath 不一致，拒绝打包。"
+}
+$UpdatePublicKey = $expectedUpdatePublicKey
+try {
+    $pubKeyBytes = [Convert]::FromBase64String($UpdatePublicKey)
+} catch {
+    throw "UPDATE_PUBLIC_KEY 不是有效的 Base64 字符串。"
+}
+if ($pubKeyBytes.Length -ne 32) {
+    throw "UPDATE_PUBLIC_KEY 必须解码为 32 字节 Ed25519 公钥（当前 $($pubKeyBytes.Length) 字节）。"
 }
 
 if (-not $StageDir) {
@@ -179,7 +197,10 @@ function Invoke-BerthPack {
 
 $wantUnsigned = $Unsigned.IsPresent -or ($env:BERTH_PLUGIN_UNSIGNED -eq "1")
 $signDir = $env:BERTH_PLUGIN_SIGNING_DIR
-$berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+$berthCmd = Get-Command berth.com -ErrorAction SilentlyContinue
+if (-not $berthCmd) {
+    $berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+}
 
 if ($wantUnsigned) {
     if (-not $berthCmd) {
