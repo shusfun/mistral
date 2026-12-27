@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/shusfun/mistral/internal/safefs"
 	"github.com/shusfun/mistral/internal/update"
 )
 
@@ -163,10 +164,10 @@ func (a *App) savePendingRestart(rec pendingRestartRecord) error {
 	}
 	tmp := path + ".tmp"
 	if err := writeSyncedFile(tmp, b, 0600); err != nil {
-		_ = os.Remove(tmp)
+		_ = safefs.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	return safefs.Rename(tmp, path)
 }
 
 func (a *App) loadPendingRestart() (pendingRestartRecord, bool) {
@@ -182,7 +183,7 @@ func (a *App) loadPendingRestart() (pendingRestartRecord, bool) {
 }
 
 func (a *App) clearPendingRestart() {
-	_ = os.Remove(a.pendingRestartPath())
+	_ = safefs.Remove(a.pendingRestartPath())
 }
 
 func isPendingRestartValid(rec pendingRestartRecord) bool {

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 // TestChannelSaveWriteFailureLeavesMemoryUntouched 验证 #4：写盘失败时不改内存和熔断器。
@@ -29,11 +31,11 @@ func TestChannelSaveWriteFailureLeavesMemoryUntouched(t *testing.T) {
 	a.ensureBreakers().recordPermanent(saved.Channel.ID, "cloud_auth_rejected")
 
 	// 让 statePath 变成目录导致 os.Rename 失败。
-	_ = os.Remove(statePath)
+	_ = safefs.Remove(statePath)
 	if err := os.Mkdir(statePath, 0700); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.RemoveAll(statePath) }()
+	defer func() { _ = safefs.RemoveAll(statePath) }()
 
 	rec := doAdminJSON(t, a, "POST", "/api/v1/channels/save", map[string]any{
 		"channel": map[string]any{

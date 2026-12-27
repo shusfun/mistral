@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shusfun/mistral/internal/download"
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 const hyMTTokenizerRepo = "tencent/HY-MT1.5-1.8B"
@@ -138,7 +139,7 @@ func (a *App) downloadHYMTTokenizer(ctx context.Context, modelDir string) (strin
 	}
 
 	tmp := dest + ".tmp"
-	_ = os.Remove(tmp)
+	_ = safefs.Remove(tmp)
 	if err := download.Download(dlCtx, download.Request{
 		URLs:    urls,
 		Dest:    tmp,
@@ -147,15 +148,15 @@ func (a *App) downloadHYMTTokenizer(ctx context.Context, modelDir string) (strin
 		MaxSize: maxSize,
 		Idle:    15 * time.Second,
 	}); err != nil {
-		_ = os.Remove(tmp)
+		_ = safefs.Remove(tmp)
 		return "", err
 	}
 	if !isValidLocalTokenizer(tmp) {
-		_ = os.Remove(tmp)
+		_ = safefs.Remove(tmp)
 		return "", errors.New("tokenizer_invalid")
 	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
+	if err := safefs.Rename(tmp, dest); err != nil {
+		_ = safefs.Remove(tmp)
 		return "", err
 	}
 	return dest, nil
