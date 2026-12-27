@@ -262,7 +262,7 @@ func prepareRelease(workDir, version string, allowMinorBump bool, git gitRunner,
 	}
 	fmt.Fprintln(out, "下一步（本命令不提交、不打 tag）：")
 	fmt.Fprintln(out, "  1. 检查改动：git diff")
-	fmt.Fprintf(out, "  2. 提交并合入 main（经 PR）：chore(release): prepare %s\n", version)
+	fmt.Fprintf(out, "  2. 提交并推送 main：chore(release): prepare %s\n", version)
 	fmt.Fprintf(out, "  3. 在 main 上打附注 tag：git tag -a %s -m \"%s\"\n", version, version)
 	fmt.Fprintf(out, "  4. 推送 tag：git push origin %s\n", version)
 	fmt.Fprintf(out, "  5. 门禁校验：go run ./cmd/release verify %s -platforms windows/amd64\n", version)

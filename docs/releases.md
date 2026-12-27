@@ -25,7 +25,7 @@
    go run ./cmd/release prepare vX.Y.Z -allow-minor-bump
    ```
    `prepare` 会改写 `internal/app/app.go`、`web/package.json`、`extension/package.json`，并同步存在的 `web/package-lock.json` 与 `extension/package-lock.json`（保留原格式与缩进）。
-3. 检查 `git diff`，提交并通过 PR 合入 `main`。
+3. 检查 `git diff`，提交并直接推送 `main`。
 4. 在 `main` 上创建附注 tag 并推送：
    ```bash
    git tag -a vX.Y.Z -m "vX.Y.Z"
