@@ -177,7 +177,7 @@ func cancelGuard(path string) {
 	}
 	if pointer := launchPointer(); pointer != "" {
 		if b, err := os.ReadFile(pointer); err == nil && string(b) == path {
-			_ = os.Remove(pointer)
+			_ = safefs.Remove(pointer)
 		}
 	}
 	_ = os.Unsetenv(transactionEnv)
@@ -202,7 +202,7 @@ func RestoreLaunch() (bool, error) {
 		if os.Getenv(transactionEnv) == "" && errors.Is(e, os.ErrNotExist) {
 			if pointer := launchPointer(); pointer != "" {
 				if b, err := os.ReadFile(pointer); err == nil && string(b) == path {
-					_ = os.Remove(pointer)
+					_ = safefs.Remove(pointer)
 				}
 			}
 			return false, nil
