@@ -10,7 +10,7 @@
   "license": "MIT",
   "homepage": "https://github.com/shusfun/mistral",
   "repo": "shusfun/mistral",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "platforms": ["windows", "darwin"],
   "permissions": ["sidecar:invoke", "services:run", "legacy:adopt"],
   "secrets": [
