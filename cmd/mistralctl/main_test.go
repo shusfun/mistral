@@ -305,6 +305,11 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	wantClientType := "mistralctl"
 	wantClientVer := normalizeVersionTag(app.Version)
 	wantClientAPI := strconv.Itoa(app.ClientAPIVersion)
+	serverVer := "0.0.0-test"
+	if normalizeVersionTag(serverVer) == wantClientVer {
+		serverVer = "0.0.0-test-alt"
+	}
+	serverVerTag := normalizeVersionTag(serverVer)
 	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
 	sample := ClientView{
 		ID:                "g_abc1234567",
@@ -352,7 +357,7 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(app.HeaderServerVersion, "v0.2.13")
+		w.Header().Set(app.HeaderServerVersion, serverVerTag)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clients":
 			_ = json.NewEncoder(w).Encode([]ClientView{sample})
@@ -371,7 +376,7 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/clients/policy":
 			_, _ = w.Write([]byte(`{"idle_days":30}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
-			_, _ = w.Write([]byte(`{"version":"0.2.13","endpoint":"http://` + r.Host + `","active_clients":1,"online_clients":1}`))
+			_, _ = w.Write([]byte(`{"version":"` + serverVer + `","endpoint":"http://` + r.Host + `","active_clients":1,"online_clients":1}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -422,11 +427,11 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 	}
 	_ = runCmd("--data-dir", dir, "clients", "policy", "--idle", "30d")
 	outStatus := runCmd("--data-dir", dir, "status")
-	if !strings.Contains(outStatus, "v0.2.13") || !strings.Contains(outStatus, "CLI 版本: "+wantClientVer) || !strings.Contains(outStatus, "不一致") || !strings.Contains(outStatus, "Active 客户端: 1") || !strings.Contains(outStatus, "在线客户端: 1") {
+	if !strings.Contains(outStatus, serverVerTag) || !strings.Contains(outStatus, "CLI 版本: "+wantClientVer) || !strings.Contains(outStatus, "不一致") || !strings.Contains(outStatus, "Active 客户端: 1") || !strings.Contains(outStatus, "在线客户端: 1") {
 		t.Fatalf("unexpected status output: %q", outStatus)
 	}
 	outStatusJSON := runCmd("--data-dir", dir, "status", "--json")
-	if !strings.Contains(outStatusJSON, `"version":"0.2.13"`) {
+	if !strings.Contains(outStatusJSON, `"version":"`+serverVer+`"`) {
 		t.Fatalf("unexpected status --json output: %q", outStatusJSON)
 	}
 
