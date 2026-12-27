@@ -11,10 +11,15 @@ on:
         type: choice
         options: [all, cpu, cuda]
         default: all
+      sign_only:
+        description: Sign existing supplemental release assets without rebuilding
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   supplement:
+    if: ${{ !inputs.sign_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +135,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@v4
+        if: ${{ !inputs.sign_only }}
         with:
           pattern: runtime-*
           path: runtime-dist
@@ -141,16 +151,90 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
+          REQUESTED_BACKEND: ${{ inputs.backend || 'all' }}
+          SIGN_ONLY: ${{ inputs.sign_only }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
         run: |
+          if ($env:VERSION -notmatch '^v\d+\.\d+\.\d+([-.][\w.]+)?$') {
+            throw "Invalid version: $env:VERSION"
+          }
+          $runtimeTag = "runtime-$env:VERSION"
+          if ($env:SIGN_ONLY -eq 'true') {
+            if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)) {
+              throw 'Missing required secret UPDATE_SIGNING_KEY: refusing to publish unsigned runtime assets.'
+            }
+            if ([string]::IsNullOrWhiteSpace($env:UPDATE_PUBLIC_KEY)) {
+              throw 'Missing required variable UPDATE_PUBLIC_KEY: refusing to sign runtime assets.'
+            }
+            New-Item -ItemType Directory -Force -Path runtime-dist | Out-Null
+            $releaseJson = gh release view $runtimeTag --repo $env:ASSET_REPO --json assets
+            if ($LASTEXITCODE) { throw "Failed to inspect release $runtimeTag" }
+            $assets = ($releaseJson | ConvertFrom-Json).assets
+            $targets = @($assets | Where-Object {
+              -not $_.name.EndsWith('.sig') -and
+              $_.name -ne 'SHA256SUMS' -and
+              ($env:REQUESTED_BACKEND -eq 'all' -or $_.name.StartsWith("mistralrs-$($env:REQUESTED_BACKEND)-"))
+            })
+            if ($targets.Count -eq 0) {
+              throw "No non-signature runtime assets found in $runtimeTag for backend=$env:REQUESTED_BACKEND"
+            }
+            $sumsAsset = $assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+            $sumsMap = @{}
+            if ($sumsAsset) {
+              $sumsDir = Join-Path $env:RUNNER_TEMP 'runtime-sums'
+              New-Item -ItemType Directory -Force -Path $sumsDir | Out-Null
+              gh release download $runtimeTag --repo $env:ASSET_REPO --dir $sumsDir --pattern 'SHA256SUMS' --clobber
+              if ($LASTEXITCODE) { throw "Failed to download SHA256SUMS from $runtimeTag" }
+              foreach ($line in Get-Content (Join-Path $sumsDir 'SHA256SUMS')) {
+                if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                  $sumsMap[$Matches[2]] = $Matches[1].ToLowerInvariant()
+                }
+              }
+            }
+            foreach ($asset in $targets) {
+              gh release download $runtimeTag --repo $env:ASSET_REPO --dir runtime-dist --pattern $asset.name --clobber
+              if ($LASTEXITCODE) { throw "Failed to download asset $($asset.name)" }
+              $assetPath = Join-Path runtime-dist $asset.name
+              if (!(Test-Path $assetPath)) { throw "Downloaded asset missing: $($asset.name)" }
+              if ($null -ne $asset.size -and (Get-Item $assetPath).Length -ne [int64]$asset.size) {
+                throw "Size mismatch for $($asset.name)"
+              }
+              $expectedSha = $null
+              if ($asset.digest -and $asset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+                $expectedSha = $Matches[1].ToLowerInvariant()
+              } elseif ($sumsMap.ContainsKey($asset.name)) {
+                $expectedSha = $sumsMap[$asset.name]
+              } else {
+                throw "Missing sha256 digest and SHA256SUMS entry for $($asset.name): refusing to sign unverified bytes."
+              }
+              $actualSha = (Get-FileHash -Path $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualSha -ne $expectedSha) {
+                throw "SHA256 mismatch for $($asset.name): expected $expectedSha, got $actualSha"
+              }
+              Write-Output "Verified $($asset.name) sha256=$actualSha"
+            }
+            go run ./cmd/sign-assets --dir runtime-dist
+            if ($LASTEXITCODE) { throw 'Runtime asset signing failed' }
+            [string[]]$sigFiles = @()
+            foreach ($asset in $targets) {
+              $sigPath = Join-Path runtime-dist ($asset.name + '.sig')
+              if (!(Test-Path $sigPath) -or (Get-Item $sigPath).Length -eq 0) {
+                throw "Expected signature missing or empty: $sigPath"
+              }
+              $sigFiles += $sigPath
+            }
+            gh release upload $runtimeTag --repo $env:ASSET_REPO --clobber @sigFiles
+            if ($LASTEXITCODE) { throw 'Runtime signature upload failed' }
+            Write-Output ("Uploaded signatures: " + ($sigFiles -join ', '))
+            exit 0
+          }
           if (!(Test-Path runtime-dist)) { exit 0 }
           if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)) {
             throw 'Missing required secret UPDATE_SIGNING_KEY: refusing to publish unsigned runtime assets.'
           }
           go run ./cmd/sign-assets --dir runtime-dist
           if ($LASTEXITCODE) { throw 'Runtime asset signing failed' }
-          $runtimeTag = "runtime-$env:VERSION"
           gh release view $runtimeTag --repo $env:ASSET_REPO
           if ($LASTEXITCODE) { gh release create $runtimeTag --repo $env:ASSET_REPO --prerelease --latest=false --title "mistral.rs $env:VERSION supplemental runtimes" --notes "Only targets missing from the corresponding upstream release. Independent from manager installers and updates." }
           if ($LASTEXITCODE) { throw 'Runtime release creation failed' }

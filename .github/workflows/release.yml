@@ -198,7 +198,10 @@ jobs:
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY -platforms $env:RELEASE_PLATFORMS -notes-file docs/releases.md
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          go run ./cmd/release -version $env:VERSION -repository $env:GITHUB_REPOSITORY -platforms $env:RELEASE_PLATFORMS -notes-file docs/releases.md
+          if ($LASTEXITCODE) { throw 'Release metadata signing failed' }
       - name: Publish release
         shell: pwsh
         env:
