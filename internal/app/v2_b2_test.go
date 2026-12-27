@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/shusfun/mistral/internal/auth"
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 func TestV2B2_AutoBackendSelectsCUDAAndFallsBackToCPUWhenMissing(t *testing.T) {
@@ -147,7 +148,7 @@ func TestV2B2_PendingRestartRestoredAndInvalidClearedOnStartup(t *testing.T) {
 	reopened.Close()
 
 	// Removing staged file should clear pending_restart on next startup.
-	_ = os.Remove(staged)
+	_ = safefs.Remove(staged)
 	reopened2, err := New("127.0.0.1:0", dir)
 	if err != nil {
 		t.Fatal(err)

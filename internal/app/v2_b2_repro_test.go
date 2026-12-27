@@ -319,5 +319,4 @@ func TestV2B2_FallbackCPUSetsDeploymentIDImmediately(t *testing.T) {
 	}
 	a.cancelOperation(op.ID)
 	a.Close()
-	_ = os.RemoveAll(a.dataDir)
 }
