@@ -9,61 +9,6 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 )
 
-func (a *App) managerShow(w http.ResponseWriter, r *http.Request) {
-	if a.root().isPluginMode() {
-		fail(w, http.StatusConflict, "plugin_managed_ui")
-		return
-	}
-	var body struct {
-		Route string `json:"route"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if status, code := decodeStrict(w, r, 4096, &body); status != 0 {
-			fail(w, status, code)
-			return
-		}
-	}
-	route := normalizeManagerRouteAlias(body.Route)
-	if route != "" && !validManagerRoutes[route] {
-		fail(w, 400, "invalid_route")
-		return
-	}
-	a.mu.Lock()
-	d := a.desktop
-	a.mu.Unlock()
-	if d != nil {
-		if route != "" {
-			if sr, ok := d.(interface{ ShowRoute(string) }); ok {
-				sr.ShowRoute(route)
-			} else {
-				d.Show()
-			}
-		} else {
-			d.Show()
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "opened": "window"})
-		return
-	}
-	if err := a.OpenBrowserRoute(route); err != nil {
-		fail(w, http.StatusServiceUnavailable, "manager_window_unavailable")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "opened": "browser"})
-}
-
-func (a *App) extensionOpenDir(w http.ResponseWriter, _ *http.Request) {
-	extDir := a.ExtensionDirectory()
-	if extDir == "" && a.root().isPluginMode() {
-		fail(w, http.StatusConflict, "plugin_managed_extension")
-		return
-	}
-	if err := OpenFolderInFileManager(extDir); err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
 func (a *App) catalogList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"repositories": catalog.Repositories})
 }
@@ -105,50 +50,6 @@ func (a *App) modelsRollback(w http.ResponseWriter, r *http.Request) {
 	a.config.Model, a.config.PreviousModel = a.config.PreviousModel, a.config.Model
 	a.config.ModelVersion, a.config.PreviousModelVersion = a.config.PreviousModelVersion, a.config.ModelVersion
 	a.mu.Unlock()
-	if a.save() != nil {
-		fail(w, 500, "settings_write_failed")
-		return
-	}
-	a.root().notifyEventSubscribers()
-	a.status(w, r)
-}
-
-func (a *App) runtimeSelect(w http.ResponseWriter, r *http.Request) {
-	var v struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-		Backend string `json:"backend"`
-	}
-	if status, code := decodeStrict(w, r, 1<<20, &v); status != 0 {
-		fail(w, status, code)
-		return
-	}
-	a.lifecycle.Lock()
-	defer a.lifecycle.Unlock()
-	a.mu.Lock()
-	if a.engine != nil {
-		a.mu.Unlock()
-		fail(w, 409, "stop_before_switch")
-		return
-	}
-	found := false
-	for _, in := range a.installed {
-		if in.Kind == "engine" && in.ID == v.ID && in.Version == v.Version && in.Backend == v.Backend {
-			if a.config.Engine != in.Path {
-				a.config.PreviousEngine = a.config.Engine
-			}
-			a.config.Engine = in.Path
-			a.config.Backend = in.Backend
-			a.config.EngineVersion = in.Version
-			found = true
-			break
-		}
-	}
-	a.mu.Unlock()
-	if !found {
-		fail(w, 404, "engine_missing")
-		return
-	}
 	if a.save() != nil {
 		fail(w, 500, "settings_write_failed")
 		return

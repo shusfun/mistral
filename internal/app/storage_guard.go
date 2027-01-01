@@ -1,15 +1,14 @@
 package app
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/shusfun/mistral/internal/safefs"
 )
@@ -31,13 +30,26 @@ func (l *DataDirLock) Release() {
 	})
 }
 
+func defaultPluginDataDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			return filepath.Join(localAppData, "Berth", "plugin-work", "mistral", "data"), nil
+		}
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "Berth", "plugin-work", "mistral", "data"), nil
+}
+
 func resolveDataDir(dir string) (string, error) {
-	if dir == "" {
-		base, err := os.UserConfigDir()
+	if strings.TrimSpace(dir) == "" {
+		var err error
+		dir, err = defaultPluginDataDir()
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(base, "mistral")
 	}
 	return filepath.Abs(dir)
 }
@@ -55,84 +67,6 @@ func AcquireDataDirLock(dir string) (*DataDirLock, error) {
 		return nil, err
 	}
 	return &DataDirLock{release: rel}, nil
-}
-
-const instanceRecordSchema = 2
-
-var (
-	instanceStartedOnce sync.Once
-	instanceStartedAt   time.Time
-)
-
-func processStartedAt() time.Time {
-	instanceStartedOnce.Do(func() {
-		instanceStartedAt = time.Now().UTC()
-	})
-	return instanceStartedAt
-}
-
-type InstanceRecord struct {
-	Schema     int       `json:"schema"`
-	Addr       string    `json:"addr"`
-	Instance   string    `json:"instance"`
-	PID        int       `json:"pid"`
-	Version    string    `json:"version"`
-	APIVersion int       `json:"api_version"`
-	StartedAt  time.Time `json:"started_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
-}
-
-func writeInstanceRecord(dir, addr, instanceID string) error {
-	rec := InstanceRecord{
-		Schema:     instanceRecordSchema,
-		Addr:       addr,
-		Instance:   instanceID,
-		PID:        os.Getpid(),
-		Version:    Version,
-		APIVersion: clientAPIVersion,
-		StartedAt:  processStartedAt(),
-		UpdatedAt:  time.Now().UTC(),
-	}
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(dir, "instance.json")
-	tmp := target + ".tmp"
-	if err := writeSyncedFile(tmp, b, 0600); err != nil {
-		_ = safefs.Remove(tmp)
-		return err
-	}
-	if err := restrictFileToCurrentUser(tmp); err != nil {
-		_ = safefs.Remove(tmp)
-		return err
-	}
-	if err := safefs.Rename(tmp, target); err != nil {
-		_ = safefs.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-func readInstanceRecord(dir string) (InstanceRecord, error) {
-	var rec InstanceRecord
-	b, err := os.ReadFile(filepath.Join(dir, "instance.json"))
-	if err != nil {
-		return rec, err
-	}
-	err = json.Unmarshal(b, &rec)
-	return rec, err
-}
-
-func removeInstanceRecordIfOwned(dir string, pid int) error {
-	rec, err := readInstanceRecord(dir)
-	if err != nil || rec.PID != pid {
-		return nil
-	}
-	if err := safefs.Remove(filepath.Join(dir, "instance.json")); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
 }
 
 const diskSafetyHeadroom = 256 << 20 // 256 MiB reserve
@@ -180,7 +114,7 @@ func dirSize(path string) int64 {
 
 // cleanupStartupStaging removes abandoned .importing and .staging directories while keeping resumable .part files (M-S05).
 func cleanupStartupStaging(dataDir string) {
-	for _, sub := range []string{"models", "engines", "ocr", "updates"} {
+	for _, sub := range []string{"models", "engines", "ocr"} {
 		root := filepath.Join(dataDir, sub)
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
@@ -198,7 +132,7 @@ func cleanupStartupStaging(dataDir string) {
 
 func scanTempStorage(dataDir string) TempStorageSummary {
 	var out TempStorageSummary
-	for _, sub := range []string{"downloads", "models", "engines", "ocr", "updates"} {
+	for _, sub := range []string{"downloads", "models", "engines", "ocr"} {
 		root := filepath.Join(dataDir, sub)
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
@@ -225,7 +159,7 @@ func scanTempStorage(dataDir string) TempStorageSummary {
 
 func cleanupTempStorage(dataDir string, includePartials bool) int64 {
 	var freed int64
-	for _, sub := range []string{"downloads", "models", "engines", "ocr", "updates"} {
+	for _, sub := range []string{"downloads", "models", "engines", "ocr"} {
 		root := filepath.Join(dataDir, sub)
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
@@ -283,59 +217,4 @@ func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
 		"freed_bytes": freed,
 		"temp":        temp,
 	})
-}
-
-type exchangeTicket struct {
-	expiresAt time.Time
-}
-
-// issueExchangeCode creates a single-use 60-second code so long-lived Tokens never appear in URLs or process args (M-S02).
-func (a *App) issueExchangeCode() string {
-	code := randomToken()
-	now := time.Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.exchangeCodes == nil {
-		a.exchangeCodes = map[string]exchangeTicket{}
-	}
-	for k, v := range a.exchangeCodes {
-		if now.After(v.expiresAt) {
-			delete(a.exchangeCodes, k)
-		}
-	}
-	if len(a.exchangeCodes) >= 16 {
-		for k := range a.exchangeCodes {
-			delete(a.exchangeCodes, k)
-			break
-		}
-	}
-	a.exchangeCodes[code] = exchangeTicket{expiresAt: now.Add(60 * time.Second)}
-	return code
-}
-
-func (a *App) consumeExchangeCode(code string) bool {
-	if len(code) != 64 {
-		return false
-	}
-	now := time.Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	ticket, ok := a.exchangeCodes[code]
-	if !ok {
-		return false
-	}
-	delete(a.exchangeCodes, code)
-	return !now.After(ticket.expiresAt)
-}
-
-func (a *App) sessionExchange(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Code string `json:"code"`
-	}
-	if status, _ := decodeStrict(w, r, 1<<20, &body); status != 0 || !a.consumeExchangeCode(body.Code) {
-		fail(w, 401, "invalid_exchange_code")
-		return
-	}
-	a.setCookie(w)
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }

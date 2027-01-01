@@ -13,9 +13,8 @@ import (
 
 var deprecatedSecKeychainPattern = regexp.MustCompile(`\bSecKeychain[A-Za-z0-9_]*\b`)
 
-// TestStaticNoDeprecatedSecKeychain enforces migration from deprecated macOS SecKeychain* APIs
-// (deprecated since macOS 10.10) to SecItemCopyMatching / SecItemAdd / SecItemUpdate.
-// Note: /* ... */ block comments are intentionally scanned because cgo C code resides in them.
+// TestStaticNoDeprecatedSecKeychain enforces that pure-Go plugin production code never invokes
+// macOS SecKeychain* APIs (or CGO wrappers for them).
 func TestStaticNoDeprecatedSecKeychain(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)

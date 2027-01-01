@@ -64,7 +64,6 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	updateResult := a.cachedUpdateStatus()
 	views := a.deploymentViews()
 	fingerprint := ""
 	for _, v := range views {
@@ -78,19 +77,15 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		storeStat = ss
 	}
 	health := a.root().routeHealthSnapshot()
-	pluginMode := a.root().isPluginMode()
 	endpoint := "http://" + a.addr
-	if pluginMode && r != nil && r.Host != "" {
+	if r != nil && r.Host != "" {
 		if _, port, splitErr := net.SplitHostPort(r.Host); splitErr == nil && port != "" {
-			// Behind WakeProxy, r.Host carries the public listener address while a.addr is an ephemeral backend port.
 			endpoint = "http://" + r.Host
 		}
 	}
 	a.root().mu.Lock()
 	reauthReq := a.root().reauthRequired
 	reauthReason := a.root().reauthReason
-	credPending := a.root().credentialsPending
-	// 只读已打开的翻译库，不为计数去懒创建（插件模式空闲零写入）。
 	glossaryStore := a.root().store
 	a.root().mu.Unlock()
 	glossaryPending := 0
@@ -132,20 +127,13 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 		"endpoint":              endpoint,
 		"selected_backend":      selectedBackend,
 		"backend_decision":      backendDec,
-		"update_result":         updateResult,
-		"plugin_mode":           pluginMode,
+		"plugin_mode":           true,
 		"glossary":              map[string]int{"pending": glossaryPending},
 	}
 	if isAdmin {
 		if rawTok := a.root().token(); rawTok != "" {
 			resp["manager_token_hint"] = auth.TokenHint(rawTok)
 		}
-	}
-	if credPending != "" {
-		resp["credentials_pending"] = credPending
-	}
-	if UpdateRepository != "" && !pluginMode {
-		resp["update_release_url"] = "https://github.com/" + UpdateRepository + "/releases/latest"
 	}
 	writeJSON(w, 200, resp)
 }
@@ -167,13 +155,11 @@ type settingsPatch struct {
 	ProtectedTerms        *[]string `json:"protected_terms"`
 	CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
 	ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
-	LaunchAtLogin         *bool     `json:"launch_at_login"`
 	CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 }
 
 type settingsApplyOpts struct {
-	resetWhenStopped        bool
-	clearLaunchAtLoginIfSet bool
+	resetWhenStopped bool
 }
 
 func (a *App) applySettings(v settingsPatch, opts settingsApplyOpts) (int, string, Config) {
@@ -244,18 +230,6 @@ func (a *App) applySettings(v settingsPatch, opts settingsApplyOpts) (int, strin
 	if v.ScreenshotHotkey != nil {
 		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
 	}
-	launchTarget := v.LaunchAtLogin
-	if launchTarget == nil && opts.clearLaunchAtLoginIfSet && a.config.LaunchAtLogin {
-		f := false
-		launchTarget = &f
-	}
-	if launchTarget != nil {
-		if err := setLaunchAtLogin(*launchTarget); err != nil {
-			a.mu.Unlock()
-			return 500, err.Error(), Config{}
-		}
-		a.config.LaunchAtLogin = *launchTarget
-	}
 	if v.CloudImageConfirmed != nil {
 		a.config.CloudImageConfirmed = *v.CloudImageConfirmed
 	}
@@ -274,14 +248,6 @@ func (a *App) applySettings(v settingsPatch, opts settingsApplyOpts) (int, strin
 	}
 	if err := a.save(); err != nil {
 		return 500, "settings_write_failed", Config{}
-	}
-	if v.Language != nil {
-		a.mu.Lock()
-		desktop := a.desktop
-		a.mu.Unlock()
-		if desktop != nil {
-			desktop.RefreshMenus()
-		}
 	}
 	a.root().notifyEventSubscribers()
 	return 0, "", c
@@ -317,10 +283,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_cache_budget")
 		return
 	}
-	if v.LaunchAtLogin != nil && a.root().isPluginMode() {
-		fail(w, http.StatusConflict, "plugin_managed_lifecycle")
-		return
-	}
 	if v.Mirrors != nil {
 		for _, m := range *v.Mirrors {
 			u, e := url.Parse(m)
@@ -337,16 +299,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	a.status(w, r)
 }
 
-// settingsReset restores user-tunable settings to defaults (admin only).
-// Reset fields: theme, backend (when engine is stopped), auto_start, idle_minutes
-// (30 standalone / pluginDefaultIdleMinutes in plugin mode), mirrors,
-// max_running_deployments, cold_start_fastlane, cache_fallback_any,
-// default_target_lang ("zh-CN"), cache_budget_bytes (DefaultModelBudgetBytes),
-// screenshot_hotkey, launch_at_login (standalone only), cloud_image_confirmed.
-// Preserved fields: channels, route_order, token, allowed_extensions,
-// protected_terms, glossary_curate, language (needed by first-run prompt),
-// deployments/model/engine references, highest_seen_version/update_release_epoch,
-// and translation cache data.
 func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 	if !a.isAdminRequest(r) {
 		fail(w, http.StatusForbidden, "admin_required")
@@ -359,11 +311,7 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pluginMode := a.root().isPluginMode()
-	defaultIdle := 30
-	if pluginMode {
-		defaultIdle = pluginDefaultIdleMinutes
-	}
+	defaultIdle := defaultIdleMinutes
 	theme := "system"
 	backend := "auto"
 	autoStart := true
@@ -389,10 +337,7 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 		ScreenshotHotkey:      &hotkey,
 		CloudImageConfirmed:   &cloudConfirmed,
 	}
-	status, code, c := a.applySettings(patch, settingsApplyOpts{
-		resetWhenStopped:        true,
-		clearLaunchAtLoginIfSet: !pluginMode,
-	})
+	status, code, c := a.applySettings(patch, settingsApplyOpts{resetWhenStopped: true})
 	if status != 0 {
 		fail(w, status, code)
 		return
@@ -401,10 +346,6 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) events(w http.ResponseWriter, r *http.Request) {
-	if isDesktopInProcessRequest(r) {
-		fail(w, http.StatusNotImplemented, "streaming_unsupported")
-		return
-	}
 	f, ok := w.(http.Flusher)
 	if !ok {
 		fail(w, http.StatusNotImplemented, "streaming_unsupported")

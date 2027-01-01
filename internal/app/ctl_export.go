@@ -1,30 +1,30 @@
 package app
 
 import (
-	"errors"
-	"fmt"
+	"net/url"
 	"os"
+	"strings"
 )
 
-// CtlResolveDataDir resolves the mistral data directory (empty defaults to os.UserConfigDir()/mistral).
+const DefaultListenAddr = "127.0.0.1:19820"
+
+// CtlResolveDataDir resolves the mistral Berth plugin data directory.
 func CtlResolveDataDir(dir string) (string, error) {
 	return resolveDataDir(dir)
 }
 
-// CtlInstanceAddr reads the listening address recorded in <dir>/instance.json.
-// When instance.json does not exist, the returned error wraps os.ErrNotExist.
-func CtlInstanceAddr(dir string) (string, error) {
-	rec, err := readInstanceRecord(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("instance record missing: %w", err)
+// CtlServiceAddr returns the loopback host:port for the managed mistral service
+// from BERTH_SVC_INFER_URL when set, falling back to DefaultListenAddr.
+func CtlServiceAddr() string {
+	if raw := strings.TrimSpace(os.Getenv("BERTH_SVC_INFER_URL")); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			return u.Host
 		}
-		return "", err
 	}
-	return rec.Addr, nil
+	return DefaultListenAddr
 }
 
-// CtlAdminToken loads the admin API token for dir using the same credential logic as mistral.
-func CtlAdminToken(dir string, pluginMode bool) (string, error) {
-	return loadSecretsTokenForConnect(dir, pluginMode)
+// CtlAdminToken loads the admin API token from <dir>/secrets.json (schema 2).
+func CtlAdminToken(dir string) (string, error) {
+	return loadSecretsTokenForConnect(dir)
 }

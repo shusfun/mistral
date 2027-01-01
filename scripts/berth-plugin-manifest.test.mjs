@@ -28,7 +28,7 @@ test("berth-plugin.json matches Berth native plugin contract", () => {
   assert.ok(Array.isArray(m.permissions));
   assert.ok(m.permissions.includes("sidecar:invoke"));
   assert.ok(m.permissions.includes("services:run"));
-  assert.ok(m.permissions.includes("legacy:adopt"));
+  assert.ok(!m.permissions.includes("legacy:adopt"), "standalone legacy:adopt permission must be removed");
   assert.deepEqual(m.secrets, [
     "data/secrets.json",
     "data/secrets.json.bak",
@@ -104,14 +104,12 @@ test("berth-plugin.json matches Berth native plugin contract", () => {
   assert.equal(svc.idle.policy, "always_on");
   assert.equal(svc.idle_signal, undefined);
 
+  assert.ok(!svc.command.includes("--plugin-mode"), "service command must not carry legacy --plugin-mode flag");
+  assert.ok(!svc.command.includes("--no-open"), "service command must not carry legacy --no-open flag");
+
   const extFlagIdx = svc.command.indexOf("--extension-dir");
   assert.ok(extFlagIdx >= 0, "service command must include --extension-dir");
   assert.equal(svc.command[extFlagIdx + 1], "{work_dir}/extension");
 
-  // Legacy adoption remains intact for signed upgrades
-  assert.ok(m.legacy && typeof m.legacy === "object");
-  assert.ok(!raw.includes("{home}"), "legacy manifest must not use {home} placeholder");
-  assert.equal(m.legacy.data.length, 2);
-  assert.equal(m.legacy.links.length, 2);
-  assert.equal(m.legacy.processes.length, 2);
+  assert.equal(m.legacy, undefined, "legacy standalone adoption block must be removed");
 });

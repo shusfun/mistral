@@ -1,19 +1,13 @@
 package app
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/shusfun/mistral/internal/store"
 )
 
-var (
-	tempStorageScanner = scanTempStorage
-	updateStatusReader = readUpdateStatusFile
-)
+var tempStorageScanner = scanTempStorage
 
 type statusCacheEntry[T any] struct {
 	mu       sync.Mutex
@@ -92,8 +86,6 @@ func (c *statusCacheEntry[T]) invalidate() {
 	c.mu.Unlock()
 }
 
-// --- /api/v1/status caches with TTL + singleflight + gen invalidation ---
-
 func (a *App) cachedTempStorage() TempStorageSummary {
 	root := a.root()
 	v, _ := root.tempStorageCache.get(statusCacheTTL, func() (TempStorageSummary, bool) {
@@ -111,9 +103,6 @@ func (a *App) invalidateTempStorageCache() {
 	a.root().tempStorageCache.invalidate()
 }
 
-// storeStatusNotOpened is returned as the translation_store placeholder when the
-// store has not been opened yet, preventing status/SSE polling from materializing
-// translation.sqlite3 on disk in idle plugin mode.
 func storeStatusNotOpened() map[string]any {
 	return map[string]any{"state": "not_opened"}
 }
@@ -148,39 +137,4 @@ func (a *App) setStoreStatusCache(v store.StoreStatus) {
 
 func (a *App) invalidateStoreStatusCache() {
 	a.root().storeStatusCache.invalidate()
-}
-
-func (a *App) cachedUpdateStatus() map[string]any {
-	root := a.root()
-	v, _ := root.updateStatusCache.get(statusCacheTTL, func() (map[string]any, bool) {
-		return updateStatusReader(root.dataDir), true
-	})
-	root.mu.Lock()
-	checkedAt := root.lastCheckedAt
-	checkedVer := root.lastCheckedVersion
-	root.mu.Unlock()
-	if checkedAt == "" {
-		return v
-	}
-	merged := make(map[string]any, len(v)+2)
-	for k, val := range v {
-		merged[k] = val
-	}
-	merged["last_checked_at"] = checkedAt
-	if checkedVer != "" {
-		merged["last_checked_version"] = checkedVer
-	}
-	return merged
-}
-
-func (a *App) invalidateUpdateStatusCache() {
-	a.root().updateStatusCache.invalidate()
-}
-
-func readUpdateStatusFile(dataDir string) map[string]any {
-	var updateResult map[string]any
-	if b, e := os.ReadFile(filepath.Join(dataDir, "update-status.json")); e == nil {
-		_ = json.Unmarshal(b, &updateResult)
-	}
-	return updateResult
 }

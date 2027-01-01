@@ -5,12 +5,9 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -19,34 +16,6 @@ import (
 
 //go:embed all:extdist
 var bundledExtensionFS embed.FS
-
-func resolveExtensionInstallDir(dataDir string) string {
-	if dataDir != "" {
-		absDir, err := filepath.Abs(dataDir)
-		defaultDir, defErr := resolveDataDir("")
-		if err == nil && defErr == nil && !sameDirPath(absDir, defaultDir) {
-			return filepath.Join(absDir, "extension")
-		}
-	}
-	if runtime.GOOS == "windows" {
-		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-			return filepath.Join(localAppData, "mistral", "extension")
-		}
-	}
-	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-		return filepath.Join(cfgDir, "mistral", "extension")
-	}
-	return filepath.Join(dataDir, "extension")
-}
-
-func sameDirPath(a, b string) bool {
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
-	}
-	return ca == cb
-}
 
 func computeBundledExtensionVersion() (string, bool) {
 	manifestBytes, err := bundledExtensionFS.ReadFile("extdist/manifest.json")
@@ -85,11 +54,9 @@ func computeBundledExtensionVersion() (string, bool) {
 }
 
 func (a *App) SyncBundledExtension(targetDir string) {
+	targetDir = strings.TrimSpace(targetDir)
 	if targetDir == "" {
-		if a.isPluginMode() {
-			return
-		}
-		targetDir = resolveExtensionInstallDir(a.dataDir)
+		return
 	}
 	a.mu.Lock()
 	a.extensionInstallDir = targetDir
@@ -176,13 +143,7 @@ func (a *App) ExtensionDirectory() string {
 	root := a.root()
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	if root.extensionInstallDir != "" {
-		return root.extensionInstallDir
-	}
-	if root.pluginMode {
-		return ""
-	}
-	return resolveExtensionInstallDir(root.dataDir)
+	return root.extensionInstallDir
 }
 
 func (a *App) ExtensionBundleVersion() string {
@@ -193,26 +154,4 @@ func (a *App) ExtensionBundleVersion() string {
 		return root.extensionBundleVer
 	}
 	return strings.TrimPrefix(Version, "v")
-}
-
-func OpenFolderInFileManager(dir string) error {
-	if dir == "" {
-		return errors.New("directory_missing")
-	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("explorer.exe", dir)
-	case "darwin":
-		cmd = exec.Command("open", dir)
-	case "linux":
-		cmd = exec.Command("xdg-open", dir)
-	default:
-		return errors.New("platform_unsupported")
-	}
-	setProcess(cmd)
-	return cmd.Start()
 }

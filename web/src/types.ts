@@ -1,21 +1,8 @@
+import type { FallbackWebRoute } from "@shared/domain-contract.gen";
 import type { OverlayLineGeom } from "./image-overlay-color";
-import type {
-  ChannelView,
-  ClientGrantItem,
-  ClientPairingTicket,
-  RouteHealth,
-} from "./llm-types";
+import type { ChannelView, RouteHealth } from "./llm-types";
 
-export type RouteId =
-  | "overview"
-  | "translate"
-  | "channels"
-  | "local-models"
-  | "glossary"
-  | "connection"
-  | "cache"
-  | "tasks"
-  | "settings";
+export type RouteId = FallbackWebRoute;
 
 export interface GlossaryBatchFailure {
   id: number;
@@ -99,7 +86,6 @@ export interface ManagerSettings {
   cache_budget_bytes?: number;
   cache_fallback_any?: boolean;
   screenshot_hotkey?: string;
-  launch_at_login?: boolean;
   cloud_image_confirmed?: boolean;
 }
 
@@ -235,17 +221,6 @@ export interface TranslationStoreStatus {
   usage: UsageSummaryView;
 }
 
-export interface ExtensionStatus {
-  directory: string;
-  bundle_version: string;
-  paired: boolean;
-  connected_recent: boolean;
-  last_seen_at?: string;
-  reported_version?: string;
-  grants: ClientGrantItem[];
-  pending_pairings: ClientPairingTicket[];
-}
-
 export interface OCRStatus {
   installed: boolean;
   running: boolean;
@@ -338,8 +313,6 @@ export interface StatusResponse {
   evicted_deployments?: string[];
   temp_storage: TempStorageReport;
   translation_store?: TranslationStoreStatus;
-  extension?: ExtensionStatus;
-  extension_version?: string;
   channels?: ChannelView[];
   route_order?: string[];
   primary_route?: PrimaryRoute;
@@ -352,15 +325,12 @@ export interface StatusResponse {
   platform: string;
   version: string;
   instance?: string;
-  update_release_url?: string;
   model_revision: string;
   deployment_revision: string;
   deployments: DeploymentView[];
   endpoint: string;
   selected_backend: string;
   backend_decision?: BackendDecision;
-  update_result?: Record<string, unknown>;
-  plugin_mode?: boolean;
   manager_token_hint?: string;
 }
 

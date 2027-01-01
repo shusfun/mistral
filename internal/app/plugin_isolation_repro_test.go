@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,28 +11,26 @@ import (
 	"time"
 )
 
-func TestReproPluginModeSingleAdminCredentialAndNoSessionCode(t *testing.T) {
+func TestReproPluginModeSingleAdminCredentialAndRemovedEndpoints(t *testing.T) {
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("app.NewPlugin failed: %v", err)
+		t.Fatalf("app.New failed: %v", err)
 	}
 	defer a.Close()
 
 	srv := httptest.NewServer(a.Handler())
 	defer srv.Close()
 
-	// Native plugin mode no longer writes plugin-manage.key or exposes /api/v1/session/code.
 	if _, err := os.Stat(filepath.Join(dir, "plugin-manage.key")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected plugin-manage.key file, stat err = %v", err)
 	}
 
-	tok, err := CtlAdminToken(dir, true)
+	tok, err := CtlAdminToken(dir)
 	if err != nil || strings.TrimSpace(tok) == "" {
 		t.Fatalf("CtlAdminToken failed: %v", err)
 	}
 
-	// Single admin credential authenticates /api/v1/status directly.
 	statusReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/status", nil)
 	statusReq.Header.Set("Authorization", "Bearer "+tok)
 	statusResp, err := srv.Client().Do(statusReq)
@@ -46,155 +42,51 @@ func TestReproPluginModeSingleAdminCredentialAndNoSessionCode(t *testing.T) {
 		t.Fatalf("status with plugin admin token = %d, want 200", statusResp.StatusCode)
 	}
 
-	// Removed /api/v1/session/code must not be served (falls through to auth/proxy, never 200).
-	codeReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/session/code", nil)
-	codeReq.Header.Set("X-Mistral-Bootstrap-Key", strings.Repeat("a", 64))
-	codeResp, err := srv.Client().Do(codeReq)
-	if err != nil {
-		t.Fatalf("session/code request failed: %v", err)
-	}
-	_ = codeResp.Body.Close()
-	if codeResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated /api/v1/session/code status = %d, want 401", codeResp.StatusCode)
-	}
-
-	// Standalone exchange endpoint still works for issueExchangeCode() callers (OpenBrowserRoute / OpenOfficialUI).
-	code := a.root().issueExchangeCode()
-	body, _ := json.Marshal(map[string]string{"code": code})
-	exResp, err := srv.Client().Post(srv.URL+"/api/v1/session/exchange", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("exchange failed: %v", err)
-	}
-	_ = exResp.Body.Close()
-	if exResp.StatusCode != http.StatusOK {
-		t.Fatalf("exchange status = %d, want 200", exResp.StatusCode)
-	}
-	var cookie *http.Cookie
-	for _, c := range exResp.Cookies() {
-		if c.Name == "mistral_session" {
-			cookie = c
-		}
-	}
-	if cookie == nil || cookie.Value == "" {
-		t.Fatal("expected mistral_session cookie after exchange")
-	}
-
-	// Replay same code -> 401.
-	exResp2, err := srv.Client().Post(srv.URL+"/api/v1/session/exchange", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("replay exchange failed: %v", err)
-	}
-	_ = exResp2.Body.Close()
-	if exResp2.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("replayed code status = %d, want 401", exResp2.StatusCode)
-	}
-}
-
-func TestReproPluginModeIsolationAndGuards(t *testing.T) {
-	fakeProfile := t.TempDir()
-	t.Setenv("APPDATA", fakeProfile)
-	t.Setenv("LOCALAPPDATA", fakeProfile)
-	t.Setenv("HOME", fakeProfile)
-	legacyDir := filepath.Join(fakeProfile, "mistral-gui")
-	if err := os.MkdirAll(legacyDir, 0700); err != nil {
-		t.Fatalf("mkdir legacy: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "sentinel.txt"), []byte("keep"), 0600); err != nil {
-		t.Fatalf("write legacy sentinel: %v", err)
-	}
-
-	dir := t.TempDir()
-	a, err := New("127.0.0.1:0", dir)
-	if err != nil {
-		t.Fatalf("app.New failed: %v", err)
-	}
-	defer a.Close()
-	a.SetPluginMode(true)
-	h := a.Handler()
-
-	// R-04: launch_at_login rejected (use false so unfixed code would not leave a bogus Run entry).
-	t.Run("blocks launch_at_login", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41005/api/v1/settings", strings.NewReader(`{"launch_at_login":false}`))
-		req.Host = "127.0.0.1:41005"
-		req.Header.Set("Authorization", "Bearer "+a.token())
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, req)
-		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "plugin_managed_lifecycle") {
-			t.Fatalf("status=%d body=%s, want 409 plugin_managed_lifecycle", rr.Code, rr.Body.String())
-		}
-	})
-
-	// R-04: extension open-dir rejected and directory does not fall back to standalone dir.
-	t.Run("blocks extension open-dir and fallback dir", func(t *testing.T) {
-		if extDir := a.ExtensionDirectory(); extDir != "" {
-			t.Fatalf("ExtensionDirectory() in plugin mode = %q, want empty", extDir)
-		}
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41005/api/v1/extension/open-dir", nil)
-		req.Host = "127.0.0.1:41005"
-		req.Header.Set("Authorization", "Bearer "+a.token())
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, req)
-		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "plugin_managed_extension") {
-			t.Fatalf("status=%d body=%s, want 409 plugin_managed_extension", rr.Code, rr.Body.String())
-		}
-	})
-
-	// R-04: legacy storage status and cleanup rejected.
-	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodGet, "/api/v1/storage/legacy", ""},
-		{http.MethodPost, "/api/v1/storage/legacy/cleanup", `{"confirm":true}`},
+	// Removed standalone/browser-jump/legacy endpoints must not exist (401 unauth, 404 auth).
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/session/code"},
+		{http.MethodPost, "/api/v1/session/exchange"},
+		{http.MethodPost, "/api/v1/manager/show"},
+		{http.MethodPost, "/api/v1/extension/open-dir"},
+		{http.MethodGet, "/api/v1/storage/legacy"},
+		{http.MethodPost, "/api/v1/storage/legacy/cleanup"},
+		{http.MethodPost, "/api/v1/update/check"},
+		{http.MethodPost, "/api/v1/update/install"},
+		{http.MethodPost, "/api/v1/update/restart"},
+		{http.MethodPost, "/api/v1/runtime/select"},
 	} {
-		t.Run("blocks "+tc.path, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, "http://127.0.0.1:41005"+tc.path, strings.NewReader(tc.body))
-			req.Host = "127.0.0.1:41005"
-			req.Header.Set("Authorization", "Bearer "+a.token())
-			rr := httptest.NewRecorder()
-			h.ServeHTTP(rr, req)
-			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "plugin_managed_storage") {
-				t.Fatalf("status=%d body=%s, want 409 plugin_managed_storage", rr.Code, rr.Body.String())
-			}
-		})
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", tc.method, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("removed endpoint %s %s = %d, want 404", tc.method, tc.path, resp.StatusCode)
+		}
 	}
 
-	// Verify sentinel legacy directory was never touched.
-	if _, err := os.Stat(filepath.Join(legacyDir, "sentinel.txt")); err != nil {
-		t.Fatalf("legacy sentinel file was disturbed: %v", err)
+	// status includes plugin_mode:true and endpoint reflects r.Host behind WakeProxy.
+	a.addr = "127.0.0.1:59999"
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41005/api/v1/status", nil)
+	req.Host = "127.0.0.1:41005"
+	req.Header.Set("Authorization", "Bearer "+a.token())
+	rr := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-
-	// R-04 & R-06: status includes plugin_mode:true and endpoint reflects r.Host behind WakeProxy.
-	t.Run("status plugin_mode and wakeproxy endpoint", func(t *testing.T) {
-		a.addr = "127.0.0.1:59999"
-		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41005/api/v1/status", nil)
-		req.Host = "127.0.0.1:41005"
-		req.Header.Set("Authorization", "Bearer "+a.token())
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, req)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-		}
-		var out map[string]any
-		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if out["plugin_mode"] != true {
-			t.Fatalf("plugin_mode = %v, want true", out["plugin_mode"])
-		}
-		if out["endpoint"] != "http://127.0.0.1:41005" {
-			t.Fatalf("endpoint = %v, want http://127.0.0.1:41005", out["endpoint"])
-		}
-		ext, _ := out["extension"].(map[string]any)
-		if extDir, _ := ext["directory"].(string); extDir != "" {
-			t.Fatalf("status.extension.directory = %q, want empty in plugin mode", extDir)
-		}
-	})
-
-	// R-11: UpdateManifest guarded in plugin mode.
-	t.Run("UpdateManifest blocked in plugin mode", func(t *testing.T) {
-		_, err := a.UpdateManifest(context.Background())
-		if err == nil || err.Error() != "plugin_managed_updates" {
-			t.Fatalf("UpdateManifest err = %v, want plugin_managed_updates", err)
-		}
-	})
+	var out map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out["plugin_mode"] != true {
+		t.Fatalf("plugin_mode = %v, want true", out["plugin_mode"])
+	}
+	if out["endpoint"] != "http://127.0.0.1:41005" {
+		t.Fatalf("endpoint = %v, want http://127.0.0.1:41005", out["endpoint"])
+	}
 }
 
 func TestReproBusyOperationBlocksIdleAndHealthzReportsBusy(t *testing.T) {
@@ -203,7 +95,6 @@ func TestReproBusyOperationBlocksIdleAndHealthzReportsBusy(t *testing.T) {
 		t.Fatalf("app.New failed: %v", err)
 	}
 	defer a.Close()
-	a.SetPluginMode(true)
 
 	a.mu.Lock()
 	a.config.IdleMinutes = 5

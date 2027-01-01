@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,94 +123,6 @@ func TestWI_CacheStatsLastWrittenAtJSON(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, raw); err != nil {
 		t.Fatalf("invalid RFC3339 last_written_at %q: %v", raw, err)
-	}
-}
-
-func TestWI_UpdateCheckPersistsLastChecked(t *testing.T) {
-	dir := t.TempDir()
-	a, err := New("127.0.0.1:0", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closedA := false
-	defer func() {
-		if !closedA {
-			a.Close()
-		}
-	}()
-	d := &fakeDesktopUpdateCheck{
-		ready: true,
-		result: map[string]any{
-			"available": true,
-			"current":   Version,
-			"notes":     "release notes",
-			"manifest":  map[string]any{"version": "9.8.7", "notes": "release notes"},
-		},
-	}
-	a.AttachDesktop(d)
-
-	// 1. Successful check persists last_checked_at & last_checked_version.
-	w := request(t, a, "POST", "/api/v1/update/check", `{}`, true)
-	if w.Code != 200 {
-		t.Fatalf("update check failed: %d %s", w.Code, w.Body.String())
-	}
-	stW := request(t, a, "GET", "/api/v1/status", "", true)
-	if stW.Code != 200 {
-		t.Fatalf("status failed: %d %s", stW.Code, stW.Body.String())
-	}
-	var stBody struct {
-		UpdateResult map[string]any `json:"update_result"`
-	}
-	if err := json.Unmarshal(stW.Body.Bytes(), &stBody); err != nil {
-		t.Fatal(err)
-	}
-	checkedAt, _ := stBody.UpdateResult["last_checked_at"].(string)
-	checkedVer, _ := stBody.UpdateResult["last_checked_version"].(string)
-	if checkedAt == "" || checkedVer != "9.8.7" {
-		t.Fatalf("expected persisted update_result last_checked_at & version 9.8.7, got %+v", stBody.UpdateResult)
-	}
-	if _, err := time.Parse(time.RFC3339, checkedAt); err != nil {
-		t.Fatalf("invalid RFC3339 last_checked_at %q: %v", checkedAt, err)
-	}
-
-	// Reload from disk and verify persistence survives restart.
-	closedA = true
-	a.Close()
-	a2, err := New("127.0.0.1:0", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a2.Close()
-	var stBody2 struct {
-		UpdateResult map[string]any `json:"update_result"`
-	}
-	stW2 := request(t, a2, "GET", "/api/v1/status", "", true)
-	if err := json.Unmarshal(stW2.Body.Bytes(), &stBody2); err != nil {
-		t.Fatal(err)
-	}
-	if stBody2.UpdateResult["last_checked_at"] != checkedAt || stBody2.UpdateResult["last_checked_version"] != "9.8.7" {
-		t.Fatalf("update check metadata did not survive reload: %+v", stBody2.UpdateResult)
-	}
-
-	// 2. Failed check updates last_checked_at and clears last_checked_version.
-	d2 := &fakeDesktopUpdateCheck{ready: true, err: errors.New("network down")}
-	a2.AttachDesktop(d2)
-	wf := request(t, a2, "POST", "/api/v1/update/check", `{}`, true)
-	if wf.Code != 502 {
-		t.Fatalf("expected 502 on failed check, got %d %s", wf.Code, wf.Body.String())
-	}
-	var stBody3 struct {
-		UpdateResult map[string]any `json:"update_result"`
-	}
-	stW3 := request(t, a2, "GET", "/api/v1/status", "", true)
-	if err := json.Unmarshal(stW3.Body.Bytes(), &stBody3); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := stBody3.UpdateResult["last_checked_at"].(string); got == "" {
-		t.Fatalf("expected last_checked_at after failed check, got %+v", stBody3.UpdateResult)
-	}
-	if ver, _ := stBody3.UpdateResult["last_checked_version"].(string); ver != "" {
-		t.Fatalf("expected empty last_checked_version after failed check, got %q", ver)
 	}
 }
 
@@ -420,7 +331,7 @@ func TestWI_SettingsResetEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := resp.Settings
-	if s.Theme != "system" || s.Backend != "auto" || !s.AutoStart || s.IdleMinutes != 30 ||
+	if s.Theme != "system" || s.Backend != "auto" || !s.AutoStart || s.IdleMinutes != defaultIdleMinutes ||
 		len(s.Mirrors) != 0 || s.MaxRunningDeployments != 0 || !s.ColdStartFastlane ||
 		!s.CacheFallbackAny || s.DefaultTargetLang != "zh-CN" ||
 		s.CacheBudgetBytes != store.DefaultModelBudgetBytes || s.ScreenshotHotkey != "" {

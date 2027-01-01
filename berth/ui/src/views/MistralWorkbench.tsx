@@ -172,12 +172,6 @@ export function MistralWorkbench({ viewProps, client }: MistralWorkbenchProps): 
         </div>
       ) : null}
 
-      {sidecarStatus?.credentials_pending ? (
-        <div className="ms-notice-warn" role="alert">
-          <span>{t("banner.credentialsPending", { reason: sidecarStatus.credentials_pending })}</span>
-        </div>
-      ) : null}
-
       {sidecarStatus?.reauth_required ? (
         <div className="ms-notice-warn" role="alert">
           <span>{t("banner.reauthRequired", { reason: sidecarStatus.reauth_reason || "reauth_required" })}</span>

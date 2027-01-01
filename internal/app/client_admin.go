@@ -51,19 +51,6 @@ type clientEventView struct {
 	Detail  string `json:"detail"`
 }
 
-func (a *App) registerClientAdminRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/clients", a.auth(a.adminClientHandler(a.clientAdminList)))
-	mux.HandleFunc("GET /api/v1/clients/{id}", a.auth(a.adminClientHandler(a.clientAdminGet)))
-	mux.HandleFunc("PATCH /api/v1/clients/{id}", a.auth(a.adminClientHandler(a.clientAdminPatch)))
-	mux.HandleFunc("DELETE /api/v1/clients/{id}", a.auth(a.adminClientHandler(a.clientAdminDelete)))
-	mux.HandleFunc("POST /api/v1/clients/revoke", a.auth(a.adminClientHandler(a.clientAdminRevoke)))
-	mux.HandleFunc("GET /api/v1/clients/events", a.auth(a.adminClientHandler(a.clientAdminEvents)))
-	mux.HandleFunc("GET /api/v1/clients/policy", a.auth(a.adminClientHandler(a.clientAdminGetPolicy)))
-	mux.HandleFunc("PUT /api/v1/clients/policy", a.auth(a.adminClientHandler(a.clientAdminPutPolicy)))
-	mux.HandleFunc("POST /api/v1/clients/prune", a.auth(a.adminClientHandler(a.clientAdminPrune)))
-	mux.HandleFunc("POST /api/v1/client/logout", a.auth(a.clientLogoutHandler))
-}
-
 func (a *App) adminClientHandler(fn func(http.ResponseWriter, *http.Request, *auth.Store)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !a.isAdminRequest(r) {

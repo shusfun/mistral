@@ -1,4 +1,5 @@
 import type { CapabilityClient, InvokeOptions } from "@berth/ui-sdk";
+import type { RuntimeAction, SidecarMethod } from "./contract.gen";
 import type {
   CacheStatsResponse,
   CatalogAsset,
@@ -53,7 +54,7 @@ export class MistralApiClient {
     this.client = client;
   }
 
-  private invoke<T>(method: string, params?: Record<string, unknown>, options?: InvokeOptions): Promise<T> {
+  private invoke<T>(method: SidecarMethod, params?: Record<string, unknown>, options?: InvokeOptions): Promise<T> {
     return this.client.invoke<T>(method, cleanParams(params), options);
   }
 
@@ -84,7 +85,7 @@ export class MistralApiClient {
     return this.invoke<TranslateResponse>("mistral.translate", params, options);
   }
 
-  runtimeControl(action: "start" | "stop" | "restart" | "fallback-cpu" | "rollback", id?: string): Promise<{ ok?: boolean }> {
+  runtimeControl(action: RuntimeAction, id?: string): Promise<{ ok?: boolean }> {
     return this.invoke("mistral.runtime.control", { action, id });
   }
 

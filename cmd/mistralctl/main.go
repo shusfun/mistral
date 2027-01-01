@@ -33,8 +33,8 @@ func errWithCode(code int, format string, args ...any) error {
 
 type deps struct {
 	resolveDataDir func(dir string) (string, error)
-	instanceAddr   func(dir string) (string, error)
-	adminToken     func(dir string, pluginMode bool) (string, error)
+	serviceAddr    func() string
+	adminToken     func(dir string) (string, error)
 	acquireLock    func(dir string) (*app.DataDirLock, error)
 	isTTY          func() bool
 	stdin          io.Reader
@@ -45,7 +45,7 @@ type deps struct {
 func defaultDeps() deps {
 	return deps{
 		resolveDataDir: app.CtlResolveDataDir,
-		instanceAddr:   app.CtlInstanceAddr,
+		serviceAddr:    app.CtlServiceAddr,
 		adminToken:     app.CtlAdminToken,
 		acquireLock:    app.AcquireDataDirLock,
 		isTTY: func() bool {
@@ -100,9 +100,9 @@ func run(args []string, d deps) int {
 }
 
 type globalOpts struct {
-	dataDir    string
-	pluginMode bool
-	rest       []string
+	dataDir string
+	addr    string
+	rest    []string
 }
 
 func parseGlobalArgs(args []string) (globalOpts, error) {
@@ -121,15 +121,14 @@ func parseGlobalArgs(args []string) (globalOpts, error) {
 			continue
 		}
 		switch {
-		case arg == "--plugin" || arg == "-plugin":
-			opts.pluginMode = true
-		case strings.HasPrefix(arg, "--plugin=") || strings.HasPrefix(arg, "-plugin="):
-			val := arg[strings.IndexByte(arg, '=')+1:]
-			b, err := parseBoolValue(val)
-			if err != nil {
-				return opts, errWithCode(exitUsage, "无效的 --plugin 参数值: %q", val)
+		case arg == "--addr" || arg == "-addr":
+			if i+1 >= len(args) {
+				return opts, errWithCode(exitUsage, "缺少 --addr 参数值")
 			}
-			opts.pluginMode = b
+			i++
+			opts.addr = args[i]
+		case strings.HasPrefix(arg, "--addr=") || strings.HasPrefix(arg, "-addr="):
+			opts.addr = arg[strings.IndexByte(arg, '=')+1:]
 		case arg == "--data-dir" || arg == "-data-dir":
 			if i+1 >= len(args) {
 				return opts, errWithCode(exitUsage, "缺少 --data-dir 参数值")
@@ -230,9 +229,9 @@ func dispatch(args []string, d deps, activeToken *string) error {
 	cmdArgs := opts.rest[1:]
 	switch cmd {
 	case "status":
-		return handleStatus(dataDir, opts.pluginMode, cmdArgs, d, activeToken)
+		return handleStatus(dataDir, opts.addr, cmdArgs, d, activeToken)
 	case "clients":
-		return handleClients(dataDir, opts.pluginMode, cmdArgs, d, activeToken)
+		return handleClients(dataDir, opts.addr, cmdArgs, d, activeToken)
 	case "-h", "--help", "help":
 		printUsage(d.stdout)
 		return nil
@@ -241,7 +240,7 @@ func dispatch(args []string, d deps, activeToken *string) error {
 	}
 }
 
-func handleStatus(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleStatus(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, map[string]bool{"json": true}, nil)
 	if err != nil {
 		return err
@@ -251,7 +250,7 @@ func handleStatus(dataDir string, pluginMode bool, args []string, d deps, active
 	}
 	asJSON := pf.bools["json"]
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -323,7 +322,7 @@ func writeJSONLineRedacted(w io.Writer, v any, token string) error {
 }
 
 func usageText() string {
-	return strings.TrimSpace(`用法: mistralctl [--data-dir <dir>] [--plugin] <command>
+	return strings.TrimSpace(`用法: mistralctl [--data-dir <dir>] [--addr <host:port>] <command>
 命令:
   clients list [--all] [--json]
   clients show <id> [--json]

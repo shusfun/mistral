@@ -11,56 +11,6 @@ import {
 import { api } from "../api";
 import { t, toUiLang, type ManagerLocale } from "../i18n";
 
-// M-43: Only persists language AFTER explicit user click (never silently auto-commits before selection!)
-export function LanguageModal({
-  open,
-  onSelected,
-}: {
-  open: boolean;
-  onSelected: (locale: ManagerLocale) => Promise<void>;
-}) {
-  const store = useFeedbackStore();
-  if (!open) return null;
-
-  const choose = (loc: ManagerLocale) =>
-    runTracked(
-      { key: `lang:${loc}`, scope: "lang-modal", lang: toUiLang(loc) },
-      async () => {
-        await onSelected(loc);
-      },
-    );
-
-  return (
-    <Dialog
-      open={open}
-      title="选择界面语言 / Choose Language"
-      labelledById="lang-modal-title"
-    >
-      <p class="muted">
-        请选择管理台显示语言（之后可随时在「设置」中切换）。
-        <br />
-        Choose your preferred interface language.
-      </p>
-      <FeedbackBanner scope="lang-modal" lang="zh-CN" inline />
-      <div class="actions">
-        <Button
-          variant="primary"
-          busy={store.isBusy("lang:zh-CN")}
-          onClick={() => void choose("zh-CN")}
-        >
-          简体中文
-        </Button>
-        <Button
-          busy={store.isBusy("lang:en-US")}
-          onClick={() => void choose("en-US")}
-        >
-          English
-        </Button>
-      </div>
-    </Dialog>
-  );
-}
-
 // M-04, M-20, M-27: Real <form> Enter submit, Esc closes cleanly to unauthorized view without 10s popup spam
 export function LoginModal({
   open,

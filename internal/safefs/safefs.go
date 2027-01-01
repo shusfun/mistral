@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -25,13 +24,9 @@ var (
 	ErrRegistryWriteBlocked       = errors.New("safefs: 测试模式下拒绝写入注册表")
 	ErrUnsafePath                 = errors.New("safefs: 测试模式下拒绝不安全路径")
 	ErrPluginModeAutostartBlocked = errors.New("safefs: 插件模式下禁止写入开机自启")
-	pluginMode                    atomic.Bool
 )
 
 func IsTestMode() bool { return testing.Testing() || buildTagSandbox }
-
-func SetPluginMode(v bool) { pluginMode.Store(v) }
-func IsPluginMode() bool   { return pluginMode.Load() }
 
 func IsGuardError(err error) bool {
 	return errors.Is(err, ErrTestSandboxMissing) ||
@@ -42,14 +37,6 @@ func IsGuardError(err error) bool {
 		errors.Is(err, ErrPluginModeAutostartBlocked)
 }
 
-func isWindowsRunKeyPath(subKey string) bool {
-	norm := strings.ToLower(strings.Trim(strings.ReplaceAll(subKey, "/", `\`), `\`))
-	return norm == `software\microsoft\windows\currentversion\run` ||
-		strings.HasPrefix(norm, `software\microsoft\windows\currentversion\run\`) ||
-		norm == `software\microsoft\windows\currentversion\runonce` ||
-		strings.HasPrefix(norm, `software\microsoft\windows\currentversion\runonce\`)
-}
-
 func isLaunchAgentsPath(p string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
 	return strings.Contains(norm, "/library/launchagents/") ||
@@ -57,7 +44,7 @@ func isLaunchAgentsPath(p string) bool {
 }
 
 func ValidateLaunchAgentsWrite(target string) error {
-	if IsPluginMode() && isLaunchAgentsPath(target) {
+	if isLaunchAgentsPath(target) {
 		return ErrPluginModeAutostartBlocked
 	}
 	return nil

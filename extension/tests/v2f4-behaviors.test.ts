@@ -23,65 +23,57 @@ function healthOk() {
   );
 }
 
-test("D1: showManagerDesktopOrWeb returns window when manager opens desktop window", async () => {
+test("D1: showManagerDesktopOrWeb returns plugin_managed_ui when paired and reachable", async () => {
   const fetchImpl = (async (url: string | URL | Request) => {
     if (String(url).endsWith("/healthz")) return healthOk();
-    return new Response(JSON.stringify({ ok: true, opened: "window" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    throw new Error(`unexpected request: ${url}`);
   }) as typeof fetch;
 
   const res = await showManagerDesktopOrWeb(
     "http://127.0.0.1:19888",
     "tok",
-    "channels",
-    fetchImpl,
-  );
-  assert.equal(res.ok, true);
-  assert.equal(res.opened, "window");
-  assert.equal(res.reachable, true);
-});
-
-test("D1: showManagerDesktopOrWeb returns browser when manager falls back to system browser", async () => {
-  const fetchImpl = (async (url: string | URL | Request) => {
-    if (String(url).endsWith("/healthz")) return healthOk();
-    return new Response(JSON.stringify({ ok: true, opened: "browser" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }) as typeof fetch;
-
-  const res = await showManagerDesktopOrWeb(
-    "http://127.0.0.1:19888",
-    "tok",
-    "cache",
-    fetchImpl,
-  );
-  assert.equal(res.ok, true);
-  assert.equal(res.opened, "browser");
-  assert.equal(res.reachable, true);
-});
-
-test("D1: showManagerDesktopOrWeb surfaces 503 manager_window_unavailable without silent success", async () => {
-  const fetchImpl = (async (url: string | URL | Request) => {
-    if (String(url).endsWith("/healthz")) return healthOk();
-    return new Response(
-      JSON.stringify({ error: { code: "manager_window_unavailable" } }),
-      { status: 503, headers: { "Content-Type": "application/json" } },
-    );
-  }) as typeof fetch;
-
-  const res = await showManagerDesktopOrWeb(
-    "http://127.0.0.1:19888",
-    "tok",
-    "channels",
+    "translate",
     fetchImpl,
   );
   assert.equal(res.ok, false);
   assert.equal(res.opened, "none");
   assert.equal(res.reachable, true);
-  assert.equal(res.errorCode, "manager_window_unavailable");
+  assert.equal(res.errorCode, "plugin_managed_ui");
+});
+
+test("D1: showManagerDesktopOrWeb opens fallback /manage when unpaired and reachable", async () => {
+  const fetchImpl = (async (url: string | URL | Request) => {
+    if (String(url).endsWith("/healthz")) return healthOk();
+    throw new Error(`unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  let openedUrl = "";
+  const prevChrome = (globalThis as any).chrome;
+  (globalThis as any).chrome = {
+    tabs: {
+      create: async (opts: { url: string }) => {
+        openedUrl = opts.url;
+      },
+    },
+  };
+  try {
+    const res = await showManagerDesktopOrWeb(
+      "http://127.0.0.1:19888",
+      "",
+      "translate",
+      fetchImpl,
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.opened, "browser");
+    assert.equal(res.reachable, true);
+    assert.equal(openedUrl, "http://127.0.0.1:19888/manage#translate");
+  } finally {
+    if (prevChrome === undefined) {
+      delete (globalThis as any).chrome;
+    } else {
+      (globalThis as any).chrome = prevChrome;
+    }
+  }
 });
 
 test("D1: showManagerDesktopOrWeb returns MANAGER_OFFLINE when unreachable", async () => {

@@ -13,10 +13,10 @@ test("WL-E2A: requiredFaultActions 中文规则覆盖", () => {
 
   assert.deepEqual(
     requiredFaultActions(
-      "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可到「设置 → 高级」换下载镜像，或在「运行日志」查看详情。",
+      "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可在「运行日志」查看详情。",
     ),
     {
-      required: ["open-logs", "open-settings-advanced"],
+      required: ["open-logs"],
       forbidden: ["retry"],
     },
   );
@@ -30,9 +30,9 @@ test("WL-E2A: requiredFaultActions 中文规则覆盖", () => {
   );
 
   assert.deepEqual(
-    requiredFaultActions("OCR 引擎异常退出：可重试、到「设置→高级」换下载镜像，或日志查看。"),
+    requiredFaultActions("OCR 引擎异常退出：可重试或日志查看。"),
     {
-      required: ["retry", "open-logs", "open-settings-advanced"],
+      required: ["retry", "open-logs"],
       forbidden: [],
     },
   );
@@ -63,10 +63,10 @@ test("WL-E2A: requiredFaultActions 英文同义词覆盖", () => {
 
   assert.deepEqual(
     requiredFaultActions(
-      "The official source has no runtime build for this machine, so retrying will not help. Check Logs or Settings → Advanced.",
+      "The official source has no runtime build for this machine, so retrying will not help. Check Logs.",
     ),
     {
-      required: ["open-logs", "open-settings-advanced"],
+      required: ["open-logs"],
       forbidden: ["retry"],
     },
   );
@@ -92,16 +92,10 @@ test("WL-E2A: requiredFaultActions 英文同义词覆盖", () => {
 
 test("WL-E2A: checkFaultActions 检测缺失与禁止按钮", () => {
   const nonRetryMsg =
-    "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可到「设置 → 高级」换下载镜像，或在「运行日志」查看详情。";
+    "官方下载源没有适合本机的 OCR 安装包，重试不会成功；可在「运行日志」查看详情。";
   assert.equal(checkFaultActions(nonRetryMsg, ["retry"]).length > 0, true);
-  assert.equal(
-    checkFaultActions(nonRetryMsg, ["open-settings-advanced"]).length > 0,
-    true,
-  );
-  assert.deepEqual(
-    checkFaultActions(nonRetryMsg, ["open-settings-advanced", "open-logs"]),
-    [],
-  );
+  assert.equal(checkFaultActions(nonRetryMsg, []).length > 0, true);
+  assert.deepEqual(checkFaultActions(nonRetryMsg, ["open-logs"]), []);
 
   const retryMsg = "后台任务未能完成，请重试。";
   assert.equal(checkFaultActions(retryMsg, []).length > 0, true);

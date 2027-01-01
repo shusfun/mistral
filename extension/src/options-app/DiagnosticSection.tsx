@@ -4,10 +4,8 @@ import {
   Button,
   DataList,
   FeedbackBanner,
-  IconTrash,
   MetricGrid,
   SettingGroup,
-  SettingRow,
   TextInput,
   confirmAction,
   formatBytes,
@@ -20,7 +18,7 @@ import {
 import type { TraceEvent } from "../types";
 import { resolvePageError } from "../inpage/errors-lite";
 import { runTracedUiOp, scopedRpc } from "./rpc";
-import type { LegacyBrowserCacheView, TracePage } from "./types";
+import type { TracePage } from "./types";
 
 const EVENT_LABELS_ZH: Record<string, string> = {
   "operation.start": "操作开始",
@@ -79,9 +77,6 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
   const [batchIdFilter, setBatchIdFilter] = useState("");
   const [offset, setOffset] = useState(0);
   const [pageData, setPageData] = useState<TracePage | null>(null);
-  const [legacyCache, setLegacyCache] = useState<LegacyBrowserCacheView | null>(
-    null,
-  );
 
   const loadPage = async (targetOffset: number) => {
     const data = await runTracedUiOp("trace-read", (t) =>
@@ -97,43 +92,11 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
     return data;
   };
 
-  const loadLegacyStatus = async () => {
-    const s = await runTracedUiOp("legacy-cache-status", (t) =>
-      scopedRpc(t).send<LegacyBrowserCacheView>("LEGACY_CACHE_STATUS"),
-    );
-    setLegacyCache(s);
-  };
-
   useEffect(() => {
     void runTracked({ key: "diag:load", scope: "diagnostic", lang }, async () => {
-      await Promise.all([loadPage(0), loadLegacyStatus()]);
+      await loadPage(0);
     });
   }, []);
-
-  const handleClearLegacyCache = async () => {
-    const ok = await confirmAction({
-      title: en ? "Clear Legacy Browser Cache" : "清理旧版浏览器遗留缓存",
-      message: en
-        ? "Remove legacy browser OPFS SQLite files and obsolete v3 local storage keys? Active cache in mistral manager is unaffected."
-        : "确定清理旧版留在浏览器内的 OPFS 数据库文件与废弃存储项吗？mistral 管理器中的现用缓存与词库不受影响。",
-      danger: true,
-      lang,
-    });
-    if (!ok) return;
-    await runTracked(
-      { key: "diag:legacy-clear", scope: "diagnostic", lang },
-      async () => {
-        await runTracedUiOp("legacy-cache-clear", (t) =>
-          scopedRpc(t).send("LEGACY_CACHE_CLEAR"),
-        );
-        await loadLegacyStatus();
-        toast(
-          en ? "Legacy browser cache cleared." : "已清理浏览器内的旧版遗留缓存。",
-          "success",
-        );
-      },
-    );
-  };
 
   const handleExport = () =>
     runTracked({ key: "diag:export", scope: "diagnostic", lang }, async () => {
@@ -202,52 +165,10 @@ export function DiagnosticSection({ lang }: { lang: UiLang }) {
   );
   const rangeStart = events.length > 0 ? offset + 1 : 0;
   const rangeEnd = offset + events.length;
-  const hasLegacy =
-    Boolean(legacyCache?.hasOpfsCache) ||
-    (legacyCache?.legacyStorageKeys?.length || 0) > 0;
 
   return (
     <section class="page panel">
       <FeedbackBanner scope="diagnostic" lang={lang} />
-
-      <SettingGroup
-        title={en ? "Legacy Browser Cache Cleanup" : "旧版浏览器缓存清理"}
-      >
-        <SettingRow
-          title={
-            hasLegacy
-              ? en
-                ? "Legacy browser cache detected"
-                : "检测到旧版浏览器本地缓存残留"
-              : en
-                ? "No legacy browser cache remaining"
-                : "无旧版浏览器缓存残留"
-          }
-          description={
-            hasLegacy
-              ? en
-                ? `OPFS: ${formatBytes(legacyCache?.opfsBytes || 0)} · Legacy keys: ${legacyCache?.legacyStorageKeys.length || 0}`
-                : `浏览器私有 OPFS 占用 ${formatBytes(legacyCache?.opfsBytes || 0)}，旧配置键 ${legacyCache?.legacyStorageKeys.length || 0} 项`
-              : en
-                ? "Persistent cache and dictionaries now live solely in the mistral manager."
-                : "现用缓存、词库与修订已统一存放在 mistral 管理器数据目录。"
-          }
-        >
-          {hasLegacy ? (
-            <Button
-              size="sm"
-              variant="danger"
-              icon={<IconTrash size={13} />}
-              busy={store.isBusy("diag:legacy-clear")}
-              onClick={() => void handleClearLegacyCache()}
-            >
-              {en ? "Clean Legacy Cache" : "清理旧版缓存"}
-            </Button>
-          ) : (
-            <Badge tone="success">{en ? "None" : "无残留"}</Badge>
-          )}
-        </SettingRow>
-      </SettingGroup>
 
       <SettingGroup
         title={en ? "Trace Diagnostics" : "操作链路诊断（不含原文与密钥）"}

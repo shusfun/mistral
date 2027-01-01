@@ -87,7 +87,6 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	budget := root.config.CacheBudgetBytes
 	dir := root.dataDir
-	pendingMig := root.pendingScopeMigrations
 	root.mu.Unlock()
 
 	st, err := store.Open(filepath.Join(dir, "translation.sqlite3"), ValidTranslatedSegment)
@@ -96,9 +95,6 @@ func (a *App) ensureTranslationStore() *store.Store {
 	}
 	if budget > 0 {
 		st.SetBudgetBytes(budget)
-	}
-	if len(pendingMig) > 0 {
-		_, _ = st.MigrateLegacyScopes(pendingMig)
 	}
 	// One-time data repair (H1): scan and delete cached cloud refusals / non-translations once per marker version.
 	customTerms := root.customProtectedTerms()
@@ -119,7 +115,6 @@ func (a *App) ensureTranslationStore() *store.Store {
 		return existing
 	}
 	root.store = st
-	root.pendingScopeMigrations = nil
 	root.mu.Unlock()
 	return st
 }

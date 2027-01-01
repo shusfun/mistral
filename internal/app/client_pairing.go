@@ -339,7 +339,6 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created := false
-	shouldNotify := false
 	if ticket == nil {
 		if pendingCount >= maxPendingPairings {
 			retry := retryAfterSeconds(earliestExpiry, now)
@@ -410,13 +409,8 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		root.pendingPairings[ticket.RequestID] = ticket
 		created = true
-		shouldNotify = true
-		rate.lastNotified[clientKey] = now
-	} else if last, ok := rate.lastNotified[clientKey]; !ok || now.Sub(last) >= pairPopupCooldown {
-		shouldNotify = true
 		rate.lastNotified[clientKey] = now
 	}
-	requestID := ticket.RequestID
 	resp := map[string]any{
 		"request_id": ticket.RequestID,
 		"code":       ticket.Code,
@@ -427,20 +421,6 @@ func (a *App) extensionPairRequest(w http.ResponseWriter, r *http.Request) {
 
 	if created {
 		root.notifyEventSubscribers()
-	}
-	if created || shouldNotify {
-		root.mu.Lock()
-		d := root.desktop
-		root.mu.Unlock()
-		if d != nil {
-			if _, ok := d.(interface{ PairingRequested(string) }); ok {
-				if created {
-					root.notifyPairingRequested(requestID)
-				}
-			} else if shouldNotify {
-				d.Show()
-			}
-		}
 	}
 	writeJSON(w, 200, resp)
 }

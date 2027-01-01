@@ -15,20 +15,7 @@ test("WL-C1: 已有 end 对齐操作列时，行尾菜单列表头只给读屏�
   assert.match(block, /ui-sr-only/);
 });
 
-test("WL-C2: 单一操作的区块菜单改成带名字的直达按钮", () => {
-  const api = read("pages/connection/LocalApiTab.tsx");
-  assert.doesNotMatch(api, /<Menu\b/, "本机 API 区块只有「轮换 Token」一项，不应再藏进「…」");
-  assert.match(api, /轮换 Token/);
-  const cache = read("pages/CachePage.tsx");
-  assert.doesNotMatch(cache, /<Menu\b/, "缓存页头只有「清空全部缓存」一项，不应再藏进「…」");
-  assert.match(cache, /清空全部缓存/);
-});
-
-test("WL-C2: 多操作的区块菜单触发器有可视文字", () => {
+test("WL-C2: Menu 支持可视文字触发器", () => {
   const menu = read("ui/overlays.tsx");
   assert.match(menu, /text\?: string/, "Menu 应支持可视文字触发器");
-  const clients = read("pages/connection/ClientsTab.tsx");
-  const start = clients.indexOf("<Menu");
-  const block = clients.slice(start, clients.indexOf("/>", start));
-  assert.match(block, /text=\{/);
 });

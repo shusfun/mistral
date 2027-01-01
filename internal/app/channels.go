@@ -341,7 +341,7 @@ func channelCacheScope(ch Channel) string {
 	return "cloud:" + ch.ID + ":" + model + ":" + TranslationPolicyID(model)
 }
 
-func deriveLegacyRoutingLabel(cfg Config) string {
+func deriveRoutingLabel(cfg Config) string {
 	hasLocal := false
 	hasCloud := false
 	byID := make(map[string]Channel, len(cfg.Channels))

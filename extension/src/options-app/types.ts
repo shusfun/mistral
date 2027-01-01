@@ -35,12 +35,6 @@ export interface ManagerConnectionStatus {
   cloudConfigured?: boolean;
 }
 
-export interface LegacyBrowserCacheView {
-  hasOpfsCache: boolean;
-  opfsBytes: number;
-  legacyStorageKeys: string[];
-}
-
 export interface TracePage {
   events: TraceEvent[];
   hasMore?: boolean;

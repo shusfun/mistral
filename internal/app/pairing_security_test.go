@@ -1,13 +1,9 @@
 package app
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -109,25 +105,6 @@ func TestPairingCapRateLimitPopupCooldownAndPresence(t *testing.T) {
 		t.Fatalf("unpaired client must not be recorded in clientPresence, got %d entries", presenceCount)
 	}
 
-	// Same client repeated request must NOT pop up desktop window every time.
-	var lastShows int
-	d := &recordingDesktop{}
-	a.AttachDesktop(d)
-	for i := 0; i < 3; i++ {
-		resp := doReq(h, "POST", "http://127.0.0.1:19820/api/v1/extension/pair/request",
-			`{"client_type":"t3_powertools","client_id":"t3-popup-0001","version":"1.0.0"}`,
-			map[string]string{"Content-Type": "application/json"})
-		if resp.Code != 200 {
-			t.Fatalf("repeat request %d failed: %d %s", i, resp.Code, resp.Body.String())
-		}
-		if i == 0 {
-			lastShows = d.shows
-		}
-	}
-	if d.shows != lastShows || lastShows != 1 {
-		t.Fatalf("repeated pairing request popped up desktop %d times (want 1)", d.shows)
-	}
-
 	// Pending pairings capped at 8 (and global rate limit <= 30/min triggers 429).
 	got429 := false
 	for i := 0; i < 40; i++ {
@@ -158,18 +135,6 @@ func TestPairingCapRateLimitPopupCooldownAndPresence(t *testing.T) {
 		t.Fatalf("pending pairings exceeded cap %d: %d", maxPendingPairings, pendingCount)
 	}
 }
-
-type recordingDesktop struct {
-	shows     int
-	lastRoute string
-}
-
-func (d *recordingDesktop) Ready() bool                                         { return true }
-func (d *recordingDesktop) Show()                                               { d.shows++ }
-func (d *recordingDesktop) ShowRoute(route string)                              { d.shows++; d.lastRoute = route }
-func (d *recordingDesktop) RefreshMenus()                                       {}
-func (d *recordingDesktop) CheckUpdate(context.Context) (any, error)            { return nil, nil }
-func (d *recordingDesktop) InstallUpdate(context.Context, string, string) error { return nil }
 
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
@@ -259,28 +224,4 @@ func TestClientTokenCannotSeePendingPairingsInStatus(t *testing.T) {
 	if !strings.Contains(stAdmin.Body.String(), tkB.Code) {
 		t.Fatalf("admin status must still include pending_pairings: %s", stAdmin.Body.String())
 	}
-}
-
-func TestLegacyStorageIsolatedInNonStandardDataDir(t *testing.T) {
-	// Ensure a fake legacy dir would not be exposed if present? Even without touching host UserConfigDir,
-	// if legacy dir exists on this host, isolated temp dir must return exists=false, path="" and reject cleanup with 403.
-	a, err := New("127.0.0.1:0", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-
-	// Create a fake legacy status check against an isolated dir.
-	if legacyPath, exists := legacyManagerDirPath(a.dataDir); exists || legacyPath != "" {
-		t.Fatalf("isolated data dir must not probe legacy dir, got path=%q exists=%v", legacyPath, exists)
-	}
-
-	// Cleanup endpoint must reject isolated data dir with 403.
-	w := doAdminJSON(t, a, "POST", "/api/v1/storage/legacy/cleanup", map[string]any{"confirm": true})
-	if w.Code != 403 {
-		t.Fatalf("legacy cleanup in isolated data dir must return 403, got %d %s", w.Code, w.Body.String())
-	}
-	_ = bytes.NewReader
-	_ = os.MkdirAll
-	_ = filepath.Join
 }

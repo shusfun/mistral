@@ -70,17 +70,6 @@ type IssueRequest struct {
 	ApprovedParent      string
 }
 
-// LegacyGrant represents an old grant imported from secrets.json.
-type LegacyGrant struct {
-	ID         string
-	ClientType string
-	ClientID   string
-	Token      string
-	Label      string
-	Version    string
-	CreatedAt  time.Time
-}
-
 // Event represents an audit record in client_grant_events.
 type Event struct {
 	At      time.Time

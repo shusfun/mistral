@@ -1,36 +1,23 @@
 package app
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestCtlInstanceAddr(t *testing.T) {
-	t.Run("missing instance.json wraps os.ErrNotExist", func(t *testing.T) {
-		dir := t.TempDir()
-		addr, err := CtlInstanceAddr(dir)
-		if addr != "" {
-			t.Fatalf("addr = %q, want empty", addr)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("err = %v, want errors.Is(_, os.ErrNotExist)", err)
+func TestCtlServiceAddr(t *testing.T) {
+	t.Run("defaults to DefaultListenAddr", func(t *testing.T) {
+		t.Setenv("BERTH_SVC_INFER_URL", "")
+		if got := CtlServiceAddr(); got != DefaultListenAddr {
+			t.Fatalf("CtlServiceAddr() = %q, want %q", got, DefaultListenAddr)
 		}
 	})
 
-	t.Run("existing instance.json returns recorded addr", func(t *testing.T) {
-		dir := t.TempDir()
-		const wantAddr = "127.0.0.1:19820"
-		if err := writeInstanceRecord(dir, wantAddr, "inst-test"); err != nil {
-			t.Fatalf("writeInstanceRecord: %v", err)
-		}
-		got, err := CtlInstanceAddr(dir)
-		if err != nil {
-			t.Fatalf("CtlInstanceAddr: %v", err)
-		}
-		if got != wantAddr {
-			t.Fatalf("addr = %q, want %q", got, wantAddr)
+	t.Run("reads host:port from BERTH_SVC_INFER_URL", func(t *testing.T) {
+		t.Setenv("BERTH_SVC_INFER_URL", "http://127.0.0.1:24567")
+		if got := CtlServiceAddr(); got != "127.0.0.1:24567" {
+			t.Fatalf("CtlServiceAddr() = %q, want 127.0.0.1:24567", got)
 		}
 	})
 }
@@ -40,8 +27,8 @@ func TestCtlResolveDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CtlResolveDataDir(\"\"): %v", err)
 	}
-	if filepath.Base(got) != "mistral" {
-		t.Fatalf("CtlResolveDataDir(\"\") = %q, want path ending with mistral", got)
+	if !strings.HasSuffix(filepath.ToSlash(got), "/Berth/plugin-work/mistral/data") {
+		t.Fatalf("CtlResolveDataDir(\"\") = %q, want path ending with /Berth/plugin-work/mistral/data", got)
 	}
 
 	custom := t.TempDir()

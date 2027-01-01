@@ -159,7 +159,11 @@ func (a *App) ImportModel(source, trace string) (Operation, error) {
 			if closeErr != nil {
 				return closeErr
 			}
-			a.UpdateProgress(id, int64(i+1), int64(len(files)), "importing")
+			a.changeOp(id, func(o *Operation) {
+				o.Progress = int64(i + 1)
+				o.Total = int64(len(files))
+				o.Step = "importing"
+			})
 		}
 		if e = verifyModelFiles(stage, manifest); e != nil {
 			return e

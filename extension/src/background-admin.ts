@@ -1,8 +1,6 @@
 import { normalizeSiteRules, rebuildContextMenus, registerSite } from "./background-menus";
 import {
   checkApiCompatibility,
-  clearLegacyBrowserCache,
-  inspectLegacyBrowserCache,
   pollManagerPairing,
   probeManagerHealth,
   requestManagerPairing,
@@ -274,10 +272,6 @@ export async function handleAdminMessage(
       await registerSite(m.origin, "default");
       return { sites, siteRules: rules };
     }
-    case "LEGACY_CACHE_STATUS":
-      return await inspectLegacyBrowserCache();
-    case "LEGACY_CACHE_CLEAR":
-      return await clearLegacyBrowserCache();
     case "TRACE_CLEAR":
       await deps.clearTraces();
       return { cleared: true };

@@ -50,9 +50,6 @@ func (a *App) resolveOCRAsset(ctx context.Context) (catalog.Asset, error) {
 	}
 	repo := SupplementRepository
 	if repo == "" {
-		repo = UpdateRepository
-	}
-	if repo == "" {
 		return catalog.Asset{}, errors.New("supplement_repository_required")
 	}
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, ocrReleaseTag)

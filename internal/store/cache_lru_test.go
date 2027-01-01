@@ -173,18 +173,6 @@ func TestOrderedScopesFallbackAnyAndClearCache(t *testing.T) {
 		t.Fatalf("expected cache_fallback hit when FallbackAny=true, got %+v", hitFb)
 	}
 
-	// MigrateLegacyScopes moves scOld -> sc2.
-	moved, err := st.MigrateLegacyScopes([]LegacyScopeMapping{{OldScope: scOld, NewScope: sc2}})
-	if err != nil || moved != 1 {
-		t.Fatalf("expected 1 migrated row, got moved=%d err=%v", moved, err)
-	}
-	hitMigrated, _ := st.LookupBatch(context.Background(), []LookupItem{
-		{Source: "Legacy only sentence", SourceLang: "en", TargetLang: "zh-CN", Domain: "*"},
-	}, LookupOptions{Scopes: []string{sc2}, FallbackAny: false})
-	if hitMigrated.Hits != 1 || hitMigrated.Sources[0] != "cloud-cache" {
-		t.Fatalf("expected migrated entry in sc2, got %+v", hitMigrated)
-	}
-
 	// ClearCache validation: 0 or >1 flags rejected.
 	if _, _, err := st.ClearCache(ClearCacheOpts{}); err == nil {
 		t.Fatal("expected error when no clear target set")

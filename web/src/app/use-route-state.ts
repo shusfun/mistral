@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { feedbackStore } from "@shared/design-system";
 import { parseHashRoute } from "../long-task";
-import { redirectLegacyHash } from "../routes";
 import type { RouteId } from "../types";
 import { GLOBAL_BANNER_SCOPES, ROUTE_BANNER_SCOPES } from "./banner-scopes";
 
 export function readInitialRouteState() {
-  const redirected = redirectLegacyHash(window.location.hash);
-  if (redirected) {
-    window.history.replaceState(null, "", redirected);
-    return parseHashRoute(redirected);
-  }
   return parseHashRoute(window.location.hash);
 }
 
@@ -42,12 +36,6 @@ export function useRouteState() {
 
   useEffect(() => {
     const onHash = () => {
-      const redirected = redirectLegacyHash(window.location.hash);
-      if (redirected) {
-        window.history.replaceState(null, "", redirected);
-        setRouteState(parseHashRoute(redirected));
-        return;
-      }
       setRouteState(parseHashRoute(window.location.hash));
     };
     window.addEventListener("hashchange", onHash);
@@ -56,29 +44,16 @@ export function useRouteState() {
     };
   }, []);
 
-  const navigateHash = (hash: string) => {
-    const target = redirectLegacyHash(hash) ?? hash;
-    window.location.hash = target;
-    setRouteState(parseHashRoute(target));
-  };
-
-  const replaceHash = (hash: string) => {
-    const target = redirectLegacyHash(hash) ?? hash;
-    window.history.replaceState(null, "", target);
-    setRouteState(parseHashRoute(target));
-  };
-
   const navigateRoute = (route: RouteId, subPath?: string) => {
-    navigateHash(subPath ? `#${route}/${encodeURIComponent(subPath)}` : `#${route}`);
+    const hash = subPath ? `#${route}/${encodeURIComponent(subPath)}` : `#${route}`;
+    window.location.hash = hash;
+    setRouteState(parseHashRoute(hash));
   };
 
   return {
     routeState,
-    setRouteState,
     visitedRoutes,
     navRef,
-    navigateHash,
-    replaceHash,
     navigateRoute,
   };
 }

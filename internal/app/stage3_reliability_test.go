@@ -168,7 +168,7 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 	}
 	defer a.Close()
 
-	// M-S20: on Windows, token is DPAPI-encrypted on disk, never stored in plaintext
+	// Manager token lives in secrets.json and must never be written into state.json.
 	rawState, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -207,38 +207,6 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 		t.Fatalf("expected lock re-acquisition after release, got %v", err)
 	}
 	l2.Release()
-
-	// M-S12: ConnectExisting never leaks Bearer token to an imposter server
-	leakedAuth := ""
-	imposter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if auth := r.Header.Get("Authorization"); auth != "" {
-			leakedAuth = auth
-		}
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`{"ok":true,"service":"other-app"}`))
-	}))
-	defer imposter.Close()
-	imposterAddr := strings.TrimPrefix(imposter.URL, "http://")
-	if err := ConnectExisting(imposterAddr, dir, false, false); err == nil {
-		t.Fatal("ConnectExisting accepted imposter service")
-	}
-	if leakedAuth != "" {
-		t.Fatalf("ConnectExisting leaked token to imposter: %s", leakedAuth)
-	}
-
-	// M-S02: Single-use exchange code sets cookie once and rejects replay
-	code := a.issueExchangeCode()
-	exReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/session/exchange", strings.NewReader(`{"code":"`+code+`"}`))
-	exW := httptest.NewRecorder()
-	a.Handler().ServeHTTP(exW, exReq)
-	if exW.Code != 200 || !strings.Contains(exW.Header().Get("Set-Cookie"), "mistral_session=") {
-		t.Fatalf("exchange failed: %d %s", exW.Code, exW.Body.String())
-	}
-	replayW := httptest.NewRecorder()
-	a.Handler().ServeHTTP(replayW, httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/session/exchange", strings.NewReader(`{"code":"`+code+`"}`)))
-	if replayW.Code != 401 {
-		t.Fatalf("replayed exchange code accepted: %d", replayW.Code)
-	}
 
 	// M-S13: Cookie-authenticated POST without Origin / Sec-Fetch-Site / X-Mistral-UI is rejected
 	csrfReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
@@ -281,17 +249,10 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 		t.Fatalf("unauthenticated /healthz exposed pid: %v", hMap)
 	}
 
-	// M-S24 & M-S25: Windows reserved names rejected & DesktopHandler rejects network-tagged requests
+	// M-S24: Windows reserved names rejected
 	for _, unsafePath := range []string{"CON", "NUL.gguf", "sub/COM1.json", "LPT1/weights.safetensors"} {
 		if catalog.SafeModelPath(unsafePath) {
 			t.Fatalf("SafeModelPath accepted Windows reserved device path: %s", unsafePath)
 		}
-	}
-	netReq := httptest.NewRequest("GET", "http://127.0.0.1:19820/api/v1/token", nil)
-	netReq = netReq.WithContext(markNetworkConnContext(netReq.Context()))
-	netW := httptest.NewRecorder()
-	a.DesktopHandler().ServeHTTP(netW, netReq)
-	if netW.Code != 403 {
-		t.Fatalf("DesktopHandler accepted network request: %d", netW.Code)
 	}
 }

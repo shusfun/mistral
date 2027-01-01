@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -118,58 +116,6 @@ func (a *App) subscribeSSERaw(isAdmin, inProcess bool, grantID string) (*sseSubs
 		h.wake()
 	}
 	return sub, unsub
-}
-
-// SubscribeDesktopEvents attaches an in-process admin subscriber to sseHub and
-// delivers pure JSON payloads for "status" and "live" events via onEvent.
-// Callers must NOT invoke the returned cancel function synchronously from inside onEvent.
-func (a *App) SubscribeDesktopEvents(onEvent func(event string, payload []byte)) func() {
-	if onEvent == nil {
-		return func() {}
-	}
-	root := a.root()
-	sub, baseUnsub := a.subscribeSSERaw(true, true, "")
-	var cancelled atomic.Bool
-	var once sync.Once
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		deliver := func() bool {
-			statusData, liveData, _, closed := sub.drain()
-			if closed || cancelled.Load() {
-				return false
-			}
-			if statusData != nil {
-				onEvent("status", statusData)
-			}
-			if liveData != nil && !cancelled.Load() {
-				onEvent("live", liveData)
-			}
-			return !cancelled.Load()
-		}
-		if !deliver() {
-			return
-		}
-		for {
-			select {
-			case <-root.closed:
-				return
-			case <-sub.notify:
-				if !deliver() {
-					return
-				}
-			}
-		}
-	}()
-
-	return func() {
-		once.Do(func() {
-			cancelled.Store(true)
-			baseUnsub()
-		})
-		<-done
-	}
 }
 
 func stopAndDrainTimer(t *time.Timer) {

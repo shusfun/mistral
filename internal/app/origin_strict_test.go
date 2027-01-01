@@ -85,39 +85,6 @@ func TestStrictOriginAndHostAndCORS(t *testing.T) {
 	}
 }
 
-func TestManagerShowRouteValidation(t *testing.T) {
-	a, err := New("127.0.0.1:0", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	d := &fakeDesktopShowRoute{}
-	a.AttachDesktop(d)
-
-	// Valid route works and calls ShowRoute.
-	w := doAdminJSON(t, a, "POST", "/api/v1/manager/show", map[string]any{"route": "channels"})
-	if w.Code != 200 {
-		t.Fatalf("show channels failed: %d %s", w.Code, w.Body.String())
-	}
-	if d.lastRoute != "channels" {
-		t.Fatalf("expected ShowRoute(channels), got %q", d.lastRoute)
-	}
-
-	// Invalid route rejected with 400.
-	w = doAdminJSON(t, a, "POST", "/api/v1/manager/show", map[string]any{"route": "nonexistent"})
-	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_route") {
-		t.Fatalf("invalid route want 400 invalid_route, got %d %s", w.Code, w.Body.String())
-	}
-
-	// Empty body still succeeds for backwards compatibility.
-	w = doReq(a.Handler(), "POST", "http://127.0.0.1:19820/api/v1/manager/show", "", map[string]string{
-		"Authorization": "Bearer " + a.token(),
-	})
-	if w.Code != 200 {
-		t.Fatalf("empty body show failed: %d %s", w.Code, w.Body.String())
-	}
-}
-
 func TestRouteProxyChatCompletionsMethodOnlyPost(t *testing.T) {
 	a, err := New("127.0.0.1:0", t.TempDir())
 	if err != nil {
@@ -129,24 +96,5 @@ func TestRouteProxyChatCompletionsMethodOnlyPost(t *testing.T) {
 	})
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /v1/chat/completions want 405, got %d %s", w.Code, w.Body.String())
-	}
-}
-
-func TestHealthUpdateTransactionConstantTime(t *testing.T) {
-	old := UpdateTransaction
-	UpdateTransaction = "secret-tx-value-1234"
-	defer func() { UpdateTransaction = old }()
-
-	a, err := New("127.0.0.1:0", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-
-	w := doReq(a.Handler(), "GET", "http://127.0.0.1:19820/healthz", "", map[string]string{
-		"X-Mistral-Update-Transaction": "secret-tx-value-1234",
-	})
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "update_transaction") {
-		t.Fatalf("matching tx header failed: %d %s", w.Code, w.Body.String())
 	}
 }

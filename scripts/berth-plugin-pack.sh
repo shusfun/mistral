@@ -31,6 +31,9 @@ test -f "$MANIFEST_PATH"
 test -f "$UPDATE_PUBLIC_KEY_FILE"
 test -f "$NATIVE_UI_DIR/package.json"
 
+echo "[0/6] 校验核心接口与 sidecar 契约无漂移..."
+go run "$REPO_ROOT/scripts/gen_sidecar_contract.go" --check
+
 read_manifest_field() {
   field="$1"
   if command -v node >/dev/null 2>&1; then
@@ -136,20 +139,14 @@ GUI_LDFLAG=""
 if [ "$GOOS_TARGET" = "windows" ]; then
   EXT=".exe"
   GUI_LDFLAG="-H windowsgui"
-  CGO_MISTRAL=0
-elif [ "$GOOS_TARGET" = "darwin" ]; then
-  CGO_MISTRAL=1
-else
-  CGO_MISTRAL=0
 fi
 
 APP_PKG="github.com/shusfun/mistral/internal/app"
-# Note: UpdateRepository intentionally remains empty in plugin mode (updates managed by Berth).
 MISTRAL_LDFLAGS="-s -w ${GUI_LDFLAG} -X ${APP_PKG}.Version=${VERSION} -X ${APP_PKG}.SupplementRepository=${SUPPLEMENT_REPOSITORY} -X ${APP_PKG}.UpdatePublicKey=${UPDATE_PUBLIC_KEY}"
 
-echo "Building mistral ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=$CGO_MISTRAL, version=$VERSION, supplement=$SUPPLEMENT_REPOSITORY)"
-CGO_ENABLED="$CGO_MISTRAL" GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" \
-  go build -tags production -trimpath -ldflags="$MISTRAL_LDFLAGS" -o "$STAGE_DIR/bin/mistral$EXT" ./cmd/mistral
+echo "Building mistral ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=0, version=$VERSION, supplement=$SUPPLEMENT_REPOSITORY)"
+CGO_ENABLED=0 GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" \
+  go build -trimpath -ldflags="$MISTRAL_LDFLAGS" -o "$STAGE_DIR/bin/mistral$EXT" ./cmd/mistral
 
 echo "Building mistral-berth-sidecar ($GOOS_TARGET/$GOARCH_TARGET, CGO_ENABLED=0)"
 CGO_ENABLED=0 GOOS="$GOOS_TARGET" GOARCH="$GOARCH_TARGET" \

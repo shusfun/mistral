@@ -30,10 +30,7 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 		}
 	}
 
-	protTok, err := protectSecretForMode(randomToken(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	protTok := randomToken()
 	state := persistedState{
 		Config: Config{
 			Theme:             "system",
@@ -43,7 +40,7 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 			Engine:            relEngine,
 			EngineVersion:     "v1",
 			AutoStart:         true,
-			IdleMinutes:       pluginDefaultIdleMinutes,
+			IdleMinutes:       defaultIdleMinutes,
 			RouteOrder:        []string{"local"},
 			DefaultTargetLang: "zh-CN",
 			CacheBudgetBytes:  store.DefaultModelBudgetBytes,
@@ -63,7 +60,7 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsRaw, err := json.MarshalIndent(persistedSecrets{
-		Schema: secretsSchemaVersionPlugin,
+		Schema: secretsSchemaVersion,
 		Token:  protTok,
 	}, "", "  ")
 	if err != nil {
@@ -84,9 +81,9 @@ func TestReproPluginModeWakeCloseZeroStateWrites(t *testing.T) {
 	before := snapshotDirFiles(t, dir)
 
 	for round := 1; round <= 3; round++ {
-		a, err := NewPlugin("127.0.0.1:0", dir)
+		a, err := New("127.0.0.1:0", dir)
 		if err != nil {
-			t.Fatalf("round %d NewPlugin failed: %v", round, err)
+			t.Fatalf("round %d New failed: %v", round, err)
 		}
 		a.Close()
 	}
@@ -121,18 +118,13 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	protTok, err := protectSecretForMode(randomToken(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Missing defaults (Theme, RouteOrder, DefaultTargetLang,
-	// CacheBudgetBytes, ModelVersion), legacy token in state.json, and absolute path inside dataDir.
+	// CacheBudgetBytes, ModelVersion) and absolute path inside dataDir.
 	state := map[string]any{
 		"config": map[string]any{
-			"token":        protTok,
 			"backend":      "cpu",
 			"model":        "legacy.gguf",
-			"idle_minutes": pluginDefaultIdleMinutes,
+			"idle_minutes": defaultIdleMinutes,
 		},
 		"installed": []Installed{
 			{Asset: catalog.Asset{Kind: "model", ID: "legacy.gguf", Version: "v1", Format: "gguf"}, Path: absModel},
@@ -151,9 +143,9 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a1, err := NewPlugin("127.0.0.1:0", dir)
+	a1, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("first NewPlugin failed: %v", err)
+		t.Fatalf("first New failed: %v", err)
 	}
 	a1.Close()
 
@@ -195,9 +187,9 @@ func TestLegacyStateWritesOnceThenSkips(t *testing.T) {
 	}
 	beforeSecond := snapshotDirFiles(t, dir)
 
-	a2, err := NewPlugin("127.0.0.1:0", dir)
+	a2, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("second NewPlugin failed: %v", err)
+		t.Fatalf("second New failed: %v", err)
 	}
 	a2.Close()
 

@@ -138,8 +138,7 @@ func RequiredScope(method, path string) (string, bool) {
 		"GET /api/v1/status",
 		"GET /api/v1/capabilities",
 		"POST /api/v1/capabilities",
-		"POST /api/v1/extension/heartbeat",
-		"POST /api/v1/manager/show":
+		"POST /api/v1/extension/heartbeat":
 		return ScopeStatus, true
 	case "POST /api/v1/translate",
 		"POST /api/v1/translate/lookup",

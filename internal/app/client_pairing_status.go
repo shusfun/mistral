@@ -93,36 +93,6 @@ func (a *App) authenticateClientBearer(r *http.Request, bearer string) (auth.Gra
 	return g, nil
 }
 
-func (a *App) importLegacyClientGrants(legacy []legacyClientGrant) error {
-	if len(legacy) == 0 {
-		return nil
-	}
-	st := a.clientAuth()
-	if st == nil {
-		return auth.ErrInvalidToken
-	}
-	items := make([]auth.LegacyGrant, 0, len(legacy))
-	for _, g := range legacy {
-		if g.Token == "" || isProtectedSecretRef(g.Token) {
-			continue
-		}
-		items = append(items, auth.LegacyGrant{
-			ID:         g.ID,
-			ClientType: g.ClientType,
-			ClientID:   g.ClientID,
-			Token:      g.Token,
-			Label:      g.Label,
-			Version:    g.Version,
-			CreatedAt:  g.CreatedAt,
-		})
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	_, err := st.ImportLegacy(items)
-	return err
-}
-
 func (a *App) recordClientSeen(grantID, version string) {
 	if grantID == "" {
 		return
@@ -328,16 +298,8 @@ func (a *App) extensionStatusSnapshotFor(includePending bool) map[string]any {
 		})
 	}
 	dir := root.extensionInstallDir
-	pluginMode := root.pluginMode
 	bundleVer := root.extensionBundleVer
 	root.mu.Unlock()
-	if dir == "" {
-		if pluginMode {
-			dir = ""
-		} else {
-			dir = resolveExtensionInstallDir(root.dataDir)
-		}
-	}
 	if bundleVer == "" {
 		bundleVer = strings.TrimPrefix(Version, "v")
 	}
@@ -479,7 +441,7 @@ func (a *App) extensionHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"api_version":            clientAPIVersion,
 		"min_client_api_version": minClientAPIVersion,
 		"extension_version":      root.ExtensionBundleVersion(),
-		"routing":                deriveLegacyRoutingLabel(cfg),
+		"routing":                deriveRoutingLabel(cfg),
 		"default_target_lang":    targetLang,
 		"cloud_configured":       hasAnyEnabledCloudChannel(cfg),
 		"routes":                 root.routeSummaryList(),

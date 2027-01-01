@@ -23,14 +23,19 @@ import (
 )
 
 var Version = "v0.2.14"
-var UpdateRepository = ""
 var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"
 var UpdatePublicKey = ""
 
-const pluginDefaultIdleMinutes = 10
+const defaultIdleMinutes = 10
 
 var ErrUserCancelled = errors.New("user_cancelled")
+
+type networkConnContextKey struct{}
+
+func markNetworkConnContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, networkConnContextKey{}, true)
+}
 
 type FailureRecord struct {
 	Code     string    `json:"code"`
@@ -61,8 +66,6 @@ type Config struct {
 	EngineVersion         string                `json:"engine_version"`
 	AllowedExtensions     []string              `json:"allowed_extensions,omitempty"`
 	MaxRunningDeployments int                   `json:"max_running_deployments,omitempty"`
-	HighestSeenVersion    string                `json:"highest_seen_version,omitempty"`
-	UpdateReleaseEpoch    int                   `json:"update_release_epoch,omitempty"`
 	Channels              []Channel             `json:"channels,omitempty"`
 	RouteOrder            []string              `json:"route_order,omitempty"`
 	ColdStartFastlane     bool                  `json:"cold_start_fastlane"`
@@ -72,7 +75,6 @@ type Config struct {
 	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
 	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
 	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
-	LaunchAtLogin         bool                  `json:"launch_at_login,omitempty"`
 	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
 }
 
@@ -126,102 +128,85 @@ type Installed struct {
 }
 
 type persistedState struct {
-	Config             Config      `json:"config"`
-	Installed          []Installed `json:"installed"`
-	Operations         []Operation `json:"operations"`
-	LastCheckedAt      string      `json:"last_checked_at,omitempty"`
-	LastCheckedVersion string      `json:"last_checked_version,omitempty"`
+	Config     Config      `json:"config"`
+	Installed  []Installed `json:"installed"`
+	Operations []Operation `json:"operations"`
 }
 
 type App struct {
-	parent                   *App
-	deploymentID             string
-	deployments              map[string]*App
-	desktop                  Desktop
-	mu                       sync.Mutex
-	persist                  sync.Mutex
-	lifecycle                sync.Mutex
-	taskStart                sync.Mutex
-	resourceQueue            chan struct{}
+	parent                  *App
+	deploymentID            string
+	deployments             map[string]*App
+	mu                      sync.Mutex
+	persist                 sync.Mutex
+	lifecycle               sync.Mutex
+	taskStart               sync.Mutex
+	resourceQueue           chan struct{}
 	addr, dataDir, statePath string
-	secretsPath              string
-	config                   Config
-	state                    State
-	installed                []Installed
-	operations               []Operation
-	cancels                  map[string]context.CancelFunc
-	engine                   *engineProcess
-	backendDecision          *BackendDecision
-	unsupportedEngineMemory  engineMemoryProfile
-	tokenizerAttempted       map[string]bool
-	runtimeLog               *ringLogBuffer
-	lastUse                  time.Time
-	closed                   chan struct{}
-	closeOnce                sync.Once
-	instanceID               string
-	client                   *http.Client
-	catalog                  catalog.Client
-	dataLock                 *DataDirLock
-	exchangeCodes            map[string]exchangeTicket
-	lastBrowserOpen          time.Time
-	recoveredFromBackup      bool
-	freshState               bool
-	updating                 bool
-	pluginMode               bool
-	reauthRequired           bool
-	reauthReason             string
-	credentialsPending       string
-	secretsReadOnly          bool
-	hasPendingSecrets        bool
-	pendingSecrets           persistedSecrets
-	pendingSecretsMask       secretFieldPresence
-	credMigrateWG            sync.WaitGroup
-	lastStateHash            [32]byte
-	hasStateHash             bool
-	lastSecretsHash          [32]byte
-	hasSecretsHash           bool
-	lastCheckedAt            string
-	lastCheckedVersion       string
-	activeSSE                atomic.Int64
-	evictedDeployments       []string
-	store                    *store.Store
-	stats                    *translationStats
-	glossaryMu               sync.Mutex
-	glossaryByLang           map[string]*glossaryLangIndex
-	curateMu                 sync.Mutex
-	curateRunning            bool
-	curateWakeCh             chan struct{}
-	curateLastSkip           string
-	curateLastSkipAt         time.Time
-	ocr                      *OCRSupervisor
-	warmupPending            bool
-	localSem                 *prioritySemaphore
-	channelLimiters          map[string]*cloudChannelLimiter
-	breakers                 *breakerRegistry
-	streamMu                 sync.Mutex
-	streamQueues             map[string]*streamPlaces
-	tabMu                    sync.Mutex
-	tabSessions              map[int]*tabSessionEntry
-	pairingMu                sync.Mutex
-	pairRate                 *pairRateState
-	pendingPairings          map[string]*PairingTicket
-	clientPresence           map[string]*clientPresenceEntry
-	authStore                *auth.Store
-	pendingScopeMigrations   []store.LegacyScopeMapping
-	eventsMu                 sync.Mutex
-	eventSubs                map[chan struct{}]struct{}
-	lastOpNotify             time.Time
-	opNotifyPending          bool
-	hub                      *sseHub
-	tempStorageCache         statusCacheEntry[TempStorageSummary]
-	storeStatusCache         statusCacheEntry[store.StoreStatus]
-	updateStatusCache        statusCacheEntry[map[string]any]
-	deployFPMu               sync.Mutex
-	deployFPCache            map[string]string
-	tempScanCount            atomic.Int64
-	storeStatusCount         atomic.Int64
-	extensionBundleVer       string
-	extensionInstallDir      string
+	secretsPath             string
+	config                  Config
+	state                   State
+	installed               []Installed
+	operations              []Operation
+	cancels                 map[string]context.CancelFunc
+	engine                  *engineProcess
+	backendDecision         *BackendDecision
+	unsupportedEngineMemory engineMemoryProfile
+	tokenizerAttempted      map[string]bool
+	runtimeLog              *ringLogBuffer
+	lastUse                 time.Time
+	closed                  chan struct{}
+	closeOnce               sync.Once
+	instanceID              string
+	client                  *http.Client
+	catalog                 catalog.Client
+	dataLock                *DataDirLock
+	recoveredFromBackup     bool
+	freshState              bool
+	reauthRequired          bool
+	reauthReason            string
+	lastStateHash           [32]byte
+	hasStateHash            bool
+	lastSecretsHash         [32]byte
+	hasSecretsHash          bool
+	activeSSE               atomic.Int64
+	evictedDeployments      []string
+	store                   *store.Store
+	stats                   *translationStats
+	glossaryMu              sync.Mutex
+	glossaryByLang          map[string]*glossaryLangIndex
+	curateMu                sync.Mutex
+	curateRunning           bool
+	curateWakeCh            chan struct{}
+	curateLastSkip          string
+	curateLastSkipAt        time.Time
+	ocr                     *OCRSupervisor
+	warmupPending           bool
+	localSem                *prioritySemaphore
+	channelLimiters         map[string]*cloudChannelLimiter
+	breakers                *breakerRegistry
+	streamMu                sync.Mutex
+	streamQueues            map[string]*streamPlaces
+	tabMu                   sync.Mutex
+	tabSessions             map[int]*tabSessionEntry
+	pairingMu               sync.Mutex
+	pairRate                *pairRateState
+	pendingPairings         map[string]*PairingTicket
+	clientPresence          map[string]*clientPresenceEntry
+	authStore               *auth.Store
+	eventsMu                sync.Mutex
+	eventSubs               map[chan struct{}]struct{}
+	lastOpNotify            time.Time
+	opNotifyPending         bool
+	hub                     *sseHub
+	tempStorageCache        statusCacheEntry[TempStorageSummary]
+	storeStatusCache        statusCacheEntry[store.StoreStatus]
+	deployFPMu              sync.Mutex
+	deployFPCache           map[string]string
+	tempScanCount           atomic.Int64
+	storeStatusCount        atomic.Int64
+	extensionBundleVer      string
+	extensionInstallDir     string
 }
 
 var authStoreOptionsForTest func(*auth.Options)
@@ -234,16 +219,8 @@ func randomToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// New constructs the Berth-managed mistral core App for loopback addr and data dir.
 func New(addr, dir string) (*App, error) {
-	return newApp(addr, dir, false)
-}
-
-// NewPlugin constructs an App already isolated in plugin mode before loading or persisting credentials.
-func NewPlugin(addr, dir string) (*App, error) {
-	return newApp(addr, dir, true)
-}
-
-func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("loopback_required")
@@ -255,24 +232,18 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	defaultIdle := 30
-	if pluginMode {
-		defaultIdle = pluginDefaultIdleMinutes
-	}
 	a := &App{
-		addr:          addr,
-		dataDir:       dir,
-		statePath:     filepath.Join(dir, "state.json"),
-		secretsPath:   filepath.Join(dir, secretsFileName),
-		cancels:       map[string]context.CancelFunc{},
-		deployments:   map[string]*App{},
-		exchangeCodes: map[string]exchangeTicket{},
-		runtimeLog:    newRingLogBuffer(defaultRingLogCapacity),
-		closed:        make(chan struct{}),
-		curateWakeCh:  make(chan struct{}, 1),
-		client:        &http.Client{},
-		state:         State{State: "stopped", UpdatedAt: time.Now().UTC()},
-		pluginMode:    pluginMode,
+		addr:         addr,
+		dataDir:      dir,
+		statePath:    filepath.Join(dir, "state.json"),
+		secretsPath:  filepath.Join(dir, secretsFileName),
+		cancels:      map[string]context.CancelFunc{},
+		deployments:  map[string]*App{},
+		runtimeLog:   newRingLogBuffer(defaultRingLogCapacity),
+		closed:       make(chan struct{}),
+		curateWakeCh: make(chan struct{}, 1),
+		client:       &http.Client{},
+		state:        State{State: "stopped", UpdatedAt: time.Now().UTC()},
 	}
 	a.catalog = catalog.Client{HTTP: &http.Client{Timeout: 30 * time.Second}, SupplementTagPrefix: SupplementTagPrefix}
 	a.instanceID = randomToken()[:16]
@@ -282,14 +253,14 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		Backend:           "auto",
 		Model:             catalog.DefaultModel,
 		AutoStart:         true,
-		IdleMinutes:       defaultIdle,
+		IdleMinutes:       defaultIdleMinutes,
 		RouteOrder:        []string{"local"},
 		ColdStartFastlane: true,
 		CacheFallbackAny:  true,
 	}
 	a.breakers = a.newBoundBreakerRegistry()
 
-	loaded, err := a.loadInitialState(dir, pluginMode)
+	loaded, err := a.loadInitialState(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -309,24 +280,9 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 			a.authStore = nil
 		}
 	}()
-	if len(loaded.legacyClientGrants) > 0 {
-		if err := a.importLegacyClientGrants(loaded.legacyClientGrants); err != nil {
-			return nil, err
-		}
-	}
-	a.pendingScopeMigrations = loaded.scopeMappings
-	if loaded.secretsReadOnly {
-		a.secretsReadOnly = true
-		a.credentialsPending = loaded.credRec.pendingReason
-	}
-	if loaded.hasPendingSecrets {
-		a.hasPendingSecrets = true
-		a.pendingSecrets = loaded.pendingSecrets
-		a.pendingSecretsMask = loaded.pendingSecretsMask
-	}
-	if loaded.credRec.reset && !loaded.secretsReadOnly {
+	if loaded.secretsReset {
 		a.reauthRequired = true
-		a.reauthReason = loaded.credRec.reason
+		a.reauthReason = loaded.secretsResetReason
 	}
 	needsSave := false
 	a.applyConfigDefaults()
@@ -338,51 +294,28 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 			needsSave = true
 		}
 	}
-	if a.restorePendingRestart() {
-		needsSave = true
-	}
 	cleanupStartupStaging(dir)
-	// Non-reversible 3-step startup persistence (O6-MS2):
-	// Step 1: Write secrets.json first (and .bak if valid previous exists).
-	// On transient unreadable errors or pending plugin-mode migration, never overwrite secrets.json.
-	targetSecSchema := secretsSchemaForMode(pluginMode)
-	currentSecHash, secHashErr := secretsDigestForSchema(secretsFromConfig(a.config), targetSecSchema)
-	secretsNeedsSave := !a.secretsReadOnly && (!loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup || loaded.secretsFilledFromLegacy ||
-		loaded.secretsMigrated || (loaded.secretsHadClientTokens && !loaded.hasPendingClientRefs) || loaded.credRec.reset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash)
-	if !a.secretsReadOnly {
-		if secretsNeedsSave {
-			if loaded.credRec.reset && !loaded.secretsArchived {
-				_, _ = archiveUnreadableSecrets(a.secretsPath)
-			}
-			if err = a.saveSecretsLocked(); err != nil {
-				return nil, err
-			}
-			if !pluginMode && len(loaded.oldKeychainRefs) > 0 {
-				hooks := getCredentialHooks()
-				seen := map[legacyKeychainRef]bool{}
-				for _, ref := range loaded.oldKeychainRefs {
-					if seen[ref] {
-						continue
-					}
-					seen[ref] = true
-					if delErr := hooks.deleteKeychain(ref.svc, ref.account); delErr != nil {
-						slog.Warn("credentials.keychain_delete_failed", "service", ref.svc, "account", ref.account, "reason", delErr.Error())
-					}
-				}
-			}
-		} else {
-			a.lastSecretsHash = currentSecHash
-			a.hasSecretsHash = true
+
+	currentSecHash, secHashErr := secretsDigest(secretsFromConfig(a.config))
+	secretsNeedsSave := !loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup ||
+		loaded.secretsReset || !loaded.hasSecretsHash || secHashErr != nil || loaded.secretsHash != currentSecHash
+	if secretsNeedsSave {
+		if loaded.secretsReset && !loaded.secretsArchived {
+			_, _ = archiveUnreadableSecrets(a.secretsPath)
 		}
+		if err = a.saveSecretsLocked(); err != nil {
+			return nil, err
+		}
+	} else {
+		a.lastSecretsHash = currentSecHash
+		a.hasSecretsHash = true
 	}
 
-	// Step 2: Atomically rewrite sanitized state.json (never carrying secret keys).
-	// If the previous state.json on disk still holds legacy secret keys, skip copying it to state.json.bak.
-	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations, a.lastCheckedAt, a.lastCheckedVersion)
-	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged || loaded.legacyStateHadSecrets ||
-		loaded.stateMigrated || needsSave || !loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
+	currentStateHash, stateHashErr := a.stateDigest(a.config, a.installed, a.operations)
+	stateNeedsSave := a.freshState || a.recoveredFromBackup || loaded.pathsChanged ||
+		needsSave || !loaded.hasStateHash || stateHashErr != nil || loaded.stateHash != currentStateHash
 	if stateNeedsSave {
-		if err = a.saveStateLocked(!loaded.legacyStateHadSecrets); err != nil {
+		if err = a.saveStateLocked(true); err != nil {
 			return nil, err
 		}
 	} else {
@@ -390,15 +323,6 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 		a.hasStateHash = true
 	}
 
-	// Step 3: If state.json.bak held legacy secret keys, overwrite it atomically with sanitized state.json.
-	if loaded.legacyBakHadSecrets {
-		if err = a.overwriteStateBackupWithSanitized(); err != nil {
-			return nil, err
-		}
-	}
-	if pluginMode && a.hasPendingSecrets {
-		a.startPluginCredentialMigration()
-	}
 	openSucceeded = true
 	return a, nil
 }
@@ -468,23 +392,60 @@ func (a *App) AttachLock(lock *DataDirLock) {
 
 func (a *App) token() string         { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Token }
 func (a *App) Done() <-chan struct{} { return a.closed }
+func (a *App) Closed() <-chan struct{} { return a.closed }
+func (a *App) Address() string       { return a.addr }
+func (a *App) DataDir() string       { return a.dataDir }
+func (a *App) Language() string      { a.mu.Lock(); defer a.mu.Unlock(); return a.config.Language }
 func (a *App) stateSnapshot() State  { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
-// SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
-// isolating host resources and disabling standalone self-update endpoints.
-func (a *App) SetPluginMode(v bool) {
-	a.mu.Lock()
-	a.pluginMode = v
-	if v && a.freshState && a.config.IdleMinutes == 30 {
-		a.config.IdleMinutes = pluginDefaultIdleMinutes
+func (a *App) SetLanguage(l string) error {
+	if l != "zh-CN" && l != "en-US" {
+		return errors.New("invalid_language")
 	}
+	a.mu.Lock()
+	a.config.Language = l
 	a.mu.Unlock()
+	return a.save()
 }
 
-func (a *App) isPluginMode() bool {
+func (a *App) Mirrors() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.pluginMode
+	return append([]string(nil), a.config.Mirrors...)
+}
+
+func (a *App) CompletedOperation(id string) (Operation, bool) {
+	a.mu.Lock()
+	for _, op := range a.operations {
+		if op.ID == id {
+			a.mu.Unlock()
+			return op, op.State == "success" || op.State == "failed" || op.State == "cancelled"
+		}
+	}
+	a.mu.Unlock()
+	for _, child := range a.children() {
+		if op, ok := child.CompletedOperation(id); ok {
+			return op, true
+		}
+	}
+	return Operation{}, false
+}
+
+func (a *App) cancelOperation(id string) bool {
+	a.mu.Lock()
+	cancel := a.cancels[id]
+	a.mu.Unlock()
+	if cancel != nil {
+		slog.Info("operation.cancel", "traceId", traceRoot(a.operationTrace(id)), "operation", id)
+		cancel()
+		return true
+	}
+	for _, child := range a.children() {
+		if child.cancelOperation(id) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) String() string { return fmt.Sprintf("mistral %s", Version) }

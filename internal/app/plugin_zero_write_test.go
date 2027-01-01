@@ -49,9 +49,9 @@ func assertDBFilesUnchanged(t *testing.T, stage string, before, after map[string
 
 func TestPluginModeIdleZeroWrite(t *testing.T) {
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	defer a.Close()
 
@@ -74,7 +74,6 @@ func TestPluginModeIdleZeroWrite(t *testing.T) {
 		if i > 0 {
 			a.invalidateTempStorageCache()
 			a.invalidateStoreStatusCache()
-			a.invalidateUpdateStatusCache()
 		}
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/status", nil)
 		req.Header.Set("Authorization", "Bearer "+a.token())

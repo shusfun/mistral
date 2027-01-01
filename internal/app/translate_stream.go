@@ -19,11 +19,6 @@ func (a *App) translateStream(w http.ResponseWriter, r *http.Request) {
 	trace := r.Header.Get("traceparent")
 	clientType := root.statsClientFromRequest(r).Type
 
-	if root.isUpdating() {
-		slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", "manager_updating", "clientType", clientType, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")
-		fail(w, 503, "manager_updating")
-		return
-	}
 	var req StreamTranslateRequest
 	if status, code := decodeCompat(w, r, 8<<20, &req); status != 0 {
 		slog.Warn("translation.stage", "traceId", traceRoot(trace), "phase", "translate.stream", "outcome", code, "clientType", clientType, "code.file.path", "internal/app/translate_stream.go", "code.function.name", "translateStream")

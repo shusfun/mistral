@@ -1,7 +1,6 @@
 export type FaultActionKind =
   | "retry"
   | "open-logs"
-  | "open-settings-advanced"
   | "open-local-models"
   | "open-runtime";
 
@@ -10,14 +9,11 @@ const NON_RETRY_EN_RE =
   /retry(?:ing)?\s+(?:won't|will\s+not)\s+help|(?:cannot|can't|unable\s+to)\s+retry/i;
 const RETRY_RE = /重试|\bretry\b/i;
 const LOGS_RE = /运行日志|查看日志|日志查看|\b(?:logs|log\s+tab)\b/i;
-const SETTINGS_ADVANCED_RE =
-  /设置\s*(?:→|->)\s*高级|\bsettings\s*(?:→|->|>)\s*advanced\b/i;
 const LOCAL_MODELS_RE = /去本地模型|\b(?:open|go\s+to)\s+local\s+models\b/i;
 
 const ACTION_LABELS: Record<FaultActionKind, string> = {
   retry: "重试",
   "open-logs": "查看运行日志",
-  "open-settings-advanced": "设置 → 高级",
   "open-local-models": "去本地模型",
   "open-runtime": "查看运行时",
 };
@@ -41,9 +37,6 @@ export function requiredFaultActions(message: string): {
   }
   if (LOGS_RE.test(text)) {
     required.push("open-logs");
-  }
-  if (SETTINGS_ADVANCED_RE.test(text)) {
-    required.push("open-settings-advanced");
   }
   if (LOCAL_MODELS_RE.test(text)) {
     required.push("open-local-models");
@@ -80,7 +73,7 @@ export function checkFaultActions(
 export interface OcrEmptyAction {
   kind: FaultActionKind;
   label: string;
-  route?: "settings" | "tasks" | "local-models";
+  route?: "local-models";
   subPath?: string;
 }
 
@@ -97,28 +90,11 @@ export function resolveOcrEmptyActions(
   ) {
     actions.push({ kind: "retry", label: en ? "Retry" : "重试" });
   }
-  if (required.includes("open-settings-advanced")) {
-    actions.push({
-      kind: "open-settings-advanced",
-      label: en ? "Settings → Advanced" : "去设置 → 高级",
-      route: "settings",
-      subPath: "advanced",
-    });
-  }
-  if (required.includes("open-logs")) {
-    actions.push({
-      kind: "open-logs",
-      label: en ? "View logs" : "查看运行日志",
-      route: "tasks",
-      subPath: "logs/ocr",
-    });
-  }
   if (required.includes("open-local-models")) {
     actions.push({
       kind: "open-local-models",
       label: en ? "Open Local models" : "去本地模型",
       route: "local-models",
-      subPath: "models",
     });
   }
   return actions;

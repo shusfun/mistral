@@ -18,24 +18,14 @@ import (
 	"github.com/shusfun/mistral/internal/store"
 )
 
-var UpdateTransaction string
-
 // health returns minimal liveness and instance identity when unauthenticated,
-// omitting PID and update_transaction unless authorized or carrying matching X-Mistral-Update-Transaction (M-S15).
+// omitting PID unless authorized (M-S15).
 func (a *App) health(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	desktop := a.desktop
-	a.mu.Unlock()
-	ready := desktop == nil || desktop.Ready()
-	status := 200
-	if !ready {
-		status = 503
-	}
 	activeOps := a.activeOperationCount()
 	activeReqs := a.activeRequestCount()
 	activeSSE := a.root().activeSSE.Load()
 	resp := map[string]any{
-		"ok":                     ready,
+		"ok":                     true,
 		"service":                "mistral",
 		"version":                Version,
 		"api_version":            clientAPIVersion,
@@ -52,7 +42,6 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 	root.mu.Lock()
 	reauthReq := root.reauthRequired
 	reauthReason := root.reauthReason
-	credPending := root.credentialsPending
 	root.mu.Unlock()
 	a.mu.Lock()
 	stState := a.state.State
@@ -69,9 +58,6 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 			resp["reauth_reason"] = reauthReason
 		}
 	}
-	if credPending != "" {
-		resp["credentials_pending"] = credPending
-	}
 	if decCopy != nil {
 		resp["backend_decision"] = map[string]any{
 			"backend":    decCopy.Backend,
@@ -84,12 +70,10 @@ func (a *App) health(w http.ResponseWriter, r *http.Request) {
 		resp["last_failure_category"] = lastFail.Category
 		resp["last_failure_summary"] = lastFail.Summary
 	}
-	txHeader := r.Header.Get("X-Mistral-Update-Transaction")
-	if a.authorized(r) || (UpdateTransaction != "" && txHeader != "" && txHeader == UpdateTransaction) {
+	if a.authorized(r) {
 		resp["pid"] = os.Getpid()
-		resp["update_transaction"] = UpdateTransaction
 	}
-	writeJSON(w, status, resp)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *App) instance() string { return a.instanceID }
@@ -115,10 +99,6 @@ func (a *App) ServeListener(l net.Listener) error {
 		a.AttachLock(lock)
 	}
 	a.addr = l.Addr().String()
-	if !a.isPluginMode() {
-		_ = writeInstanceRecord(a.dataDir, a.addr, a.instanceID)
-		_ = a.ensureTranslationStore()
-	}
 
 	srv := &http.Server{
 		Handler:           a.Handler(),
@@ -148,7 +128,7 @@ func (a *App) connContext(ctx context.Context, conn net.Conn) context.Context {
 }
 
 // existingTranslationStore returns the translation store if already opened or present on disk,
-// avoiding eager creation of translation.sqlite3 on idle plugin startup.
+// avoiding eager creation of translation.sqlite3 on idle startup.
 func (a *App) existingTranslationStore() (*store.Store, bool) {
 	root := a.root()
 	root.mu.Lock()
@@ -175,7 +155,6 @@ func (a *App) Close() {
 		if hub != nil {
 			hub.wake()
 		}
-		a.credMigrateWG.Wait()
 		for _, child := range a.children() {
 			child.stopEngine()
 		}
@@ -202,9 +181,6 @@ func (a *App) Close() {
 			_ = authSt.Close()
 		}
 		_ = a.save()
-		if lock != nil && !a.isPluginMode() {
-			_ = removeInstanceRecordIfOwned(a.dataDir, os.Getpid())
-		}
 		if lock != nil {
 			lock.Release()
 		}
@@ -232,29 +208,12 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		err := run(ctx, op.ID)
 		slog.Info("operation.end", "traceId", traceRoot(trace), "operation", op.ID, "kind", kind, "durationMs", time.Since(started).Milliseconds(), "error", err)
 		sanitizedDetail := ""
-		if err != nil && !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, ErrUserCancelled) && ctx.Err() == nil {
 			sanitizedDetail = a.sanitizeDetail(err.Error())
 		}
 		a.changeOp(op.ID, func(o *Operation) {
 			o.State = "success"
 			if err != nil {
-				if errors.Is(err, ErrAlreadyCurrent) {
-					o.State = "success"
-					o.Step = "already_current"
-					o.Error = ""
-					o.Detail = ""
-					o.AssetKind = "update"
-					if o.AssetID == "" {
-						o.AssetID = Version
-					}
-					return
-				}
-				if errors.Is(err, ErrPendingRestart) {
-					o.State = "pending_restart"
-					o.Step = "ready_to_restart"
-					o.Error = ""
-					return
-				}
 				if errors.Is(err, ErrUserCancelled) || ctx.Err() != nil {
 					o.State = "cancelled"
 					o.Error = ""
@@ -278,9 +237,6 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		a.mu.Unlock()
 		cancel()
 		_ = a.save()
-		if !errors.Is(err, ErrPendingRestart) && !errors.Is(err, ErrAlreadyCurrent) {
-			a.notifyCompletion(op.ID)
-		}
 	}()
 	return op
 }
@@ -330,7 +286,6 @@ func (a *App) changeOp(id string, f func(*Operation)) {
 	if shouldNotify {
 		root.lastOpNotify = now
 	} else if !root.opNotifyPending {
-		// Trailing edge: a throttled progress update must still reach the UI if progress then stalls.
 		root.opNotifyPending = true
 		time.AfterFunc(opProgressNotifyInterval-now.Sub(root.lastOpNotify), func() {
 			root.eventsMu.Lock()

@@ -45,11 +45,6 @@ export const MANAGER_PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Local manager rejected the access token. Pair again.",
     action: ACTION_PAIR,
   },
-  invalid_exchange_code: {
-    zh: "一次性登录票据无效或已过期，请从托盘重新打开。",
-    en: "One-time sign-in code is invalid or expired. Reopen from the system tray.",
-    action: ACTION_MANAGER,
-  },
   invalid_client_id: {
     zh: "客户端标识无效，请重新发起配对。",
     en: "Invalid client ID. Start pairing again.",
@@ -71,19 +66,13 @@ export const MANAGER_PAGE_ERRORS: Record<string, PageErrorSpec> = {
     action: ACTION_MANAGER,
   },
   manager_window_unavailable: {
-    zh: "打不开 mistral 管理台窗口，请从系统托盘打开 mistral。",
-    en: "Could not open the mistral window. Open mistral from the system tray.",
+    zh: "无法直接打开管理台，请在 Berth 中打开 mistral 原生页。",
+    en: "Could not open the console directly. Open the mistral native page in Berth.",
   },
   active_requests_running: {
     zh: "还有翻译正在进行，请稍后再试。",
     en: "Translations are still running. Try again shortly.",
   },
-  update_not_ready: { zh: "mistral 的更新还没准备好。", en: "The mistral update is not ready yet.", action: ACTION_MANAGER },
-  updater_unavailable: { zh: "更新组件暂时不可用，请重启 mistral 后重试。", en: "The updater is temporarily unavailable. Restart mistral and try again.", action: ACTION_MANAGER },
-  update_download_failed: { zh: "mistral 更新包下载失败。", en: "mistral could not download its update.", action: ACTION_MANAGER },
-  update_restart_failed: { zh: "mistral 无法重启以完成更新。", en: "mistral could not restart to finish its update.", action: ACTION_MANAGER },
-  pending_restart: { zh: "mistral 更新已就绪，重启后完成。", en: "mistral update is ready; restart to finish.", action: ACTION_MANAGER },
-  already_current: { zh: "当前安装的已是最新版本。", en: "You are already running the latest version." },
   invalid_source: { zh: "请求来源无效。", en: "Invalid request source." },
   import_failed: { zh: "mistral 导入本地模型失败。", en: "mistral could not import the local model.", action: ACTION_MANAGER },
   state_corrupt: { zh: "mistral 配置文件损坏，请重启 mistral。", en: "mistral's settings are corrupted. Restart mistral.", action: ACTION_MANAGER },
@@ -118,16 +107,6 @@ export const MANAGER_PAGE_ERRORS: Record<string, PageErrorSpec> = {
   confirmation_required: {
     zh: "此操作需要在 mistral 中确认后才能继续。",
     en: "Confirmation is required in mistral before proceeding.",
-    action: ACTION_MANAGER,
-  },
-  desktop_action_required: {
-    zh: "此操作请在 mistral 桌面窗口中完成。",
-    en: "Please complete this action in the mistral desktop window.",
-    action: ACTION_MANAGER,
-  },
-  desktop_inprocess_only: {
-    zh: "此操作仅限 mistral 桌面端进程内使用。",
-    en: "This action is only available inside the mistral desktop app.",
     action: ACTION_MANAGER,
   },
   platform_browser_open_unavailable: {

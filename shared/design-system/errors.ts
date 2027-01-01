@@ -143,11 +143,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Pairing request was declined or expired. Please request pairing again.",
     auth: true,
   },
-  invalid_exchange_code: {
-    zh: "一次性登录授权码已过期或已使用，请从管理器重新打开管理页或手动输入 Token。",
-    en: "The one-time sign-in code has expired or was already used. Re-open from the manager or enter your Token.",
-    auth: true,
-  },
   asset_signature_invalid: {
     zh: "补充运行时资产签名校验未通过，文件已移除。",
     en: "Supplemental runtime signature verification failed; the downloaded archive was removed.",
@@ -160,17 +155,9 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "运行时资产下载地址不在受信任的发布源前缀内。",
     en: "Runtime asset download URL does not match the trusted release repository prefix.",
   },
-  desktop_inprocess_only: {
-    zh: "桌面内部通道仅允许应用进程内调用。",
-    en: "Desktop internal handler is restricted to in-process WebView calls.",
-  },
   manager_identity_mismatch: {
     zh: "目标端口响应的服务身份与当前数据目录记录不一致，已拒绝发送 Token。",
     en: "Target port service identity does not match this data directory; refused to send Token.",
-  },
-  credential_decrypt_failed: {
-    zh: "系统凭据解密失败（DPAPI），请重新配置 Token 或 API Key。",
-    en: "System credential decryption (DPAPI) failed. Reconfigure your Token or API Key.",
   },
   invalid_routing: {
     zh: "调用策略无效，请选择按路由表、仅本地或仅云端。",
@@ -650,20 +637,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "轻译后台暂时未响应，请稍后重试或在扩展管理页重新加载。",
     en: "Extension background service did not respond; retry or reload the extension.",
   },
-  MIGRATION_CODE_REQUIRED: {
-    zh: "请输入旧版轻译生成的 6 位数字迁移验证码。",
-    en: "Enter the 6-digit numeric migration code from the legacy extension.",
-    field: "migrationCode",
-  },
-  MIGRATION_REFUSED: {
-    zh: "旧版扩展拒绝了迁移请求，请确认旧版扩展已开启一次性迁移且验证码未过期。",
-    en: "Legacy extension refused migration. Verify the 6-digit code has not expired.",
-    field: "migrationCode",
-  },
-  MIGRATION_KEY_VERIFY_FAILED: {
-    zh: "迁移后 API Key 核对未通过，旧版数据仍保留，请重试。",
-    en: "Migrated API key verification failed; legacy data remains untouched.",
-  },
   INVALID_RELEASE_RESPONSE: {
     zh: "更新源返回的 JSON 结构不合法。",
     en: "Update repository returned malformed JSON.",
@@ -1108,49 +1081,9 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "无法与本机运行中的管理器实例通信。",
     en: "Failed to communicate with the running mistral instance.",
   },
-  desktop_action_required: {
-    zh: "此操作需要在桌面窗口内完成。",
-    en: "This action must be initiated from the desktop application window.",
-  },
-  update_repository_unconfigured: {
-    zh: "当前为本地开发构建，未配置在线自更新仓库（正式发行版才启用自更新）。",
-    en: "Self-update repository is not configured in this development build.",
-  },
-  updater_unavailable: {
-    zh: "更新组件暂时不可用，请重启 mistral 后重试。",
-    en: "The updater is temporarily unavailable. Restart mistral and try again.",
-  },
   update_key_unconfigured: {
-    zh: "当前构建未内置更新签名公钥，无法执行签名自更新。",
-    en: "Update verification public key is not configured in this build.",
-  },
-  already_current: {
-    zh: "当前安装的已是最新版本。",
-    en: "You are already running the latest version.",
-  },
-  update_asset_missing: {
-    zh: "最新 Release 中未找到适配当前系统的更新包资产。",
-    en: "Latest release does not contain an update package for this platform.",
-  },
-  plugin_managed_updates: {
-    zh: "当前运行在 Berth 插件模式，更新由 Berth 宿主统一托管。",
-    en: "Updates are managed by the Berth host in plugin mode.",
-  },
-  plugin_managed_lifecycle: {
-    zh: "当前运行在 Berth 插件模式，开机自启等生命周期由 Berth 宿主托管。",
-    en: "Launch-at-login lifecycle is managed by the Berth host in plugin mode.",
-  },
-  plugin_managed_extension: {
-    zh: "当前运行在 Berth 插件模式，不管理独立安装版的浏览器扩展目录。",
-    en: "Standalone browser extension directory is disabled in plugin mode.",
-  },
-  plugin_managed_storage: {
-    zh: "当前运行在 Berth 插件模式，禁止访问或清理独立安装版旧数据目录。",
-    en: "Legacy standalone storage access is disabled in plugin mode.",
-  },
-  macos_app_required: {
-    zh: "macOS 自更新要求先将应用拖入可写的 Applications 目录运行。",
-    en: "Move mistral.app to a writable Applications folder before self-updating on macOS.",
+    zh: "当前构建未内置补充资产签名公钥，无法校验在线下载的运行时或 OCR 包。",
+    en: "Supplemental asset verification public key is not configured in this build.",
   },
   invalid_confirmation: {
     zh: "确认状态无效，请重新操作。",
@@ -1160,53 +1093,9 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "导出诊断文件失败，请检查目标目录写入权限。",
     en: "Failed to export diagnostics file. Check destination permissions.",
   },
-  desktop_command_unknown: {
-    zh: "桌面端不支持该原生操作指令。",
-    en: "Unsupported desktop bridge command.",
-  },
-  update_in_progress: {
-    zh: "管理器正在执行更新流程，请勿重复操作。",
-    en: "An application update is already in progress.",
-  },
-  invalid_update_transaction: {
-    zh: "更新守护事务参数无效。",
-    en: "Invalid update transaction metadata.",
-  },
-  update_target_mismatch: {
-    zh: "更新目标路径校验不匹配，已中止替换。",
-    en: "Update target executable path mismatch.",
-  },
-  old_manager_exit_timeout: {
-    zh: "旧版本管理器退出超时，更新未覆盖原程序。",
-    en: "Timed out waiting for the previous manager process to exit.",
-  },
-  update_process_identity_mismatch: {
-    zh: "重启后的进程身份与预期新版本不一致，守护进程已执行安全回滚。",
-    en: "Updated process identity mismatch; rolled back to previous version.",
-  },
-  update_health_check_failed: {
-    zh: "新版本启动后 60 秒内健康自检未通过，已自动回退到更新前版本。",
-    en: "New version failed health check within 60s and was automatically rolled back.",
-  },
-  update_digest_missing: {
-    zh: "更新清单 SHA256SUMS 缺少对应安装包摘要，已拒绝更新。",
-    en: "Update SHA256SUMS is missing the digest for this asset.",
-  },
-  update_signature_invalid: {
-    zh: "更新包 Ed25519 数字签名校验失败，已拒绝安装。",
-    en: "Ed25519 signature verification failed for the update manifest.",
-  },
   manifest_invalid: {
-    zh: "更新清单格式损坏或不完整。",
-    en: "Update release manifest is malformed.",
-  },
-  manifest_expired: {
-    zh: "更新清单已过期，请刷新检查最新发行版。",
-    en: "Signed update manifest has expired.",
-  },
-  manifest_replay_rejected: {
-    zh: "检测到低于历史已见版本的旧更新清单，已拦截重放。",
-    en: "Rejected update manifest older than previously seen release.",
+    zh: "清单格式损坏或不完整，请检查文件后重试。",
+    en: "Manifest is malformed or incomplete. Check the file and retry.",
   },
   https_required: {
     zh: "更新与远程资产地址必须使用 HTTPS。",
@@ -1380,14 +1269,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "翻译会话标识无效，请重试。",
     en: "Invalid translation stream ID. Please retry.",
   },
-  credential_store_failed: {
-    zh: "无法保存到系统钥匙串，请检查钥匙串访问权限。",
-    en: "Could not save credentials to the system keychain. Check keychain access.",
-  },
-  autostart_failed: {
-    zh: "开机自启项写入失败，请检查系统权限设置。",
-    en: "Failed to update login auto-start registration.",
-  },
 
   // --- E1 新错误码（上游错误细分） ---
   cloud_upstream_forbidden: {
@@ -1502,7 +1383,6 @@ const LITERAL_ALIASES: Record<string, string> = {
   "词库来源必须是无账号密码的 HTTPS 地址": "PACK_HTTPS_REQUIRED",
   "仅支持 HTTPS": "HTTPS_REQUIRED",
   "后台未响应，请重新启用轻译后重试。": "EXTENSION_UNAVAILABLE",
-  "updater: Init has not been called": "update_repository_unconfigured",
 };
 
 function matchDynamicHttpCode(
@@ -1697,11 +1577,8 @@ export function resolveError(
     };
   }
 
-  // Normalize Wails RuntimeError wrappers or colon-prefixed codes like "model_file_invalid: ..."
-  const cleaned = raw
-    .replace(/^RuntimeError:\s*/i, "")
-    .replace(/^Bound method returned an error:\s*/i, "")
-    .trim();
+  // Extract colon-prefixed codes like "model_file_invalid: ..."
+  const cleaned = raw.trim();
 
   const alias = LITERAL_ALIASES[cleaned];
   const candidate =

@@ -64,22 +64,20 @@ func enableTestFileLogging(t *testing.T, a *App) {
 
 func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	defer a.Close()
 
 	// Seed a paired extension token so heartbeat requests succeed without mutating state.json.
-	extToken := randomToken()
-	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
-		ID:         "grant-idle-test",
+	extToken, _, err := a.authStore.Issue(auth.IssueRequest{
 		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   "epficbaecbjclndbkkkdoliihpnbdejm",
-		Token:      extToken,
-		CreatedAt:  time.Now().UTC(),
-	}}); err != nil {
-		t.Fatalf("ImportLegacy failed: %v", err)
+		Label:      "Idle Test Ext",
+	})
+	if err != nil {
+		t.Fatalf("Issue failed: %v", err)
 	}
 
 	enableTestFileLogging(t, a)
@@ -147,9 +145,9 @@ func TestReproPluginModeHealthzZeroDiskWrites(t *testing.T) {
 
 func TestPluginModeHealthzMemoryBounded(t *testing.T) {
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	defer a.Close()
 
@@ -205,7 +203,6 @@ func TestPluginModeHealthzMemoryBounded(t *testing.T) {
 
 func TestPluginModeUnexpectedEngineExitDoesNotSelfRestart(t *testing.T) {
 	a := fixtureApp(t)
-	a.SetPluginMode(true)
 	if err := os.WriteFile(a.installed[1].Path, []byte("crash"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +243,9 @@ func TestPluginModeIdle60sZeroDiskWrites(t *testing.T) {
 	t.Cleanup(func() { idleLoopInterval = prevInterval })
 
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	enableTestFileLogging(t, a)
 
@@ -304,9 +301,9 @@ func TestPluginModeIdle60sZeroDiskWrites(t *testing.T) {
 }
 
 func TestPluginModeDownloadBusyPreventsIdleSleep(t *testing.T) {
-	a, err := NewPlugin("127.0.0.1:0", t.TempDir())
+	a, err := New("127.0.0.1:0", t.TempDir())
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	defer a.Close()
 

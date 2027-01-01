@@ -288,97 +288,12 @@ code {
   object-fit: contain;
 }
 
-.desktop-titlebar {
-  position: fixed;
-  inset: 0 0 auto var(--mg-sidebar);
-  height: var(--titlebar-height);
-  z-index: var(--z-titlebar);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  background: transparent;
-  user-select: none;
-  --wails-draggable: drag;
-}
-
-.desktop-titlebar.standalone {
-  inset: 0 0 auto 0;
-  justify-content: space-between;
-  padding-left: var(--space-3);
-  background: var(--color-sidebar);
-  border-bottom: 1px solid var(--color-border);
-}
-
-html.mac .desktop-titlebar {
-  inset: 0 0 auto 0;
-}
-
-html.mac .desktop-titlebar.standalone {
-  padding-left: var(--traffic-inset);
-}
-
-html.fullscreen .desktop-titlebar {
-  display: none;
-}
-
-.desktop-titlebar-brand {
-  --brand-icon-size: 16px;
-  color: var(--color-muted);
-}
-
-.desktop-titlebar-brand .mistral-brand {
-  font-size: var(--font-xs);
-  gap: 6px;
-}
-
-.desktop-window-controls {
-  display: flex;
-  height: 100%;
-  --wails-draggable: no-drag;
-}
-
-.desktop-window-controls button {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  width: var(--window-button-width);
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  color: var(--color-text);
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.desktop-window-controls button:hover:not(:disabled) {
-  background: var(--mg-press);
-}
-
-.desktop-window-controls button:active:not(:disabled) {
-  transform: none;
-}
-
-.desktop-window-controls button:focus-visible {
-  outline-offset: -2px;
-}
-
-html.desktop body {
-  overflow: hidden;
-}
-
 .mg-shell {
   display: grid;
   grid-template-columns: var(--mg-sidebar) minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
   background: var(--color-bg);
-}
-
-html.desktop.mac:not(.fullscreen) .mg-sidebar {
-  padding-top: 44px;
-}
-
-html.desktop .mg-sidebar-head {
-  --wails-draggable: drag;
 }
 
 .ui-meta-sep {
@@ -392,21 +307,12 @@ html.desktop .mg-sidebar-head {
   scrollbar-gutter: stable;
 }
 
-html.desktop:not(.fullscreen) .mg-main-scroll {
-  margin-top: var(--titlebar-height);
-  height: calc(100dvh - var(--titlebar-height));
-}
-
 .mg-main {
   width: 100%;
   max-width: 1040px;
   margin: 0 auto;
   padding: var(--space-6) var(--space-7) var(--space-8);
   min-width: 0;
-}
-
-html.desktop:not(.fullscreen) .mg-main {
-  padding-top: var(--space-2);
 }
 
 .mg-main.wide {
@@ -1138,8 +1044,7 @@ button.ui-icon-btn.ghost,
   background: color-mix(in srgb, var(--material-overlay) 70%, transparent);
 }
 
-:root[data-frameless="true"] .ui-drawer-backdrop,
-html.desktop:not(.fullscreen) .ui-drawer-backdrop {
+:root[data-frameless="true"] .ui-drawer-backdrop {
   top: var(--titlebar-height);
   left: 0;
 }
@@ -2335,8 +2240,7 @@ html.desktop:not(.fullscreen) .ui-drawer-backdrop {
 }
 
 @media (max-width: 900px) {
-  .mg-main,
-  html.desktop:not(.fullscreen) .mg-main {
+  .mg-main {
     padding: var(--space-4);
   }
   .mg-filter-bar,

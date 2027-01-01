@@ -15,28 +15,6 @@ import (
 	"github.com/shusfun/mistral/internal/auth"
 )
 
-var validManagerRoutes = map[string]bool{
-	"overview":   true,
-	"translate":  true,
-	"instances":  true,
-	"models":     true,
-	"channels":   true,
-	"cache":      true,
-	"device":     true,
-	"connection": true,
-	"activity":   true,
-	"updates":    true,
-}
-
-func normalizeManagerRouteAlias(raw string) string {
-	route := strings.TrimSpace(raw)
-	route = strings.TrimPrefix(route, "#")
-	if route == "settings" {
-		return "updates"
-	}
-	return route
-}
-
 func extractOriginHost(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -164,128 +142,9 @@ func extensionCORSAllowedPath(path string) bool {
 
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
-	a.registerCoreRoutes(mux)
-	a.registerStorageAndPackRoutes(mux)
-	a.registerExtensionAndOCRRoutes(mux)
-	a.registerModelAndRuntimeRoutes(mux)
+	a.registerCoreHTTPRoutes(mux)
 	mux.HandleFunc("/", a.auth(a.routeProxy))
 	return a.handshakeMiddleware(a.wrapMiddleware(a.clientAPIGate(mux)))
-}
-
-func (a *App) registerCoreRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /healthz", a.health)
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/manage", http.StatusTemporaryRedirect)
-	})
-	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /manage", a.manage)
-	mux.HandleFunc("GET /manage/", a.manage)
-	mux.HandleFunc("POST /api/v1/session", a.session)
-	mux.HandleFunc("POST /api/v1/session/exchange", a.sessionExchange)
-	mux.HandleFunc("POST /api/v1/manager/quit", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 202, map[string]bool{"ok": true})
-		go a.Close()
-	}))
-	mux.HandleFunc("POST /api/v1/ui-events", a.auth(a.uiEvents))
-	mux.HandleFunc("GET /api/v1/status", a.auth(a.status))
-	mux.HandleFunc("POST /api/v1/manager/show", a.auth(a.managerShow))
-	mux.HandleFunc("GET /api/v1/recommend", a.auth(a.recommend))
-	mux.HandleFunc("GET /api/v1/capabilities", a.auth(a.capabilities))
-	mux.HandleFunc("POST /api/v1/capabilities", a.auth(a.capabilities))
-	mux.HandleFunc("POST /api/v1/settings", a.auth(a.settings))
-	mux.HandleFunc("POST /api/v1/settings/reset", a.auth(a.settingsReset))
-	mux.HandleFunc("POST /api/v1/token/rotate", a.auth(a.tokenRotate))
-	mux.HandleFunc("GET /api/v1/token", a.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"token": a.token()}) }))
-	mux.HandleFunc("GET /api/v1/devices", a.auth(a.devices))
-	mux.HandleFunc("GET /api/v1/diagnostics", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Disposition", `attachment; filename="mistral-diagnostics.json"`)
-		writeJSON(w, 200, a.exportDiagnostics())
-	}))
-	mux.HandleFunc("GET /api/v1/events", a.auth(a.events))
-	mux.HandleFunc("GET /api/v1/logs", a.auth(a.managerLogs))
-	mux.HandleFunc("POST /api/v1/tasks/cancel", a.auth(a.tasksCancel))
-	mux.HandleFunc("POST /api/v1/update/check", a.auth(a.updateCheck))
-	mux.HandleFunc("POST /api/v1/update/install", a.auth(a.updateInstall))
-	mux.HandleFunc("POST /api/v1/update/restart", a.auth(a.updateRestart))
-}
-
-func (a *App) registerStorageAndPackRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/storage/temp", a.auth(a.storageTemp))
-	mux.HandleFunc("POST /api/v1/storage/cleanup", a.auth(a.storageCleanup))
-	mux.HandleFunc("GET /api/v1/storage/legacy", a.auth(a.legacyStorageStatusHandler))
-	mux.HandleFunc("POST /api/v1/storage/legacy/cleanup", a.auth(a.legacyStorageCleanupHandler))
-	mux.HandleFunc("GET /api/v1/store/status", a.auth(a.storeStatusHandler))
-	mux.HandleFunc("POST /api/v1/cache/flush", a.auth(a.cacheFlushHandler))
-	mux.HandleFunc("GET /api/v1/cache/stats", a.auth(a.cacheStatsHandler))
-	mux.HandleFunc("GET /api/v1/stats", a.auth(a.statsHandler))
-	mux.HandleFunc("GET /api/v1/overview/live", a.auth(a.overviewLiveHandler))
-	mux.HandleFunc("GET /api/v1/glossary", a.auth(a.glossaryListHandler))
-	mux.HandleFunc("POST /api/v1/glossary/save", a.auth(a.glossarySaveHandler))
-	mux.HandleFunc("POST /api/v1/glossary/delete", a.auth(a.glossaryDeleteHandler))
-	mux.HandleFunc("POST /api/v1/glossary/adopt", a.auth(a.glossaryAdoptHandler))
-	mux.HandleFunc("POST /api/v1/glossary/reject", a.auth(a.glossaryRejectHandler))
-	mux.HandleFunc("POST /api/v1/glossary/batch", a.auth(a.glossaryBatchHandler))
-	mux.HandleFunc("POST /api/v1/glossary/import", a.auth(a.glossaryImportHandler))
-	mux.HandleFunc("POST /api/v1/glossary/curate/config", a.auth(a.glossaryCurateConfigHandler))
-	mux.HandleFunc("POST /api/v1/glossary/curate/run", a.auth(a.glossaryCurateRunHandler))
-	mux.HandleFunc("POST /api/v1/glossary/batches/undo", a.auth(a.glossaryBatchUndoHandler))
-	mux.HandleFunc("POST /api/v1/cache/clear", a.auth(a.cacheClearHandler))
-	mux.HandleFunc("POST /api/v1/usage/clear", a.auth(a.usageClearHandler))
-	mux.HandleFunc("GET /api/v1/packs", a.auth(a.packsListHandler))
-	mux.HandleFunc("POST /api/v1/packs/import", a.auth(a.packsImportHandler))
-	mux.HandleFunc("POST /api/v1/packs/configure", a.auth(a.packsConfigureHandler))
-	mux.HandleFunc("POST /api/v1/packs/rollback", a.auth(a.packsActionHandler("rollback")))
-	mux.HandleFunc("POST /api/v1/packs/abort", a.auth(a.packsActionHandler("abort")))
-	mux.HandleFunc("POST /api/v1/packs/delete", a.auth(a.packsActionHandler("delete")))
-	mux.HandleFunc("GET /api/v1/revisions", a.auth(a.revisionsHandler))
-	mux.HandleFunc("POST /api/v1/revisions", a.auth(a.revisionsHandler))
-	mux.HandleFunc("GET /api/v1/revisions/history", a.auth(a.revisionsHistoryHandler))
-	mux.HandleFunc("POST /api/v1/revisions/delete", a.auth(a.revisionsDeleteHandler))
-	mux.HandleFunc("GET /api/v1/channels", a.auth(a.channelsListHandler))
-	mux.HandleFunc("POST /api/v1/channels/save", a.auth(a.channelsSaveHandler))
-	mux.HandleFunc("POST /api/v1/channels/delete", a.auth(a.channelsDeleteHandler))
-	mux.HandleFunc("POST /api/v1/channels/order", a.auth(a.channelsOrderHandler))
-	mux.HandleFunc("POST /api/v1/channels/models", a.auth(a.channelsModelsHandler))
-	mux.HandleFunc("POST /api/v1/channels/test", a.auth(a.channelsTestHandler))
-}
-
-func (a *App) registerExtensionAndOCRRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/extension/pair/request", a.extensionPairRequest)
-	mux.HandleFunc("GET /api/v1/extension/pair/poll", a.extensionPairPoll)
-	mux.HandleFunc("POST /api/v1/extension/pair/approve", a.auth(a.extensionPairApprove))
-	mux.HandleFunc("POST /api/v1/extension/pair/reject", a.auth(a.extensionPairReject))
-	mux.HandleFunc("POST /api/v1/extension/heartbeat", a.auth(a.extensionHeartbeat))
-	mux.HandleFunc("POST /api/v1/extension/open-dir", a.auth(a.extensionOpenDir))
-	mux.HandleFunc("GET /api/v1/ocr/status", a.auth(a.ocrStatus))
-	mux.HandleFunc("POST /api/v1/ocr/install", a.auth(a.ocrInstall))
-	mux.HandleFunc("POST /api/v1/ocr/delete", a.auth(a.ocrDelete))
-	mux.HandleFunc("POST /api/v1/translate", a.auth(a.translateDesktop))
-	mux.HandleFunc("POST /api/v1/translate/lookup", a.auth(a.translateLookup))
-	mux.HandleFunc("POST /api/v1/translate/stream", a.auth(a.translateStream))
-	mux.HandleFunc("POST /api/v1/translate/priority", a.auth(a.translatePriority))
-	a.registerClientAdminRoutes(mux)
-}
-
-func (a *App) registerModelAndRuntimeRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/models", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"models": a.installedSnapshot(), "deployments": a.deploymentViews()})
-	}))
-	mux.HandleFunc("POST /api/v1/deployments", a.auth(a.putDeployment))
-	mux.HandleFunc("POST /api/v1/deployments/prepare", a.auth(a.prepareDeployment))
-	mux.HandleFunc("POST /api/v1/deployments/delete", a.auth(a.deleteDeployment))
-	mux.HandleFunc("POST /api/v1/deployments/rollback", a.auth(a.rollbackDeployment))
-	mux.HandleFunc("GET /api/v1/deployments/logs", a.auth(a.deploymentLogs))
-	mux.HandleFunc("GET /api/v1/assets", a.auth(a.assetList))
-	mux.HandleFunc("GET /api/v1/catalog", a.auth(a.catalogList))
-	mux.HandleFunc("POST /api/v1/assets/install", a.auth(a.installAsset))
-	mux.HandleFunc("POST /api/v1/models/delete", a.auth(a.modelsDelete))
-	mux.HandleFunc("POST /api/v1/models/rollback", a.auth(a.modelsRollback))
-	mux.HandleFunc("POST /api/v1/runtime/select", a.auth(a.runtimeSelect))
-	mux.HandleFunc("POST /api/v1/runtime/start", a.auth(a.runtimeAction("start")))
-	mux.HandleFunc("POST /api/v1/runtime/stop", a.auth(a.runtimeAction("stop")))
-	mux.HandleFunc("POST /api/v1/runtime/fallback-cpu", a.auth(a.fallbackCPU))
-	mux.HandleFunc("POST /api/v1/runtime/restart", a.auth(a.runtimeAction("restart")))
-	mux.HandleFunc("POST /api/v1/runtime/rollback", a.auth(a.runtimeRollback))
 }
 
 func (a *App) wrapMiddleware(next http.Handler) http.Handler {
@@ -300,20 +159,16 @@ func (a *App) wrapMiddleware(next http.Handler) http.Handler {
 		requestID := randomToken()[:16]
 		w.Header().Set("X-Request-ID", requestID)
 		rw := &recordingWriter{ResponseWriter: w}
-		if !isDesktopInProcessRequest(r) {
-			if _, ok := w.(http.Flusher); ok {
-				w = &flushingRecordingWriter{recordingWriter: rw}
-			} else {
-				w = rw
-			}
+		if _, ok := w.(http.Flusher); ok {
+			w = &flushingRecordingWriter{recordingWriter: rw}
 		} else {
 			w = rw
 		}
 		started := time.Now()
 		defer func() {
-			// R-5: idle health probes and extension heartbeats must not write to manager.log in plugin mode.
-			if a.root().isPluginMode() && (r.URL.Path == "/healthz" && (rw.status == 200 || rw.status == 503) ||
-				r.URL.Path == "/api/v1/extension/heartbeat" && rw.status == 200) {
+			// Idle health probes and extension heartbeats must not spam manager.log.
+			if r.URL.Path == "/healthz" && (rw.status == 200 || rw.status == 503) ||
+				r.URL.Path == "/api/v1/extension/heartbeat" && rw.status == 200 {
 				return
 			}
 			durMs := time.Since(started).Milliseconds()
@@ -329,7 +184,6 @@ func (a *App) wrapMiddleware(next http.Handler) http.Handler {
 					"durationMs", durMs,
 					"authKind", authKind,
 					"clientType", clientType,
-					"inProcess", isDesktopInProcessRequest(r),
 					"originHost", extractOriginHost(r.Header.Get("Origin")),
 					"ua", truncateRunes(r.UserAgent(), 64),
 				)

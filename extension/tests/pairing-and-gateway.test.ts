@@ -140,33 +140,34 @@ test("C3: normalizeRoutes preserves half_open, cooldown until, and disabled last
   assert.equal(routes[2].last_error_detail, "missing key");
 });
 
-test("C7: showManagerDesktopOrWeb sends route in POST /api/v1/manager/show and rejects invalid route", async () => {
-  assert.equal(sanitizeManagerRoute("#channels"), "channels");
-  assert.equal(sanitizeManagerRoute("cache"), "cache");
+test("C7: showManagerDesktopOrWeb returns plugin_managed_ui when paired and validates allowed fallback routes", async () => {
+  assert.equal(sanitizeManagerRoute("#translate"), "translate");
+  assert.equal(sanitizeManagerRoute("local-models"), "local-models");
+  assert.equal(sanitizeManagerRoute("glossary"), "glossary");
+  assert.equal(sanitizeManagerRoute("channels"), "");
   assert.equal(sanitizeManagerRoute("nonexistent"), "");
 
-  let sentBody: unknown;
-  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+  let requestedUrls: string[] = [];
+  const fetchImpl = (async (url: string | URL | Request) => {
+    requestedUrls.push(String(url));
     if (String(url).endsWith("/healthz")) {
       return new Response(
         JSON.stringify({ ok: true, service: "mistral", version: "0.2.2" }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    sentBody = JSON.parse(String(init?.body || "{}"));
-    return new Response(JSON.stringify({ ok: true, opened: "window" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    throw new Error(`unexpected request: ${url}`);
   }) as typeof fetch;
 
   const res = await showManagerDesktopOrWeb(
     "http://127.0.0.1:19852",
     "tok",
-    "channels",
+    "translate",
     fetchImpl,
   );
-  assert.equal(res.ok, true);
-  assert.equal(res.opened, "window");
-  assert.deepEqual(sentBody, { route: "channels" });
+  assert.equal(res.ok, false);
+  assert.equal(res.opened, "none");
+  assert.equal(res.reachable, true);
+  assert.equal(res.errorCode, "plugin_managed_ui");
+  assert.deepEqual(requestedUrls, ["http://127.0.0.1:19852/healthz"]);
 });

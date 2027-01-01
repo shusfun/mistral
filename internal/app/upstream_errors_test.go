@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,56 +126,52 @@ func TestUpstreamTempDefaultOmittedAndLegacyMigration(t *testing.T) {
 		}
 	}
 
-	// Legacy migration: temperature=0 without temperature_set -> do not send;
-	// temperature=0.6 without temperature_set -> migrate to temperature_set=true and send 0.6.
-	dir := t.TempDir()
-	rawState := `{
-		"config": {
-			"token": "tok-mig",
-			"channels": [
-				{
-					"id": "ch_zero", "label": "Zero", "kind": "llm", "protocol": "openai_chat",
-					"base_url": "` + srv.URL + `", "api_key": "sk-z", "model": "m1", "enabled": true,
-					"params": {"temperature": 0, "max_tokens": 0, "disable_thinking": true}
-				},
-				{
-					"id": "ch_nonzero", "label": "NonZero", "kind": "llm", "protocol": "openai_chat",
-					"base_url": "` + srv.URL + `", "api_key": "sk-n", "model": "m2", "enabled": true,
-					"params": {"temperature": 0.6, "max_tokens": 0, "disable_thinking": true}
-				}
-			],
-			"route_order": ["ch_zero", "ch_nonzero"]
-		}
-	}`
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(rawState), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a, err := New("127.0.0.1:0", dir)
+	// Explicit temperature_set controls whether temperature is sent:
+	// false omits it (even if temperature is non-zero), true sends it (including 0 and 0.6).
+	a, err := New("127.0.0.1:0", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
 
-	// ch_zero must NOT send temperature.
-	if _, _, err := a.translateViaChannel(context.Background(), a.config.Channels[0], "m1", "Hello", "zh-CN", ""); err != nil {
-		t.Fatalf("ch_zero failed: %v", err)
+	chOmitID := saveChannelAndGetID(t, a, map[string]any{
+		"label": "OmitTemp", "kind": "llm", "protocol": "openai_chat",
+		"base_url": srv.URL, "api_key": "sk-z", "model": "m1",
+		"params": map[string]any{"temperature": 0.6, "temperature_set": false, "max_tokens": 0, "disable_thinking": true},
+	})
+	chSetID := saveChannelAndGetID(t, a, map[string]any{
+		"label": "SetTemp", "kind": "llm", "protocol": "openai_chat",
+		"base_url": srv.URL, "api_key": "sk-n", "model": "m2",
+		"params": map[string]any{"temperature": 0.6, "temperature_set": true, "max_tokens": 0, "disable_thinking": true},
+	})
+	var chOmit, chSet Channel
+	for _, ch := range a.config.Channels {
+		switch ch.ID {
+		case chOmitID:
+			chOmit = ch
+		case chSetID:
+			chSet = ch
+		}
+	}
+
+	if _, _, err := a.translateViaChannel(context.Background(), chOmit, "m1", "Hello", "zh-CN", ""); err != nil {
+		t.Fatalf("chOmit failed: %v", err)
 	}
 	mu.Lock()
 	p0 := seenPayloads["/v1/chat/completions"]
 	mu.Unlock()
 	if _, has := p0["temperature"]; has {
-		t.Fatalf("migrated temperature=0 without temperature_set must omit temperature, got %v", p0)
+		t.Fatalf("temperature_set=false must omit temperature, got %v", p0)
 	}
 
-	// ch_nonzero MUST send temperature=0.6.
-	if _, _, err := a.translateViaChannel(context.Background(), a.config.Channels[1], "m2", "Hello", "zh-CN", ""); err != nil {
-		t.Fatalf("ch_nonzero failed: %v", err)
+	if _, _, err := a.translateViaChannel(context.Background(), chSet, "m2", "Hello", "zh-CN", ""); err != nil {
+		t.Fatalf("chSet failed: %v", err)
 	}
 	mu.Lock()
 	p1 := seenPayloads["/v1/chat/completions"]
 	mu.Unlock()
 	if got, has := p1["temperature"]; !has || got != 0.6 {
-		t.Fatalf("migrated temperature=0.6 without temperature_set must send 0.6, got %v", p1)
+		t.Fatalf("temperature_set=true with 0.6 must send 0.6, got %v", p1)
 	}
 
 	// Explicit temperature_set=true with temperature=0 MUST send temperature=0.

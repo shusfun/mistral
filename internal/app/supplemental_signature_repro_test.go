@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/shusfun/mistral/internal/catalog"
-	"github.com/shusfun/mistral/internal/update"
 )
 
 type sigMockRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -462,11 +461,11 @@ func TestSupplementalDownloadRequiresValidSignature(t *testing.T) {
 			t.Fatalf("invalid berth root public key fixture: len=%d err=%v", len(berthPub), err)
 		}
 
-		sumsData, err := os.ReadFile(filepath.Join("..", "update", "testdata", "v0.2.12", "SHA256SUMS"))
+		sumsData, err := os.ReadFile(filepath.Join("testdata", "v0.2.12", "SHA256SUMS"))
 		if err != nil {
 			t.Fatalf("read v0.2.12 SHA256SUMS: %v", err)
 		}
-		sigRaw, err := os.ReadFile(filepath.Join("..", "update", "testdata", "v0.2.12", "SHA256SUMS.sig"))
+		sigRaw, err := os.ReadFile(filepath.Join("testdata", "v0.2.12", "SHA256SUMS.sig"))
 		if err != nil {
 			t.Fatalf("read v0.2.12 SHA256SUMS.sig: %v", err)
 		}
@@ -489,7 +488,7 @@ func TestSupplementalDownloadRequiresValidSignature(t *testing.T) {
 		if err := os.WriteFile(tmp, validZip, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := update.VerifyFileSignature(tmp, []byte(validSig), releasePubKeyB64); err == nil || err.Error() != "asset_signature_invalid" {
+		if err := verifyFileSignature(tmp, []byte(validSig), releasePubKeyB64); err == nil || err.Error() != "asset_signature_invalid" {
 			t.Fatalf("expected mistral release pubkey to reject ephemeral test sig with asset_signature_invalid, got: %v", err)
 		}
 	})

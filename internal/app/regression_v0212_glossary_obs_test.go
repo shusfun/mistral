@@ -16,18 +16,15 @@ import (
 func TestRegressionV0212_ExtensionCapabilitiesFastPath(t *testing.T) {
 	a := fixtureApp(t)
 	extID := "epficbaecbjclndbkkkdoliihpnbdejm"
-	extToken := "ext-tok-v0212-cap"
 	a.mu.Lock()
 	a.config.Engine = `C:\nonexistent\should-not-run-mistralrs.exe`
 	a.mu.Unlock()
-	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
-		ID:         "grant-cap-1",
+	extToken, _, err := a.authStore.Issue(auth.IssueRequest{
 		ClientType: auth.ClientTypeBrowserExtension,
 		ClientID:   extID,
-		Token:      extToken,
 		Label:      "Test Ext",
-		CreatedAt:  time.Now().UTC(),
-	}}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -374,35 +371,5 @@ func TestRegressionV0212_DiagnosticsRedactedAndComplete(t *testing.T) {
 		if _, ok := payload[key]; !ok {
 			t.Fatalf("diagnostics missing expected key %q; keys=%v", key, payload)
 		}
-	}
-}
-
-type mockRouteDesktop struct {
-	shown  int
-	routes []string
-}
-
-func (m *mockRouteDesktop) Ready() bool                                { return true }
-func (m *mockRouteDesktop) Show()                                      { m.shown++ }
-func (m *mockRouteDesktop) ShowRoute(r string)                         { m.routes = append(m.routes, r) }
-func (m *mockRouteDesktop) RefreshMenus()                              {}
-func (m *mockRouteDesktop) CheckUpdate(context.Context) (any, error)   { return nil, nil }
-func (m *mockRouteDesktop) InstallUpdate(context.Context, string, string) error {
-	return nil
-}
-
-func TestRegressionV0212_ManagerShowSettingsAlias(t *testing.T) {
-	a := fixtureApp(t)
-	d := &mockRouteDesktop{}
-	a.AttachDesktop(d)
-
-	for _, raw := range []string{"settings", "#settings"} {
-		rec := doAdminJSON(t, a, http.MethodPost, "/api/v1/manager/show", map[string]any{"route": raw})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("manager/show %q status = %d, want 200; body=%s", raw, rec.Code, rec.Body.String())
-		}
-	}
-	if len(d.routes) != 2 || d.routes[0] != "updates" || d.routes[1] != "updates" {
-		t.Fatalf("expected settings aliases mapped to updates, got %v", d.routes)
 	}
 }

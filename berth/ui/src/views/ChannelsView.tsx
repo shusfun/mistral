@@ -14,6 +14,7 @@ import {
   type ExtDataTableColumn,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
+import { CHANNEL_KINDS, CHANNEL_PROTOCOLS } from "../contract.gen";
 import {
   parseOptionalFloat,
   parsePositiveInt,
@@ -367,10 +368,10 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
                 <ExtSelect<ChannelKind>
                   label={t("channels.field.kind")}
                   value={editor.kind}
-                  options={[
-                    { value: "llm", label: "LLM" },
-                    { value: "deepl", label: "DeepL" },
-                  ]}
+                  options={CHANNEL_KINDS.map((kind) => ({
+                    value: kind,
+                    label: kind === "llm" ? "LLM" : "DeepL",
+                  }))}
                   onChange={(next) => setEditor({ ...editor, kind: next })}
                 />
               </div>
@@ -378,13 +379,10 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
                 <ExtSelect<ChannelProtocol>
                   label={t("channels.field.protocol")}
                   value={editor.protocol}
-                  options={[
-                    { value: "auto", label: "auto" },
-                    { value: "openai_chat", label: "openai_chat" },
-                    { value: "openai_responses", label: "openai_responses" },
-                    { value: "anthropic", label: "anthropic" },
-                    { value: "gemini", label: "gemini" },
-                  ]}
+                  options={CHANNEL_PROTOCOLS.map((protocol) => ({
+                    value: protocol,
+                    label: protocol,
+                  }))}
                   onChange={(next) => setEditor({ ...editor, protocol: next })}
                 />
               </div>

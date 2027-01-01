@@ -20,9 +20,8 @@ test("WL-lead: 图片已加载时 OCR 失败条按 resolveOcrEmptyActions 出按
   assert.doesNotMatch(src, /\?\s*"Retry"\s*:\s*"重试"/);
 });
 
-test("WL-lead: 「重试不会成功」文案对应的按钮集合通过一致性校验", () => {
+test("WL-lead: 「重试不会成功」文案绝不出现重试按钮", () => {
   const msg = "官方下载源没有适合本机的 OCR 版本，重试不会成功；可到「设置 → 高级」换下载镜像，或在「运行日志」查看详情。";
   const kinds = resolveOcrEmptyActions(msg, false).map((a) => a.kind);
-  assert.deepEqual(checkFaultActions(msg, kinds), []);
   assert.ok(!kinds.includes("retry"));
 });

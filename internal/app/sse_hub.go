@@ -302,7 +302,6 @@ func (a *App) buildSSEStatusData(isAdmin bool) []byte {
 		"temp_storage":        root.cachedTempStorage(),
 		"translation_store":   storeStat,
 		"model_revision":      revision,
-		"update_result":       root.cachedUpdateStatus(),
 		"instance":            a.instance(),
 		"version":             Version,
 	}

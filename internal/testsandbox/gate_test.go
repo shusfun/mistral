@@ -159,7 +159,7 @@ func TestStaticNoBareSideEffects(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -210,7 +210,7 @@ func TestStaticAllTestPackagesHaveTestMain(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -297,7 +297,7 @@ func TestStaticNoBareScriptSideEffects(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "dist" || name == "bin" || name == "extdist" || name == "static" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "dist" || name == "bin" || name == "extdist" || name == "static" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -352,7 +352,7 @@ func TestStaticAllNodeTestsImportSandbox(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "dist" || name == "bin" || name == "extdist" || name == "static" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "dist" || name == "bin" || name == "extdist" || name == "static" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -432,7 +432,7 @@ func TestStaticTestGoBuildUsesSandboxTag(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -544,10 +544,9 @@ func TestStaticProductionBuildsExcludeSandboxTag(t *testing.T) {
 	checkDir("installer", false)
 	checkFile("scripts/berth-plugin-pack.ps1")
 	checkFile("scripts/berth-plugin-pack.sh")
-	checkDir("cmd/release", true)
-	checkDir("cmd/updater", true)
 	checkDir("cmd/mistral", true)
 	checkDir("cmd/berth-sidecar", true)
+	checkDir("cmd/mistralctl", true)
 	checkDir("cmd/sign-assets", true)
 
 	sort.Strings(violations)
@@ -556,84 +555,9 @@ func TestStaticProductionBuildsExcludeSandboxTag(t *testing.T) {
 	}
 }
 
-func TestStaticSetLaunchAtLoginOnlyFromSettings(t *testing.T) {
-	root := repoRoot(t)
-	fset := token.NewFileSet()
-	var violations []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		relSlash := filepath.ToSlash(rel)
-		file, err := parser.ParseFile(fset, p, nil, 0)
-		if err != nil {
-			return err
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			if fn.Name.Name == "setLaunchAtLogin" {
-				if !strings.HasPrefix(relSlash, "internal/app/autostart_") {
-					pos := fset.Position(fn.Pos())
-					violations = append(violations, fmt.Sprintf("%s:%d: declaration of setLaunchAtLogin outside internal/app/autostart_*.go", relSlash, pos.Line))
-				}
-				continue
-			}
-			isSettingsApply := relSlash == "internal/app/http_settings.go" && fn.Recv != nil && fn.Name.Name == "applySettings"
-			isSettingsEntry := relSlash == "internal/app/http_settings.go" && fn.Recv != nil && (fn.Name.Name == "settings" || fn.Name.Name == "settingsReset")
-			if fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				switch fun := call.Fun.(type) {
-				case *ast.Ident:
-					if fun.Name == "setLaunchAtLogin" && !isSettingsApply {
-						pos := fset.Position(call.Pos())
-						violations = append(violations, fmt.Sprintf("%s:%d: call to setLaunchAtLogin inside %s (only allowed in internal/app/http_settings.go:applySettings)", relSlash, pos.Line, fn.Name.Name))
-					}
-				case *ast.SelectorExpr:
-					if fun.Sel.Name == "applySettings" && !isSettingsEntry {
-						pos := fset.Position(call.Pos())
-						violations = append(violations, fmt.Sprintf("%s:%d: call to applySettings inside %s (only allowed in internal/app/http_settings.go:settings or settingsReset)", relSlash, pos.Line, fn.Name.Name))
-					}
-				}
-				return true
-			})
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sort.Strings(violations)
-	if len(violations) > 0 {
-		t.Fatalf("setLaunchAtLogin static gate violations:\n%s", strings.Join(violations, "\n"))
-	}
-}
-
 var autostartWritePattern = regexp.MustCompile(`CurrentVersion\\+Run\b|SetWindowsRunValue|LaunchAgents`)
 
-func TestStaticAutostartWritesOnlyInAutostartFiles(t *testing.T) {
+func TestStaticNoAutostartWritesInProductionCode(t *testing.T) {
 	root := repoRoot(t)
 	guardPrefix := filepath.Join("internal", "safefs") + string(filepath.Separator)
 	sandboxPrefix := filepath.Join("internal", "testsandbox") + string(filepath.Separator)
@@ -644,7 +568,7 @@ func TestStaticAutostartWritesOnlyInAutostartFiles(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
+			if name == ".git" || name == ".tmp" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -658,9 +582,6 @@ func TestStaticAutostartWritesOnlyInAutostartFiles(t *testing.T) {
 		}
 		relSlash := filepath.ToSlash(rel)
 		if strings.HasPrefix(rel, guardPrefix) || strings.HasPrefix(rel, sandboxPrefix) {
-			return nil
-		}
-		if strings.HasPrefix(relSlash, "internal/app/autostart_") && strings.HasSuffix(relSlash, ".go") {
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -683,62 +604,6 @@ func TestStaticAutostartWritesOnlyInAutostartFiles(t *testing.T) {
 	}
 	sort.Strings(violations)
 	if len(violations) > 0 {
-		t.Fatalf("autostart Run/LaunchAgents writes must only live in internal/app/autostart_*.go:\n%s", strings.Join(violations, "\n"))
-	}
-}
-
-func TestStaticNoDirectWriteFileToLaunchAgents(t *testing.T) {
-	root := repoRoot(t)
-	guardPrefix := filepath.Join("internal", "safefs") + string(filepath.Separator)
-	sandboxPrefix := filepath.Join("internal", "testsandbox") + string(filepath.Separator)
-	var violations []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "web" || name == "extension" || name == "dist" || name == "bin" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		relSlash := filepath.ToSlash(rel)
-		if strings.HasPrefix(rel, guardPrefix) || strings.HasPrefix(rel, sandboxPrefix) {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		src := string(b)
-		isAutostart := strings.HasPrefix(relSlash, "internal/app/autostart_")
-		if !isAutostart && !strings.Contains(src, "LaunchAgents") {
-			return nil
-		}
-		for idx, line := range strings.Split(src, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") {
-				continue
-			}
-			if strings.Contains(line, "os.WriteFile") {
-				violations = append(violations, fmt.Sprintf("%s:%d: direct os.WriteFile disallowed for autostart/LaunchAgents (use safefs.WriteFile)", relSlash, idx+1))
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sort.Strings(violations)
-	if len(violations) > 0 {
-		t.Fatalf("direct os.WriteFile to LaunchAgents violations:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("autostart Run/LaunchAgents writes are disallowed in plugin-only production code:\n%s", strings.Join(violations, "\n"))
 	}
 }

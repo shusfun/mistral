@@ -41,6 +41,12 @@ if (-not (Test-Path (Join-Path $nativeUiDir "package.json"))) {
     throw "未找到原生插件 UI 目录: $nativeUiDir"
 }
 
+Write-Host "[0/6] 校验核心接口与 sidecar 契约无漂移..."
+& go run (Join-Path $repoRoot "scripts\gen_sidecar_contract.go") --check
+if ($LASTEXITCODE -ne 0) {
+    throw "sidecar 契约校验失败：请先运行 go run ./scripts/gen_sidecar_contract.go 并提交最新生成产物。"
+}
+
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $manifest.version -or -not $manifest.repo) {
     throw "berth-plugin.json 缺少 version 或 repo"
@@ -149,14 +155,10 @@ try {
     Push-Location $repoRoot
     $ext = ""
     $guiLdflag = ""
+    $env:CGO_ENABLED = "0"
     if ($GoOS -eq "windows") {
         $ext = ".exe"
         $guiLdflag = "-H windowsgui"
-        $env:CGO_ENABLED = "0"
-    } elseif ($GoOS -eq "darwin") {
-        $env:CGO_ENABLED = "1"
-    } else {
-        $env:CGO_ENABLED = "0"
     }
     $env:GOOS = $GoOS
     $env:GOARCH = $GoArch
@@ -164,11 +166,10 @@ try {
     $mistralOut = Join-Path $binDir "mistral$ext"
     $sidecarOut = Join-Path $binDir "mistral-berth-sidecar$ext"
     $appPkg = "github.com/shusfun/mistral/internal/app"
-    # Note: UpdateRepository intentionally remains empty in plugin mode (updates managed by Berth).
     $mistralLdflags = "-s -w $guiLdflag -X $appPkg.Version=$Version -X $appPkg.SupplementRepository=$SupplementRepository -X $appPkg.UpdatePublicKey=$UpdatePublicKey"
 
-    Write-Host "Building mistral ($GoOS/$GoArch, CGO_ENABLED=$($env:CGO_ENABLED), version=$Version, supplement=$SupplementRepository) -> $mistralOut"
-    & go build -tags production -trimpath "-ldflags=$mistralLdflags" -o $mistralOut ./cmd/mistral
+    Write-Host "Building mistral ($GoOS/$GoArch, CGO_ENABLED=0, version=$Version, supplement=$SupplementRepository) -> $mistralOut"
+    & go build -trimpath "-ldflags=$mistralLdflags" -o $mistralOut ./cmd/mistral
     if ($LASTEXITCODE -ne 0) {
         throw "构建 cmd/mistral 失败 (exit $LASTEXITCODE)"
     }

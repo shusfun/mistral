@@ -7,7 +7,7 @@ import (
 	"github.com/shusfun/mistral/internal/auth"
 )
 
-func handleClients(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClients(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	if len(args) == 0 {
 		return errWithCode(exitUsage, "缺少 clients 子命令\n%s", usageText())
 	}
@@ -16,23 +16,23 @@ func handleClients(dataDir string, pluginMode bool, args []string, d deps, activ
 
 	switch sub {
 	case "list":
-		return handleClientsList(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsList(dataDir, addr, subArgs, d, activeToken)
 	case "show":
-		return handleClientsShow(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsShow(dataDir, addr, subArgs, d, activeToken)
 	case "rename":
-		return handleClientsRename(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsRename(dataDir, addr, subArgs, d, activeToken)
 	case "revoke":
-		return handleClientsRevoke(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsRevoke(dataDir, addr, subArgs, d, activeToken)
 	case "prune":
-		return handleClientsPrune(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsPrune(dataDir, addr, subArgs, d, activeToken)
 	case "policy":
-		return handleClientsPolicy(dataDir, pluginMode, subArgs, d, activeToken)
+		return handleClientsPolicy(dataDir, addr, subArgs, d, activeToken)
 	default:
 		return errWithCode(exitUsage, "未知 clients 子命令: %s\n%s", sub, usageText())
 	}
 }
 
-func handleClientsList(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsList(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, map[string]bool{"all": true, "json": true}, nil)
 	if err != nil {
 		return err
@@ -43,7 +43,7 @@ func handleClientsList(dataDir string, pluginMode bool, args []string, d deps, a
 	includeAll := pf.bools["all"]
 	asJSON := pf.bools["json"]
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func handleClientsList(dataDir string, pluginMode bool, args []string, d deps, a
 	return nil
 }
 
-func handleClientsShow(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsShow(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, map[string]bool{"json": true}, nil)
 	if err != nil {
 		return err
@@ -77,7 +77,7 @@ func handleClientsShow(dataDir string, pluginMode bool, args []string, d deps, a
 	id := pf.pos[0]
 	asJSON := pf.bools["json"]
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func handleClientsShow(dataDir string, pluginMode bool, args []string, d deps, a
 	return nil
 }
 
-func handleClientsRename(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsRename(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, nil, nil)
 	if err != nil {
 		return err
@@ -107,7 +107,7 @@ func handleClientsRename(dataDir string, pluginMode bool, args []string, d deps,
 	}
 	id, name := pf.pos[0], pf.pos[1]
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func handleClientsRename(dataDir string, pluginMode bool, args []string, d deps,
 	return nil
 }
 
-func handleClientsRevoke(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsRevoke(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(
 		args,
 		map[string]bool{"all": true, "except-online": true, "yes": true},
@@ -166,7 +166,7 @@ func handleClientsRevoke(dataDir string, pluginMode bool, args []string, d deps,
 		if id == "" {
 			return errWithCode(exitUsage, "客户端 ID 不能为空")
 		}
-		oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+		oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 		if err != nil {
 			return err
 		}
@@ -207,7 +207,7 @@ func handleClientsRevoke(dataDir string, pluginMode bool, args []string, d deps,
 		req.ClientType = clientType
 	}
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func handleClientsRevoke(dataDir string, pluginMode bool, args []string, d deps,
 	return nil
 }
 
-func handleClientsPrune(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsPrune(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, nil, nil)
 	if err != nil {
 		return err
@@ -233,7 +233,7 @@ func handleClientsPrune(dataDir string, pluginMode bool, args []string, d deps, 
 		return errWithCode(exitUsage, "clients prune 不接受位置参数")
 	}
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func handleClientsPrune(dataDir string, pluginMode bool, args []string, d deps, 
 	return nil
 }
 
-func handleClientsPolicy(dataDir string, pluginMode bool, args []string, d deps, activeToken *string) error {
+func handleClientsPolicy(dataDir, addr string, args []string, d deps, activeToken *string) error {
 	pf, err := parseSubFlags(args, nil, map[string]bool{"idle": true})
 	if err != nil {
 		return err
@@ -268,7 +268,7 @@ func handleClientsPolicy(dataDir string, pluginMode bool, args []string, d deps,
 		}
 	}
 
-	oc, online, err := tryOnline(dataDir, pluginMode, d, activeToken)
+	oc, online, err := tryOnline(dataDir, addr, d, activeToken)
 	if err != nil {
 		return err
 	}

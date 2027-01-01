@@ -2,17 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { api, flushUiTraces } from "../src/api";
 import {
-  computeRouteMetrics,
-  formatConcurrencyLine,
-  isLocalStandby,
-} from "../src/pages/channels/channel-route";
-import {
   createStatsRefreshController,
   createStatusSyncScheduler,
   mergeLiveIntoStatus,
 } from "../src/live-data";
-import { summarizeStatsWindow } from "../src/stats-view";
-import type { ChannelView } from "../src/llm-types";
 import type { LiveSnapshot, PrimaryRoute, StatusResponse } from "../src/types";
 
 interface FakeTimers {
@@ -78,40 +71,12 @@ function createFakeTimers(): FakeTimers {
   };
 }
 
-const cloudChannel: ChannelView = {
-  id: "ch_cloud",
-  label: "Cloud Primary",
-  kind: "llm",
-  protocol: "openai_chat",
-  base_url: "https://api.example.com",
-  has_key: true,
-  model: "gpt-4o-mini",
-  enabled: true,
-  params: { temperature: 0, max_tokens: 0, disable_thinking: true },
-};
-
 const cloudPrimary: PrimaryRoute = {
   id: "ch_cloud",
   kind: "cloud",
   label: "Cloud Primary",
   model: "gpt-4o-mini",
   min_cache_tier: "cloud",
-};
-
-const localPrimary: PrimaryRoute = {
-  id: "local",
-  kind: "local",
-  label: "Local model",
-  model: "HY-MT1.5",
-  min_cache_tier: "",
-};
-
-const nonePrimary: PrimaryRoute = {
-  id: "",
-  kind: "none",
-  label: "",
-  model: "",
-  min_cache_tier: "",
 };
 
 test("O3 #1: StatsCard 刷新控制器在 stats_version 变化后 1 秒内聚合刷新一次且不进加载态", () => {
@@ -302,169 +267,7 @@ test("O3 #3: api() silent 选项不产生 POST /api/v1/ui-events，用户操作�
   }
 });
 
-test("O3 #4: isLocalStandby 与 computeRouteMetrics 优先使用后端 primary_route，缺字段退回旧逻辑", () => {
-  // 给定 kind=cloud：即使前端 rows 里 local 在前，本地仍判为备用
-  assert.equal(
-    isLocalStandby({
-      rows: [
-        { id: "local", inRoute: true },
-        { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-      ],
-      health: { local: { state: "ok" }, ch_cloud: { state: "ok" } },
-      localDeployed: true,
-      localState: "stopped",
-      primaryRoute: cloudPrimary,
-    }),
-    true,
-  );
-
-  // 本地运行中或未部署时仍非备用
-  assert.equal(
-    isLocalStandby({
-      rows: [{ id: "local", inRoute: true }],
-      health: {},
-      localDeployed: true,
-      localState: "running",
-      primaryRoute: cloudPrimary,
-    }),
-    false,
-  );
-  assert.equal(
-    isLocalStandby({
-      rows: [{ id: "local", inRoute: true }],
-      health: {},
-      localDeployed: false,
-      localState: "stopped",
-      primaryRoute: cloudPrimary,
-    }),
-    false,
-  );
-
-  // 给定 kind=local / none：即使前端 rows 里云端在前，本地也不是备用
-  assert.equal(
-    isLocalStandby({
-      rows: [
-        { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-        { id: "local", inRoute: true },
-      ],
-      health: { ch_cloud: { state: "ok" }, local: { state: "ok" } },
-      localDeployed: true,
-      localState: "stopped",
-      primaryRoute: localPrimary,
-    }),
-    false,
-  );
-  assert.equal(
-    isLocalStandby({
-      rows: [
-        { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-        { id: "local", inRoute: true },
-      ],
-      health: { ch_cloud: { state: "ok" }, local: { state: "ok" } },
-      localDeployed: true,
-      localState: "stopped",
-      primaryRoute: nonePrimary,
-    }),
-    false,
-  );
-
-  // 缺 primary_route：与旧逻辑完全一致
-  assert.equal(
-    isLocalStandby({
-      rows: [
-        { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-        { id: "local", inRoute: true },
-      ],
-      health: { ch_cloud: { state: "ok" }, local: { state: "ok" } },
-      localDeployed: true,
-      localState: "stopped",
-    }),
-    true,
-  );
-  assert.equal(
-    isLocalStandby({
-      rows: [
-        { id: "local", inRoute: true },
-        { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-      ],
-      health: { ch_cloud: { state: "ok" }, local: { state: "ok" } },
-      localDeployed: true,
-      localState: "stopped",
-    }),
-    false,
-  );
-
-  // computeRouteMetrics 优先读 primaryRoute
-  const rowsLocalFirst = [
-    { id: "local", inRoute: true },
-    { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-  ];
-  const mCloud = computeRouteMetrics(rowsLocalFirst, {
-    localDeployed: true,
-    primaryRoute: cloudPrimary,
-  });
-  assert.equal(mCloud.firstEnabledId, "ch_cloud");
-  assert.equal(mCloud.localFirst, false);
-  assert.equal(mCloud.fastlaneEffective, false);
-
-  const mNone = computeRouteMetrics(rowsLocalFirst, {
-    localDeployed: true,
-    primaryRoute: nonePrimary,
-  });
-  assert.equal(mNone.firstEnabledId, null);
-  assert.equal(mNone.localFirst, false);
-  assert.equal(mNone.fastlaneEffective, false);
-
-  const mLocal = computeRouteMetrics(
-    [
-      { id: "ch_cloud", inRoute: true, channel: cloudChannel },
-      { id: "local", inRoute: true },
-    ],
-    { localDeployed: true, primaryRoute: localPrimary },
-  );
-  assert.equal(mLocal.firstEnabledId, "local");
-  assert.equal(mLocal.localFirst, true);
-  assert.equal(mLocal.fastlaneEffective, true);
-
-  // 缺 primaryRoute：退回旧逻辑
-  const mFallback = computeRouteMetrics(rowsLocalFirst, { localDeployed: true });
-  assert.equal(mFallback.firstEnabledId, "local");
-  assert.equal(mFallback.localFirst, true);
-  assert.equal(mFallback.fastlaneEffective, true);
-});
-
-test("O3 #5: formatConcurrencyLine 带 active 的中英文输出与边界", () => {
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: 2, waiting: 1 }, false),
-    "在飞 2 / 上限 8 · 排队 1",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: 2, waiting: 1 }, true),
-    "Active 2 / 8 · Queue 1",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: 0 }, false),
-    "在飞 0 / 上限 8 · 排队 0",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: 0 }, true),
-    "Active 0 / 8 · Queue 0",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: -3, waiting: 2 }, false),
-    "在飞 0 / 上限 8 · 排队 2",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: 2.9, waiting: 1.4 }, false),
-    "在飞 2 / 上限 8 · 排队 1",
-  );
-  assert.equal(
-    formatConcurrencyLine({ concurrency_limit: 8, active: Number.NaN, waiting: 0 }, false),
-    "并发 8 · 排队 0",
-  );
-});
-
-test("O3 #6: mergeLiveIntoStatus 与 summarizeStatsWindow 请求数字段", () => {
+test("O3 #6: mergeLiveIntoStatus 合并 primary_route 与 route_health", () => {
   const snapshot: LiveSnapshot = {
     stats_version: 42,
     primary_route: cloudPrimary,
@@ -506,75 +309,4 @@ test("O3 #6: mergeLiveIntoStatus 与 summarizeStatsWindow 请求数字段", () =
   assert.deepEqual(merged.primary_route, cloudPrimary);
   assert.deepEqual(merged.route_health, snapshot.route_health);
   assert.equal(merged.platform, "windows");
-
-  const withReqs = summarizeStatsWindow({
-    window: "today",
-    window_start: "",
-    window_end: "",
-    timezone: "CST",
-    total_segments: 12,
-    total_requests: 5,
-    clients: [
-      {
-        client_key: "manager:1",
-        client_type: "manager",
-        client_id: "1",
-        display_name: "",
-        total_segments: 12,
-        success_count: 10,
-        failure_count: 0,
-        request_count: 5,
-        cache_hits: 2,
-        term_kept: 0,
-        term_missed: 0,
-        verbatim_count: 0,
-        fallback_count: 0,
-        chars: 100,
-        success_rate: 1,
-        cache_hit_rate: 2 / 12,
-        p50_ms: 100,
-        p95_ms: 200,
-        primary_route_id: "ch_cloud",
-        primary_route_label: "Cloud Primary",
-        primary_model: "gpt-4o-mini",
-        errors: {},
-        routes: [],
-      },
-    ],
-  });
-  assert.equal(withReqs.totalRequests, 5);
-
-  const withoutReqs = summarizeStatsWindow({
-    window: "today",
-    window_start: "",
-    window_end: "",
-    timezone: "CST",
-    total_segments: 12,
-    clients: [
-      {
-        client_key: "manager:1",
-        client_type: "manager",
-        client_id: "1",
-        display_name: "",
-        total_segments: 12,
-        success_count: 10,
-        failure_count: 0,
-        cache_hits: 2,
-        term_kept: 0,
-        verbatim_count: 0,
-        fallback_count: 0,
-        chars: 100,
-        success_rate: 1,
-        cache_hit_rate: 2 / 12,
-        p50_ms: 100,
-        p95_ms: 200,
-        primary_route_id: "ch_cloud",
-        primary_route_label: "Cloud Primary",
-        primary_model: "gpt-4o-mini",
-        errors: {},
-        routes: [],
-      },
-    ],
-  });
-  assert.equal(withoutReqs.totalRequests, null);
 });

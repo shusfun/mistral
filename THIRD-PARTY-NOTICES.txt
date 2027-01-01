@@ -1,5 +1,5 @@
-mistral-gui Third-Party Software Notices
-========================================
+mistral Third-Party Software Notices
+====================================
 
 1. Preact (^10.25.0)
    Repository: https://github.com/preactjs/preact
@@ -11,16 +11,11 @@ mistral-gui Third-Party Software Notices
    License: MIT
    Copyright (c) 2019-present VoidZero Inc. and Vite contributors
 
-3. Wails v3 (v3.1.0)
-   Repository: https://github.com/wailsapp/wails
-   License: MIT
-   Copyright (c) 2018-present Lea Anthony
-
-4. klauspost/compress (v1.18.7)
+3. klauspost/compress (v1.18.7)
    Repository: https://github.com/klauspost/compress
    License: BSD-3-Clause / Apache-2.0 / MIT
 
-5. Separately Downloaded On-Demand Runtimes & Models (not bundled in installer):
+4. Separately Downloaded On-Demand Runtimes & Models (not bundled in plugin):
    - mistral.rs inference runtime (https://github.com/EricLBuehler/mistral.rs) — MIT License
    - Python Embeddable Distribution (https://www.python.org/psf-landing/) — PSF License Version 2
    - RapidOCR / rapidocr_onnxruntime (https://github.com/RapidAI/RapidOCR) — Apache License 2.0

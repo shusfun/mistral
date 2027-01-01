@@ -88,9 +88,9 @@ func TestSidecarStatusHealthyWithAuthedStatusAndExtensionDir(t *testing.T) {
 	}
 }
 
-func TestSidecarStatusCredentialsPending(t *testing.T) {
+func TestSidecarStatusReauthRequired(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true,"credentials_pending":"migrating","reauth_required":true,"reauth_reason":"corrupt_secrets"}`))
+		_, _ = w.Write([]byte(`{"ok":true,"reauth_required":true,"reauth_reason":"corrupt_secrets"}`))
 	}))
 	defer srv.Close()
 
@@ -105,7 +105,7 @@ func TestSidecarStatusCredentialsPending(t *testing.T) {
 	raw, _ := json.Marshal(res[0].Result)
 	var st statusResult
 	_ = json.Unmarshal(raw, &st)
-	if !st.Running || st.CredentialsPending != "migrating" || !st.ReauthRequired || st.ReauthReason != "corrupt_secrets" {
+	if !st.Running || !st.ReauthRequired || st.ReauthReason != "corrupt_secrets" {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 }

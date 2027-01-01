@@ -1,5 +1,4 @@
-import { Button, IconCamera, IconDownload, IconImage } from "@shared/design-system";
-import { isDesktopMode } from "../../api";
+import { Button, IconDownload, IconImage } from "@shared/design-system";
 import { OperationProgress } from "../../components/OperationProgress";
 import { resolveOcrEmptyActions } from "../../fault-actions";
 import { formatOcrFailureMessage, formatOperationKind } from "../../operation-labels";
@@ -16,11 +15,9 @@ export function ImageOcrEmptyState({
   ocrInstallError,
   ocrInstallBusy,
   ocrCancelBusy,
-  captureBusy,
   showOcrNotice,
   showOpProgress,
   onPickImage,
-  onCaptureScreen,
   onInstallOcr,
   onCancelOcr,
   onNavigate,
@@ -34,15 +31,14 @@ export function ImageOcrEmptyState({
   ocrInstallError: string | null;
   ocrInstallBusy: boolean;
   ocrCancelBusy: boolean;
-  captureBusy: boolean;
   showOcrNotice: boolean;
   showOpProgress: boolean;
   onPickImage: () => void;
-  onCaptureScreen: () => void;
   onInstallOcr: () => void;
   onCancelOcr: () => void;
   onNavigate?: (route: RouteId, subPath?: string) => void;
 }) {
+  void ocr;
   const ocrInstalling = ocrOp?.state === "running";
 
   const renderOcrFaultActions = (message: string, compact = false) => {
@@ -160,16 +156,6 @@ export function ImageOcrEmptyState({
                 >
                   {en ? "Choose image" : "选择图片"}
                 </Button>
-                {isDesktopMode && ocr.platform_capture ? (
-                  <Button
-                    variant="secondary"
-                    icon={<IconCamera size={14} />}
-                    busy={captureBusy}
-                    onClick={onCaptureScreen}
-                  >
-                    {en ? "Screenshot" : "截图翻译"}
-                  </Button>
-                ) : null}
               </div>
             }
           />

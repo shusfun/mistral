@@ -108,45 +108,15 @@ export async function showManagerDesktopOrWeb(
     };
   }
   if (token) {
-    try {
-      const r = await fetchImpl(`${localUrl}/api/v1/manager/show`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(cleanRoute ? { route: cleanRoute } : {}),
-      });
-      const data = (await r.json().catch(() => ({}))) as {
-        ok?: boolean;
-        opened?: string;
-        error?: { code?: string; last_failure?: { category?: string } };
-      };
-      if (r.ok && data?.ok !== false) {
-        return {
-          ok: true,
-          opened: data?.opened === "browser" ? "browser" : "window",
-          reachable: true,
-        };
-      }
-      return {
-        ok: false,
-        opened: "none",
-        reachable: true,
-        errorCode: mapManagerErrorCode(r.status, data?.error?.code, {
-          failureCategory: data?.error?.last_failure?.category,
-        }),
-      };
-    } catch {
-      return {
-        ok: false,
-        opened: "none",
-        reachable: false,
-        errorCode: "MANAGER_OFFLINE",
-      };
-    }
+    // Management UI is hosted by Berth native page; do not spawn a standalone window or tab.
+    return {
+      ok: false,
+      opened: "none",
+      reachable: true,
+      errorCode: "plugin_managed_ui",
+    };
   }
-  // Unpaired state has no auth token for POST /api/v1/manager/show; open the web page directly when reachable.
+  // Unpaired fallback: open /manage directly when reachable.
   const target = `${localUrl}/manage${cleanRoute ? `#${cleanRoute}` : ""}`;
   if (typeof chrome !== "undefined" && chrome.tabs?.create) {
     try {

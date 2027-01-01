@@ -2,7 +2,6 @@ import { normalizeUiLang, resolveError } from "@shared/design-system/errors";
 import { formatBytes } from "@shared/design-system/format";
 import type { StatusState } from "./ui/status-text";
 import type { OperationItem } from "./types";
-import { formatVersionLabel } from "./update-check";
 
 export interface OperationLabelPair {
   zh: string;
@@ -14,7 +13,6 @@ export const OPERATION_KIND_LABELS: Record<string, OperationLabelPair> = {
   prepare: { zh: "部署准备与启动", en: "Prepare deployment" },
   import: { zh: "本地模型导入", en: "Import model" },
   ocr_install: { zh: "安装 OCR 引擎", en: "Install OCR engine" },
-  update: { zh: "更新 mistral", en: "Update mistral" },
   fallback_cpu: { zh: "切换至 CPU", en: "Switch to CPU" },
   start: { zh: "启动实例", en: "Start instance" },
   stop: { zh: "停止实例", en: "Stop instance" },
@@ -24,7 +22,6 @@ export const OPERATION_KIND_LABELS: Record<string, OperationLabelPair> = {
 
 export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   checking: { zh: "正在检查", en: "Checking" },
-  switching_source: { zh: "正在切换更新源", en: "Switching update source" },
   retrying: { zh: "正在重试连接", en: "Retrying connection" },
   downloading: { zh: "正在下载", en: "Downloading" },
   verifying: { zh: "正在校验完整性", en: "Verifying integrity" },
@@ -36,14 +33,10 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
   preparing_engine: { zh: "正在准备推理引擎", en: "Preparing engine" },
   saving_deployment: { zh: "正在保存部署配置", en: "Saving deployment" },
   starting: { zh: "正在启动", en: "Starting" },
-  ready_to_restart: { zh: "已就绪，等待重启", en: "Ready to restart" },
-  update_ready: { zh: "更新包已就绪，等待重启", en: "Update ready, awaiting restart" },
-  already_current: { zh: "已是最新版本", en: "Already up to date" },
   ready: { zh: "已就绪", en: "Ready" },
   curating: { zh: "正在整理术语", en: "Curating glossary" },
   no_new_cache: { zh: "无新缓存，无需整理", en: "No new cache entries" },
   no_new_cloud_cache: { zh: "暂无新增云端译文", en: "No new cloud cache" },
-  daily_limit_reached: { zh: "已达每日调用上限", en: "Daily call limit reached" },
   curate_model_unavailable: { zh: "整理模型不可用，已跳过", en: "Curate model unavailable" },
   no_candidates: { zh: "未发现新候选词", en: "No new candidates" },
   no_pending: { zh: "没有待确认术语", en: "No pending terms" },
@@ -53,7 +46,6 @@ export const OPERATION_STEP_LABELS: Record<string, OperationLabelPair> = {
 export const GLOSSARY_CURATE_SKIPPED_STEPS = new Set([
   "no_new_cache",
   "no_new_cloud_cache",
-  "daily_limit_reached",
   "curate_model_unavailable",
   "no_candidates",
   "no_pending",
@@ -222,10 +214,7 @@ export function formatOperationTitle(
       : "下载与安装 · 推理运行时";
   }
   const kindLabel = formatOperationKind(op.kind, uiLang);
-  const target =
-    op.kind === "update" && assetId
-      ? formatVersionLabel(assetId)
-      : assetId || (op.deployment_id || "").trim();
+  const target = assetId || (op.deployment_id || "").trim();
   return target ? `${kindLabel} · ${target}` : kindLabel;
 }
 

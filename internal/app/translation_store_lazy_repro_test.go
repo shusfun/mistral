@@ -43,9 +43,9 @@ func TestPluginModeFreshStartIdleCloseDoesNotCreateTranslationStore(t *testing.T
 	t.Cleanup(func() { idleLoopInterval = prevInterval })
 
 	dir := t.TempDir()
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	enableTestFileLogging(t, a)
 
@@ -123,9 +123,9 @@ func TestPluginModeExistingTranslationStoreStartIdleCloseUnchanged(t *testing.T)
 	beforeSize := beforeInfo.Size()
 	beforeMod := beforeInfo.ModTime()
 
-	a, err := NewPlugin("127.0.0.1:0", dir)
+	a, err := New("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("NewPlugin failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	enableTestFileLogging(t, a)
 

@@ -1,19 +1,9 @@
 import { normalizeUiLang, resolveError, type UiLang } from "@shared/design-system/errors";
+import { FALLBACK_WEB_ROUTES } from "@shared/domain-contract.gen";
 import { formatOperationKind } from "./operation-labels";
 import type { OperationItem, RouteId, TempStorageReport } from "./types";
-import { formatVersionLabel } from "./update-check";
 
-export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>([
-  "overview",
-  "translate",
-  "channels",
-  "local-models",
-  "glossary",
-  "connection",
-  "cache",
-  "tasks",
-  "settings",
-]);
+export const VALID_ROUTE_IDS: ReadonlySet<RouteId> = new Set<RouteId>(FALLBACK_WEB_ROUTES);
 
 /** 对齐后端 TempStorageSummary（partial/staging/total_bytes）并兼容旧字段（files/bytes）。 */
 export function normalizeTempStorage(
@@ -63,11 +53,11 @@ export function sanitizeRouteId(raw?: string | null): RouteId | null {
 /** 解析 URL hash 为规范路由与子路径。 */
 export function parseHashRoute(hash: string): { route: RouteId; subPath: string } {
   const cleaned = (hash || "").replace(/^#/, "").split("?")[0].trim();
-  if (!cleaned || cleaned.startsWith("exchange=")) {
-    return { route: "overview", subPath: "" };
+  if (!cleaned) {
+    return { route: "translate", subPath: "" };
   }
   const [first, ...rest] = cleaned.split("/");
-  const route = sanitizeRouteId(first) || "overview";
+  const route = sanitizeRouteId(first) || "translate";
   let subPath = "";
   if (rest.length > 0) {
     const rawSub = rest.join("/");
@@ -80,75 +70,27 @@ export function parseHashRoute(hash: string): { route: RouteId; subPath: string 
   return { route, subPath };
 }
 
-/**
- * 解析一次性免密登录 URL fragment（#exchange=<code>&route=<route>&ui=<instance>），
- * 仅允许白名单内的路由，非法值一律安全回退 #overview。
- */
-export function resolveExchangeHash(
-  rawHash: string,
-): { code: string; nextHash: string } | null {
-  const cleaned = (rawHash || "").replace(/^#/, "");
-  if (!cleaned || !cleaned.includes("exchange=")) return null;
-  const params = new URLSearchParams(cleaned);
-  const code = params.get("exchange");
-  if (!code) return null;
-
-  const uiTarget = params.get("ui");
-  if (uiTarget && uiTarget.trim()) {
-    return { code, nextHash: `#local-models/instances/${encodeURIComponent(uiTarget.trim())}` };
-  }
-  const route = sanitizeRouteId(params.get("route"));
-  return { code, nextHash: route ? `#${route}` : "#overview" };
-}
-
 /** 任务归属页面映射。 */
 export function routeForOperation(
   op: Pick<OperationItem, "kind" | "source">,
 ): RouteId {
   switch (op.kind) {
-    case "update":
-      return "settings";
     case "install":
     case "import":
-      return "local-models";
     case "prepare":
     case "start":
     case "stop":
     case "restart":
+    case "fallback_cpu":
       return "local-models";
     case "ocr_install":
-      return op.source === "translate" ? "translate" : "settings";
+      return "translate";
     case "glossary_curate":
       return "glossary";
-    case "fallback_cpu":
-      return "overview";
     default:
-      return "overview";
+      return "translate";
   }
 }
-
-export const NON_RETRYABLE_UPDATE_ERRORS: ReadonlySet<string> = new Set([
-  "already_current",
-  "update_requires_installer",
-  "update_repository_unconfigured",
-  "update_key_unconfigured",
-  "desktop_action_required",
-  "update_asset_missing",
-  "update_asset_invalid",
-  "update_signature_invalid",
-  "manifest_replay_rejected",
-  "update_release_epoch_mismatch",
-  "updater_unavailable",
-  "macos_app_required",
-  "update_in_progress",
-  "update_not_ready",
-  "update_digest_missing",
-  "https_required",
-  "version_invalid",
-  "invalid_update_target",
-  "invalid_update_executable",
-  "update_link_rejected",
-]);
 
 /** 安装类任务里重试也不会成功的错误（缺的是发布资产或配置，不是网络抖动）。 */
 export const NON_RETRYABLE_INSTALL_ERRORS: ReadonlySet<string> = new Set([
@@ -160,131 +102,6 @@ export function isRetryableInstallError(error?: string | null): boolean {
   return !code || !NON_RETRYABLE_INSTALL_ERRORS.has(code);
 }
 
-export function isRetryableUpdateError(error?: string | null): boolean {
-  if (!error) return true;
-  const code = error.trim().split(":")[0];
-  if (!code) return true;
-  return !NON_RETRYABLE_UPDATE_ERRORS.has(code);
-}
-
-export type UpdateNextAction = "retry" | "check" | "download_installer" | "none";
-
-export type UpdateCardView =
-  | { kind: "none" }
-  | { kind: "running"; op: OperationItem }
-  | { kind: "pending_restart"; op: OperationItem; version: string }
-  | { kind: "already_current"; version: string }
-  | { kind: "available"; version: string }
-  | { kind: "completed"; op: OperationItem }
-  | {
-      kind: "failed";
-      op: OperationItem;
-      retryable: boolean;
-      nextAction: UpdateNextAction;
-    };
-
-export interface SelectUpdateCardInput {
-  op?: OperationItem | null;
-  check?: {
-    available: boolean;
-    version?: string;
-    checkedAt: number;
-  } | null;
-  currentVersion?: string | null;
-}
-
-const CHECK_NEXT_ACTION_ERRORS = new Set([
-  "update_asset_missing",
-  "update_asset_invalid",
-  "update_not_ready",
-  "manifest_replay_rejected",
-  "updater_unavailable",
-]);
-
-/**
- * 决定设置页「软件更新」区域展示哪张卡片及下一步动作。
- */
-export function selectUpdateCard(input: SelectUpdateCardInput): UpdateCardView {
-  const { op, check, currentVersion } = input;
-  if (op?.state === "running") {
-    return { kind: "running", op };
-  }
-  if (op?.state === "pending_restart") {
-    return {
-      kind: "pending_restart",
-      op,
-      version: formatVersionLabel(op.asset_id || check?.version),
-    };
-  }
-
-  const opTime = op?.updated_at ? Date.parse(op.updated_at) : 0;
-  const safeOpTime = Number.isFinite(opTime) ? opTime : 0;
-  const checkNewer = Boolean(
-    check && Number.isFinite(check.checkedAt) && (!op || check.checkedAt > safeOpTime),
-  );
-
-  if (checkNewer && check) {
-    if (!check.available) {
-      return {
-        kind: "already_current",
-        version: formatVersionLabel(check.version || currentVersion),
-      };
-    }
-    return {
-      kind: "available",
-      version: formatVersionLabel(check.version),
-    };
-  }
-
-  if (!op) {
-    if (check?.available) {
-      return { kind: "available", version: formatVersionLabel(check.version) };
-    }
-    if (check && !check.available) {
-      return {
-        kind: "already_current",
-        version: formatVersionLabel(check.version || currentVersion),
-      };
-    }
-    return { kind: "none" };
-  }
-
-  if (op.state === "success") {
-    if (check?.available) {
-      return { kind: "available", version: formatVersionLabel(check.version) };
-    }
-    if (op.step === "already_current") {
-      return {
-        kind: "already_current",
-        version: formatVersionLabel(op.asset_id || currentVersion),
-      };
-    }
-    return { kind: "completed", op };
-  }
-
-  // failed | interrupted | cancelled
-  const code = (op.error || "").trim().split(":")[0];
-  if (op.state === "failed" && code === "already_current") {
-    return {
-      kind: "already_current",
-      version: formatVersionLabel(op.asset_id || currentVersion),
-    };
-  }
-  const retryable = op.state === "failed" ? isRetryableUpdateError(op.error) : true;
-  let nextAction: UpdateNextAction = "retry";
-  if (code === "update_requires_installer") {
-    nextAction = "download_installer";
-  } else if (!retryable) {
-    nextAction = CHECK_NEXT_ACTION_ERRORS.has(code) ? "check" : "none";
-  }
-  return {
-    kind: "failed",
-    op,
-    retryable,
-    nextAction,
-  };
-}
-
 export function canRetryOperation(
   op: Pick<OperationItem, "kind" | "state" | "error" | "step">,
 ): boolean {
@@ -294,10 +111,6 @@ export function canRetryOperation(
     op.state !== "interrupted"
   ) {
     return false;
-  }
-  if (op.kind === "update") {
-    if (op.step === "already_current") return false;
-    return op.state === "failed" ? isRetryableUpdateError(op.error) : true;
   }
   if ((op.kind === "install" || op.kind === "ocr_install") && op.state === "failed") {
     return isRetryableInstallError(op.error);
@@ -313,7 +126,6 @@ export function canRetryOperation(
 const EXCLUSIVE_SHARED_KINDS = new Set([
   "install",
   "ocr_install",
-  "update",
   "fallback_cpu",
   "import",
 ]);
@@ -330,9 +142,6 @@ export function findConflictingRunningOp(
   for (const running of ops) {
     if (running.state !== "running") continue;
     if (running.id && op.id && running.id === op.id) continue;
-    if (op.kind === "update") {
-      return running;
-    }
     if (op.kind === "prepare") {
       if (
         running.kind === "prepare" &&

@@ -33,11 +33,6 @@ type CacheStats struct {
 	Since       time.Time        `json:"since"`
 }
 
-type LegacyScopeMapping struct {
-	OldScope string
-	NewScope string
-}
-
 type ClearCacheOpts struct {
 	Scope   string
 	RouteID string

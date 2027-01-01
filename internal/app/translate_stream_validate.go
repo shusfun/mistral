@@ -1,14 +1,7 @@
 package app
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"io"
-	"net/http"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
@@ -32,9 +25,6 @@ type StreamTranslateRequest struct {
 
 func (a *App) validateTranslateStreamRequest(req *StreamTranslateRequest) (int, string, Config, map[int]bool, string, string, string) {
 	root := a.root()
-	if root.isUpdating() {
-		return 503, "manager_updating", Config{}, nil, "", "", ""
-	}
 	if len(req.Segments) == 0 {
 		return 400, "translation_input_empty", Config{}, nil, "", "", ""
 	}
@@ -105,57 +95,4 @@ func (a *App) validateTranslateStreamRequest(req *StreamTranslateRequest) (int, 
 		}
 	}
 	return 0, "", cfg, verbatimIdx, srcLang, tgtLang, routing
-}
-
-// RunTranslateStreamDirect runs the same core pipeline as POST /api/v1/translate/stream
-// directly in-process (identified as manager UI) and emits each NDJSON record via onLine,
-// bypassing Wails AssetServer response buffering.
-func (a *App) RunTranslateStreamDirect(ctx context.Context, body []byte, trace string, onLine func(line []byte)) error {
-	root := a.root()
-	if len(body) > 8<<20 {
-		return errors.New("payload_too_large")
-	}
-	var req StreamTranslateRequest
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if err := dec.Decode(&req); err != nil {
-		return errors.New("invalid_json")
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("invalid_json")
-	}
-	status, code, cfg, verbatimIdx, srcLang, tgtLang, routing := root.validateTranslateStreamRequest(&req)
-	if status != 0 {
-		return errors.New(code)
-	}
-	if trace == "" {
-		trace = "00-" + randomToken()[:32] + "-" + randomToken()[:16] + "-01"
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/translate/stream", nil)
-	if err != nil {
-		return err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+root.token())
-	httpReq.Header.Set("X-Mistral-UI", "1")
-	httpReq.Header.Set("traceparent", trace)
-
-	var writeMu sync.Mutex
-	sendEvent := func(payload map[string]any) bool {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if ctx.Err() != nil {
-			return false
-		}
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return false
-		}
-		if onLine != nil {
-			onLine(b)
-		}
-		return true
-	}
-	if conflict := root.runTranslateStream(ctx, httpReq, req, cfg, verbatimIdx, srcLang, tgtLang, routing, trace, "admin", sendEvent); conflict != "" {
-		return errors.New(conflict)
-	}
-	return nil
 }

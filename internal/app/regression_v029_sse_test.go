@@ -38,35 +38,7 @@ func (w *nonFlushingWriter) Write(p []byte) (int, error) { return w.buf.Write(p)
 func TestRegressionV029EventsRejectsInProcessAndNonFlusher(t *testing.T) {
 	a := fixtureApp(t)
 
-	// 1. DesktopHandler() in-process request to /api/v1/events must immediately return 501 streaming_unsupported.
-	req := httptest.NewRequest("GET", "http://"+a.Address()+"/api/v1/events", nil)
-	ctx, cancel := context.WithTimeout(req.Context(), 500*time.Millisecond)
-	defer cancel()
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.DesktopHandler().ServeHTTP(w, req)
-	}()
-	select {
-	case <-done:
-	case <-time.After(800 * time.Millisecond):
-		t.Fatal("DesktopHandler /api/v1/events hung instead of returning 501")
-	}
-	if w.Code != http.StatusNotImplemented {
-		t.Fatalf("expected HTTP 501 for DesktopHandler /api/v1/events, got %d body=%s", w.Code, w.Body.String())
-	}
-	var errResp struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil || errResp.Error.Code != "streaming_unsupported" {
-		t.Fatalf("expected streaming_unsupported error, got %q (err=%v)", w.Body.String(), err)
-	}
-
-	// 2. Non-Flusher ResponseWriter must NOT be wrapped into a fake http.Flusher.
+	// Non-Flusher ResponseWriter must NOT be wrapped into a fake http.Flusher.
 	nf := newNonFlushingWriter()
 	req2 := httptest.NewRequest("GET", "http://127.0.0.1:19820/api/v1/events", nil)
 	req2.Header.Set("Authorization", "Bearer "+a.token())
@@ -133,15 +105,13 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	defer srv.Close()
 
 	// Pre-authorize a grant so status includes it.
-	if _, err := a.authStore.ImportLegacy([]auth.LegacyGrant{{
-		ID:         "g1",
-		ClientType: auth.ClientTypeT3PowerTools,
-		ClientID:   "t3-client-01",
-		Token:      "tok-client-01",
-		Label:      "T3 PowerTools",
-		Version:    "1.0.0",
-		CreatedAt:  time.Now().UTC(),
-	}}); err != nil {
+	_, g, err := a.authStore.Issue(auth.IssueRequest{
+		ClientType:    auth.ClientTypeT3PowerTools,
+		ClientID:      "t3-client-01",
+		Label:         "T3 PowerTools",
+		ClientVersion: "1.0.0",
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +135,7 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	}
 
 	// First seen must push status update.
-	a.recordClientSeen("g1", "1.0.0")
+	a.recordClientSeen(g.ID, "1.0.0")
 	deadline = time.After(500 * time.Millisecond)
 	gotConnected := false
 	for !gotConnected {
@@ -186,7 +156,7 @@ func TestRegressionV029RecordClientSeenMarksStatusDirty(t *testing.T) {
 	}
 
 	// Version change must push status update.
-	a.recordClientSeen("g1", "1.1.0")
+	a.recordClientSeen(g.ID, "1.1.0")
 	deadline = time.After(500 * time.Millisecond)
 	gotVer := false
 	for !gotVer {
@@ -259,14 +229,7 @@ func TestRegressionV029WriteEndpointsNotifyAndStatusFields(t *testing.T) {
 	}
 	expectNotify("POST /api/v1/models/rollback")
 
-	// 3. POST /api/v1/runtime/select
-	drain()
-	if w := request(t, a, "POST", "/api/v1/runtime/select", `{"id":"eng","version":"v2","backend":"cpu"}`, true); w.Code != 200 {
-		t.Fatalf("runtime/select failed: %d %s", w.Code, w.Body.String())
-	}
-	expectNotify("POST /api/v1/runtime/select")
-
-	// 4. POST /api/v1/runtime/rollback
+	// 3. POST /api/v1/runtime/rollback
 	drain()
 	if w := request(t, a, "POST", "/api/v1/runtime/rollback", `{}`, true); w.Code != 200 {
 		t.Fatalf("runtime/rollback failed: %d %s", w.Code, w.Body.String())
@@ -293,7 +256,7 @@ func TestRegressionV029WriteEndpointsNotifyAndStatusFields(t *testing.T) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"settings", "translation_store", "temp_storage", "model_revision", "update_result"} {
+	for _, key := range []string{"settings", "translation_store", "temp_storage", "model_revision"} {
 		if _, ok := payload[key]; !ok {
 			t.Fatalf("SSE status payload missing required key %q", key)
 		}
@@ -508,35 +471,6 @@ func TestRegressionV029StatusCacheSingleflightAndGen(t *testing.T) {
 	if fresh.TotalBytes != 333 || calls.Load() != 3 {
 		t.Fatalf("stale scan overwrote invalidated cache: got TotalBytes=%d calls=%d, want 333/3", fresh.TotalBytes, calls.Load())
 	}
-	// Update-status gen guard sanity check.
-	origUpd := updateStatusReader
-	defer func() { updateStatusReader = origUpd }()
-	uEntered := make(chan struct{}, 2)
-	uRelease := make(chan struct{})
-	var uCalls atomic.Int64
-	updateStatusReader = func(string) map[string]any {
-		n := uCalls.Add(1)
-		if n == 1 {
-			uEntered <- struct{}{}
-			<-uRelease
-			return map[string]any{"version": "stale"}
-		}
-		return map[string]any{"version": "fresh"}
-	}
-	a.invalidateUpdateStatusCache()
-	uDone := make(chan struct{})
-	go func() {
-		defer close(uDone)
-		_ = a.cachedUpdateStatus()
-	}()
-	<-uEntered
-	a.invalidateUpdateStatusCache()
-	close(uRelease)
-	<-uDone
-	gotUpd := a.cachedUpdateStatus()
-	if gotUpd["version"] != "fresh" || uCalls.Load() != 2 {
-		t.Fatalf("stale update-status overwrote invalidated cache: got=%v calls=%d", gotUpd, uCalls.Load())
-	}
 }
 
 func TestRegressionV029Window1mExpiry(t *testing.T) {
@@ -597,108 +531,11 @@ func TestRegressionV029Window1mExpiry(t *testing.T) {
 	}
 }
 
-func TestRegressionV029SubscribeDesktopEventsAndTokenRotate(t *testing.T) {
+func TestRegressionV029InflightCoalescedStream(t *testing.T) {
 	a := fixtureApp(t)
 	srv := httptest.NewServer(a.Handler())
 	defer srv.Close()
 
-	type desktopEv struct {
-		event   string
-		payload string
-	}
-	evCh := make(chan desktopEv, 32)
-	unsubDesktop := a.SubscribeDesktopEvents(func(event string, payload []byte) {
-		evCh <- desktopEv{event: event, payload: string(payload)}
-	})
-
-	var gotStatus, gotLive bool
-	deadline := time.After(600 * time.Millisecond)
-	for !(gotStatus && gotLive) {
-		select {
-		case ev := <-evCh:
-			if !json.Valid([]byte(ev.payload)) {
-				t.Fatalf("desktop event %q payload is not pure JSON: %q", ev.event, ev.payload)
-			}
-			if ev.event == "status" {
-				gotStatus = true
-			} else if ev.event == "live" {
-				gotLive = true
-			}
-		case <-deadline:
-			t.Fatalf("expected initial desktop status and live payloads, got status=%v live=%v", gotStatus, gotLive)
-		}
-	}
-
-	// Open an HTTP SSE connection alongside the desktop subscriber.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/v1/events", nil)
-	req.Header.Set("Authorization", "Bearer "+a.token())
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	httpClosed := make(chan struct{})
-	httpInit := make(chan struct{})
-	go func() {
-		defer close(httpClosed)
-		sc := bufio.NewScanner(resp.Body)
-		first := true
-		for sc.Scan() {
-			if first && sc.Text() != "" {
-				first = false
-				close(httpInit)
-			}
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-	}()
-	select {
-	case <-httpInit:
-	case <-time.After(600 * time.Millisecond):
-		t.Fatal("missing initial HTTP SSE bytes")
-	}
-
-	// Token rotate must close HTTP SSE but keep desktop bridge alive.
-	if w := request(t, a, "POST", "/api/v1/token/rotate", `{}`, true); w.Code != 200 {
-		t.Fatalf("token/rotate failed: %d %s", w.Code, w.Body.String())
-	}
-	select {
-	case <-httpClosed:
-	case <-time.After(800 * time.Millisecond):
-		t.Fatal("HTTP SSE was not closed after token/rotate")
-	}
-
-	// Desktop bridge must still receive a subsequent status update.
-	if w := request(t, a, "POST", "/api/v1/settings", `{"theme":"light"}`, true); w.Code != 200 {
-		t.Fatalf("settings failed: %d %s", w.Code, w.Body.String())
-	}
-	gotLight := false
-	deadline = time.After(600 * time.Millisecond)
-	for !gotLight {
-		select {
-		case ev := <-evCh:
-			if ev.event == "status" && bytes.Contains([]byte(ev.payload), []byte(`"theme":"light"`)) {
-				gotLight = true
-			}
-		case <-deadline:
-			t.Fatal("desktop event bridge was disconnected by token/rotate")
-		}
-	}
-
-	unsubDesktop()
-	hub := a.ensureSSEHub()
-	hub.mu.Lock()
-	remaining := len(hub.subs)
-	hub.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected 0 sseHub subscribers after unsub, got %d", remaining)
-	}
-}
-
-func TestRegressionV029InflightCoalescedAndDirectStream(t *testing.T) {
-	a := fixtureApp(t)
 	releaseCloud := make(chan struct{})
 	cloudEntered := make(chan struct{}, 4)
 	fake := o2FakeOpenAIServer(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -716,20 +553,40 @@ func TestRegressionV029InflightCoalescedAndDirectStream(t *testing.T) {
 	o2SetupCloudChannel(t, a, fake.URL+"/v1", "fake-o2")
 
 	reqBody, _ := json.Marshal(map[string]any{
-		"segments":    []map[string]any{{"index": 0, "source": "Coalesce this exact sentence for direct stream test.", "priority": 0}},
+		"segments":    []map[string]any{{"index": 0, "source": "Coalesce this exact sentence for HTTP stream test.", "priority": 0}},
 		"source_lang": "en",
 		"target_lang": "zh-CN",
 		"domain":      "general",
 	})
+
+	doStream := func(ctx context.Context, onLine func(string)) error {
+		req, err := http.NewRequestWithContext(ctx, "POST", srv.URL+"/api/v1/translate/stream", bytes.NewReader(reqBody))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+a.token())
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Mistral-UI", "1")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if ln := sc.Text(); ln != "" && onLine != nil {
+				onLine(ln)
+			}
+		}
+		return sc.Err()
+	}
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
 	lines1 := make(chan string, 8)
 	done1 := make(chan error, 1)
 	go func() {
-		done1 <- a.RunTranslateStreamDirect(ctx1, reqBody, "", func(line []byte) {
-			lines1 <- string(line)
-		})
+		done1 <- doStream(ctx1, func(ln string) { lines1 <- ln })
 	}()
 	<-cloudEntered
 
@@ -738,7 +595,7 @@ func TestRegressionV029InflightCoalescedAndDirectStream(t *testing.T) {
 	defer cancel2()
 	done2 := make(chan error, 1)
 	go func() {
-		done2 <- a.RunTranslateStreamDirect(ctx2, reqBody, "", func([]byte) {})
+		done2 <- doStream(ctx2, nil)
 	}()
 
 	var unique, coalesced int
@@ -776,18 +633,15 @@ func TestRegressionV029InflightCoalescedAndDirectStream(t *testing.T) {
 		t.Fatalf("after cancelling waiter 2, expected unique=1 coalesced=0, got unique=%d coalesced=%d", unique, coalesced)
 	}
 
-	// Release cloud call; leader receives segment and done without trailing newline and recorded as manager.
+	// Release cloud call; leader receives segment and done recorded as manager.
 	close(releaseCloud)
 	if err := <-done1; err != nil {
-		t.Fatalf("RunTranslateStreamDirect failed: %v", err)
+		t.Fatalf("HTTP stream failed: %v", err)
 	}
 	close(lines1)
 	sawSegment := false
 	sawDone := false
 	for ln := range lines1 {
-		if bytes.Contains([]byte(ln), []byte("\n")) {
-			t.Fatalf("onLine received trailing/embedded newline: %q", ln)
-		}
 		var ev map[string]any
 		if err := json.Unmarshal([]byte(ln), &ev); err != nil {
 			t.Fatalf("invalid JSON line %q: %v", ln, err)
@@ -810,6 +664,6 @@ func TestRegressionV029InflightCoalescedAndDirectStream(t *testing.T) {
 		}
 	}
 	if !foundManager {
-		t.Fatalf("expected RunTranslateStreamDirect stats recorded as manager, got %+v", stResp.Clients)
+		t.Fatalf("expected HTTP stream stats recorded as manager, got %+v", stResp.Clients)
 	}
 }

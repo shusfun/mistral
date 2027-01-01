@@ -762,51 +762,6 @@ export function devMockPlugin({ backend }: { backend: string }): Plugin {
       return true;
     }
 
-    if (path === "/api/v1/storage/legacy" && method === "GET" && isOpsScenario()) {
-      send(res, 200, { exists: false, path: "", bytes: 0 });
-      return true;
-    }
-
-    if (path === "/api/v1/update/check" && method === "POST" && isOpsScenario()) {
-      const currentVer = state.scenario.startsWith("ops_v6_") ? "v0.2.4" : "0.2.3";
-      const upd = state.updateAvailable;
-      if (upd) {
-        send(res, 200, {
-          current: currentVer,
-          available: true,
-          notes: upd.notes,
-          manifest: { version: upd.version, notes: upd.notes },
-        });
-      } else {
-        send(res, 200, { current: currentVer, available: false, notes: "" });
-      }
-      return true;
-    }
-
-    if (path === "/api/v1/update/install" && method === "POST" && isOpsScenario()) {
-      const ops = (state.operations ||= []);
-      const op = {
-        id: `op_upd_${Date.now()}`,
-        kind: "update",
-        state: "running" as const,
-        progress: 12 * 1024 * 1024,
-        total: 100 * 1024 * 1024,
-        step: "downloading",
-        asset_kind: "update",
-        asset_id: state.updateAvailable?.version || "0.2.4",
-        trace_id: `t-${Date.now()}`,
-        updated_at: new Date().toISOString(),
-      };
-      ops.unshift(op);
-      send(res, 202, op);
-      return true;
-    }
-
-    if (path === "/api/v1/update/restart" && method === "POST" && isOpsScenario()) {
-      send(res, 202, { ok: true });
-      return true;
-    }
-
     if (path === "/api/v1/ocr/install" && method === "POST" && isOpsScenario()) {
       const body = parseJSON<{ source?: string }>(await readBody(req));
       const ops = (state.operations ||= []);

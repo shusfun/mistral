@@ -19,7 +19,9 @@ const CODE_RE = /^[a-z][a-z0-9_]*$/;
 
 // 显式白名单：仅内部控制流/不会返回给终端用户的错误码，每项必须写明理由。
 const WEB_WHITELIST: Record<string, string> = {};
-const EXTENSION_WHITELIST: Record<string, string> = {};
+const EXTENSION_WHITELIST: Record<string, string> = {
+  update_key_unconfigured: "仅补充资产（推理引擎/OCR）签名校验使用，浏览器扩展不会触发或收到此错误码",
+};
 
 function walkGoFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;

@@ -17,6 +17,7 @@ import {
   type ExtBannerError,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
+import { RUNTIME_BACKENDS } from "../contract.gen";
 import {
   formatBytes,
   parseNonNegativeInt,
@@ -308,12 +309,10 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
                     <ExtSelect
                       label={t("local.field.backend")}
                       value={depForm.backend}
-                      options={[
-                        { value: "auto", label: "auto" },
-                        { value: "cpu", label: "cpu" },
-                        { value: "cuda", label: "cuda" },
-                        { value: "metal", label: "metal" },
-                      ]}
+                      options={RUNTIME_BACKENDS.map((backend) => ({
+                        value: backend,
+                        label: backend,
+                      }))}
                       onChange={(next) => setDepForm({ ...depForm, backend: next })}
                     />
                   </div>

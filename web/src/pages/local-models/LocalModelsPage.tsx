@@ -1,181 +1,123 @@
-import { useState } from "preact/hooks";
-import { Button, IconPlus } from "@shared/design-system";
-import { toUiLang, type ManagerLocale } from "../../i18n";
-import type {
-  CatalogAsset,
-  DeploymentView,
-  DeviceInfoResponse,
-  RouteId,
-  StatusResponse,
-} from "../../types";
-import { PageTabs, type PageTab } from "../../ui/page-tabs";
-import { PageHeader } from "../../ui/primitives";
-import { useLocalAssets } from "./assets-cache";
-import type { DeviceDetectState } from "./device-view";
-import { InstanceDrawer } from "./InstanceDrawer";
-import { InstancesTab } from "./InstancesTab";
-import { localModelsTabBadges } from "./instances-view";
-import { ModelsTab } from "./ModelsTab";
-import { RuntimeTab } from "./RuntimeTab";
+import { Button, IconTerminal } from "@shared/design-system";
+import { formatRuntimeState, toUiLang, type ManagerLocale } from "../../i18n";
+import type { DeploymentView, StatusResponse } from "../../types";
+import { DataTable, type Column } from "../../ui/data-table";
+import { EmptyState, PageHeader, Section } from "../../ui/primitives";
+import { StatusText, type StatusState } from "../../ui/status-text";
 
-export type { DeviceDetectState } from "./device-view";
-
-type LocalModelsTabKey = "instances" | "models" | "runtime";
-
-function normalizeTab(subPath: string): LocalModelsTabKey {
-  const head = (subPath || "").split("/")[0].trim();
-  if (head === "models" || head === "runtime") return head;
-  return "instances";
+function deploymentStatusState(state?: string): StatusState {
+  switch (state) {
+    case "running":
+      return "ok";
+    case "starting":
+    case "loading":
+    case "stopping":
+      return "active";
+    case "failed":
+    case "cooldown":
+      return "fault";
+    default:
+      return "off";
+  }
 }
 
-export function LocalModelsPage(props: {
+/**
+ * 二阶段暂留回退页：仅提供运行中本地推理实例的原始引擎 `/ui` 打开入口。
+ * 实例增删改启停、模型下载与运行时管理均由 Berth 原生页托管。
+ */
+export function LocalModelsPage({
+  data,
+  locale,
+}: {
   data: StatusResponse;
-  installedModels: CatalogAsset[];
-  deviceInfo: DeviceInfoResponse | null;
-  deviceDetectState: DeviceDetectState;
-  subPath: string;
   locale: ManagerLocale;
-  active: boolean;
-  onRefresh: (trace?: string) => Promise<void>;
-  onDetect: () => Promise<void>;
-  onNavigate: (route: RouteId, subPath?: string) => void;
 }) {
-  const {
-    data,
-    installedModels,
-    deviceInfo,
-    deviceDetectState,
-    subPath,
-    locale,
-    active,
-    onRefresh,
-    onDetect,
-    onNavigate,
-  } = props;
-
   const uiLang = toUiLang(locale);
   const en = uiLang === "en";
-  const tab = normalizeTab(subPath);
-  const assets = useLocalAssets(data.settings.backend || "auto", uiLang);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerCreate, setDrawerCreate] = useState(false);
-  const [editingDep, setEditingDep] = useState<DeploymentView | null>(null);
+  const openWebUI = (d: DeploymentView) => {
+    const target = d.default ? "" : d.id;
+    window.open(
+      target ? `/ui?instance=${encodeURIComponent(target)}` : "/ui",
+      "_blank",
+      "noopener,noreferrer",
+    );
+  };
 
-  const badges = localModelsTabBadges(data);
-
-  const tabs: readonly PageTab<LocalModelsTabKey>[] = [
+  const columns: Column<DeploymentView>[] = [
     {
-      key: "instances",
-      label: en ? "Instances" : "实例",
-      count: badges.instances.count,
-      tone: badges.instances.tone,
+      key: "instance",
+      header: en ? "Instance" : "实例",
+      priority: "primary",
+      render: (d) => (
+        <div class="lm-cell-stack">
+          <strong class="lm-cell-title">
+            {d.default ? (en ? "Default instance" : "默认实例") : d.id}
+          </strong>
+          <span class="lm-cell-sub">{d.model || "—"}</span>
+        </div>
+      ),
     },
     {
-      key: "models",
-      label: en ? "Model library" : "模型库",
-      count: installedModels.length,
+      key: "status",
+      header: en ? "Status" : "状态",
+      priority: "primary",
+      render: (d) => (
+        <StatusText
+          state={deploymentStatusState(d.status?.state)}
+          label={formatRuntimeState(locale, d.status?.state)}
+        />
+      ),
     },
     {
-      key: "runtime",
-      label: en ? "Runtime & hardware" : "运行时与硬件",
-      count: badges.runtime?.count,
-      tone: badges.runtime?.tone,
+      key: "action",
+      header: en ? "Engine UI" : "原始引擎页",
+      align: "end",
+      width: "160px",
+      render: (d) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<IconTerminal size={14} />}
+          disabled={d.status?.state !== "running"}
+          onClick={() => openWebUI(d)}
+        >
+          {en ? "Open /ui" : "打开 /ui"}
+        </Button>
+      ),
     },
   ];
-
-  const openCreate = () => {
-    setDrawerCreate(true);
-    setEditingDep(null);
-    setDrawerOpen(true);
-  };
-
-  const openEdit = (dep: DeploymentView) => {
-    setDrawerCreate(false);
-    setEditingDep(dep);
-    setDrawerOpen(true);
-  };
 
   return (
     <section class="panel mg-section lm-page">
       <PageHeader
-        title={en ? "Local models" : "本地模型"}
+        title={en ? "Raw Engine /ui" : "原始引擎 /ui"}
         description={
           en
-            ? "Run translation models locally as a backup or primary route to cloud channels."
-            : "在本机运行翻译模型，作为云端渠道的备用或主力"
+            ? "Open the upstream mistral.rs /ui page for running local deployments. Manage models, runtimes, and instances in the Berth native page."
+            : "打开运行中本地推理实例的原始 mistral.rs /ui 页面。模型下载、实例启停与运行时管理请在 Berth 原生页操作。"
         }
-        actions={
-          tab === "instances" ? (
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<IconPlus size={14} />}
-              onClick={openCreate}
+      />
+
+      <Section title={en ? "Local instances" : "本地推理实例"} flush>
+        <DataTable
+          label={en ? "Local instances" : "本地推理实例"}
+          rows={data.deployments || []}
+          rowKey={(d) => d.id}
+          columns={columns}
+          fixedLayout
+          empty={
+            <EmptyState
+              compact
+              title={en ? "No local deployments configured" : "尚未配置本地推理实例"}
             >
-              {en ? "New instance" : "新建实例"}
-            </Button>
-          ) : undefined
-        }
-      />
-
-      <PageTabs
-        tabs={tabs}
-        value={tab}
-        onSelect={(key) => onNavigate("local-models", key)}
-        label={en ? "Local models sections" : "本地模型分区"}
-      />
-
-      <div hidden={tab !== "instances"}>
-        <InstancesTab
-          data={data}
-          installedModels={installedModels}
-          deviceInfo={deviceInfo}
-          locale={locale}
-          onRefresh={onRefresh}
-          onNavigate={onNavigate}
-          onOpenCreate={openCreate}
-          onOpenEdit={openEdit}
+              {en
+                ? "Configure and start local deployments in the Berth native page first."
+                : "请先在 Berth 原生页配置并启动本地推理实例。"}
+            </EmptyState>
+          }
         />
-      </div>
-
-      <div hidden={tab !== "models"}>
-        <ModelsTab
-          data={data}
-          installedModels={installedModels}
-          deviceInfo={deviceInfo}
-          assets={assets}
-          locale={locale}
-          hidden={!active || tab !== "models"}
-          onRefresh={onRefresh}
-        />
-      </div>
-
-      <div hidden={tab !== "runtime"}>
-        <RuntimeTab
-          data={data}
-          deviceInfo={deviceInfo}
-          deviceDetectState={deviceDetectState}
-          assets={assets}
-          locale={locale}
-          onRefresh={onRefresh}
-          onDetect={onDetect}
-          onNavigate={onNavigate}
-        />
-      </div>
-
-      <InstanceDrawer
-        open={drawerOpen}
-        hidden={!active || tab !== "instances"}
-        isCreateMode={drawerCreate}
-        editingDep={editingDep}
-        data={data}
-        installedModels={installedModels}
-        locale={locale}
-        onClose={() => setDrawerOpen(false)}
-        onRefresh={onRefresh}
-        onNavigate={onNavigate}
-      />
+      </Section>
     </section>
   );
 }

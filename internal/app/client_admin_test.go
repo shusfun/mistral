@@ -55,7 +55,7 @@ func newClientAdminTestApp(t *testing.T) (*App, *http.ServeMux) {
 		t.Cleanup(func() { _ = st.Close() })
 	}
 	mux := http.NewServeMux()
-	a.registerClientAdminRoutes(mux)
+	a.registerCoreHTTPRoutes(mux)
 	return a, mux
 }
 

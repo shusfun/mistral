@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"github.com/shusfun/mistral/internal/catalog"
 	"github.com/shusfun/mistral/internal/download"
 	"github.com/shusfun/mistral/internal/safefs"
-	"github.com/shusfun/mistral/internal/update"
 	"io"
 	"io/fs"
 	"net/http"
@@ -87,12 +87,37 @@ func (a *App) verifySupplementalAsset(ctx context.Context, filePath, signatureUR
 		_ = safefs.Remove(filePath)
 		return errors.New("asset_signature_invalid: signature file is empty")
 	}
-	if err := update.VerifyFileSignature(filePath, sigBytes, strings.TrimSpace(UpdatePublicKey)); err != nil {
+	if err := verifyFileSignature(filePath, sigBytes, strings.TrimSpace(UpdatePublicKey)); err != nil {
 		_ = safefs.Remove(filePath)
 		if err.Error() == "update_key_unconfigured" {
 			return errors.New("update_key_unconfigured: invalid UPDATE_PUBLIC_KEY")
 		}
 		return errors.New("asset_signature_invalid: Ed25519 signature verification failed")
+	}
+	return nil
+}
+
+// verifyFileSignature verifies an Ed25519 base64 signature over the SHA-256 digest of filePath.
+func verifyFileSignature(filePath string, sigBytes []byte, base64PubKey string) error {
+	pub, e := base64.StdEncoding.DecodeString(base64PubKey)
+	if e != nil || len(pub) != ed25519.PublicKeySize {
+		return errors.New("update_key_unconfigured")
+	}
+	sig, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigBytes)))
+	if e != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("asset_signature_invalid")
+	}
+	f, e := os.Open(filePath)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, e = io.Copy(h, f); e != nil {
+		return e
+	}
+	if !ed25519.Verify(pub, h.Sum(nil), sig) {
+		return errors.New("asset_signature_invalid")
 	}
 	return nil
 }
@@ -423,7 +448,6 @@ func (a *App) exportDiagnostics() any {
 		"cache_budget_bytes":      cfg.CacheBudgetBytes,
 		"route_order":             append([]string(nil), cfg.RouteOrder...),
 		"screenshot_hotkey":       cfg.ScreenshotHotkey,
-		"launch_at_login":         cfg.LaunchAtLogin,
 		"cloud_image_confirmed":   cfg.CloudImageConfirmed,
 		"glossary_curate":         curateCfg,
 	}

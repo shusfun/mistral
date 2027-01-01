@@ -1,38 +1,4 @@
-/* 应用外壳：标题栏、侧栏、56px 图标栏、底部区、导航角标（仅使用设计变量） */
-
-.desktop-window-controls .ui-icon-btn {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  width: var(--window-button-width);
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  color: var(--color-text);
-  box-shadow: none;
-  transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
-}
-
-.desktop-window-controls .ui-icon-btn:hover:not(:disabled) {
-  background: var(--mg-press);
-  color: var(--color-text);
-}
-
-.desktop-window-controls .ui-icon-btn:active:not(:disabled) {
-  transform: none;
-}
-
-.desktop-window-controls .ui-icon-btn.danger:hover:not(:disabled) {
-  background: var(--status-fault);
-  border-color: transparent;
-  color: var(--palette-on-accent);
-}
-
-.desktop-window-controls .ui-icon-btn:focus-visible {
-  outline-offset: -2px;
-}
+/* 应用外壳：侧栏、56px 图标栏、底部区、导航角标（仅使用设计变量） */
 
 /* 侧栏结构与主区网格 */
 .mg-shell[data-rail="true"] {
@@ -63,7 +29,6 @@
 
 .mg-sidebar-degradation,
 button.ghost.mg-sidebar-degradation {
-  --wails-draggable: no-drag;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
@@ -345,12 +310,6 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
     overflow: hidden;
   }
 
-  .desktop-titlebar {
-    inset: 0 0 auto var(--mg-sidebar);
-    background: transparent;
-    border-bottom: 0;
-  }
-
   .mg-sidebar {
     height: 100%;
     padding: var(--space-3) var(--space-1) var(--space-2);
@@ -470,26 +429,9 @@ button.ghost.mg-foot-pending:hover:not(:disabled) {
     display: none;
   }
 
-  .mg-main-scroll,
-  html.desktop:not(.fullscreen) .mg-main-scroll {
+  .mg-main-scroll {
     margin-top: 0;
     height: 100%;
     overflow-y: auto;
-  }
-
-  html.desktop:not(.fullscreen) .mg-main-scroll {
-    margin-top: var(--titlebar-height);
-    height: calc(100dvh - var(--titlebar-height));
-  }
-
-  .mg-foot-quit,
-  .mg-foot-quit .ui-icon-btn {
-    width: 100%;
-    height: 36px;
-    min-height: 36px;
-  }
-
-  .mg-foot-quit {
-    display: flex;
   }
 }

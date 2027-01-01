@@ -82,11 +82,6 @@ installChromeMock({
       diagnosticSubmittedBytes: 18432,
     },
   }),
-  LEGACY_CACHE_STATUS: () => ({
-    hasOpfsCache: false,
-    opfsBytes: 0,
-    legacyStorageKeys: [],
-  }),
   LOOKUP: (m) => {
     const sources: string[] = m.sources;
     const plans = sources.map((s) => planFor(s, stage));

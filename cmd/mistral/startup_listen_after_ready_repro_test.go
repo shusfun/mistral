@@ -41,10 +41,10 @@ func TestReproStartupListenAfterReady(t *testing.T) {
 	appCh := make(chan *app.App, 1)
 
 	deps := defaultServerDeps()
-	deps.newPlugin = func(addr, dataDir string) (*app.App, error) {
+	deps.newApp = func(addr, dataDir string) (*app.App, error) {
 		// Simulate constructor still running (e.g., slow initialization).
 		time.Sleep(40 * time.Millisecond)
-		a, err := app.NewPlugin(addr, dataDir)
+		a, err := app.New(addr, dataDir)
 		if err != nil {
 			return nil, err
 		}
@@ -64,10 +64,8 @@ func TestReproStartupListenAfterReady(t *testing.T) {
 	}
 
 	cfg := cliConfig{
-		addr:       "127.0.0.1:0",
-		dataDir:    dir,
-		noOpen:     true,
-		pluginMode: true,
+		addr:    "127.0.0.1:0",
+		dataDir: dir,
 	}
 
 	done := make(chan error, 1)

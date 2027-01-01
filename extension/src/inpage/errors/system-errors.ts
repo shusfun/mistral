@@ -45,11 +45,6 @@ export const SYSTEM_PAGE_ERRORS: Record<string, PageErrorSpec> = {
     en: "Failed to clean up old files. Check if files are in use.",
     action: ACTION_MANAGER,
   },
-  legacy_cleanup_forbidden: {
-    zh: "不允许清理该目录，仅支持删除旧版残留数据目录。",
-    en: "Cleanup is restricted to recognized legacy data directories.",
-    action: ACTION_MANAGER,
-  },
   data_dir_locked: {
     zh: "数据目录被另一个 mistral 实例占用。",
     en: "Data directory is locked by another mistral instance.",
@@ -63,26 +58,6 @@ export const SYSTEM_PAGE_ERRORS: Record<string, PageErrorSpec> = {
   state_file_empty: {
     zh: "状态文件为空，已跳过读取。",
     en: "State file is empty.",
-  },
-  credential_decrypt_failed: {
-    zh: "无法解密已保存的凭据，请重新填写密钥。",
-    en: "Could not decrypt stored credentials. Re-enter your key.",
-    action: ACTION_CHANNELS,
-  },
-  credential_store_failed: {
-    zh: "无法保存到系统钥匙串，请检查系统权限。",
-    en: "Could not save credentials to the system keychain.",
-    action: ACTION_MANAGER,
-  },
-  credential_store_unsupported: {
-    zh: "当前系统不支持安全凭据存储。",
-    en: "Secure credential storage is not supported on this system.",
-    action: ACTION_MANAGER,
-  },
-  autostart_failed: {
-    zh: "开机自启设置写入失败，请检查系统权限。",
-    en: "Failed to update login auto-start registration.",
-    action: ACTION_MANAGER,
   },
   admin_required: {
     zh: "此操作仅限管理员执行。",
@@ -172,31 +147,6 @@ export const SYSTEM_PAGE_ERRORS: Record<string, PageErrorSpec> = {
     zh: "找不到当前客户端授权，请重新与管理器配对。",
     en: "Client authorization was not found. Pair with the manager again.",
     action: ACTION_PAIR,
-  },
-  credential_account_missing: {
-    zh: "凭据引用缺少账号标识，请在管理器中重新保存密钥。",
-    en: "Credential reference is missing an account identifier. Re-save the key in mistral.",
-    action: ACTION_CHANNELS,
-  },
-  credential_delete_failed: {
-    zh: "删除系统钥匙串中的旧凭据失败，请在管理器中重试。",
-    en: "Failed to delete the old credential from the system keychain. Retry in mistral.",
-    action: ACTION_MANAGER,
-  },
-  credential_interaction_not_allowed: {
-    zh: "系统钥匙串已锁定或拒绝交互，请解锁系统钥匙串后重试。",
-    en: "System keychain is locked or disallows interaction. Unlock it and try again.",
-    action: ACTION_MANAGER,
-  },
-  credential_not_found: {
-    zh: "系统钥匙串中找不到密钥，请在管理器中重新保存。",
-    en: "Key was not found in the system keychain. Re-save it in mistral.",
-    action: ACTION_CHANNELS,
-  },
-  credential_timeout: {
-    zh: "访问系统钥匙串超时，请处理系统提示后重试。",
-    en: "Timed out accessing the system keychain. Handle any system prompt and retry.",
-    action: ACTION_MANAGER,
   },
   insufficient_scope: {
     zh: "当前配对授权权限不足，请重新与管理器配对。",

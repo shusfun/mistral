@@ -23,7 +23,7 @@ type captureIO struct {
 	stderr bytes.Buffer
 }
 
-func testDeps(dir string, addrFn func(string) (string, error), tokenFn func(string, bool) (string, error), tty bool, stdin string) (deps, *captureIO) {
+func testDeps(dir string, addrFn func() string, tokenFn func(string) (string, error), tty bool, stdin string) (deps, *captureIO) {
 	cio := &captureIO{}
 	d := deps{
 		resolveDataDir: func(s string) (string, error) {
@@ -32,20 +32,20 @@ func testDeps(dir string, addrFn func(string) (string, error), tokenFn func(stri
 			}
 			return filepath.Abs(s)
 		},
-		instanceAddr: addrFn,
-		adminToken:   tokenFn,
-		acquireLock:  app.AcquireDataDirLock,
-		isTTY:        func() bool { return tty },
-		stdin:        strings.NewReader(stdin),
-		stdout:       &cio.stdout,
-		stderr:       &cio.stderr,
+		serviceAddr: addrFn,
+		adminToken:  tokenFn,
+		acquireLock: app.AcquireDataDirLock,
+		isTTY:       func() bool { return tty },
+		stdin:       strings.NewReader(stdin),
+		stdout:      &cio.stdout,
+		stderr:      &cio.stderr,
 	}
 	return d, cio
 }
 
-func offlineAddrMissing(string) (string, error) { return "", os.ErrNotExist }
+func offlineAddrMissing() string { return "" }
 
-func noToken(string, bool) (string, error) { return "", nil }
+func noToken(string) (string, error) { return "", nil }
 
 func seedAuthDB(t *testing.T, dir string) []auth.Grant {
 	t.Helper()
@@ -385,8 +385,8 @@ func TestOnlineAllCommandsAndRequestSequence(t *testing.T) {
 
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	dir := t.TempDir()
-	addrFn := func(string) (string, error) { return addr, nil }
-	tokenFn := func(string, bool) (string, error) { return fakeToken, nil }
+	addrFn := func() string { return addr }
+	tokenFn := func(string) (string, error) { return fakeToken, nil }
 
 	var allOutput strings.Builder
 	runCmd := func(args ...string) string {
@@ -481,8 +481,8 @@ func TestTokenRedactedOnServer500(t *testing.T) {
 	dir := t.TempDir()
 	d, cio := testDeps(
 		dir,
-		func(string) (string, error) { return addr, nil },
-		func(string, bool) (string, error) { return fakeToken, nil },
+		func() string { return addr },
+		func(string) (string, error) { return fakeToken, nil },
 		false,
 		"",
 	)
@@ -501,8 +501,8 @@ func TestNonLoopbackAddressRejectedWithoutRequest(t *testing.T) {
 	dir := t.TempDir()
 	d, cio := testDeps(
 		dir,
-		func(string) (string, error) { return "10.0.0.1:19820", nil },
-		func(string, bool) (string, error) {
+		func() string { return "10.0.0.1:19820" },
+		func(string) (string, error) {
 			tokenCalled = true
 			return "should-not-be-loaded", nil
 		},
@@ -548,8 +548,8 @@ func TestClientAPITooOld426ExitsNonZeroWithHint(t *testing.T) {
 	dir := t.TempDir()
 	d, cio := testDeps(
 		dir,
-		func(string) (string, error) { return addr, nil },
-		func(string, bool) (string, error) { return "test-token", nil },
+		func() string { return addr },
+		func(string) (string, error) { return "test-token", nil },
 		false,
 		"",
 	)
@@ -581,8 +581,8 @@ func TestStatusMatchingVersionHasNoMismatchHint(t *testing.T) {
 	dir := t.TempDir()
 	d, cio := testDeps(
 		dir,
-		func(string) (string, error) { return addr, nil },
-		func(string, bool) (string, error) { return "test-token", nil },
+		func() string { return addr },
+		func(string) (string, error) { return "test-token", nil },
 		false,
 		"",
 	)

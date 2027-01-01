@@ -54,12 +54,6 @@ func TestNegativeRegistryWriteBlocked(t *testing.T) {
 	if err := ValidateRegistryWrite(); !errors.Is(err, ErrRegistryWriteBlocked) && !errors.Is(err, ErrTestSandboxMissing) {
 		t.Fatalf("ValidateRegistryWrite expected block error, got: %v", err)
 	}
-	if err := SetWindowsRunValue(`Software\Microsoft\Windows\CurrentVersion\Run`, "mistral-probe", "probe.exe", true); !errors.Is(err, ErrRegistryWriteBlocked) && !errors.Is(err, ErrTestSandboxMissing) {
-		t.Fatalf("SetWindowsRunValue(true) expected block error, got: %v", err)
-	}
-	if err := SetWindowsRunValue(`Software\Microsoft\Windows\CurrentVersion\Run`, "mistral-probe", "", false); !errors.Is(err, ErrRegistryWriteBlocked) && !errors.Is(err, ErrTestSandboxMissing) {
-		t.Fatalf("SetWindowsRunValue(false) expected block error, got: %v", err)
-	}
 }
 
 func TestNegativeTrashBlocked(t *testing.T) {
@@ -177,27 +171,17 @@ func TestCheckPathPureWindowsAndPOSIX(t *testing.T) {
 	}
 }
 
-func TestNegativePluginModeBlocksAutostart(t *testing.T) {
-	SetPluginMode(true)
-	t.Cleanup(func() { SetPluginMode(false) })
-
-	if err := SetWindowsRunValue(`Software\Microsoft\Windows\CurrentVersion\Run`, "mistral", "mistral.exe --tray", true); !errors.Is(err, ErrPluginModeAutostartBlocked) {
-		t.Fatalf("SetWindowsRunValue(true) in plugin mode = %v, want ErrPluginModeAutostartBlocked", err)
-	}
-	if err := SetWindowsRunValue(`Software\Microsoft\Windows\CurrentVersion\Run`, "mistral", "", false); !errors.Is(err, ErrPluginModeAutostartBlocked) {
-		t.Fatalf("SetWindowsRunValue(false) in plugin mode = %v, want ErrPluginModeAutostartBlocked", err)
-	}
-
+func TestNegativeBlocksLaunchAgentsAutostart(t *testing.T) {
 	plist := filepath.Join(t.TempDir(), "Library", "LaunchAgents", "com.shusfun.mistral.plist")
 	if err := WriteFile(plist, []byte("plist"), 0644); !errors.Is(err, ErrPluginModeAutostartBlocked) {
-		t.Fatalf("WriteFile LaunchAgents in plugin mode = %v, want ErrPluginModeAutostartBlocked", err)
+		t.Fatalf("WriteFile LaunchAgents = %v, want ErrPluginModeAutostartBlocked", err)
 	}
 	if err := Remove(plist); !errors.Is(err, ErrPluginModeAutostartBlocked) {
-		t.Fatalf("Remove LaunchAgents in plugin mode = %v, want ErrPluginModeAutostartBlocked", err)
+		t.Fatalf("Remove LaunchAgents = %v, want ErrPluginModeAutostartBlocked", err)
 	}
 	src := filepath.Join(t.TempDir(), "tmp.plist")
 	if err := Rename(src, plist); !errors.Is(err, ErrPluginModeAutostartBlocked) {
-		t.Fatalf("Rename into LaunchAgents in plugin mode = %v, want ErrPluginModeAutostartBlocked", err)
+		t.Fatalf("Rename into LaunchAgents = %v, want ErrPluginModeAutostartBlocked", err)
 	}
 	if !IsGuardError(ErrPluginModeAutostartBlocked) {
 		t.Fatal("ErrPluginModeAutostartBlocked must be recognized by IsGuardError")

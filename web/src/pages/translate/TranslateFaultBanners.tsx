@@ -1,6 +1,5 @@
 import { FeedbackBanner, resolveError } from "@shared/design-system";
 import type { ChannelView, RouteHealth } from "../../llm-types";
-import type { RouteId } from "../../types";
 import { FaultBanner } from "../../ui/fault-banner";
 import { pickTranslateBanner } from "./translate-banners";
 
@@ -18,7 +17,6 @@ export function TranslateFaultBanners({
   allSegmentsFailed,
   isNoSourceAllFailed,
   firstFailedError,
-  onNavigate,
   onConfirmCloud,
   onRetryAllFailed,
 }: {
@@ -35,7 +33,6 @@ export function TranslateFaultBanners({
   allSegmentsFailed: boolean;
   isNoSourceAllFailed: boolean;
   firstFailedError?: string;
-  onNavigate: (route: RouteId, subPath?: string) => void;
   onConfirmCloud: () => void;
   onRetryAllFailed: () => void;
 }) {
@@ -60,13 +57,6 @@ export function TranslateFaultBanners({
           tone={banner.tone}
           reason={banner.reason}
           impact={banner.impact}
-          action={{
-            label: banner.action.label,
-            onClick: () =>
-              banner.action.target === "channels:new"
-                ? onNavigate("channels", "new")
-                : onNavigate("channels"),
-          }}
         />
       ) : null}
 

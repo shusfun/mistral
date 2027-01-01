@@ -61,17 +61,16 @@ type rpcResponse struct {
 }
 
 type statusResult struct {
-	Running            bool           `json:"running"`
-	URL                string         `json:"url,omitempty"`
-	ExtensionDir       string         `json:"extension_dir,omitempty"`
-	ReauthRequired     bool           `json:"reauth_required,omitempty"`
-	ReauthReason       string         `json:"reauth_reason,omitempty"`
-	CredentialsPending string         `json:"credentials_pending,omitempty"`
-	Health             any            `json:"health,omitempty"`
-	Status             any            `json:"status,omitempty"`
-	ErrorCode          string         `json:"error_code,omitempty"`
-	ErrorParams        map[string]any `json:"error_params,omitempty"`
-	Error              string         `json:"error,omitempty"`
+	Running        bool           `json:"running"`
+	URL            string         `json:"url,omitempty"`
+	ExtensionDir   string         `json:"extension_dir,omitempty"`
+	ReauthRequired bool           `json:"reauth_required,omitempty"`
+	ReauthReason   string         `json:"reauth_reason,omitempty"`
+	Health         any            `json:"health,omitempty"`
+	Status         any            `json:"status,omitempty"`
+	ErrorCode      string         `json:"error_code,omitempty"`
+	ErrorParams    map[string]any `json:"error_params,omitempty"`
+	Error          string         `json:"error,omitempty"`
 }
 
 type sidecar struct {
@@ -108,7 +107,7 @@ func newSidecar(getenv func(string) string, client *http.Client) *sidecar {
 	return &sidecar{
 		getenv: getenv,
 		tokenLoader: func(dir string) (string, error) {
-			return app.CtlAdminToken(dir, true)
+			return app.CtlAdminToken(dir)
 		},
 		client: noRedirectClient(client),
 		sem:    make(chan struct{}, maxConcurrentRequests),
@@ -151,18 +150,6 @@ func (s *sidecar) writeError(w io.Writer, id json.RawMessage, code int, msg stri
 		ID:      id,
 		Error:   &rpcErrorBody{Code: code, Message: msg, Data: data},
 	})
-}
-
-func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
-	limited := io.LimitReader(r, limit+1)
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) > limit {
-		return nil, errors.New("response_too_large")
-	}
-	return raw, nil
 }
 
 func (s *sidecar) resolveBaseURL() (string, *rpcErrorBody) {
@@ -243,9 +230,6 @@ func (s *sidecar) handleStatus(ctx context.Context) statusResult {
 		}
 		if v, ok := m["reauth_reason"].(string); ok {
 			result.ReauthReason = v
-		}
-		if v, ok := m["credentials_pending"].(string); ok {
-			result.CredentialsPending = v
 		}
 	}
 	if !result.Running {
@@ -355,38 +339,6 @@ func (s *sidecar) forwardRoute(ctx context.Context, resolved resolvedRequest) (a
 		return nil, mapUpstreamHTTPError(resp.StatusCode, parsed)
 	}
 	return parsed, nil
-}
-
-func mapUpstreamHTTPError(status int, parsed any) *rpcErrorBody {
-	data := map[string]any{"status": status}
-	reason := "upstream_error"
-	if m, ok := parsed.(map[string]any); ok {
-		if e, ok := m["error"].(string); ok && strings.TrimSpace(e) != "" {
-			reason = strings.TrimSpace(e)
-			data["error"] = reason
-		}
-		if d, ok := m["detail"].(string); ok && strings.TrimSpace(d) != "" {
-			data["detail"] = strings.TrimSpace(d)
-		}
-		if r, ok := m["reason"].(string); ok && strings.TrimSpace(r) != "" {
-			data["reason"] = strings.TrimSpace(r)
-		}
-	}
-	if _, ok := data["reason"]; !ok {
-		data["reason"] = reason
-	}
-	code := codeUpstreamError
-	switch {
-	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-		code = codeInvalidParams
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		code = codeAuthForbidden
-	case status == http.StatusServiceUnavailable || status == http.StatusBadGateway:
-		code = codeServiceUnavailable
-	case status == http.StatusGatewayTimeout || status == http.StatusRequestTimeout:
-		code = codeTimeoutOrCancelled
-	}
-	return &rpcErrorBody{Code: code, Message: reason, Data: data}
 }
 
 func normalizeRequestID(raw json.RawMessage) string {

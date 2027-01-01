@@ -60,10 +60,6 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		return errors.New("manager_stopped")
 	default:
 	}
-	if a.root().isUpdating() {
-		a.lifecycle.Unlock()
-		return errors.New("manager_updating")
-	}
 
 	a.mu.Lock()
 	a.warmupPending = false

@@ -22,6 +22,7 @@ var goLineScanRoots = []string{"cmd", "internal", "scripts"}
 
 var lineScanSkipDirs = map[string]bool{
 	".git":         true,
+	".tmp":         true,
 	"node_modules": true,
 	"bin":          true,
 	"dist":         true,

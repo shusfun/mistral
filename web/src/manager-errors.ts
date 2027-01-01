@@ -78,18 +78,11 @@ Object.assign(ERROR_DICTIONARY, {
     en: "Too many pending pairing requests. Approve or reject existing ones first.",
   },
 
-  // 更新、OCR、导入与窗口（V2-B2）
-  image_preview_failed: { zh: "打不开图片预览窗口，请关闭后重试。", en: "Could not open the image preview. Close it and try again." },
-  branding_shortcut_conflict: { zh: "桌面快捷方式名称冲突，请删除旧的 mistral 快捷方式后重试。", en: "A desktop shortcut with the same name exists. Remove the old mistral shortcut and retry." },
-  update_not_ready: { zh: "还没有下载好的更新，请先检查并下载更新。", en: "No update is ready yet. Check for updates and download first." },
-  updater_unavailable: { zh: "更新组件暂时不可用，请重启 mistral 后重试。", en: "The updater is temporarily unavailable. Restart mistral and try again." },
-  update_download_failed: { zh: "更新包下载失败，请检查网络后重试。", en: "Could not download the update. Check your network and retry." },
-  update_restart_failed: { zh: "无法重启以完成更新，请手动退出 mistral 后重新打开。", en: "Could not restart to finish the update. Quit and reopen mistral." },
-  pending_restart: { zh: "更新已就绪，重启 mistral 即可完成更新。", en: "Update is ready. Restart mistral to finish." },
+  // OCR 与导入（V2-B2）
   invalid_source: { zh: "请求来源无效，请刷新页面后重试。", en: "Invalid request source. Refresh and try again." },
-  manager_window_unavailable: { zh: "打不开 mistral 管理台窗口，请从系统托盘打开 mistral。", en: "Could not open the mistral window. Open mistral from the system tray." },
+  manager_window_unavailable: { zh: "无法直接打开管理台，请在 Berth 中打开 mistral 原生页。", en: "Could not open the console directly. Open the mistral native page in Berth." },
   import_failed: { zh: "导入本地模型失败，请确认文件完整后重试。", en: "Could not import the local model. Check the file and retry." },
-  state_corrupt: { zh: "mistral 的配置文件损坏，已无法读取，请重启 mistral；仍不行请导出诊断。", en: "mistral's settings file is corrupted. Restart mistral; if it persists, export diagnostics." },
+  state_corrupt: { zh: "mistral 的配置文件损坏，已无法读取，请重启服务；仍不行请导出诊断。", en: "mistral's settings file is corrupted. Restart the service; if it persists, export diagnostics." },
 
   // 后端接口与内部状态补齐
   channel_stale: {
@@ -103,10 +96,6 @@ Object.assign(ERROR_DICTIONARY, {
   confirmation_required: {
     zh: "此操作需要确认后才能继续。",
     en: "Confirmation is required before proceeding.",
-  },
-  credential_store_unsupported: {
-    zh: "当前系统不支持安全凭据存储，无法保存密钥。",
-    en: "Secure credential storage is not supported on this system.",
   },
   directory_missing: {
     zh: "找不到指定的目录，请检查路径是否存在。",
@@ -139,10 +128,6 @@ Object.assign(ERROR_DICTIONARY, {
   invalid_segment_index: {
     zh: "段落编号无效，请重试。",
     en: "Invalid segment index. Please retry.",
-  },
-  legacy_cleanup_forbidden: {
-    zh: "不允许清理该目录，仅支持删除旧版残留数据目录。",
-    en: "Cleanup is restricted to recognized legacy data directories.",
   },
   method_not_allowed: {
     zh: "接口不支持当前的请求方式。",
@@ -251,26 +236,6 @@ Object.assign(ERROR_DICTIONARY, {
     zh: "找不到对应的客户端授权记录，请刷新列表后重试。",
     en: "Client authorization was not found. Refresh the list and try again.",
   },
-  credential_account_missing: {
-    zh: "凭据引用缺少账号标识，请重新保存 API Key。",
-    en: "Credential reference is missing an account identifier. Re-save your API key.",
-  },
-  credential_delete_failed: {
-    zh: "无法从系统钥匙串删除旧凭据，请稍后重试或手动清理。",
-    en: "Could not delete the old credential from the system keychain. Retry or remove it manually.",
-  },
-  credential_interaction_not_allowed: {
-    zh: "系统钥匙串当前已锁定或不允许交互，请解锁系统钥匙串后重试。",
-    en: "The system keychain is locked or disallows interaction. Unlock it and try again.",
-  },
-  credential_not_found: {
-    zh: "系统钥匙串中找不到对应的凭据，请重新填写并保存密钥。",
-    en: "The credential was not found in the system keychain. Enter and save the key again.",
-  },
-  credential_timeout: {
-    zh: "访问系统钥匙串超时，请确认系统弹窗已处理后重试。",
-    en: "Timed out accessing the system keychain. Complete any system prompt and try again.",
-  },
   insufficient_scope: {
     zh: "当前令牌权限不足，请使用管理员权限或重新配对授权。",
     en: "The current token lacks permission for this action. Use admin access or re-authorize the client.",
@@ -286,10 +251,6 @@ Object.assign(ERROR_DICTIONARY, {
   invalid_policy: {
     zh: "客户端授权策略无效，请检查设置后重试。",
     en: "Invalid client authorization policy. Check the settings and try again.",
-  },
-  invalid_update_sidecar: {
-    zh: "更新包中的辅助程序路径无效或存在异常，已拒绝安装，请重新下载更新。",
-    en: "The update helper file path is invalid and installation was rejected. Re-download the update.",
   },
   not_a_client: {
     zh: "该操作仅适用于已配对的客户端授权，不支持管理员令牌。",

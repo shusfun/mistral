@@ -142,9 +142,6 @@ func (a *App) triggerAsyncWarmup(trace string) string {
 		a.installed = installed
 		a.mu.Unlock()
 	}
-	if a.root().isUpdating() {
-		return "manager_updating"
-	}
 	a.mu.Lock()
 	if isProcessReady(a.engine) && a.state.State == "running" {
 		a.mu.Unlock()

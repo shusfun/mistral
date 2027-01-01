@@ -83,46 +83,6 @@ func TestFirstIssueCreatesDB(t *testing.T) {
 	}
 }
 
-func TestImportLegacyEmptyCreatesNothing(t *testing.T) {
-	dir := t.TempDir()
-	clk := &fakeClock{now: time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)}
-	s, err := Open(dir, Options{Now: clk.Now})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	n, err := s.ImportLegacy(nil)
-	if err != nil {
-		t.Fatalf("ImportLegacy(nil): %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("ImportLegacy(nil) = %d, want 0", n)
-	}
-	n, err = s.ImportLegacy([]LegacyGrant{
-		{ID: "e1", ClientType: ClientTypeBrowserExtension, ClientID: "c1", Token: ""},
-		{ID: "e2", ClientType: ClientTypeT3PowerTools, ClientID: "c2", Token: ""},
-	})
-	if err != nil {
-		t.Fatalf("ImportLegacy(empty tokens): %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("ImportLegacy(empty tokens) = %d, want 0", n)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	if len(entries) != 0 {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			names = append(names, e.Name())
-		}
-		t.Fatalf("expected empty dir after empty ImportLegacy, got %v", names)
-	}
-}
-
 func TestSetIdleDaysCreatesDB(t *testing.T) {
 	dir := t.TempDir()
 	clk := &fakeClock{now: time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)}

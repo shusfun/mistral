@@ -56,11 +56,6 @@ export {
   type ManagerErrorOptions,
 } from "./manager-errors";
 export {
-  inspectLegacyBrowserCache,
-  clearLegacyBrowserCache,
-  type LegacyCacheStatus,
-} from "./legacy-cache";
-export {
   WAKE_RETRY_MAX_MS,
   WAKE_REFUSED_MAX_MS,
   WAKE_NOTICE_DELAY_MS,

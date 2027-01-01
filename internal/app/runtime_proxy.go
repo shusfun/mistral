@@ -50,10 +50,6 @@ func (a *App) proxy(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "endpoint_unknown")
 		return
 	}
-	if a.root().isUpdating() {
-		fail(w, 503, "manager_updating")
-		return
-	}
 	a.mu.Lock()
 	auto := a.config.AutoStart
 	p := a.engine

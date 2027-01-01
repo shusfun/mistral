@@ -41,8 +41,6 @@ export function TranslatePage({
   deviceInfo,
   locale,
   active = true,
-  pendingScreenshot,
-  onClearPendingScreenshot,
   onRefresh,
   onNavigate,
 }: {
@@ -50,8 +48,6 @@ export function TranslatePage({
   deviceInfo?: DeviceInfoResponse | null;
   locale: ManagerLocale;
   active?: boolean;
-  pendingScreenshot: { src: string; trace?: string } | null;
-  onClearPendingScreenshot: () => void;
   onRefresh: () => Promise<void>;
   onNavigate: (route: RouteId, subPath?: string) => void;
 }) {
@@ -110,14 +106,9 @@ export function TranslatePage({
   const imgState = useTranslateImage({
     uiLang,
     en,
-    sourceLang,
-    targetLang,
-    getDetectedSourceLang: () => streamRef.current?.detectedSourceLang,
     ocr: data.ocr,
     ocrOp,
     isOcrInstallBusy: store.isBusy("translate:ocr-install"),
-    pendingScreenshot,
-    onClearPendingScreenshot,
     onRefresh,
     onCancelTranslation: () => streamRef.current?.cancelTranslation(true),
     onResetResults: () => {
@@ -433,7 +424,6 @@ export function TranslatePage({
         allSegmentsFailed={allSegmentsFailed}
         isNoSourceAllFailed={isNoSourceAllFailed}
         firstFailedError={firstFailedError}
-        onNavigate={onNavigate}
         onConfirmCloud={stream.confirmCloudImage}
         onRetryAllFailed={handleRetryAllFailed}
       />
@@ -485,7 +475,6 @@ export function TranslatePage({
         ocrInstallError={imgState.ocrInstallError}
         ocrInstallBusy={store.isBusy("translate:ocr-install")}
         ocrCancelBusy={store.isBusy("translate:ocr-cancel")}
-        captureBusy={store.isBusy("translate:capture")}
         image={imgState.image}
         imageView={imgState.imageView}
         imageTranslations={imageTranslations}
@@ -502,7 +491,6 @@ export function TranslatePage({
         nowMs={stream.nowMs}
         hasFault={hasTopFault}
         onPickImage={() => fileInputRef.current?.click()}
-        onCaptureScreen={() => void imgState.handleCaptureScreen()}
         onInstallOcr={() => void imgState.handleInstallOcr()}
         onCancelOcr={() => void imgState.handleCancelOcr()}
         onImageViewChange={imgState.setImageView}
@@ -513,7 +501,6 @@ export function TranslatePage({
           void stream.executeImageTranslate({ useEditedTextOnly: true })
         }
         onExportImage={() => void imgState.handleExportImage()}
-        onOpenPreview={() => void imgState.openImagePreview()}
         onRemoveImage={imgState.removeImage}
         onSourceTextChange={(value) => {
           stream.cancelTranslation(false);

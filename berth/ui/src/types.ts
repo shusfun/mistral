@@ -1,3 +1,7 @@
+import type { ChannelKind, ChannelProtocol, RouteState } from "./contract.gen";
+
+export type { ChannelKind, ChannelProtocol, RouteState };
+
 export type TabId =
   | "overview"
   | "translate"
@@ -15,7 +19,6 @@ export interface SidecarStatusResult {
   extension_dir?: string;
   reauth_required?: boolean;
   reauth_reason?: string;
-  credentials_pending?: string;
   health?: Record<string, unknown>;
   status?: StatusResponse;
   error_code?: string;
@@ -89,7 +92,6 @@ export interface ManagerSettings {
   protected_terms?: string[];
   cache_budget_bytes?: number;
   cache_fallback_any?: boolean;
-  launch_at_login?: boolean;
 }
 
 export interface DeploymentView {
@@ -218,9 +220,6 @@ export interface PrimaryRoute {
   model: string;
 }
 
-export type ChannelKind = "llm" | "deepl";
-export type ChannelProtocol = "auto" | "openai_chat" | "openai_responses" | "anthropic" | "gemini";
-
 export interface ChannelParams {
   temperature: number;
   temperature_set?: boolean;
@@ -250,7 +249,7 @@ export interface ChannelView {
 }
 
 export interface RouteHealth {
-  state: "ok" | "cooldown" | "half_open" | "failed" | "disabled";
+  state: RouteState;
   until?: string;
   last_error?: string;
   last_error_detail?: string;
@@ -319,7 +318,6 @@ export interface StatusResponse {
   endpoint: string;
   selected_backend: string;
   backend_decision?: BackendDecision;
-  plugin_mode?: boolean;
 }
 
 export interface DeviceInfoResponse {

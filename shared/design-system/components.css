@@ -1410,8 +1410,7 @@ details[open] > summary {
   backdrop-filter: blur(4px);
 }
 
-:root[data-frameless="true"] .modal-backdrop,
-html.desktop:not(.fullscreen) .modal-backdrop {
+:root[data-frameless="true"] .modal-backdrop {
   top: var(--titlebar-height);
   left: 0;
 }

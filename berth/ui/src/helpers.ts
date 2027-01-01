@@ -1,17 +1,9 @@
 import type { ExtBadgeTone, ExtBannerError } from "@berth/ui-sdk";
+import { TARGET_LANGUAGE_CODES } from "./contract.gen";
 import type { TranslateFn } from "./i18n";
 
-export const TARGET_LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "zh-CN", label: "zh-CN" },
-  { value: "zh-TW", label: "zh-TW" },
-  { value: "en", label: "en" },
-  { value: "ja", label: "ja" },
-  { value: "ko", label: "ko" },
-  { value: "fr", label: "fr" },
-  { value: "de", label: "de" },
-  { value: "es", label: "es" },
-  { value: "ru", label: "ru" },
-];
+export const TARGET_LANGUAGES: ReadonlyArray<{ value: string; label: string }> =
+  TARGET_LANGUAGE_CODES.map((code) => ({ value: code, label: code }));
 
 export function formatBytes(bytes: number | undefined | null): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {

@@ -47,7 +47,7 @@ func loopbackAddrPort(addr net.Addr) uint16 {
 }
 
 func peerConnFromRequest(r *http.Request) *peerConn {
-	if r == nil || isDesktopInProcessRequest(r) {
+	if r == nil {
 		return nil
 	}
 	pc, _ := r.Context().Value(peerConnContextKey{}).(*peerConn)

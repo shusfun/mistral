@@ -1,3 +1,8 @@
+import {
+  FALLBACK_WEB_ROUTES,
+  type ChannelKind,
+  type RouteState,
+} from "@shared/domain-contract.gen";
 import type { TranslationLimits } from "./segments";
 
 // Client API this extension speaks; the manager advertises its own range (contract v1 §2).
@@ -8,19 +13,8 @@ export const LOOKUP_TIMEOUT_MS = 8_000;
 export const STREAM_CONNECT_TIMEOUT_MS = 15_000;
 export const STREAM_IDLE_TIMEOUT_MS = 60_000;
 
-// Legal management console routes mirrored from web/src/App.tsx (contract C7).
-export const ALLOWED_MANAGER_ROUTES = new Set<string>([
-  "overview",
-  "translate",
-  "instances",
-  "models",
-  "channels",
-  "cache",
-  "device",
-  "connection",
-  "activity",
-  "updates",
-]);
+// Allowed fallback /manage routes remaining in Phase 1 (generated from Go core contract).
+export const ALLOWED_MANAGER_ROUTES = new Set<string>(FALLBACK_WEB_ROUTES);
 
 export function sanitizeManagerRoute(raw?: string | null): string {
   const cleaned = String(raw || "")
@@ -42,17 +36,12 @@ export interface ManagerHealth {
   minClientApiVersion?: number;
 }
 
-export type ManagerRouteState =
-  | "ok"
-  | "cooldown"
-  | "half_open"
-  | "failed"
-  | "disabled";
+export type ManagerRouteState = RouteState;
 
 export interface ManagerRoute {
   id: string;
   label: string;
-  kind: "local" | "llm" | "deepl" | string;
+  kind: "local" | ChannelKind | string;
   model: string;
   state: ManagerRouteState | string;
   until?: string;

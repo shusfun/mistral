@@ -6,7 +6,7 @@ import {
   resolveError,
   runTracked,
 } from "@shared/design-system";
-import { ApiError, api, nativeCommand, newTrace, recordUiTrace } from "../../api";
+import { ApiError, api, newTrace, recordUiTrace } from "../../api";
 import {
   exportTranslatedImagePng,
   type ImageOverlay,
@@ -27,14 +27,9 @@ import {
 export function useTranslateImage({
   uiLang,
   en,
-  sourceLang,
-  targetLang,
-  getDetectedSourceLang,
   ocr,
   ocrOp,
   isOcrInstallBusy,
-  pendingScreenshot,
-  onClearPendingScreenshot,
   onRefresh,
   onCancelTranslation,
   onResetResults,
@@ -43,14 +38,9 @@ export function useTranslateImage({
 }: {
   uiLang: "zh-CN" | "en";
   en: boolean;
-  sourceLang?: string;
-  targetLang?: string;
-  getDetectedSourceLang?: () => string | undefined;
   ocr: OCRStatus;
   ocrOp?: OperationItem;
   isOcrInstallBusy: boolean;
-  pendingScreenshot: { src: string; trace?: string } | null;
-  onClearPendingScreenshot: () => void;
   onRefresh: () => Promise<void>;
   onCancelTranslation: () => void;
   onResetResults: () => void;
@@ -126,13 +116,6 @@ export function useTranslateImage({
     }
   };
 
-  useEffect(() => {
-    if (!pendingScreenshot) return;
-    onEnterImageMode();
-    void loadImage(async () => pendingScreenshot.src, pendingScreenshot.trace);
-    onClearPendingScreenshot();
-  }, [pendingScreenshot]);
-
   useEffect(() => () => {
     imageLoad.current++;
   }, []);
@@ -172,21 +155,6 @@ export function useTranslateImage({
         reader.readAsDataURL(file);
       });
     });
-
-  const handleCaptureScreen = () =>
-    runTracked(
-      { key: "translate:capture", scope: "translate", lang: uiLang },
-      async () => {
-        const trace = newTrace();
-        onEnterImageMode();
-        await loadImage(
-          async () =>
-            (await nativeCommand<{ image_base64: string }>("capture-screen", "", trace))
-              .image_base64,
-          trace,
-        );
-      },
-    );
 
   const handleInstallOcr = () => {
     if (ocrOp?.state === "running" || isOcrInstallBusy) return;
@@ -263,35 +231,6 @@ export function useTranslateImage({
     }
   };
 
-  const openImagePreview = async () => {
-    if (!image) return;
-    const rawSource =
-      sourceLang && sourceLang.trim().toLowerCase() !== "auto"
-        ? sourceLang.trim()
-        : getDetectedSourceLang?.()?.trim() || "";
-    const rawTarget = targetLang?.trim() || "";
-    try {
-      await nativeCommand(
-        "open-image-preview",
-        JSON.stringify({
-          src: image.src,
-          overlays: imageTranslationsRef.current,
-          view: imageView,
-          theme: document.documentElement.dataset.theme || "system",
-          lang: uiLang,
-          ...(rawSource ? { source_lang: rawSource } : {}),
-          ...(rawTarget ? { target_lang: rawTarget } : {}),
-        }),
-        newTrace(),
-      );
-    } catch {
-      feedbackStore.setBanner("translate", {
-        tone: "error",
-        message: en ? "Could not open the image preview." : "无法打开图片预览。",
-      });
-    }
-  };
-
   const removeImage = () => {
     imageLoad.current++;
     resetImageResult();
@@ -310,11 +249,9 @@ export function useTranslateImage({
     ocrInstallError,
     setOcrInstallError,
     readFileAsDataUrl,
-    handleCaptureScreen,
     handleInstallOcr,
     handleCancelOcr,
     handleExportImage,
-    openImagePreview,
     removeImage,
     syncImageTranslations: (next: ImageOverlay[]) => {
       imageTranslationsRef.current = next;

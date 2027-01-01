@@ -2,7 +2,6 @@ import "./image-translate.css";
 import {
   Button,
   CopyButton,
-  IconCamera,
   IconDownload,
   IconImage,
   IconTranslate,
@@ -11,7 +10,6 @@ import {
   Textarea,
   formatBytes,
 } from "@shared/design-system";
-import { isDesktopMode } from "../../api";
 import type { ImageOverlay, ImageView } from "../../components/ImageTranslation";
 import { OperationProgress } from "../../components/OperationProgress";
 import { formatOperationKind } from "../../operation-labels";
@@ -40,7 +38,6 @@ export function ImageTranslatePane({
   ocrInstallError,
   ocrInstallBusy,
   ocrCancelBusy,
-  captureBusy,
   image,
   imageView,
   imageTranslations,
@@ -57,7 +54,6 @@ export function ImageTranslatePane({
   nowMs,
   hasFault,
   onPickImage,
-  onCaptureScreen,
   onInstallOcr,
   onCancelOcr,
   onImageViewChange,
@@ -66,7 +62,6 @@ export function ImageTranslatePane({
   onTranslateImage,
   onReTranslateEditedText,
   onExportImage,
-  onOpenPreview,
   onRemoveImage,
   onSourceTextChange,
   onRetrySegment,
@@ -81,7 +76,6 @@ export function ImageTranslatePane({
   ocrInstallError: string | null;
   ocrInstallBusy: boolean;
   ocrCancelBusy: boolean;
-  captureBusy: boolean;
   image: LoadedImage | null;
   imageView: ImageView;
   imageTranslations: ImageOverlay[];
@@ -98,7 +92,6 @@ export function ImageTranslatePane({
   nowMs: number;
   hasFault: boolean;
   onPickImage: () => void;
-  onCaptureScreen: () => void;
   onInstallOcr: () => void;
   onCancelOcr: () => void;
   onImageViewChange: (view: ImageView) => void;
@@ -107,7 +100,6 @@ export function ImageTranslatePane({
   onTranslateImage: () => void;
   onReTranslateEditedText: () => void;
   onExportImage: () => void;
-  onOpenPreview: () => void;
   onRemoveImage: () => void;
   onSourceTextChange: (value: string) => void;
   onRetrySegment: (seg: StreamSegmentItem) => void;
@@ -150,11 +142,9 @@ export function ImageTranslatePane({
         ocrInstallError={ocrInstallError}
         ocrInstallBusy={ocrInstallBusy}
         ocrCancelBusy={ocrCancelBusy}
-        captureBusy={captureBusy}
         showOcrNotice={showOcrNotice}
         showOpProgress={showOpProgress}
         onPickImage={onPickImage}
-        onCaptureScreen={onCaptureScreen}
         onInstallOcr={onInstallOcr}
         onCancelOcr={onCancelOcr}
         onNavigate={onNavigate}
@@ -234,17 +224,6 @@ export function ImageTranslatePane({
               <Button size="sm" variant="secondary" icon={<IconImage size={14} />} onClick={onPickImage}>
                 {en ? "Replace" : "换一张"}
               </Button>
-              {isDesktopMode && ocr.platform_capture ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<IconCamera size={14} />}
-                  busy={captureBusy}
-                  onClick={onCaptureScreen}
-                >
-                  {en ? "Screenshot" : "截图"}
-                </Button>
-              ) : null}
               <Button
                 size="sm"
                 icon={<IconDownload size={14} />}
@@ -254,11 +233,6 @@ export function ImageTranslatePane({
               >
                 {en ? "Save PNG" : "保存译图"}
               </Button>
-              {isDesktopMode ? (
-                <Button size="sm" onClick={onOpenPreview}>
-                  {en ? "Open in new window" : "独立预览"}
-                </Button>
-              ) : null}
               {cropBox ? (
                 <Button
                   size="sm"

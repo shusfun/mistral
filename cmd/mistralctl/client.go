@@ -3,13 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -152,15 +150,11 @@ func checkHealthz(addr string) bool {
 	return true
 }
 
-func tryOnline(dataDir string, pluginMode bool, d deps, activeToken *string) (*onlineClient, bool, error) {
-	addr, err := d.instanceAddr(dataDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, nil
+func tryOnline(dataDir, explicitAddr string, d deps, activeToken *string) (*onlineClient, bool, error) {
+	addr := strings.TrimSpace(explicitAddr)
+	if addr == "" && d.serviceAddr != nil {
+		addr = strings.TrimSpace(d.serviceAddr())
 	}
-	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return nil, false, nil
 	}
@@ -170,7 +164,7 @@ func tryOnline(dataDir string, pluginMode bool, d deps, activeToken *string) (*o
 	if !checkHealthz(addr) {
 		return nil, false, nil
 	}
-	token, err := d.adminToken(dataDir, pluginMode)
+	token, err := d.adminToken(dataDir)
 	if err != nil {
 		return nil, false, errWithCode(exitRuntime, "读取管理台凭据失败: %v", err)
 	}

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,91 +30,6 @@ func doAdminJSON(t *testing.T, a *App, method, path string, payload any) *httpte
 	rec := httptest.NewRecorder()
 	a.Handler().ServeHTTP(rec, req)
 	return rec
-}
-
-func TestLegacyConfigMigrationAllRoutingModesAndScopeMapping(t *testing.T) {
-	cases := []struct {
-		name       string
-		routing    string
-		svcType    string
-		wantFirst  string
-		wantLen    int
-		wantSecond string // "" or "llm" or "deepl"
-	}{
-		{"local-first", "local-first", "chat", "local", 3, "llm"},
-		{"cloud-only", "cloud-only", "chat", "ch_", 2, "deepl"},
-		{"local-only", "local-only", "chat", "local", 1, ""},
-		{"deepl-local-first", "local-first", "deepl", "local", 3, "deepl"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			legacy := map[string]any{
-				"config": map[string]any{
-					"token":              "tok-123",
-					"cloud_api_url":      "https://api.example.com/v1/chat/completions",
-					"cloud_api_key":      "sk-legacy",
-					"cloud_model":        "gpt-4o-mini",
-					"cloud_service_type": tc.svcType,
-					"deepl_url":          "https://api-free.deepl.com/v2/translate",
-					"deepl_key":          "dl-key:fx",
-					"translate_routing":  tc.routing,
-					"extension_tokens": []map[string]any{{
-						"id":           "g1",
-						"extension_id": "epficbaecbjclndbkkkdoliihpnbdejm",
-						"token":        "ext-tok-1",
-						"label":        "Old Ext",
-					}},
-				},
-			}
-			raw, _ := json.Marshal(legacy)
-			statePath := filepath.Join(dir, "state.json")
-			if err := os.WriteFile(statePath, raw, 0600); err != nil {
-				t.Fatal(err)
-			}
-			a, err := New("127.0.0.1:0", dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer a.Close()
-
-			if len(a.config.RouteOrder) != tc.wantLen {
-				t.Fatalf("route_order want len %d, got %v", tc.wantLen, a.config.RouteOrder)
-			}
-			if !strings.HasPrefix(a.config.RouteOrder[0], tc.wantFirst) {
-				t.Fatalf("route_order[0] want prefix %q, got %v", tc.wantFirst, a.config.RouteOrder)
-			}
-			if tc.wantSecond != "" {
-				secondID := a.config.RouteOrder[1]
-				foundKind := ""
-				for _, ch := range a.config.Channels {
-					if ch.ID == secondID {
-						foundKind = ch.Kind
-					}
-				}
-				if foundKind != tc.wantSecond {
-					t.Fatalf("expected route_order[1] kind %q, got %q (channels=%+v order=%v)", tc.wantSecond, foundKind, a.config.Channels, a.config.RouteOrder)
-				}
-			}
-			if grants := a.authStore.List("active"); len(grants) != 1 || grants[0].ClientType != clientTypeBrowserExtension {
-				t.Fatalf("expected migrated client grant in authStore, got %+v", grants)
-			}
-			if len(a.pendingScopeMigrations) == 0 {
-				t.Fatal("expected legacy scope mappings to be captured")
-			}
-			// First save must drop legacy keys from state.json.
-			savedBytes, err := os.ReadFile(statePath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			saved := string(savedBytes)
-			for _, oldKey := range []string{"cloud_api_url", "cloud_api_key", "cloud_model", "cloud_service_type", "deepl_url", "deepl_key", "translate_routing", "extension_tokens"} {
-				if strings.Contains(saved, `"`+oldKey+`"`) {
-					t.Fatalf("legacy field %q was not removed after save:\n%s", oldKey, saved)
-				}
-			}
-		})
-	}
 }
 
 func TestNormalizeLLMBaseURL(t *testing.T) {
