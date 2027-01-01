@@ -168,7 +168,6 @@ func (a *App) existingTranslationStore() (*store.Store, bool) {
 
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		a.removePluginBootstrapKey()
 		close(a.closed)
 		a.eventsMu.Lock()
 		hub := a.hub

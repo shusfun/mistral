@@ -5,6 +5,8 @@
 /web/node_modules/
 /extension/node_modules/
 /extension/dist/
+/berth/ui/node_modules/
+/berth/dist/
 /internal/app/extdist/*
 !/internal/app/extdist/.keep
 *.log

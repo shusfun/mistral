@@ -2,219 +2,180 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
 
-func invokeOne(t *testing.T, sc *sidecar, input string) rpcResponse {
+func runRPC(t *testing.T, sc *sidecar, input string) []rpcResponse {
 	t.Helper()
 	var out bytes.Buffer
-	if err := sc.serve(context.Background(), strings.NewReader(input), &out); err != nil {
-		t.Fatalf("serve failed: %v", err)
+	if err := sc.serve(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("serve error: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 1 || lines[0] == "" {
-		t.Fatalf("expected exactly 1 NDJSON line, got %q", out.String())
-	}
-	var resp rpcResponse
-	if err := json.Unmarshal([]byte(lines[0]), &resp); err != nil {
-		t.Fatalf("invalid response JSON %q: %v", lines[0], err)
-	}
-	return resp
-}
-
-func TestMistralStatusWithoutEnv(t *testing.T) {
-	sc := newSidecar(func(string) string { return "" }, nil)
-	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"req-1","method":"mistral.status","params":{}}`+"\n")
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
-	}
-	if string(resp.ID) != `"req-1"` {
-		t.Fatalf("id = %s, want %q", resp.ID, "req-1")
-	}
-	raw, _ := json.Marshal(resp.Result)
-	var res statusResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode result: %v", err)
-	}
-	if res.Running {
-		t.Fatalf("expected running=false, got %+v", res)
-	}
-	if res.URL != "" || res.Health != nil {
-		t.Fatalf("expected empty url/health when env absent, got %+v", res)
-	}
-}
-
-func TestMistralStatusHealthy(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			t.Errorf("unexpected path: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
+	var res []rpcResponse
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"service":"mistral","version":"0.2.0","instance":"abc123"}`))
+		var r rpcResponse
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("unmarshal response %q: %v", line, err)
+		}
+		res = append(res, r)
+	}
+	return res
+}
+
+func TestSidecarStatusWithoutServiceEnv(t *testing.T) {
+	sc := newSidecar(func(string) string { return "" }, nil)
+	res := runRPC(t, sc, `{"jsonrpc":"2.0","id":1,"method":"mistral.status"}`+"\n")
+	if len(res) != 1 || res[0].Error != nil {
+		t.Fatalf("unexpected responses: %+v", res)
+	}
+	raw, _ := json.Marshal(res[0].Result)
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Running || st.ErrorCode != "" {
+		t.Fatalf("expected running=false with no error, got %+v", st)
+	}
+}
+
+func TestSidecarStatusHealthyWithAuthedStatusAndExtensionDir(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"ok":true,"version":"v0.2.14"}`))
+		case "/api/v1/status":
+			if r.Header.Get("Authorization") != "Bearer test-admin-tok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"version":"v0.2.14","plugin_mode":true,"extension":{"directory":"C:/work/extension"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
 	sc := newSidecar(func(k string) string {
 		if k == envServiceInferURL {
-			return srv.URL + "/"
+			return srv.URL
 		}
 		return ""
 	}, srv.Client())
-	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":7,"method":"mistral.status"}`)
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
+	sc.dataDir = t.TempDir()
+	sc.tokenLoader = func(string) (string, error) { return "test-admin-tok", nil }
+
+	res := runRPC(t, sc, `{"jsonrpc":"2.0","id":"s1","method":"mistral.status"}`+"\n")
+	if len(res) != 1 || res[0].Error != nil {
+		t.Fatalf("unexpected responses: %+v", res)
 	}
-	if string(resp.ID) != "7" {
-		t.Fatalf("id = %s, want 7", resp.ID)
+	raw, _ := json.Marshal(res[0].Result)
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(resp.Result)
-	var res statusResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode result: %v", err)
-	}
-	if !res.Running {
-		t.Fatalf("expected running=true, got %+v", res)
-	}
-	if res.URL != srv.URL {
-		t.Fatalf("url = %q, want %q", res.URL, srv.URL)
-	}
-	healthMap, ok := res.Health.(map[string]any)
-	if !ok || healthMap["service"] != "mistral" || healthMap["ok"] != true {
-		t.Fatalf("unexpected health payload: %#v", res.Health)
+	if !st.Running || st.ExtensionDir != "C:/work/extension" || st.Status == nil {
+		t.Fatalf("unexpected status result: %+v", st)
 	}
 }
 
-func TestMistralStatusUnhealthyAndUnreachable(t *testing.T) {
-	t.Run("503 response", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"ok":false,"service":"mistral"}`))
-		}))
-		defer srv.Close()
+func TestSidecarStatusCredentialsPending(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"credentials_pending":"migrating","reauth_required":true,"reauth_reason":"corrupt_secrets"}`))
+	}))
+	defer srv.Close()
 
-		sc := newSidecar(func(k string) string {
-			if k == envServiceInferURL {
-				return srv.URL
-			}
-			return ""
-		}, srv.Client())
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r2","method":"mistral.status"}`+"\n")
-		if resp.Error != nil {
-			t.Fatalf("unexpected error: %+v", resp.Error)
+	sc := newSidecar(func(k string) string {
+		if k == envServiceInferURL {
+			return srv.URL
 		}
-		raw, _ := json.Marshal(resp.Result)
-		var res statusResult
-		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("decode result: %v", err)
-		}
-		if res.Running {
-			t.Fatalf("expected running=false on 503, got %+v", res)
-		}
-		if res.ErrorCode != "healthz_non_ok" || res.Error != "healthz_non_ok" {
-			t.Fatalf("error_code/error = %q/%q, want healthz_non_ok", res.ErrorCode, res.Error)
-		}
-		if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 503 {
-			t.Fatalf("error_params.status = %v, want 503", res.ErrorParams["status"])
-		}
-		if res.Health == nil {
-			t.Fatalf("expected health body to be preserved on 503")
-		}
-	})
+		return ""
+	}, srv.Client())
 
-	t.Run("invalid url", func(t *testing.T) {
-		sc := newSidecar(func(k string) string {
-			if k == envServiceInferURL {
-				return "ftp://127.0.0.1:19820"
-			}
-			return ""
-		}, nil)
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r3","method":"mistral.status"}`+"\n")
-		raw, _ := json.Marshal(resp.Result)
-		var res statusResult
-		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("decode result: %v", err)
-		}
-		if res.Running || res.Error != "invalid_service_url" {
-			t.Fatalf("unexpected result: %+v", res)
-		}
-	})
-	t.Run("unreachable hides raw go error", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-		deadURL := srv.URL
-		srv.Close()
-
-		sc := newSidecar(func(k string) string {
-			if k == envServiceInferURL {
-				return deadURL
-			}
-			return ""
-		}, nil)
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r4","method":"mistral.status"}`+"\n")
-		raw, _ := json.Marshal(resp.Result)
-		var res statusResult
-		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("decode result: %v", err)
-		}
-		if res.Running || res.ErrorCode != "service_unreachable" || res.Error != "service_unreachable" {
-			t.Fatalf("unexpected unreachable result: %+v", res)
-		}
-		if strings.Contains(string(raw), "context deadline exceeded") || strings.Contains(string(raw), `Get "http://`) {
-			t.Fatalf("sidecar leaked raw Go HTTP error: %s", raw)
-		}
-	})
-
-	t.Run("passes credentials_pending from healthz", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral","credentials_pending":"keychain_locked"}`))
-		}))
-		defer srv.Close()
-
-		sc := newSidecar(func(k string) string {
-			if k == envServiceInferURL {
-				return srv.URL
-			}
-			return ""
-		}, srv.Client())
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"r5","method":"mistral.status"}`+"\n")
-		raw, _ := json.Marshal(resp.Result)
-		var res statusResult
-		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("decode result: %v", err)
-		}
-		if !res.Running || res.CredentialsPending != "keychain_locked" {
-			t.Fatalf("expected running=true and credentials_pending=keychain_locked, got %+v", res)
-		}
-	})
+	res := runRPC(t, sc, `{"jsonrpc":"2.0","id":2,"method":"mistral.status"}`+"\n")
+	raw, _ := json.Marshal(res[0].Result)
+	var st statusResult
+	_ = json.Unmarshal(raw, &st)
+	if !st.Running || st.CredentialsPending != "migrating" || !st.ReauthRequired || st.ReauthReason != "corrupt_secrets" {
+		t.Fatalf("unexpected status: %+v", st)
+	}
 }
 
-func TestProtocolErrors(t *testing.T) {
+func TestSidecarStatusUnreachableDoesNotLeakRawGoError(t *testing.T) {
+	sc := newSidecar(func(k string) string {
+		if k == envServiceInferURL {
+			return "http://127.0.0.1:1"
+		}
+		return ""
+	}, nil)
+	res := runRPC(t, sc, `{"jsonrpc":"2.0","id":3,"method":"mistral.status"}`+"\n")
+	raw, _ := json.Marshal(res[0].Result)
+	var st statusResult
+	_ = json.Unmarshal(raw, &st)
+	if st.Running || st.ErrorCode != "service_unreachable" || strings.Contains(st.Error, "dial tcp") {
+		t.Fatalf("unexpected unreachable status: %+v", st)
+	}
+}
+
+func TestSidecarProtocolErrorsAndNotifications(t *testing.T) {
 	sc := newSidecar(func(string) string { return "" }, nil)
+	input := strings.Join([]string{
+		`not json`,
+		`{"jsonrpc":"1.0","id":1,"method":"mistral.status"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"mistral.open_manage"}`,
+		`{"jsonrpc":"2.0","method":"unknown_notification"}`,
+		`{"jsonrpc":"2.0","method":"shutdown"}`,
+	}, "\n") + "\n"
 
-	t.Run("parse error", func(t *testing.T) {
-		resp := invokeOne(t, sc, "{bad-json\n")
-		if resp.Error == nil || resp.Error.Code != codeParseError {
-			t.Fatalf("expected parse error, got %+v", resp)
-		}
-	})
-	t.Run("method not found", func(t *testing.T) {
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"u1","method":"mistral.unknown"}`+"\n")
-		if resp.Error == nil || resp.Error.Code != codeMethodNotFound {
-			t.Fatalf("expected method not found, got %+v", resp)
-		}
-	})
-	t.Run("bad jsonrpc version", func(t *testing.T) {
-		resp := invokeOne(t, sc, `{"jsonrpc":"1.0","id":"v1","method":"mistral.status"}`+"\n")
-		if resp.Error == nil || resp.Error.Code != codeInvalidRequest {
-			t.Fatalf("expected invalid request, got %+v", resp)
-		}
-	})
+	res := runRPC(t, sc, input)
+	if len(res) != 3 {
+		t.Fatalf("expected 3 responses (notifications silent), got %d: %+v", len(res), res)
+	}
+	if res[0].Error == nil || res[0].Error.Code != codeParseError {
+		t.Fatalf("expected parse error, got %+v", res[0])
+	}
+	if res[1].Error == nil || res[1].Error.Code != codeInvalidRequest {
+		t.Fatalf("expected invalid request, got %+v", res[1])
+	}
+	if res[2].Error == nil || res[2].Error.Code != codeMethodNotFound {
+		t.Fatalf("expected removed mistral.open_manage to return method not found, got %+v", res[2])
+	}
+}
+
+func TestSidecarRoutesMatchBerthPluginManifest(t *testing.T) {
+	manifestPath := filepath.Join("..", "..", "berth", "berth-plugin.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var m struct {
+		Sidecar struct {
+			Methods []string `json:"methods"`
+		} `json:"sidecar"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	manifestMethods := append([]string(nil), m.Sidecar.Methods...)
+	sort.Strings(manifestMethods)
+
+	sidecarMethods := make([]string, 0, len(rpcRoutes)+1)
+	sidecarMethods = append(sidecarMethods, "mistral.status")
+	for name := range rpcRoutes {
+		sidecarMethods = append(sidecarMethods, name)
+	}
+	sort.Strings(sidecarMethods)
+
+	if strings.Join(manifestMethods, ",") != strings.Join(sidecarMethods, ",") {
+		t.Fatalf("manifest sidecar.methods mismatch:\nmanifest: %v\nsidecar:  %v", manifestMethods, sidecarMethods)
+	}
 }

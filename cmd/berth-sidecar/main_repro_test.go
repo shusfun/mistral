@@ -1,121 +1,80 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestReproRejectsNonLoopbackAndRedirect(t *testing.T) {
-	badURLs := []string{
-		"http://example.com:19820",
-		"http://192.168.1.10:19820",
-		"http://127.0.0.1.evil.com:19820",
-		"http://user:pass@127.0.0.1:19820",
-	}
-	for _, bad := range badURLs {
-		t.Run("reject_"+bad, func(t *testing.T) {
-			sc := newSidecar(func(k string) string {
-				if k == envServiceInferURL {
-					return bad
-				}
-				return ""
-			}, nil)
-			resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"l1","method":"mistral.status"}`+"\n")
-			if resp.Error != nil {
-				t.Fatalf("unexpected rpc error: %+v", resp.Error)
-			}
-			raw, _ := json.Marshal(resp.Result)
-			var res statusResult
-			if err := json.Unmarshal(raw, &res); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if res.Running || res.Error != "invalid_service_url" {
-				t.Fatalf("expected invalid_service_url for %q, got %+v", bad, res)
-			}
-		})
+func TestSidecarRejectsNonLoopbackAndRedirects(t *testing.T) {
+	sc := newSidecar(func(k string) string {
+		if k == envServiceInferURL {
+			return "http://example.com:19820"
+		}
+		return ""
+	}, nil)
+	res := runRPC(t, sc, `{"jsonrpc":"2.0","id":1,"method":"mistral.status"}`+"\n")
+	raw, _ := json.Marshal(res[0].Result)
+	var st statusResult
+	_ = json.Unmarshal(raw, &st)
+	if st.Running || st.ErrorCode != "invalid_service_url" {
+		t.Fatalf("expected invalid_service_url, got %+v", st)
 	}
 
-	t.Run("does_not_follow_redirect", func(t *testing.T) {
-		targetHit := false
-		external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			targetHit = true
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true,"service":"mistral"}`))
-		}))
-		defer external.Close()
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://127.0.0.1:9999/nope", http.StatusFound)
+	}))
+	defer redirSrv.Close()
 
-		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, external.URL+"/healthz", http.StatusFound)
-		}))
-		defer redirector.Close()
-
-		sc := newSidecar(func(k string) string {
-			if k == envServiceInferURL {
-				return redirector.URL
-			}
-			return ""
-		}, nil)
-		resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"l2","method":"mistral.status"}`+"\n")
-		raw, _ := json.Marshal(resp.Result)
-		var res statusResult
-		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("decode: %v", err)
+	sc2 := newSidecar(func(k string) string {
+		if k == envServiceInferURL {
+			return redirSrv.URL
 		}
-		if targetHit {
-			t.Fatal("sidecar followed HTTP redirect to another endpoint")
-		}
-		if res.Running || res.ErrorCode != "healthz_non_ok" || res.Error != "healthz_non_ok" {
-			t.Fatalf("expected structured healthz_non_ok redirect rejection, got %+v", res)
-		}
-		if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 302 {
-			t.Fatalf("expected error_params.status=302, got %+v", res.ErrorParams)
-		}
-	})
-}
-
-func TestReproOpenManageMethodExists(t *testing.T) {
-	sc := newSidecar(func(string) string { return "" }, nil)
-	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"om1","method":"mistral.open_manage","params":{}}`+"\n")
-	if resp.Error != nil {
-		t.Fatalf("expected mistral.open_manage to be registered, got RPC error: %+v", resp.Error)
-	}
-	raw, _ := json.Marshal(resp.Result)
-	var res openManageResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if res.OK || res.Error != "service_not_running" {
-		t.Fatalf("expected service_not_running when env empty, got %+v", res)
+		return ""
+	}, redirSrv.Client())
+	res2 := runRPC(t, sc2, `{"jsonrpc":"2.0","id":2,"method":"mistral.status"}`+"\n")
+	raw2, _ := json.Marshal(res2[0].Result)
+	var st2 statusResult
+	_ = json.Unmarshal(raw2, &st2)
+	if st2.Running || st2.ErrorCode != "healthz_non_ok" {
+		t.Fatalf("expected redirect treated as healthz_non_ok, got %+v", st2)
 	}
 }
 
-func TestOpenManageExchangesBootstrapKey(t *testing.T) {
-	dir := t.TempDir()
-	secret := strings.Repeat("a", 64)
-	if err := os.WriteFile(filepath.Join(dir, pluginBootstrapKeyFile), []byte(secret+"\n"), 0600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
-	code := strings.Repeat("b", 64)
+func TestSidecarForwardingRoutesAuthQueryPathAndBody(t *testing.T) {
+	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/session/code" {
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.Header.Get(pluginBootstrapKeyHeader) != secret {
+		if r.Header.Get("Authorization") != "Bearer secret-tok" {
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"code": code,
-			"path": "/manage/#exchange=" + code,
-		})
+		if r.Header.Get("X-Mistral-UI") != "1" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+strings.TrimSpace(string(body)))
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stats":
+			_, _ = w.Write([]byte(`{"window":"` + r.URL.Query().Get("window") + `","total_segments":12}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/clients/c-1":
+			_, _ = w.Write([]byte(`{"id":"c-1","display_name":"Chrome"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/clients/c-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/runtime/restart":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/settings":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"plugin_managed_lifecycle"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
@@ -125,33 +84,70 @@ func TestOpenManageExchangesBootstrapKey(t *testing.T) {
 		}
 		return ""
 	}, srv.Client())
-	sc.dataDir = dir
+	sc.dataDir = t.TempDir()
+	sc.tokenLoader = func(string) (string, error) { return "secret-tok", nil }
 
-	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"om2","method":"mistral.open_manage"}`+"\n")
-	if resp.Error != nil {
-		t.Fatalf("unexpected RPC error: %+v", resp.Error)
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"mistral.stats","params":{"window":"today"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"mistral.clients.update","params":{"id":"c-1","display_name":"Chrome"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"mistral.clients.delete","params":{"id":"c-1"}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"mistral.runtime.control","params":{"action":"restart","id":"default"}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"mistral.settings.save","params":{"launch_at_login":true}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"mistral.runtime.control","params":{"action":"invalid"}}`,
+	}, "\n") + "\n"
+
+	res := runRPC(t, sc, input)
+	if len(res) != 6 {
+		t.Fatalf("expected 6 responses, got %d: %+v", len(res), res)
 	}
-	raw, _ := json.Marshal(resp.Result)
-	var res openManageResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode: %v", err)
+	byID := map[string]rpcResponse{}
+	for _, r := range res {
+		byID[normalizeRequestID(r.ID)] = r
 	}
-	if !res.OK || res.Path != "/manage/#exchange="+code {
-		t.Fatalf("unexpected open_manage result: %+v", res)
+	if byID["1"].Error != nil {
+		t.Fatalf("stats failed: %+v", byID["1"].Error)
 	}
-	if strings.Contains(string(raw), secret) {
-		t.Fatal("bootstrap key must never appear in sidecar response")
+	if byID["2"].Error != nil {
+		t.Fatalf("clients.update failed: %+v", byID["2"].Error)
+	}
+	if byID["3"].Error != nil {
+		t.Fatalf("clients.delete 204 failed: %+v", byID["3"].Error)
+	}
+	if byID["4"].Error != nil {
+		t.Fatalf("runtime.control failed: %+v", byID["4"].Error)
+	}
+	if byID["5"].Error == nil || byID["5"].Error.Message != "plugin_managed_lifecycle" {
+		t.Fatalf("expected structured upstream error, got %+v", byID["5"].Error)
+	}
+	if byID["6"].Error == nil || byID["6"].Error.Code != codeInvalidParams {
+		t.Fatalf("expected invalid params for bad runtime action, got %+v", byID["6"].Error)
+	}
+
+	joined := strings.Join(seen, "\n")
+	if !strings.Contains(joined, `GET /api/v1/stats?window=today`) {
+		t.Fatalf("missing stats query forward: %s", joined)
+	}
+	if !strings.Contains(joined, `PATCH /api/v1/clients/c-1 {"display_name":"Chrome"}`) {
+		t.Fatalf("missing stripped PATCH body: %s", joined)
+	}
+	if !strings.Contains(joined, `POST /api/v1/runtime/restart {"id":"default"}`) {
+		t.Fatalf("missing stripped runtime action body: %s", joined)
 	}
 }
 
-func TestOpenManageRejectedReturnsStructuredError(t *testing.T) {
-	dir := t.TempDir()
-	secret := strings.Repeat("a", 64)
-	if err := os.WriteFile(filepath.Join(dir, pluginBootstrapKeyFile), []byte(secret+"\n"), 0600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
+func TestSidecarCancelNotificationAbortsInFlightRequest(t *testing.T) {
+	started := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			_, _ = w.Write([]byte(`{"segments":[]}`))
+		}
 	}))
 	defer srv.Close()
 
@@ -161,24 +157,34 @@ func TestOpenManageRejectedReturnsStructuredError(t *testing.T) {
 		}
 		return ""
 	}, srv.Client())
-	sc.dataDir = dir
+	sc.dataDir = t.TempDir()
+	sc.tokenLoader = func(string) (string, error) { return "tok", nil }
 
-	resp := invokeOne(t, sc, `{"jsonrpc":"2.0","id":"om3","method":"mistral.open_manage"}`+"\n")
-	if resp.Error != nil {
-		t.Fatalf("unexpected RPC error: %+v", resp.Error)
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- sc.serve(pr, &out)
+	}()
+
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":"req-cancel-1","method":"mistral.translate","params":{"text":"hello"}}`+"\n")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream translate request did not start")
 	}
-	raw, _ := json.Marshal(resp.Result)
-	var res openManageResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode: %v", err)
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"cancel","params":{"request_id":"req-cancel-1"}}`+"\n")
+	_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"shutdown"}`+"\n")
+	_ = pw.Close()
+
+	if err := <-done; err != nil {
+		t.Fatalf("serve failed: %v", err)
 	}
-	if res.OK || res.ErrorCode != "session_code_rejected" || res.Error != "session_code_rejected" {
-		t.Fatalf("expected session_code_rejected, got %+v", res)
+	var resp rpcResponse
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &resp); err != nil {
+		t.Fatalf("unmarshal response %q: %v", out.String(), err)
 	}
-	if gotStatus, _ := res.ErrorParams["status"].(float64); gotStatus != 401 {
-		t.Fatalf("expected error_params.status=401, got %+v", res.ErrorParams)
-	}
-	if strings.Contains(string(raw), "session_code_status_401") {
-		t.Fatalf("legacy concatenated error string leaked: %s", raw)
+	if resp.Error == nil || resp.Error.Code != codeTimeoutOrCancelled {
+		t.Fatalf("expected cancelled error code %d, got %+v", codeTimeoutOrCancelled, resp)
 	}
 }

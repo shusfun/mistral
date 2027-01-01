@@ -12,7 +12,8 @@ param(
     [string]$Previous = $env:BERTH_PLUGIN_PREVIOUS,
     [string]$Expires = $env:BERTH_PLUGIN_EXPIRES,
     [switch]$Unsigned,
-    [switch]$SkipWebBuild
+    [switch]$SkipWebBuild,
+    [switch]$SkipNativeUiBuild
 )
 
 Set-StrictMode -Version Latest
@@ -25,7 +26,10 @@ if (-not $repoRoot) {
 
 $manifestPath = Join-Path $repoRoot "berth\berth-plugin.json"
 $updatePublicKeyPath = Join-Path $repoRoot "berth\update-public-key.txt"
-$pagePath = Join-Path $repoRoot "berth\page\index.html"
+$nativeUiDir = Join-Path $repoRoot "berth\ui"
+$nativeUiDistDir = Join-Path $repoRoot "berth\dist\ui"
+$nativeUiEntry = Join-Path $nativeUiDistDir "index.mjs"
+$nativeUiStyle = Join-Path $nativeUiDistDir "style.css"
 $staticIndex = Join-Path $repoRoot "internal\app\static\index.html"
 if (-not (Test-Path $manifestPath)) {
     throw "未找到插件清单: $manifestPath"
@@ -33,8 +37,8 @@ if (-not (Test-Path $manifestPath)) {
 if (-not (Test-Path $updatePublicKeyPath)) {
     throw "未找到 UPDATE_PUBLIC_KEY 来源文件: $updatePublicKeyPath"
 }
-if (-not (Test-Path $pagePath)) {
-    throw "未找到插件页面: $pagePath"
+if (-not (Test-Path (Join-Path $nativeUiDir "package.json"))) {
+    throw "未找到原生插件 UI 目录: $nativeUiDir"
 }
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -96,6 +100,29 @@ if (-not $SkipWebBuild) {
     }
 }
 
+if (-not $SkipNativeUiBuild) {
+    $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+    if ($npmCmd) {
+        Write-Host "Building Berth native UI bundle..."
+        if (-not (Test-Path (Join-Path $nativeUiDir "node_modules"))) {
+            & $npmCmd.Source --prefix $nativeUiDir install
+            if ($LASTEXITCODE -ne 0) { throw "npm install (berth/ui) 失败 (exit $LASTEXITCODE)" }
+        }
+        & $npmCmd.Source --prefix $nativeUiDir run check
+        if ($LASTEXITCODE -ne 0) { throw "npm run check (berth/ui) 失败 (exit $LASTEXITCODE)" }
+        & $npmCmd.Source --prefix $nativeUiDir run build
+        if ($LASTEXITCODE -ne 0) { throw "npm run build (berth/ui) 失败 (exit $LASTEXITCODE)" }
+    } else {
+        Write-Warning "未检测到 npm，跳过 berth/ui 构建（需确保 berth/dist/ui 产物已预构建）。"
+    }
+}
+
+if (-not (Test-Path $nativeUiEntry) -or (Get-Item -LiteralPath $nativeUiEntry).Length -eq 0) {
+    throw "缺少或为空的原生 UI 入口产物: $nativeUiEntry"
+}
+if (-not (Test-Path $nativeUiStyle) -or (Get-Item -LiteralPath $nativeUiStyle).Length -eq 0) {
+    throw "缺少或为空的原生 UI 样式产物: $nativeUiStyle"
+}
 if (-not (Test-Path $staticIndex) -or (Get-Item -LiteralPath $staticIndex).Length -eq 0) {
     throw "缺少或为空的前端静态产物: $staticIndex"
 }
@@ -112,8 +139,8 @@ if (Test-Path -LiteralPath $resolvedStage) {
 }
 
 $binDir = Join-Path $StageDir "bin"
-$stagePageDir = Join-Path $StageDir "page"
-New-Item -ItemType Directory -Force -Path $binDir, $stagePageDir | Out-Null
+$stageUiDir = Join-Path $StageDir "dist\ui"
+New-Item -ItemType Directory -Force -Path $binDir, $stageUiDir | Out-Null
 
 $prevCgo = $env:CGO_ENABLED
 $prevGoOS = $env:GOOS
@@ -160,7 +187,8 @@ try {
 }
 
 Copy-Item -Force -Path $manifestPath -Destination (Join-Path $StageDir "berth-plugin.json")
-Copy-Item -Force -Path $pagePath -Destination (Join-Path $stagePageDir "index.html")
+Copy-Item -Force -Path $nativeUiEntry -Destination (Join-Path $stageUiDir "index.mjs")
+Copy-Item -Force -Path $nativeUiStyle -Destination (Join-Path $stageUiDir "style.css")
 Write-Host "Stage ready: $StageDir"
 
 # Centralized Berth CLI pack invocation (K3 final CLI contract):

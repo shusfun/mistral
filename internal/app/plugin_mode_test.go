@@ -59,7 +59,7 @@ func TestNewPluginDefaultIdleAndStandaloneBootstrapBlocked(t *testing.T) {
 	srv := httptest.NewServer(sa.Handler())
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/session/code", nil)
-	req.Header.Set(pluginBootstrapKeyHeader, strings.Repeat("f", 64))
+	req.Header.Set("X-Mistral-Bootstrap-Key", strings.Repeat("f", 64))
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("session/code standalone request failed: %v", err)

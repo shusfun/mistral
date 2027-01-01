@@ -6,6 +6,7 @@ STAGE_DIR="${STAGE_DIR:-$REPO_ROOT/dist/berth-plugin/stage/mistral}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist/berth-plugin/out}"
 GOOS_TARGET="${GOOS_TARGET:-darwin}"
 SKIP_WEB_BUILD="${SKIP_WEB_BUILD:-0}"
+SKIP_NATIVE_UI_BUILD="${SKIP_NATIVE_UI_BUILD:-0}"
 UNSIGNED="${BERTH_PLUGIN_UNSIGNED:-0}"
 
 if [ -z "${GOARCH_TARGET:-}" ]; then
@@ -22,11 +23,13 @@ fi
 
 MANIFEST_PATH="$REPO_ROOT/berth/berth-plugin.json"
 UPDATE_PUBLIC_KEY_FILE="$REPO_ROOT/berth/update-public-key.txt"
-PAGE_PATH="$REPO_ROOT/berth/page/index.html"
+NATIVE_UI_DIR="$REPO_ROOT/berth/ui"
+NATIVE_UI_ENTRY="$REPO_ROOT/berth/dist/ui/index.mjs"
+NATIVE_UI_STYLE="$REPO_ROOT/berth/dist/ui/style.css"
 STATIC_INDEX="$REPO_ROOT/internal/app/static/index.html"
 test -f "$MANIFEST_PATH"
 test -f "$UPDATE_PUBLIC_KEY_FILE"
-test -f "$PAGE_PATH"
+test -f "$NATIVE_UI_DIR/package.json"
 
 read_manifest_field() {
   field="$1"
@@ -92,6 +95,27 @@ if [ "$SKIP_WEB_BUILD" != "1" ]; then
   fi
 fi
 
+if [ "$SKIP_NATIVE_UI_BUILD" != "1" ]; then
+  if command -v npm >/dev/null 2>&1; then
+    echo "Building Berth native UI bundle..."
+    if [ ! -d "$NATIVE_UI_DIR/node_modules" ]; then
+      npm --prefix "$NATIVE_UI_DIR" install
+    fi
+    npm --prefix "$NATIVE_UI_DIR" run check
+    npm --prefix "$NATIVE_UI_DIR" run build
+  else
+    echo "未检测到 npm，跳过 berth/ui 构建（需确保 berth/dist/ui 产物已预构建）。" >&2
+  fi
+fi
+
+if [ ! -s "$NATIVE_UI_ENTRY" ]; then
+  echo "缺少或为空的原生 UI 入口产物: $NATIVE_UI_ENTRY" >&2
+  exit 1
+fi
+if [ ! -s "$NATIVE_UI_STYLE" ]; then
+  echo "缺少或为空的原生 UI 样式产物: $NATIVE_UI_STYLE" >&2
+  exit 1
+fi
 if [ ! -s "$STATIC_INDEX" ]; then
   echo "缺少或为空的前端静态产物: $STATIC_INDEX" >&2
   exit 1
@@ -105,7 +129,7 @@ case "$STAGE_DIR" in
     ;;
 esac
 rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/page"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/dist/ui"
 
 EXT=""
 GUI_LDFLAG=""
@@ -135,7 +159,8 @@ if [ "$GOOS_TARGET" != "windows" ]; then
   chmod +x "$STAGE_DIR/bin/mistral$EXT" "$STAGE_DIR/bin/mistral-berth-sidecar$EXT"
 fi
 cp -f "$MANIFEST_PATH" "$STAGE_DIR/berth-plugin.json"
-cp -f "$PAGE_PATH" "$STAGE_DIR/page/index.html"
+cp -f "$NATIVE_UI_ENTRY" "$STAGE_DIR/dist/ui/index.mjs"
+cp -f "$NATIVE_UI_STYLE" "$STAGE_DIR/dist/ui/style.css"
 
 echo "Stage ready: $STAGE_DIR"
 

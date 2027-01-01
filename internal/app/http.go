@@ -181,7 +181,6 @@ func (a *App) registerCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /manage", a.manage)
 	mux.HandleFunc("GET /manage/", a.manage)
 	mux.HandleFunc("POST /api/v1/session", a.session)
-	mux.HandleFunc("POST /api/v1/session/code", a.sessionCode)
 	mux.HandleFunc("POST /api/v1/session/exchange", a.sessionExchange)
 	mux.HandleFunc("POST /api/v1/manager/quit", a.auth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]bool{"ok": true})

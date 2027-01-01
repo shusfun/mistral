@@ -13,65 +13,54 @@ import (
 	"time"
 )
 
-func TestReproPluginModeBootstrapExchangeCode(t *testing.T) {
+func TestReproPluginModeSingleAdminCredentialAndNoSessionCode(t *testing.T) {
 	dir := t.TempDir()
-	a, err := New("127.0.0.1:0", dir)
+	a, err := NewPlugin("127.0.0.1:0", dir)
 	if err != nil {
-		t.Fatalf("app.New failed: %v", err)
+		t.Fatalf("app.NewPlugin failed: %v", err)
 	}
 	defer a.Close()
-	a.SetPluginMode(true)
 
 	srv := httptest.NewServer(a.Handler())
 	defer srv.Close()
 
-	keyPath := filepath.Join(dir, "plugin-manage.key")
-	keyBytes, err := os.ReadFile(keyPath)
-	if err != nil {
-		t.Fatalf("expected bootstrap key file %s: %v", keyPath, err)
-	}
-	key := strings.TrimSpace(string(keyBytes))
-	if len(key) < 32 {
-		t.Fatalf("bootstrap key too short: %d", len(key))
+	// Native plugin mode no longer writes plugin-manage.key or exposes /api/v1/session/code.
+	if _, err := os.Stat(filepath.Join(dir, "plugin-manage.key")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected plugin-manage.key file, stat err = %v", err)
 	}
 
-	// Bootstrap key must NOT work on regular authenticated endpoints.
+	tok, err := CtlAdminToken(dir, true)
+	if err != nil || strings.TrimSpace(tok) == "" {
+		t.Fatalf("CtlAdminToken failed: %v", err)
+	}
+
+	// Single admin credential authenticates /api/v1/status directly.
 	statusReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/status", nil)
-	statusReq.Header.Set("Authorization", "Bearer "+key)
-	statusReq.Header.Set("X-Mistral-Bootstrap-Key", key)
+	statusReq.Header.Set("Authorization", "Bearer "+tok)
 	statusResp, err := srv.Client().Do(statusReq)
 	if err != nil {
 		t.Fatalf("status request failed: %v", err)
 	}
 	_ = statusResp.Body.Close()
-	if statusResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("bootstrap key accessed /api/v1/status: got %d, want 401", statusResp.StatusCode)
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("status with plugin admin token = %d, want 200", statusResp.StatusCode)
 	}
 
-	// Bootstrap key MUST issue a single-use exchange code via POST /api/v1/session/code.
+	// Removed /api/v1/session/code must not be served (falls through to auth/proxy, never 200).
 	codeReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/session/code", nil)
-	codeReq.Header.Set("X-Mistral-Bootstrap-Key", key)
+	codeReq.Header.Set("X-Mistral-Bootstrap-Key", strings.Repeat("a", 64))
 	codeResp, err := srv.Client().Do(codeReq)
 	if err != nil {
 		t.Fatalf("session/code request failed: %v", err)
 	}
-	defer codeResp.Body.Close()
-	if codeResp.StatusCode != http.StatusOK {
-		t.Fatalf("session/code status = %d, want 200", codeResp.StatusCode)
-	}
-	var payload struct {
-		Code string `json:"code"`
-		Path string `json:"path"`
-	}
-	if err := json.NewDecoder(codeResp.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode session/code: %v", err)
-	}
-	if len(payload.Code) != 64 || payload.Path != "/manage/#exchange="+payload.Code {
-		t.Fatalf("unexpected payload: %+v", payload)
+	_ = codeResp.Body.Close()
+	if codeResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/v1/session/code status = %d, want 401", codeResp.StatusCode)
 	}
 
-	// Exchange code once -> 200 + mistral_session cookie.
-	body, _ := json.Marshal(map[string]string{"code": payload.Code})
+	// Standalone exchange endpoint still works for issueExchangeCode() callers (OpenBrowserRoute / OpenOfficialUI).
+	code := a.root().issueExchangeCode()
+	body, _ := json.Marshal(map[string]string{"code": code})
 	exResp, err := srv.Client().Post(srv.URL+"/api/v1/session/exchange", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("exchange failed: %v", err)
@@ -98,12 +87,6 @@ func TestReproPluginModeBootstrapExchangeCode(t *testing.T) {
 	_ = exResp2.Body.Close()
 	if exResp2.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("replayed code status = %d, want 401", exResp2.StatusCode)
-	}
-
-	// Close removes ephemeral bootstrap key.
-	a.Close()
-	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
-		t.Fatalf("expected bootstrap key removed on Close, stat err = %v", err)
 	}
 }
 

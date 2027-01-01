@@ -28,6 +28,8 @@ var SupplementRepository = ""
 var SupplementTagPrefix = "runtime-"
 var UpdatePublicKey = ""
 
+const pluginDefaultIdleMinutes = 10
+
 var ErrUserCancelled = errors.New("user_cancelled")
 
 type FailureRecord struct {
@@ -166,7 +168,6 @@ type App struct {
 	freshState               bool
 	updating                 bool
 	pluginMode               bool
-	pluginBootstrapKey       string
 	reauthRequired           bool
 	reauthReason             string
 	credentialsPending       string
@@ -395,13 +396,8 @@ func newApp(addr, dir string, pluginMode bool) (*App, error) {
 			return nil, err
 		}
 	}
-	if pluginMode {
-		if err = a.ensurePluginBootstrapKey(); err != nil {
-			return nil, err
-		}
-		if a.hasPendingSecrets {
-			a.startPluginCredentialMigration()
-		}
+	if pluginMode && a.hasPendingSecrets {
+		a.startPluginCredentialMigration()
 	}
 	openSucceeded = true
 	return a, nil
@@ -475,8 +471,7 @@ func (a *App) Done() <-chan struct{} { return a.closed }
 func (a *App) stateSnapshot() State  { a.mu.Lock(); defer a.mu.Unlock(); return a.state }
 
 // SetPluginMode marks the app as managed by a host plugin lifecycle (e.g., Berth),
-// isolating host resources, disabling self-update endpoints, and managing the
-// ephemeral loopback bootstrap key for one-time management page login.
+// isolating host resources and disabling standalone self-update endpoints.
 func (a *App) SetPluginMode(v bool) {
 	a.mu.Lock()
 	a.pluginMode = v
@@ -484,13 +479,6 @@ func (a *App) SetPluginMode(v bool) {
 		a.config.IdleMinutes = pluginDefaultIdleMinutes
 	}
 	a.mu.Unlock()
-	if v {
-		if err := a.ensurePluginBootstrapKey(); err != nil {
-			slog.Warn("plugin.bootstrap_key_failed", "error", err)
-		}
-	} else {
-		a.removePluginBootstrapKey()
-	}
 }
 
 func (a *App) isPluginMode() bool {

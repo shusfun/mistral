@@ -204,55 +204,20 @@ func TestCorruptSecretsArchivedBeforeReset(t *testing.T) {
 	}
 }
 
-func TestPluginBootstrapKeyReusedWhenValid(t *testing.T) {
+func TestPluginModeDoesNotCreateBootstrapKeyFile(t *testing.T) {
 	dir := isolateTestEnv(t)
 	a1, err := NewPlugin("127.0.0.1:0", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyPath := filepath.Join(dir, pluginBootstrapKeyFile)
-	origBytes, err := os.ReadFile(keyPath)
-	if err != nil {
-		a1.Close()
-		t.Fatal(err)
+	defer a1.Close()
+	keyPath := filepath.Join(dir, "plugin-manage.key")
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no plugin-manage.key in native plugin mode, stat err = %v", err)
 	}
-	origKey := strings.TrimSpace(string(origBytes))
-	past := time.Now().Add(-5 * time.Second).Truncate(time.Second)
-	if err := os.Chtimes(keyPath, past, past); err != nil {
-		a1.Close()
-		t.Fatal(err)
-	}
-	// Simulate next wake leaving a valid plugin-manage.key in place (without calling Close removing it).
-	a2 := &App{dataDir: dir, pluginMode: true}
-	if err := a2.ensurePluginBootstrapKey(); err != nil {
-		a1.Close()
-		t.Fatalf("ensurePluginBootstrapKey reuse failed: %v", err)
-	}
-	if a2.pluginBootstrapKey != origKey {
-		a1.Close()
-		t.Fatalf("reused key = %q, want %q", a2.pluginBootstrapKey, origKey)
-	}
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		a1.Close()
-		t.Fatal(err)
-	}
-	if !info.ModTime().Equal(past) {
-		a1.Close()
-		t.Fatalf("valid plugin-manage.key was rewritten on wake: mtime %v -> %v", past, info.ModTime())
-	}
-	a1.Close()
-
-	// Invalid key content must be replaced with a valid 64-hex key.
-	if err := os.WriteFile(keyPath, []byte("short-invalid\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a3 := &App{dataDir: dir, pluginMode: true}
-	if err := a3.ensurePluginBootstrapKey(); err != nil {
-		t.Fatalf("ensurePluginBootstrapKey replace invalid failed: %v", err)
-	}
-	if len(a3.pluginBootstrapKey) != 64 || a3.pluginBootstrapKey == "short-invalid" {
-		t.Fatalf("expected replaced 64-hex key, got %q", a3.pluginBootstrapKey)
+	tok, err := CtlAdminToken(dir, true)
+	if err != nil || strings.TrimSpace(tok) == "" {
+		t.Fatalf("CtlAdminToken(plugin=true) failed: tok=%q err=%v", tok, err)
 	}
 }
 
