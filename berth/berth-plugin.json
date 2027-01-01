@@ -19,7 +19,7 @@
   "license": "MIT",
   "homepage": "https://github.com/shusfun/mistral",
   "repo": "shusfun/mistral",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "platforms": [
     "windows",
     "darwin"

@@ -15,9 +15,13 @@
 
 所有 Go 二进制（`mistral`、`berth-sidecar`、`mistralctl`）均为纯 Go 构建（`CGO_ENABLED=0`，无 Wails 或系统凭据库依赖）：
 
-- **Windows**：`pwsh -File scripts/berth-plugin-pack.ps1`（支持 `-SkipNativeUiBuild`、`-Version`、`-SupplementRepository`、`-UpdatePublicKey`、`-Unsigned`）
-- **macOS / Linux**：`sh scripts/berth-plugin-pack.sh`（支持 `SKIP_NATIVE_UI_BUILD=1`、`VERSION`、`SUPPLEMENT_REPOSITORY`、`UPDATE_PUBLIC_KEY`、`BERTH_PLUGIN_UNSIGNED=1`）
-- 打包默认带 `-tags production`、注入清单版本号与 `SupplementRepository`（用于 OCR 与补充推理引擎验签下载），并从 `berth/update-public-key.txt` 读取发布公钥注入 `UPDATE_PUBLIC_KEY`。
+- **Windows**：`pwsh -File scripts/berth-plugin-pack.ps1`（支持 `-SigningDir`、`-BerthExe`、`-Stream`、`-Sequence`、`-Previous`、`-Expires`、`-SkipNativeUiBuild`、`-Version`、`-SupplementRepository`、`-UpdatePublicKey`、`-Unsigned`、`-StageOnly`）
+- **macOS / Linux**：`sh scripts/berth-plugin-pack.sh`（支持 `BERTH_PLUGIN_SIGNING_DIR`、`BERTH_EXE`、`BERTH_PLUGIN_STREAM`、`BERTH_PLUGIN_SEQUENCE`、`BERTH_PLUGIN_PREVIOUS`、`BERTH_PLUGIN_EXPIRES`、`SKIP_NATIVE_UI_BUILD=1`、`VERSION`、`SUPPLEMENT_REPOSITORY`、`UPDATE_PUBLIC_KEY`、`BERTH_PLUGIN_UNSIGNED=1`、`BERTH_PLUGIN_STAGE_ONLY=1`）
+- **本地签名密钥默认位置**：`~/.berth-signing/mistral`（Windows 为 `%USERPROFILE%\.berth-signing\mistral`），仅存放本机且仅当前用户可读，严禁复制或提交到任何仓库：
+  - 首次初始化（已有密钥时会拒绝覆盖）：`berth plugin keygen --out "$env:USERPROFILE\.berth-signing\mistral"`（macOS/Linux 用 `"$HOME/.berth-signing/mistral"`）
+  - 打包脚本默认自动发现该目录下的 `root.key` 与 `publisher.key` 进行签名（也可用 `-SigningDir` / `BERTH_PLUGIN_SIGNING_DIR` 覆盖，或用 `-StageOnly` / `-Unsigned` 跳过签名）。
+  - 同 stream 升级时须保证 `sequence` 严格递增（如 `-Stream local:mistral -Sequence 6`），打包后执行 `berth plugin verify <out_dir> --root-pin <root_pin>` 完成离线验签。
+- 打包默认注入清单版本号与 `SupplementRepository`（用于 OCR 与补充推理引擎验签下载），并从 `berth/update-public-key.txt` 读取发布公钥注入 `UPDATE_PUBLIC_KEY`。
 
 ## 本地开发与验证
 

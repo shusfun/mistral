@@ -1,4 +1,14 @@
-﻿[CmdletBinding()]
+﻿<#
+.SYNOPSIS
+打包并按需签名 mistral Berth 原生插件制品。
+
+.DESCRIPTION
+默认本地签名密钥目录：%USERPROFILE%\.berth-signing\mistral（含 root.key 与 publisher.key，由
+`berth plugin keygen --out "$env:USERPROFILE\.berth-signing\mistral"` 生成，仅当前用户可读，严禁提交到仓库）。
+可通过 -SigningDir / $env:BERTH_PLUGIN_SIGNING_DIR 覆盖密钥目录，通过 -BerthExe / $env:BERTH_EXE 指定离线 berth CLI。
+签名完成后可用 `berth plugin verify <OutDir> --root-pin <root_pin>` 校验四件套与归档摘要。
+#>
+[CmdletBinding()]
 param(
     [string]$StageDir = "",
     [string]$OutDir = "",
@@ -11,7 +21,10 @@ param(
     [string]$Sequence = $env:BERTH_PLUGIN_SEQUENCE,
     [string]$Previous = $env:BERTH_PLUGIN_PREVIOUS,
     [string]$Expires = $env:BERTH_PLUGIN_EXPIRES,
+    [string]$SigningDir = $env:BERTH_PLUGIN_SIGNING_DIR,
+    [string]$BerthExe = $env:BERTH_EXE,
     [switch]$Unsigned,
+    [switch]$StageOnly,
     [switch]$SkipNativeUiBuild
 )
 
@@ -202,32 +215,60 @@ function Invoke-BerthPack {
 }
 
 $wantUnsigned = $Unsigned.IsPresent -or ($env:BERTH_PLUGIN_UNSIGNED -eq "1")
-$signDir = $env:BERTH_PLUGIN_SIGNING_DIR
-$berthCmd = Get-Command berth.com -ErrorAction SilentlyContinue
-if (-not $berthCmd) {
-    $berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+$wantStageOnly = $StageOnly.IsPresent -or ($env:BERTH_PLUGIN_STAGE_ONLY -eq "1")
+$defaultSignDir = if ($HOME) { Join-Path $HOME ".berth-signing\mistral" } else { "" }
+$signDir = if ($SigningDir) { $SigningDir.Trim() } else { "" }
+$usedDefaultSignDir = $false
+if (-not $wantUnsigned -and -not $wantStageOnly -and -not $signDir -and $defaultSignDir) {
+    if ((Test-Path (Join-Path $defaultSignDir "root.key")) -and (Test-Path (Join-Path $defaultSignDir "publisher.key"))) {
+        $signDir = $defaultSignDir
+        $usedDefaultSignDir = $true
+    }
 }
 
-if ($wantUnsigned) {
+$resolvedBerthExe = ""
+if ($BerthExe) {
+    $resolvedBerthExe = $BerthExe.Trim()
+    if (-not (Test-Path -LiteralPath $resolvedBerthExe)) {
+        throw "指定的 -BerthExe / BERTH_EXE 不存在: $resolvedBerthExe"
+    }
+} else {
+    $berthCmd = Get-Command berth.com -ErrorAction SilentlyContinue
     if (-not $berthCmd) {
-        throw "已请求 -Unsigned / BERTH_PLUGIN_UNSIGNED=1，但 PATH 上未找到 berth CLI。"
+        $berthCmd = Get-Command berth -ErrorAction SilentlyContinue
+    }
+    if ($berthCmd) {
+        $resolvedBerthExe = $berthCmd.Source
+    }
+}
+
+if ($wantStageOnly) {
+    Write-Host "仅产出未签名 stage（-StageOnly / BERTH_PLUGIN_STAGE_ONLY=1）。"
+    Write-Host "本地开发安装: berth plugin add --dev-native `"$StageDir`" --confirmed"
+} elseif ($wantUnsigned) {
+    if (-not $resolvedBerthExe) {
+        throw "已请求 -Unsigned / BERTH_PLUGIN_UNSIGNED=1，但未找到 berth CLI（可传 -BerthExe 或加入 PATH）。"
     }
     Write-Host "Packing unsigned plugin artifact -> $OutDir"
-    Invoke-BerthPack -BerthExe $berthCmd.Source -IsUnsigned $true -RootKeyFile "" -PublisherKeyFile ""
+    Invoke-BerthPack -BerthExe $resolvedBerthExe -IsUnsigned $true -RootKeyFile "" -PublisherKeyFile ""
     Write-Host "Unsigned artifact ready: $OutDir"
 } elseif ($signDir) {
-    if (-not $berthCmd) {
-        throw "已设置 BERTH_PLUGIN_SIGNING_DIR，但 PATH 上未找到 berth CLI。"
+    if (-not $resolvedBerthExe) {
+        if ($usedDefaultSignDir) {
+            Write-Warning "检测到默认签名目录 $signDir，但未找到 berth CLI，仅保留 stage。可传 -BerthExe 或将 berth 加入 PATH 后重试。"
+            return
+        }
+        throw "已设置 -SigningDir / BERTH_PLUGIN_SIGNING_DIR，但未找到 berth CLI（可传 -BerthExe 或加入 PATH）。"
     }
     $rootKey = Join-Path $signDir "root.key"
     $publisherKey = Join-Path $signDir "publisher.key"
     if (-not (Test-Path $rootKey) -or -not (Test-Path $publisherKey)) {
-        throw "BERTH_PLUGIN_SIGNING_DIR 缺少 root.key 或 publisher.key: $signDir"
+        throw "签名目录缺少 root.key 或 publisher.key: $signDir"
     }
-    Write-Host "Packing signed plugin bundle -> $OutDir (stream=$Stream)"
-    Invoke-BerthPack -BerthExe $berthCmd.Source -IsUnsigned $false -RootKeyFile $rootKey -PublisherKeyFile $publisherKey
+    Write-Host "Packing signed plugin bundle -> $OutDir (stream=$Stream, signingDir=$signDir)"
+    Invoke-BerthPack -BerthExe $resolvedBerthExe -IsUnsigned $false -RootKeyFile $rootKey -PublisherKeyFile $publisherKey
     Write-Host "Signed bundle ready: $OutDir"
 } else {
-    Write-Host "未签名 stage 已产出（未设置 BERTH_PLUGIN_SIGNING_DIR 或 -Unsigned）。"
-    Write-Host "本地开发安装: berth plugin add `"$StageDir`""
+    Write-Host "未签名 stage 已产出（未设置 -SigningDir / BERTH_PLUGIN_SIGNING_DIR，且默认目录 $defaultSignDir 未找到密钥）。"
+    Write-Host "初始化本地签名密钥: berth plugin keygen --out `"$defaultSignDir`""
 }

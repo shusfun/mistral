@@ -1,4 +1,9 @@
 #!/usr/bin/env sh
+# 打包并按需签名 mistral Berth 原生插件制品。
+# 默认本地签名密钥目录：$HOME/.berth-signing/mistral（含 root.key 与 publisher.key，由
+# `berth plugin keygen --out "$HOME/.berth-signing/mistral"` 生成，仅当前用户可读，严禁提交到仓库）。
+# 可通过 BERTH_PLUGIN_SIGNING_DIR 覆盖密钥目录，BERTH_EXE 指定离线 berth CLI，
+# BERTH_PLUGIN_STAGE_ONLY=1 仅产出 stage，BERTH_PLUGIN_UNSIGNED=1 产出未签名归档。
 set -eu
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -7,6 +12,8 @@ OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist/berth-plugin/out}"
 GOOS_TARGET="${GOOS_TARGET:-darwin}"
 SKIP_NATIVE_UI_BUILD="${SKIP_NATIVE_UI_BUILD:-0}"
 UNSIGNED="${BERTH_PLUGIN_UNSIGNED:-0}"
+STAGE_ONLY="${BERTH_PLUGIN_STAGE_ONLY:-0}"
+BERTH_EXE="${BERTH_EXE:-}"
 
 if [ -z "${GOARCH_TARGET:-}" ]; then
   MACHINE="$(uname -m)"
@@ -166,30 +173,58 @@ invoke_berth_pack() {
       set -- "$@" --expires "$BERTH_PLUGIN_EXPIRES"
     fi
   fi
-  berth "$@"
+  "$RESOLVED_BERTH_EXE" "$@"
 }
 
-if [ "$UNSIGNED" = "1" ]; then
-  if ! command -v berth >/dev/null 2>&1; then
-    echo "错误: 已请求 BERTH_PLUGIN_UNSIGNED=1，但 PATH 上未找到 berth CLI。" >&2
+DEFAULT_SIGN_DIR="${HOME:-}/.berth-signing/mistral"
+SIGN_DIR="${BERTH_PLUGIN_SIGNING_DIR:-}"
+USED_DEFAULT_SIGN_DIR=0
+if [ "$UNSIGNED" != "1" ] && [ "$STAGE_ONLY" != "1" ] && [ -z "$SIGN_DIR" ] && [ -n "${HOME:-}" ]; then
+  if [ -f "$DEFAULT_SIGN_DIR/root.key" ] && [ -f "$DEFAULT_SIGN_DIR/publisher.key" ]; then
+    SIGN_DIR="$DEFAULT_SIGN_DIR"
+    USED_DEFAULT_SIGN_DIR=1
+  fi
+fi
+
+RESOLVED_BERTH_EXE=""
+if [ -n "$BERTH_EXE" ]; then
+  if [ ! -x "$BERTH_EXE" ]; then
+    echo "错误: 指定的 BERTH_EXE 不存在或不可执行: $BERTH_EXE" >&2
+    exit 1
+  fi
+  RESOLVED_BERTH_EXE="$BERTH_EXE"
+elif command -v berth >/dev/null 2>&1; then
+  RESOLVED_BERTH_EXE="$(command -v berth)"
+fi
+
+if [ "$STAGE_ONLY" = "1" ]; then
+  echo "仅产出未签名 stage（BERTH_PLUGIN_STAGE_ONLY=1）。"
+  echo "本地开发安装: berth plugin add --dev-native \"$STAGE_DIR\" --confirmed"
+elif [ "$UNSIGNED" = "1" ]; then
+  if [ -z "$RESOLVED_BERTH_EXE" ]; then
+    echo "错误: 已请求 BERTH_PLUGIN_UNSIGNED=1，但未找到 berth CLI（可设 BERTH_EXE 或加入 PATH）。" >&2
     exit 1
   fi
   invoke_berth_pack unsigned
   echo "Unsigned artifact ready: $OUT_DIR"
-elif [ -n "${BERTH_PLUGIN_SIGNING_DIR:-}" ]; then
-  if ! command -v berth >/dev/null 2>&1; then
-    echo "错误: 已设置 BERTH_PLUGIN_SIGNING_DIR，但 PATH 上未找到 berth CLI。" >&2
+elif [ -n "$SIGN_DIR" ]; then
+  if [ -z "$RESOLVED_BERTH_EXE" ]; then
+    if [ "$USED_DEFAULT_SIGN_DIR" = "1" ]; then
+      echo "警告: 检测到默认签名目录 $SIGN_DIR，但未找到 berth CLI，仅保留 stage。可设 BERTH_EXE 或将 berth 加入 PATH 后重试。" >&2
+      exit 0
+    fi
+    echo "错误: 已设置 BERTH_PLUGIN_SIGNING_DIR，但未找到 berth CLI（可设 BERTH_EXE 或加入 PATH）。" >&2
     exit 1
   fi
-  ROOT_KEY="$BERTH_PLUGIN_SIGNING_DIR/root.key"
-  PUB_KEY="$BERTH_PLUGIN_SIGNING_DIR/publisher.key"
+  ROOT_KEY="$SIGN_DIR/root.key"
+  PUB_KEY="$SIGN_DIR/publisher.key"
   if [ ! -f "$ROOT_KEY" ] || [ ! -f "$PUB_KEY" ]; then
-    echo "错误: BERTH_PLUGIN_SIGNING_DIR 缺少 root.key 或 publisher.key: $BERTH_PLUGIN_SIGNING_DIR" >&2
+    echo "错误: 签名目录缺少 root.key 或 publisher.key: $SIGN_DIR" >&2
     exit 1
   fi
   invoke_berth_pack signed "$ROOT_KEY" "$PUB_KEY"
-  echo "Signed bundle ready: $OUT_DIR (stream=$STREAM)"
+  echo "Signed bundle ready: $OUT_DIR (stream=$STREAM, signingDir=$SIGN_DIR)"
 else
-  echo "未签名 stage 已产出（未设置 BERTH_PLUGIN_SIGNING_DIR 或 BERTH_PLUGIN_UNSIGNED=1）。"
-  echo "本地开发安装: berth plugin add \"$STAGE_DIR\""
+  echo "未签名 stage 已产出（未设置 BERTH_PLUGIN_SIGNING_DIR，且默认目录 $DEFAULT_SIGN_DIR 未找到密钥）。"
+  echo "初始化本地签名密钥: berth plugin keygen --out \"$DEFAULT_SIGN_DIR\""
 fi
