@@ -234,8 +234,9 @@
   "local.importGguf": "导入 GGUF 文件",
   "local.importDir": "导入 safetensors 目录",
   "local.importStarted": "已开始导入本地模型：{name}",
-  "local.copyEngineUi": "复制引擎 /ui",
-  "local.engineUiHostNote": "运行中实例可直接访问本机回环引擎 /ui（点击行内「复制引擎 /ui」在浏览器打开）。Berth 宿主暂未向原生插件开放 openService（且外链原语仅放行 https），故暂以复制地址提供。",
+  "local.openEngineUi": "打开引擎 /ui",
+  "local.hostServicesUnavailable": "当前 Berth 宿主版本未开放服务打开能力，请升级 Berth 桌面端。",
+  "local.engineUiQueued": "服务正在排队唤醒，请稍后重试打开引擎 /ui。",
 
   "glossary.title": "词库管理",
   "glossary.subtitle": "维护专业术语、保护词、AI 术语整理、词库包与人工译文修订。",

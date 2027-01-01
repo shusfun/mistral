@@ -234,8 +234,9 @@
   "local.importGguf": "Import GGUF File",
   "local.importDir": "Import safetensors Dir",
   "local.importStarted": "Started importing local model: {name}",
-  "local.copyEngineUi": "Copy Engine /ui",
-  "local.engineUiHostNote": "Running instances expose their loopback engine /ui (use Copy Engine /ui to open in your browser). Berth does not yet expose openService to native plugins and ExternalLink only allows https.",
+  "local.openEngineUi": "Open Engine /ui",
+  "local.hostServicesUnavailable": "This Berth host build does not expose service opening yet. Please update Berth.",
+  "local.engineUiQueued": "Service wake is queued. Please retry opening Engine /ui shortly.",
 
   "glossary.title": "Glossary",
   "glossary.subtitle": "Manage terminology, protected terms, AI curation, packs, and manual revisions.",

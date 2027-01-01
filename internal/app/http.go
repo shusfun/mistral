@@ -126,7 +126,7 @@ func extensionCORSAllowedPath(path string) bool {
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
 	a.registerCoreHTTPRoutes(mux)
-	mux.HandleFunc("/", a.auth(a.routeProxy))
+	mux.HandleFunc("/", a.authProxy(a.routeProxy))
 	return a.handshakeMiddleware(a.wrapMiddleware(a.clientAPIGate(mux)))
 }
 

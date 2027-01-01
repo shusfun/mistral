@@ -4,8 +4,9 @@ import "net/http"
 
 func coreRouteDefinitions() []coreRouteDef {
 	return []coreRouteDef{
-		// Public health check and UI telemetry.
+		// Public health check and UI ticket exchange.
 		{httpMethod: http.MethodGet, muxPath: "/healthz", public: true, handler: func(a *App) http.HandlerFunc { return a.health }},
+		{httpMethod: http.MethodGet, muxPath: uiAuthExchangePath, public: true, handler: func(a *App) http.HandlerFunc { return a.exchangeUITicket }},
 		{httpMethod: http.MethodGet, muxPath: "/favicon.ico", public: true, handler: func(a *App) http.HandlerFunc {
 			return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 		}},
@@ -174,6 +175,11 @@ func coreRouteDefinitions() []coreRouteDef {
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/deployments/prepare", handler: func(a *App) http.HandlerFunc { return a.prepareDeployment }, sidecar: &sidecarMeta{
 			method: "mistral.deployments.prepare", sendBody: true, timeout: ProbeSidecarTimeout,
 			title: "准备并下载部署资产", consequence: "按配置下载或校验本地模型与引擎资产并准备实例。",
+			risk: RiskLocalAction, confirmPolicy: PolicyOncePerPlugin,
+		}},
+		{httpMethod: http.MethodPost, muxPath: "/api/v1/deployments/ui-ticket", handler: func(a *App) http.HandlerFunc { return a.issueUITicket }, sidecar: &sidecarMeta{
+			method: "mistral.deployments.ui_ticket", sendBody: true,
+			title: "签发引擎 /ui 一次性访问票据", consequence: "为运行中的本地模型实例生成短时一次性票据，供系统浏览器安全打开引擎 /ui。",
 			risk: RiskLocalAction, confirmPolicy: PolicyOncePerPlugin,
 		}},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/assets/install", handler: func(a *App) http.HandlerFunc { return a.installAsset }, sidecar: &sidecarMeta{

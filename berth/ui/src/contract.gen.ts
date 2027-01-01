@@ -32,6 +32,7 @@ export const SIDECAR_METHODS = [
   "mistral.tasks.cancel",
   "mistral.glossary.curate.run",
   "mistral.deployments.prepare",
+  "mistral.deployments.ui_ticket",
   "mistral.assets.install",
   "mistral.ocr.install",
   "mistral.channels.save",

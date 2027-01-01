@@ -192,6 +192,9 @@ type App struct {
 	pairRate                *pairRateState
 	pendingPairings         map[string]*PairingTicket
 	clientPresence          map[string]*clientPresenceEntry
+	uiAuthMu                sync.Mutex
+	uiTickets               map[string]uiTicketEntry
+	uiSessions              map[string]uiSessionEntry
 	authStore               *auth.Store
 	eventsMu                sync.Mutex
 	eventSubs               map[chan struct{}]struct{}
@@ -238,6 +241,8 @@ func New(addr, dir string) (*App, error) {
 		secretsPath:  filepath.Join(dir, secretsFileName),
 		cancels:      map[string]context.CancelFunc{},
 		deployments:  map[string]*App{},
+		uiTickets:    map[string]uiTicketEntry{},
+		uiSessions:   map[string]uiSessionEntry{},
 		runtimeLog:   newRingLogBuffer(defaultRingLogCapacity),
 		closed:       make(chan struct{}),
 		curateWakeCh: make(chan struct{}, 1),

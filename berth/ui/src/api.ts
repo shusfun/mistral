@@ -210,6 +210,10 @@ export class MistralApiClient {
     return this.invoke("mistral.deployments.logs", { id });
   }
 
+  deploymentUiTicket(id?: string): Promise<{ path: string; expires_at: string; deployment_id: string }> {
+    return this.invoke("mistral.deployments.ui_ticket", id ? { id } : {});
+  }
+
   modelImport(source: string): Promise<OperationItem> {
     return this.invoke<OperationItem>("mistral.models.import", { source });
   }

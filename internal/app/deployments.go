@@ -447,7 +447,19 @@ func (a *App) routeProxy(w http.ResponseWriter, r *http.Request) {
 			id = c.Value
 		}
 	}
+	if id == "" {
+		id = uiSessionDeploymentFromRequest(r)
+	}
 	child, e := a.resolveDeployment(id)
+	if e != nil {
+		if fallbackID := uiSessionDeploymentFromRequest(r); fallbackID != "" && fallbackID != id {
+			if fallbackChild, fallbackErr := a.resolveDeployment(fallbackID); fallbackErr == nil {
+				child = fallbackChild
+				id = fallbackID
+				e = nil
+			}
+		}
+	}
 	if e != nil {
 		fail(w, 404, e.Error())
 		return

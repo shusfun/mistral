@@ -6,6 +6,7 @@ import {
   type CapabilityClient,
   type ExtBannerError,
   type ExtensionFilesApi,
+  type ExtensionServicesApi,
   type WorkspaceViewProps,
   type WorkspaceViewTabSpec,
 } from "@berth/ui-sdk";
@@ -27,6 +28,7 @@ export interface MistralWorkbenchProps {
   readonly viewProps: WorkspaceViewProps;
   readonly client: CapabilityClient;
   readonly files?: ExtensionFilesApi;
+  readonly services?: ExtensionServicesApi;
 }
 
 function isStatusResponsePayload(value: unknown): value is StatusResponse {
@@ -92,7 +94,7 @@ function isTabId(val: string | undefined): val is TabId {
   );
 }
 
-export function MistralWorkbench({ viewProps, client, files }: MistralWorkbenchProps): ReactNode {
+export function MistralWorkbench({ viewProps, client, files, services }: MistralWorkbenchProps): ReactNode {
   const api = useMemo(() => new MistralApiClient(client), [client]);
   const t = useMemo(() => createTranslator(viewProps.locale), [viewProps.locale]);
   const activeTab: TabId = isTabId(viewProps.activeSubTab) ? viewProps.activeSubTab : "overview";
@@ -318,7 +320,7 @@ export function MistralWorkbench({ viewProps, client, files }: MistralWorkbenchP
         <ChannelsView api={api} t={t} onRefresh={refresh} />
       ) : null}
       {activeTab === "local-models" ? (
-        <LocalModelsView api={api} t={t} status={status} files={files} onRefresh={refresh} />
+        <LocalModelsView api={api} t={t} status={status} files={files} services={services} onRefresh={refresh} />
       ) : null}
       {activeTab === "glossary" ? (
         <GlossaryView

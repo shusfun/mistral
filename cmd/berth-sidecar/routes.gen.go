@@ -43,6 +43,7 @@ var rpcRoutes = map[string]routeSpec{
 	"mistral.tasks.cancel":           {httpMethod: http.MethodPost, path: "/api/v1/tasks/cancel", sendBody: true},
 	"mistral.glossary.curate.run":    {httpMethod: http.MethodPost, path: "/api/v1/glossary/curate/run", sendBody: true, timeout: longRouteTimeout},
 	"mistral.deployments.prepare":    {httpMethod: http.MethodPost, path: "/api/v1/deployments/prepare", sendBody: true, timeout: probeRouteTimeout},
+	"mistral.deployments.ui_ticket":  {httpMethod: http.MethodPost, path: "/api/v1/deployments/ui-ticket", sendBody: true},
 	"mistral.assets.install":         {httpMethod: http.MethodPost, path: "/api/v1/assets/install", sendBody: true, timeout: probeRouteTimeout},
 	"mistral.ocr.install":            {httpMethod: http.MethodPost, path: "/api/v1/ocr/install", sendBody: true, timeout: probeRouteTimeout},
 	"mistral.channels.save":          {httpMethod: http.MethodPost, path: "/api/v1/channels/save", sendBody: true},

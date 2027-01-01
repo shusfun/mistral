@@ -88,6 +88,7 @@ func (a *App) tokenRotate(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	a.root().closeHTTPSSE()
+	a.root().clearUIAuth()
 	writeJSON(w, 200, map[string]string{"token": a.token()})
 }
 

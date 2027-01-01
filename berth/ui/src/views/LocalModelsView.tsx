@@ -2,9 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   ExtBanner,
   ExtButton,
-  ExtCallout,
   ExtConfirmDialog,
-  ExtCopyPill,
   ExtDataTable,
   ExtEmptyState,
   ExtLogView,
@@ -14,6 +12,7 @@ import {
   ExtStatusBadge,
   type ExtBannerError,
   type ExtensionFilesApi,
+  type ExtensionServicesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
@@ -40,12 +39,13 @@ export interface LocalModelsViewProps {
   readonly t: TranslateFn;
   readonly status: StatusResponse | null;
   readonly files?: ExtensionFilesApi;
+  readonly services?: ExtensionServicesApi;
   readonly onRefresh: () => Promise<void>;
 }
 
 type LocalSubTab = "instances" | "models" | "runtime";
 
-export function LocalModelsView({ api, t, status, files, onRefresh }: LocalModelsViewProps): ReactNode {
+export function LocalModelsView({ api, t, status, files, services, onRefresh }: LocalModelsViewProps): ReactNode {
   const [subTab, setSubTab] = useState<LocalSubTab>("instances");
   const [models, setModels] = useState<CatalogAsset[]>([]);
   const [catalog, setCatalog] = useState<CatalogAsset[]>([]);
@@ -249,10 +249,29 @@ export function LocalModelsView({ api, t, status, files, onRefresh }: LocalModel
     }
   };
 
+  const openEngineUi = async (id: string) => {
+    if (!services?.open) {
+      setBanner({ kind: "business", message: t("local.hostServicesUnavailable") });
+      return;
+    }
+    setBusy(`ui:${id}`);
+    setBanner(null);
+    try {
+      const ticket = await api.deploymentUiTicket(id);
+      const res = await services.open("infer", ticket.path);
+      if ("state" in res && res.state === "queued") {
+        setBanner(toSuccessBanner(t("local.engineUiQueued")));
+      }
+    } catch (err) {
+      setBanner(toBannerError(err, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const runningImportOp = (status?.operations ?? []).find(
     (op) => op.state === "running" && op.kind === "import",
   );
-  const runningWithPort = deployments.filter((d) => d.status?.state === "running" && (d.port ?? 0) > 0);
 
   return (
     <div className="ms-stack">
@@ -320,12 +339,16 @@ export function LocalModelsView({ api, t, status, files, onRefresh }: LocalModel
                 empty={<ExtEmptyState summary={t("common.empty")} />}
                 rowActions={(d) => (
                   <div className="ms-row">
-                    {d.status?.state === "running" && (d.port ?? 0) > 0 ? (
-                      <ExtCopyPill
-                        value={`http://127.0.0.1:${d.port}/ui`}
-                        label={t("local.copyEngineUi")}
-                        title={`http://127.0.0.1:${d.port}/ui`}
-                      />
+                    {d.status?.state === "running" ? (
+                      <ExtButton
+                        icon="external"
+                        variant="secondary"
+                        busy={busy === `ui:${d.id}`}
+                        disabled={!services?.open}
+                        onClick={() => void openEngineUi(d.id)}
+                      >
+                        {t("local.openEngineUi")}
+                      </ExtButton>
                     ) : null}
                     <ExtButton variant="ghost" onClick={() => void runRuntime("start", d.id)}>{t("local.start")}</ExtButton>
                     <ExtButton variant="ghost" onClick={() => void runRuntime("stop", d.id)}>{t("local.stop")}</ExtButton>
@@ -353,9 +376,6 @@ export function LocalModelsView({ api, t, status, files, onRefresh }: LocalModel
                 )}
               />
             </div>
-            {runningWithPort.length > 0 ? (
-              <ExtCallout tone="info">{t("local.engineUiHostNote")}</ExtCallout>
-            ) : null}
           </div>
 
           {logsPanel ? (
