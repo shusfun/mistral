@@ -5,13 +5,14 @@ import {
   ExtDecisionCard,
   type CapabilityClient,
   type ExtBannerError,
+  type ExtensionFilesApi,
   type WorkspaceViewProps,
   type WorkspaceViewTabSpec,
 } from "@berth/ui-sdk";
 import { MistralApiClient } from "../api";
 import { toBannerError, toSuccessBanner } from "../helpers";
 import { createTranslator } from "../i18n";
-import type { LiveSnapshot, SidecarStatusResult, TabId } from "../types";
+import type { LiveSnapshot, SidecarStatusResult, StatusResponse, TabId } from "../types";
 import { CacheView } from "./CacheView";
 import { ChannelsView } from "./ChannelsView";
 import { ConnectionView } from "./ConnectionView";
@@ -25,6 +26,17 @@ import { TranslateView } from "./TranslateView";
 export interface MistralWorkbenchProps {
   readonly viewProps: WorkspaceViewProps;
   readonly client: CapabilityClient;
+  readonly files?: ExtensionFilesApi;
+}
+
+function isStatusResponsePayload(value: unknown): value is StatusResponse {
+  if (!value || typeof value !== "object") return false;
+  return "status" in value && "settings" in value && "operations" in value;
+}
+
+function isLiveSnapshotPayload(value: unknown): value is LiveSnapshot {
+  if (!value || typeof value !== "object") return false;
+  return "primary_route" in value && "window_1m" in value;
 }
 
 export function buildSubTabs(
@@ -80,7 +92,7 @@ function isTabId(val: string | undefined): val is TabId {
   );
 }
 
-export function MistralWorkbench({ viewProps, client }: MistralWorkbenchProps): ReactNode {
+export function MistralWorkbench({ viewProps, client, files }: MistralWorkbenchProps): ReactNode {
   const api = useMemo(() => new MistralApiClient(client), [client]);
   const t = useMemo(() => createTranslator(viewProps.locale), [viewProps.locale]);
   const activeTab: TabId = isTabId(viewProps.activeSubTab) ? viewProps.activeSubTab : "overview";
@@ -90,10 +102,46 @@ export function MistralWorkbench({ viewProps, client }: MistralWorkbenchProps): 
   const [globalBanner, setGlobalBanner] = useState<ExtBannerError | null>(null);
   const [pairBusy, setPairBusy] = useState<string | null>(null);
   const lastSyncSigRef = useRef<string>("");
+  const lastEventAtRef = useRef<number>(0);
+  const prevRunningOpsRef = useRef<Map<string, string>>(new Map());
+
+  const applyStatusUpdate = useCallback((nextStatus: StatusResponse) => {
+    const prevRunning = prevRunningOpsRef.current;
+    const nextRunning = new Map<string, string>();
+    for (const op of nextStatus.operations ?? []) {
+      if (op.state === "running") {
+        nextRunning.set(op.id, op.kind);
+      } else if (prevRunning.has(op.id)) {
+        if (op.state === "success") {
+          setGlobalBanner(toSuccessBanner(t("banner.taskCompleted", { kind: op.kind })));
+        } else if (op.state === "failed") {
+          setGlobalBanner({
+            kind: "business",
+            message: t("banner.taskFailed", { kind: op.kind, error: op.error || "failed" }),
+          });
+        }
+      }
+    }
+    prevRunningOpsRef.current = nextRunning;
+    setSidecarStatus((prev) => ({
+      ...(prev ?? { running: true }),
+      running: true,
+      url: prev?.url || nextStatus.endpoint,
+      extension_dir: prev?.extension_dir || nextStatus.extension?.directory,
+      status: nextStatus,
+    }));
+  }, [t]);
 
   const refresh = useCallback(async () => {
     try {
       const st = await api.status();
+      if (st.running && st.status) {
+        const nextRunning = new Map<string, string>();
+        for (const op of st.status.operations ?? []) {
+          if (op.state === "running") nextRunning.set(op.id, op.kind);
+        }
+        prevRunningOpsRef.current = nextRunning;
+      }
       setSidecarStatus(st);
       if (st.running && st.status) {
         try {
@@ -111,6 +159,32 @@ export function MistralWorkbench({ viewProps, client }: MistralWorkbenchProps): 
   useEffect(() => {
     void refresh();
   }, [refresh, viewProps.generation]);
+
+  useEffect(() => {
+    if (!client.onEvent) return;
+    const unsubscribe = client.onEvent(
+      (ev) => {
+        if (ev.topic === "service.status" && isStatusResponsePayload(ev.data)) {
+          lastEventAtRef.current = Date.now();
+          applyStatusUpdate(ev.data);
+        } else if (ev.topic === "service.live" && isLiveSnapshotPayload(ev.data)) {
+          lastEventAtRef.current = Date.now();
+          setLive(ev.data);
+        }
+      },
+      { topic: ["service.status", "service.live"] },
+    );
+    return unsubscribe;
+  }, [client, applyStatusUpdate]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() - lastEventAtRef.current < 20000) return;
+      void refresh();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
 
   const status = sidecarStatus?.status ?? null;
   const pendingPairings = status?.extension?.pending_pairings ?? [];
@@ -238,18 +312,19 @@ export function MistralWorkbench({ viewProps, client }: MistralWorkbenchProps): 
         <OverviewView api={api} t={t} sidecarStatus={sidecarStatus} live={live} onRefresh={refresh} />
       ) : null}
       {activeTab === "translate" ? (
-        <TranslateView api={api} t={t} status={status} onRefresh={refresh} />
+        <TranslateView api={api} t={t} status={status} locale={viewProps.locale} files={files} onRefresh={refresh} />
       ) : null}
       {activeTab === "channels" ? (
         <ChannelsView api={api} t={t} onRefresh={refresh} />
       ) : null}
       {activeTab === "local-models" ? (
-        <LocalModelsView api={api} t={t} status={status} onRefresh={refresh} />
+        <LocalModelsView api={api} t={t} status={status} files={files} onRefresh={refresh} />
       ) : null}
       {activeTab === "glossary" ? (
         <GlossaryView
           api={api}
           t={t}
+          files={files}
           defaultTargetLang={status?.settings?.default_target_lang || "zh-CN"}
           onRefresh={refresh}
         />

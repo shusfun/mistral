@@ -17,9 +17,9 @@
     "check": "npm run typecheck && npm run check:ui-sdk"
   },
   "peerDependencies": {
+    "@berth/ui-sdk": "^1.0.0",
     "react": ">=19.0.0",
-    "react-dom": ">=19.0.0",
-    "@berth/ui-sdk": "^1.0.0"
+    "react-dom": ">=19.0.0"
   },
   "devDependencies": {
     "@berth/ui-sdk": "file:../vendor/berth-ui-sdk-1.0.0.tgz",

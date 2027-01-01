@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BERTH_PLUGIN_DEEPLINK,
   normalizeRoutes,
   pollManagerPairing,
-  sanitizeManagerRoute,
   showManagerDesktopOrWeb,
 } from "../src/manager-client";
 import {
@@ -140,12 +140,8 @@ test("C3: normalizeRoutes preserves half_open, cooldown until, and disabled last
   assert.equal(routes[2].last_error_detail, "missing key");
 });
 
-test("C7: showManagerDesktopOrWeb returns plugin_managed_ui when paired and validates allowed fallback routes", async () => {
-  assert.equal(sanitizeManagerRoute("#translate"), "translate");
-  assert.equal(sanitizeManagerRoute("local-models"), "local-models");
-  assert.equal(sanitizeManagerRoute("glossary"), "glossary");
-  assert.equal(sanitizeManagerRoute("channels"), "");
-  assert.equal(sanitizeManagerRoute("nonexistent"), "");
+test("C7: showManagerDesktopOrWeb returns plugin_managed_ui when paired and uses Berth deep link", async () => {
+  assert.equal(BERTH_PLUGIN_DEEPLINK, "berth://plugin/mistral/workbench?source=browser_ext");
 
   let requestedUrls: string[] = [];
   const fetchImpl = (async (url: string | URL | Request) => {

@@ -2,22 +2,20 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   ExtBanner,
   ExtButton,
+  ExtCallout,
   ExtConfirmDialog,
+  ExtCopyPill,
   ExtDataTable,
-  ExtDecisionCard,
   ExtEmptyState,
-  ExtInspectorSection,
-  ExtKeyValueRow,
   ExtLogView,
   ExtQuoteCard,
   ExtSegmented,
-  ExtSelect,
+  ExtStageProgressBar,
   ExtStatusBadge,
-  ExtTextArea,
   type ExtBannerError,
+  type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { RUNTIME_BACKENDS } from "../contract.gen";
 import {
   formatBytes,
   parseNonNegativeInt,
@@ -34,41 +32,20 @@ import type {
   RecommendationResponse,
   StatusResponse,
 } from "../types";
+import { LocalModelsDepForm, emptyDeploymentForm, type DeploymentForm } from "./LocalModelsDepForm";
+import { LocalModelsRuntimeTab } from "./LocalModelsRuntimeTab";
 
 export interface LocalModelsViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
   readonly status: StatusResponse | null;
+  readonly files?: ExtensionFilesApi;
   readonly onRefresh: () => Promise<void>;
 }
 
 type LocalSubTab = "instances" | "models" | "runtime";
 
-interface DeploymentForm {
-  id: string;
-  model: string;
-  modelVersion: string;
-  backend: string;
-  idleMinutes: string;
-  context: string;
-  gpuLayers: string;
-  autoStart: boolean;
-}
-
-function emptyDeploymentForm(): DeploymentForm {
-  return {
-    id: "",
-    model: "",
-    modelVersion: "",
-    backend: "auto",
-    idleMinutes: "10",
-    context: "4096",
-    gpuLayers: "",
-    autoStart: false,
-  };
-}
-
-export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewProps): ReactNode {
+export function LocalModelsView({ api, t, status, files, onRefresh }: LocalModelsViewProps): ReactNode {
   const [subTab, setSubTab] = useState<LocalSubTab>("instances");
   const [models, setModels] = useState<CatalogAsset[]>([]);
   const [catalog, setCatalog] = useState<CatalogAsset[]>([]);
@@ -246,6 +223,37 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
     }
   };
 
+  const handleImportModel = async (pickMode: "file" | "dir") => {
+    if (!files?.pick) {
+      setBanner({ kind: "business", message: t("translate.hostFilesUnavailable") });
+      return;
+    }
+    try {
+      const picked = await files.pick({
+        mode: pickMode,
+        title: pickMode === "file" ? t("local.importGguf") : t("local.importDir"),
+        scope: "local-model-import",
+        filters: pickMode === "file" ? [{ displayName: "GGUF Model", pattern: "*.gguf" }] : undefined,
+      });
+      const entry = picked.entries[0];
+      if (!entry) return;
+      setBusy(`import-${pickMode}`);
+      setBanner(null);
+      await api.modelImport(entry.path);
+      setBanner(toSuccessBanner(t("local.importStarted", { name: entry.name })));
+      await onRefresh();
+    } catch (err) {
+      setBanner(toBannerError(err, t));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runningImportOp = (status?.operations ?? []).find(
+    (op) => op.state === "running" && op.kind === "import",
+  );
+  const runningWithPort = deployments.filter((d) => d.status?.state === "running" && (d.port ?? 0) > 0);
+
   return (
     <div className="ms-stack">
       <div className="ms-header">
@@ -281,70 +289,14 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
           </div>
 
           {depForm ? (
-            <ExtQuoteCard
-              title={depForm.id ? t("local.editDeployment", { id: depForm.id }) : t("local.newDeployment")}
-              actions={
-                <ExtButton icon="close" variant="ghost" onClick={() => setDepForm(null)}>
-                  {t("common.close")}
-                </ExtButton>
-              }
-            >
-              <div className="ms-stack">
-                <div className="ms-row">
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.id")}</span>
-                    <ExtTextArea rows={1} value={depForm.id} onChange={(e) => setDepForm({ ...depForm, id: e.target.value })} aria-label={t("local.field.id")} />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.model")}</span>
-                    <ExtTextArea rows={1} value={depForm.model} onChange={(e) => setDepForm({ ...depForm, model: e.target.value })} aria-label={t("local.field.model")} />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.version")}</span>
-                    <ExtTextArea rows={1} value={depForm.modelVersion} onChange={(e) => setDepForm({ ...depForm, modelVersion: e.target.value })} aria-label={t("local.field.version")} />
-                  </div>
-                </div>
-                <div className="ms-row">
-                  <div className="ms-field">
-                    <ExtSelect
-                      label={t("local.field.backend")}
-                      value={depForm.backend}
-                      options={RUNTIME_BACKENDS.map((backend) => ({
-                        value: backend,
-                        label: backend,
-                      }))}
-                      onChange={(next) => setDepForm({ ...depForm, backend: next })}
-                    />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.idleMinutes")}</span>
-                    <ExtTextArea rows={1} value={depForm.idleMinutes} onChange={(e) => setDepForm({ ...depForm, idleMinutes: e.target.value })} aria-label={t("local.field.idleMinutes")} />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.context")}</span>
-                    <ExtTextArea rows={1} value={depForm.context} onChange={(e) => setDepForm({ ...depForm, context: e.target.value })} aria-label={t("local.field.context")} />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("local.field.gpuLayers")}</span>
-                    <ExtTextArea rows={1} value={depForm.gpuLayers} onChange={(e) => setDepForm({ ...depForm, gpuLayers: e.target.value })} aria-label={t("local.field.gpuLayers")} />
-                  </div>
-                </div>
-                <ExtDecisionCard
-                  density="row"
-                  title={t("local.field.autoStart")}
-                  checked={depForm.autoStart}
-                  onCheckedChange={(checked) => setDepForm({ ...depForm, autoStart: checked })}
-                />
-                <div className="ms-row">
-                  <ExtButton variant="primary" busy={busy === "save-dep"} onClick={() => void saveDeployment()}>
-                    {t("common.save")}
-                  </ExtButton>
-                  <ExtButton variant="ghost" onClick={() => setDepForm(null)}>
-                    {t("common.cancel")}
-                  </ExtButton>
-                </div>
-              </div>
-            </ExtQuoteCard>
+            <LocalModelsDepForm
+              t={t}
+              form={depForm}
+              busy={busy === "save-dep"}
+              onChange={setDepForm}
+              onSave={() => void saveDeployment()}
+              onClose={() => setDepForm(null)}
+            />
           ) : null}
 
           <div className="ms-card">
@@ -368,6 +320,13 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
                 empty={<ExtEmptyState summary={t("common.empty")} />}
                 rowActions={(d) => (
                   <div className="ms-row">
+                    {d.status?.state === "running" && (d.port ?? 0) > 0 ? (
+                      <ExtCopyPill
+                        value={`http://127.0.0.1:${d.port}/ui`}
+                        label={t("local.copyEngineUi")}
+                        title={`http://127.0.0.1:${d.port}/ui`}
+                      />
+                    ) : null}
                     <ExtButton variant="ghost" onClick={() => void runRuntime("start", d.id)}>{t("local.start")}</ExtButton>
                     <ExtButton variant="ghost" onClick={() => void runRuntime("stop", d.id)}>{t("local.stop")}</ExtButton>
                     <ExtButton variant="ghost" onClick={() => void prepareDeployment(d)}>{t("local.prepare")}</ExtButton>
@@ -394,6 +353,9 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
                 )}
               />
             </div>
+            {runningWithPort.length > 0 ? (
+              <ExtCallout tone="info">{t("local.engineUiHostNote")}</ExtCallout>
+            ) : null}
           </div>
 
           {logsPanel ? (
@@ -420,17 +382,45 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
           <div className="ms-card">
             <div className="ms-row-between">
               <h3 className="ms-section-title">{t("local.installedModels")}</h3>
-              <ExtButton
-                variant="secondary"
-                busy={busy === "model-rollback"}
-                onClick={() => {
-                  setBusy("model-rollback");
-                  void api.modelRollback().then(() => loadAll()).catch((e) => setBanner(toBannerError(e, t))).finally(() => setBusy(null));
-                }}
-              >
-                {t("local.modelRollback")}
-              </ExtButton>
+              <div className="ms-row">
+                <ExtButton
+                  icon="folder"
+                  variant="primary"
+                  busy={busy === "import-file"}
+                  disabled={!files?.pick}
+                  onClick={() => void handleImportModel("file")}
+                >
+                  {t("local.importGguf")}
+                </ExtButton>
+                <ExtButton
+                  icon="folder"
+                  variant="secondary"
+                  busy={busy === "import-dir"}
+                  disabled={!files?.pick}
+                  onClick={() => void handleImportModel("dir")}
+                >
+                  {t("local.importDir")}
+                </ExtButton>
+                <ExtButton
+                  variant="secondary"
+                  busy={busy === "model-rollback"}
+                  onClick={() => {
+                    setBusy("model-rollback");
+                    void api.modelRollback().then(() => loadAll()).catch((e) => setBanner(toBannerError(e, t))).finally(() => setBusy(null));
+                  }}
+                >
+                  {t("local.modelRollback")}
+                </ExtButton>
+              </div>
             </div>
+            {runningImportOp ? (
+              <ExtStageProgressBar
+                total={Math.max(1, runningImportOp.total || 1)}
+                done={Math.max(0, runningImportOp.progress || 0)}
+                indeterminate={!runningImportOp.total}
+                label={runningImportOp.step || t("local.importGguf")}
+              />
+            ) : null}
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
@@ -475,58 +465,18 @@ export function LocalModelsView({ api, t, status, onRefresh }: LocalModelsViewPr
               />
             </div>
           </div>
-          <div className="ms-note">{t("local.nativeNote")}</div>
         </div>
       ) : null}
 
       {subTab === "runtime" ? (
-        <div className="ms-stack">
-          <div className="ms-card">
-            <ExtInspectorSection title={t("local.deviceSection")}>
-              <ExtKeyValueRow
-                label={t("local.deviceOs")}
-                value={devices ? `${devices.os} / ${devices.arch}` : t("common.none")}
-                mono
-              />
-              <ExtKeyValueRow
-                label={t("local.deviceCpu")}
-                value={devices ? `${devices.cpu_cores} cores · ${devices.memory}` : t("common.none")}
-                mono
-              />
-              <ExtKeyValueRow
-                label={t("local.deviceAccel")}
-                value={
-                  devices
-                    ? `CUDA: ${devices.cuda ? t("common.yes") : t("common.no")} · Metal: ${devices.metal ? t("common.yes") : t("common.no")}`
-                    : t("common.none")
-                }
-              />
-              <ExtKeyValueRow
-                label={t("local.deviceGpus")}
-                value={devices?.gpus?.length ? devices.gpus.join(", ") : t("common.none")}
-              />
-            </ExtInspectorSection>
-            <div className="ms-row">
-              <ExtButton variant="secondary" busy={busy === "recommend"} onClick={() => void fetchRecommendation()}>
-                {t("local.recommendBtn")}
-              </ExtButton>
-              <ExtButton variant="secondary" onClick={() => void runRuntime("fallback-cpu")}>
-                {t("local.fallbackCpu")}
-              </ExtButton>
-              <ExtButton variant="ghost" onClick={() => void runRuntime("rollback")}>
-                {t("local.runtimeRollback")}
-              </ExtButton>
-            </div>
-            {recommend ? (
-              <div className="ms-note">
-                {t("local.recommendResult", {
-                  backend: recommend.backend,
-                  size: formatBytes(recommend.estimated_bytes),
-                })}
-              </div>
-            ) : null}
-          </div>
-        </div>
+        <LocalModelsRuntimeTab
+          t={t}
+          devices={devices}
+          recommend={recommend}
+          busy={busy}
+          onFetchRecommendation={() => void fetchRecommendation()}
+          onRunRuntime={(action) => void runRuntime(action)}
+        />
       ) : null}
 
       <ExtConfirmDialog

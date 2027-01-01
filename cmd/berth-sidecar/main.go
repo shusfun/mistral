@@ -74,11 +74,12 @@ type statusResult struct {
 }
 
 type sidecar struct {
-	getenv      func(string) string
-	tokenLoader func(dataDir string) (string, error)
-	client      *http.Client
-	dataDir     string
-	outMu       sync.Mutex
+	getenv       func(string) string
+	tokenLoader  func(dataDir string) (string, error)
+	client       *http.Client
+	dataDir      string
+	enableEvents bool
+	outMu        sync.Mutex
 
 	sem      chan struct{}
 	inflight sync.Map // requestID(string) -> context.CancelFunc
@@ -383,11 +384,30 @@ func readLineBounded(r *bufio.Reader, limit int) ([]byte, bool, error) {
 }
 
 func (s *sidecar) serve(in io.Reader, out io.Writer) error {
+	var stopEvents context.CancelFunc
+	if s.enableEvents {
+		var evCtx context.Context
+		evCtx, stopEvents = context.WithCancel(context.Background())
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.runEventPump(evCtx, out)
+		}()
+	}
+	stopAll := func() {
+		if stopEvents != nil {
+			stopEvents()
+		}
+		s.cancelAllInFlight()
+		s.wg.Wait()
+	}
+
 	reader := bufio.NewReaderSize(in, 64*1024)
 	for {
 		line, tooLong, readErr := readLineBounded(reader, maxLineBytes)
 		if tooLong {
 			if err := s.writeError(out, nil, codeInvalidRequest, "line_too_long", nil); err != nil {
+				stopAll()
 				return err
 			}
 			if readErr != nil {
@@ -399,13 +419,11 @@ func (s *sidecar) serve(in io.Reader, out io.Writer) error {
 		if len(trimmed) > 0 {
 			stop, err := s.handleLine(trimmed, out)
 			if err != nil {
-				s.cancelAllInFlight()
-				s.wg.Wait()
+				stopAll()
 				return err
 			}
 			if stop {
-				s.cancelAllInFlight()
-				s.wg.Wait()
+				stopAll()
 				return nil
 			}
 		}
@@ -413,10 +431,12 @@ func (s *sidecar) serve(in io.Reader, out io.Writer) error {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			s.cancelAllInFlight()
-			s.wg.Wait()
+			stopAll()
 			return readErr
 		}
+	}
+	if stopEvents != nil {
+		stopEvents()
 	}
 	s.wg.Wait()
 	return nil
@@ -493,7 +513,15 @@ func (s *sidecar) handleLine(line []byte, out io.Writer) (bool, error) {
 				_ = s.writeError(out, req.ID, codeInvalidParams, err.Error(), map[string]any{"reason": "invalid_params"})
 				return
 			}
-			res, rpcErr := s.forwardRoute(ctx, resolved)
+			var (
+				res    any
+				rpcErr *rpcErrorBody
+			)
+			if resolved.stream {
+				res, rpcErr = s.forwardStreamRoute(ctx, out, reqKey, resolved)
+			} else {
+				res, rpcErr = s.forwardRoute(ctx, resolved)
+			}
 			if rpcErr != nil {
 				_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
 				return
@@ -511,6 +539,7 @@ func main() {
 
 	sc := newSidecar(os.Getenv, nil)
 	sc.dataDir = strings.TrimSpace(dataDir)
+	sc.enableEvents = true
 	if err := sc.serve(os.Stdin, os.Stdout); err != nil {
 		os.Exit(1)
 	}

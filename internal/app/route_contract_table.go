@@ -4,19 +4,11 @@ import "net/http"
 
 func coreRouteDefinitions() []coreRouteDef {
 	return []coreRouteDef{
-		// Public health, web shell fallback, and manual token session (Stage 2 cleanup target).
+		// Public health check and UI telemetry.
 		{httpMethod: http.MethodGet, muxPath: "/healthz", public: true, handler: func(a *App) http.HandlerFunc { return a.health }},
-		{httpMethod: http.MethodGet, muxPath: "/{$}", public: true, handler: func(a *App) http.HandlerFunc {
-			return func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "/manage", http.StatusTemporaryRedirect)
-			}
-		}},
 		{httpMethod: http.MethodGet, muxPath: "/favicon.ico", public: true, handler: func(a *App) http.HandlerFunc {
 			return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 		}},
-		{httpMethod: http.MethodGet, muxPath: "/manage", public: true, handler: func(a *App) http.HandlerFunc { return a.manage }},
-		{httpMethod: http.MethodGet, muxPath: "/manage/", public: true, handler: func(a *App) http.HandlerFunc { return a.manage }},
-		{httpMethod: http.MethodPost, muxPath: "/api/v1/session", public: true, handler: func(a *App) http.HandlerFunc { return a.session }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/ui-events", handler: func(a *App) http.HandlerFunc { return a.uiEvents }},
 
 		// Read endpoints (sidecar local_read)
@@ -151,7 +143,12 @@ func coreRouteDefinitions() []coreRouteDef {
 		// Action & egress endpoints
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/translate", handler: func(a *App) http.HandlerFunc { return a.translateDesktop }, sidecar: &sidecarMeta{
 			method: "mistral.translate", sendBody: true, timeout: LongSidecarTimeout,
-			title: "执行文本翻译", consequence: "经本机模型或用户配置的外部翻译渠道翻译所输入文本。",
+			title: "执行文本与图片翻译", consequence: "经本机模型或用户配置的外部翻译渠道翻译所输入文本或图片。",
+			risk: RiskEgressRead, confirmPolicy: PolicyOncePerPlugin,
+		}},
+		{httpMethod: http.MethodPost, muxPath: "/api/v1/translate/stream", handler: func(a *App) http.HandlerFunc { return a.translateStream }, sidecar: &sidecarMeta{
+			method: "mistral.translate.stream", sendBody: true, stream: true, timeout: LongSidecarTimeout,
+			title: "流式翻译文本", consequence: "逐段流式经本机模型或用户配置的外部翻译渠道翻译所输入文本。",
 			risk: RiskEgressRead, confirmPolicy: PolicyOncePerPlugin,
 		}},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/channels/models", handler: func(a *App) http.HandlerFunc { return a.channelsModelsHandler }, sidecar: &sidecarMeta{
@@ -221,6 +218,11 @@ func coreRouteDefinitions() []coreRouteDef {
 			title: "回滚实例部署", consequence: "将本地模型实例恢复至上一个版本配置。",
 			risk: RiskMutation, confirmPolicy: PolicyAlways,
 		}},
+		{httpMethod: http.MethodPost, muxPath: "/api/v1/models/import", handler: func(a *App) http.HandlerFunc { return a.modelsImportHandler }, sidecar: &sidecarMeta{
+			method: "mistral.models.import", sendBody: true, timeout: ProbeSidecarTimeout,
+			title: "导入本地模型", consequence: "校验并复制用户选择的本地 GGUF 文件或 safetensors 目录至模型库。",
+			risk: RiskMutation, confirmPolicy: PolicyAlways,
+		}},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/models/delete", handler: func(a *App) http.HandlerFunc { return a.modelsDelete }, sidecar: &sidecarMeta{
 			method: "mistral.models.delete", sendBody: true,
 			title: "删除本地模型文件", consequence: "从本机磁盘移除已下载的本地模型权重文件。",
@@ -269,6 +271,11 @@ func coreRouteDefinitions() []coreRouteDef {
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/glossary/curate/config", handler: func(a *App) http.HandlerFunc { return a.glossaryCurateConfigHandler }, sidecar: &sidecarMeta{
 			method: "mistral.glossary.curate.config", sendBody: true,
 			title: "保存术语整理策略", consequence: "更新自动术语整理的调度周期、渠道与阈值配置。",
+			risk: RiskMutation, confirmPolicy: PolicyAlways,
+		}},
+		{httpMethod: http.MethodPost, muxPath: "/api/v1/packs/import", handler: func(a *App) http.HandlerFunc { return a.packsImportHandler }, sidecar: &sidecarMeta{
+			method: "mistral.packs.import", sendBody: true, timeout: LongSidecarTimeout,
+			title: "导入词库包", consequence: "从受控暂存路径导入离线术语词库包并写入本机词库。",
 			risk: RiskMutation, confirmPolicy: PolicyAlways,
 		}},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/packs/configure", handler: func(a *App) http.HandlerFunc { return a.packsConfigureHandler }, sidecar: &sidecarMeta{
@@ -372,18 +379,16 @@ func coreRouteDefinitions() []coreRouteDef {
 			risk: RiskMutation, confirmPolicy: PolicyAlways,
 		}},
 
-		// Direct client/extension, streaming, and Stage-2 fallback endpoints (not exposed via sidecar)
+		// Direct client/extension and internal SSE endpoints (not exposed via sidecar RPC table)
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/events", handler: func(a *App) http.HandlerFunc { return a.events }},
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/store/status", handler: func(a *App) http.HandlerFunc { return a.storeStatusHandler }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/cache/flush", handler: func(a *App) http.HandlerFunc { return a.cacheFlushHandler }},
-		{httpMethod: http.MethodPost, muxPath: "/api/v1/packs/import", handler: func(a *App) http.HandlerFunc { return a.packsImportHandler }},
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/revisions/history", handler: func(a *App) http.HandlerFunc { return a.revisionsHistoryHandler }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/extension/pair/request", public: true, handler: func(a *App) http.HandlerFunc { return a.extensionPairRequest }},
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/extension/pair/poll", public: true, handler: func(a *App) http.HandlerFunc { return a.extensionPairPoll }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/extension/heartbeat", handler: func(a *App) http.HandlerFunc { return a.extensionHeartbeat }},
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/ocr/status", handler: func(a *App) http.HandlerFunc { return a.ocrStatus }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/translate/lookup", handler: func(a *App) http.HandlerFunc { return a.translateLookup }},
-		{httpMethod: http.MethodPost, muxPath: "/api/v1/translate/stream", handler: func(a *App) http.HandlerFunc { return a.translateStream }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/translate/priority", handler: func(a *App) http.HandlerFunc { return a.translatePriority }},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/client/logout", handler: func(a *App) http.HandlerFunc { return a.clientLogoutHandler }},
 	}

@@ -53,15 +53,14 @@ func TestStrictOriginAndHostAndCORS(t *testing.T) {
 		}
 	}
 
-	// Cookie CSRF check must reject malformed Origin.
+	// Cookie auth has been removed; mistral_session cookie alone must be rejected with 401.
 	csrfReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
 	csrfReq.Host = "127.0.0.1:19820"
 	csrfReq.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
-	csrfReq.Header.Set("Origin", "http://user@127.0.0.1:19820/evil")
 	csrfW := httptest.NewRecorder()
 	h.ServeHTTP(csrfW, csrfReq)
-	if csrfW.Code != 403 && csrfW.Code != 401 {
-		t.Fatalf("malformed Origin on cookie CSRF request must be rejected, got %d", csrfW.Code)
+	if csrfW.Code != 401 {
+		t.Fatalf("cookie-only request must be rejected with 401, got %d", csrfW.Code)
 	}
 
 	// Admin-only endpoint GET /api/v1/token MUST NOT emit extension CORS headers.

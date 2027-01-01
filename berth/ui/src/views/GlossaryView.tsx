@@ -14,12 +14,12 @@ import {
   ExtStatusBadge,
   ExtTextArea,
   type ExtBannerError,
+  type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
   TARGET_LANGUAGES,
   copyToClipboard,
-  formatBytes,
   formatTimestamp,
   parseGlossaryImportText,
   parsePositiveInt,
@@ -36,10 +36,13 @@ import type {
   PackSummary,
   RevisionItem,
 } from "../types";
+import { GlossaryPacksSection } from "./GlossaryPacksSection";
+import { GlossaryRevisionsSection } from "./GlossaryRevisionsSection";
 
 export interface GlossaryViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
+  readonly files?: ExtensionFilesApi;
   readonly defaultTargetLang: string;
   readonly onRefresh: () => Promise<void>;
 }
@@ -47,7 +50,7 @@ export interface GlossaryViewProps {
 type GlossarySubTab = "terms" | "curate" | "packs" | "revisions";
 type TermFilter = "all" | "pending" | "keep_original" | "manual" | "auto" | "seed";
 
-export function GlossaryView({ api, t, defaultTargetLang, onRefresh }: GlossaryViewProps): ReactNode {
+export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: GlossaryViewProps): ReactNode {
   const [subTab, setSubTab] = useState<GlossarySubTab>("terms");
   const [targetLang, setTargetLang] = useState<string>(defaultTargetLang || "zh-CN");
   const [glossary, setGlossary] = useState<GlossaryListResponse | null>(null);
@@ -475,99 +478,28 @@ export function GlossaryView({ api, t, defaultTargetLang, onRefresh }: GlossaryV
       ) : null}
 
       {subTab === "packs" ? (
-        <div className="ms-stack">
-          <div className="ms-note">{t("glossary.packNativeNote")}</div>
-          <div className="ms-card">
-            <div className="ms-table-wrap">
-              <ExtDataTable
-                columns={[
-                  { key: "id", header: t("common.name"), width: "28%", mono: true, render: (p) => p.id },
-                  { key: "lang", header: t("translate.targetLang"), width: "18%", render: (p) => `${p.source_lang} -> ${p.target_lang}` },
-                  { key: "entries", header: t("cache.col.entries"), width: "16%", mono: true, render: (p) => String(p.entries) },
-                  { key: "size", header: t("cache.col.bytes"), width: "18%", mono: true, render: (p) => formatBytes(p.raw_bytes) },
-                  { key: "en", header: t("common.status"), width: "20%", render: (p) => <ExtStatusBadge tone={p.enabled ? "ok" : "neutral"} label={p.enabled ? t("common.enabled") : t("common.disabled")} /> },
-                ]}
-                rows={packs}
-                getRowId={(p) => p.id}
-                empty={<ExtEmptyState summary={t("common.empty")} />}
-                rowActions={(p) => (
-                  <div className="ms-row">
-                    <ExtButton variant="ghost" onClick={() => void api.packConfigure({ id: p.id, enabled: !p.enabled }).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}>
-                      {p.enabled ? t("glossary.packDisable") : t("glossary.packEnable")}
-                    </ExtButton>
-                    {p.previous ? (
-                      <ExtButton variant="ghost" onClick={() => void api.packRollback(p.id).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}>
-                        {t("glossary.packRollback")}
-                      </ExtButton>
-                    ) : null}
-                    {p.staging ? (
-                      <ExtButton variant="ghost" onClick={() => void api.packAbort(p.id).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}>
-                        {t("glossary.packAbort")}
-                      </ExtButton>
-                    ) : null}
-                    <ExtButton variant="danger" onClick={() => void api.packDelete(p.id).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}>
-                      {t("glossary.packDelete")}
-                    </ExtButton>
-                  </div>
-                )}
-              />
-            </div>
-          </div>
-        </div>
+        <GlossaryPacksSection
+          api={api}
+          t={t}
+          files={files}
+          packs={packs}
+          onBanner={setBanner}
+          onReload={load}
+        />
       ) : null}
 
       {subTab === "revisions" ? (
-        <div className="ms-stack">
-          <div className="ms-row">
-            <ExtButton icon="plus" variant="primary" onClick={() => setRevForm({ source: "", translation: "", domain: "" })}>
-              {t("glossary.revAdd")}
-            </ExtButton>
-            <ExtButton icon="trash" variant="danger" disabled={revisions.length === 0} onClick={() => setClearRevOpen(true)}>
-              {t("glossary.revClearAll")}
-            </ExtButton>
-          </div>
-          {revForm ? (
-            <ExtQuoteCard title={t("glossary.revAdd")}>
-              <div className="ms-stack">
-                <div className="ms-field">
-                  <span className="ms-field-label">{t("glossary.revSource")}</span>
-                  <ExtTextArea rows={2} value={revForm.source} onChange={(e) => setRevForm({ ...revForm, source: e.target.value })} aria-label={t("glossary.revSource")} />
-                </div>
-                <div className="ms-field">
-                  <span className="ms-field-label">{t("glossary.revTranslation")}</span>
-                  <ExtTextArea rows={2} value={revForm.translation} onChange={(e) => setRevForm({ ...revForm, translation: e.target.value })} aria-label={t("glossary.revTranslation")} />
-                </div>
-                <div className="ms-field">
-                  <span className="ms-field-label">{t("glossary.revDomain")}</span>
-                  <ExtTextArea rows={1} value={revForm.domain} onChange={(e) => setRevForm({ ...revForm, domain: e.target.value })} aria-label={t("glossary.revDomain")} />
-                </div>
-                <div className="ms-row">
-                  <ExtButton variant="primary" busy={busy === "rev-save"} onClick={() => void saveRevision()}>{t("common.save")}</ExtButton>
-                  <ExtButton variant="ghost" onClick={() => setRevForm(null)}>{t("common.cancel")}</ExtButton>
-                </div>
-              </div>
-            </ExtQuoteCard>
-          ) : null}
-          <div className="ms-card">
-            <div className="ms-table-wrap">
-              <ExtDataTable
-                columns={[
-                  { key: "src", header: t("glossary.revSource"), width: "36%", render: (r) => r.source },
-                  { key: "tr", header: t("glossary.revTranslation"), width: "38%", render: (r) => r.translation },
-                  { key: "dom", header: t("glossary.revDomain"), width: "26%", mono: true, render: (r) => r.domain || t("common.none") },
-                ]}
-                rows={revisions}
-                getRowId={(r) => r.key}
-                empty={<ExtEmptyState summary={t("common.empty")} />}
-                rowActions={(r) => (
-                  <ExtButton variant="danger" onClick={() => void api.revisionDelete({ key: r.key }).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}>
-                    {t("common.delete")}
-                  </ExtButton>
-                )}
-              />
-            </div>
-          </div>
-        </div>
+        <GlossaryRevisionsSection
+          t={t}
+          revisions={revisions}
+          revForm={revForm}
+          busy={busy}
+          onOpenForm={() => setRevForm({ source: "", translation: "", domain: "" })}
+          onChangeForm={setRevForm}
+          onSave={() => void saveRevision()}
+          onDelete={(key) => void api.revisionDelete({ key }).then(() => load()).catch((err) => setBanner(toBannerError(err, t)))}
+          onRequestClearAll={() => setClearRevOpen(true)}
+        />
       ) : null}
 
       <ExtConfirmDialog

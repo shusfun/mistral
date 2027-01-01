@@ -381,38 +381,3 @@ func main() {
 		t.Fatalf("expected OCR directory removed, got err=%v", err)
 	}
 }
-
-func TestEmbeddedManageWorkbenchAssetsServeCleanly(t *testing.T) {
-	a, err := New("127.0.0.1:0", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-
-	h := a.Handler()
-	r := httptest.NewRequest("GET", "http://127.0.0.1:19820/manage", nil)
-	r.Host = "127.0.0.1:19820"
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatalf("GET /manage returned %d", w.Code)
-	}
-	html := w.Body.String()
-	entries, err := web.ReadDir("static/assets")
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("expected embedded static/assets files, err=%v", err)
-	}
-	for _, e := range entries {
-		assetPath := "/manage/assets/" + e.Name()
-		if !bytes.Contains([]byte(html), []byte(assetPath)) {
-			t.Fatalf("index.html did not reference %s:\n%s", assetPath, html)
-		}
-		ar := httptest.NewRequest("GET", "http://127.0.0.1:19820"+assetPath, nil)
-		ar.Host = "127.0.0.1:19820"
-		aw := httptest.NewRecorder()
-		h.ServeHTTP(aw, ar)
-		if aw.Code != 200 || aw.Body.Len() == 0 {
-			t.Fatalf("GET %s returned %d (len=%d)", assetPath, aw.Code, aw.Body.Len())
-		}
-	}
-}

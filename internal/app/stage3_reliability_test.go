@@ -208,21 +208,22 @@ func TestSecurityBackupLockExchangeAndHealthHardening(t *testing.T) {
 	}
 	l2.Release()
 
-	// M-S13: Cookie-authenticated POST without Origin / Sec-Fetch-Site / X-Mistral-UI is rejected
+	// Cookie session auth removed: cookie-only requests (even with X-Mistral-UI) are rejected; Bearer admin succeeds.
 	csrfReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
 	csrfReq.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
+	csrfReq.Header.Set("X-Mistral-UI", "1")
 	csrfW := httptest.NewRecorder()
 	a.Handler().ServeHTTP(csrfW, csrfReq)
 	if csrfW.Code != 401 {
-		t.Fatalf("expected 401 on cross-site cookie POST, got %d", csrfW.Code)
+		t.Fatalf("expected 401 on cookie-only POST, got %d", csrfW.Code)
 	}
-	csrfReq2 := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
-	csrfReq2.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
-	csrfReq2.Header.Set("X-Mistral-UI", "1")
-	csrfW2 := httptest.NewRecorder()
-	a.Handler().ServeHTTP(csrfW2, csrfReq2)
-	if csrfW2.Code != 200 {
-		t.Fatalf("expected 200 with X-Mistral-UI header, got %d", csrfW2.Code)
+	bearerReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/settings", strings.NewReader(`{"theme":"dark"}`))
+	bearerReq.Header.Set("Authorization", "Bearer "+a.token())
+	bearerReq.Header.Set("X-Mistral-UI", "1")
+	bearerW := httptest.NewRecorder()
+	a.Handler().ServeHTTP(bearerW, bearerReq)
+	if bearerW.Code != 200 {
+		t.Fatalf("expected 200 with admin Bearer header, got %d", bearerW.Code)
 	}
 
 	// M-S14: CORS allows official Qingyi extension ID and rejects unknown chrome-extension IDs

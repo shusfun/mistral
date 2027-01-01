@@ -324,19 +324,19 @@ test("Windows backslash paths are normalized to forward slashes", () => {
 
 test("CLI --write-baseline, check pass/fail, --json, and skipped dirs work end-to-end", () => {
   const repo = makeTempRepo({
-    "web/src/pages/A.tsx": "<button>hi</button>\n",
-    "web/src/ui/B.tsx": "<button>ok</button>\n",
-    "web/src/node_modules/bad/C.tsx": "<button>skip</button>\n",
-    "web/src/dist/D.tsx": "<button>skip</button>\n",
-    "web/src/types.d.ts": "export const x = '#fff';\n",
+    "shared/design-system/card.css": ".card { color: #123456; }\n",
+    "shared/design-system/components.tsx": "<button>ok</button>\n",
+    "shared/design-system/node_modules/bad/C.css": ".x { color: #abcdef; }\n",
+    "shared/design-system/dist/D.css": ".x { color: #abcdef; }\n",
+    "shared/design-system/types.d.ts": "export const x = '#fff';\n",
     "shared/design-system/tokens.css": ":root { --x: #111; }\n",
   });
   try {
     const collected = collectUiViolations(repo);
-    assert.equal(collected.existingFiles.has("web/src/pages/A.tsx"), true);
-    assert.equal(collected.existingFiles.has("web/src/node_modules/bad/C.tsx"), false);
-    assert.equal(collected.existingFiles.has("web/src/dist/D.tsx"), false);
-    assert.equal(collected.existingFiles.has("web/src/types.d.ts"), false);
+    assert.equal(collected.existingFiles.has("shared/design-system/card.css"), true);
+    assert.equal(collected.existingFiles.has("shared/design-system/node_modules/bad/C.css"), false);
+    assert.equal(collected.existingFiles.has("shared/design-system/dist/D.css"), false);
+    assert.equal(collected.existingFiles.has("shared/design-system/types.d.ts"), false);
 
     // 1. Write baseline (from subdir cwd to prove repoRoot flag works)
     const writeRes = runGuard(["--root", repo, "--write-baseline"], os.tmpdir());
@@ -345,7 +345,7 @@ test("CLI --write-baseline, check pass/fail, --json, and skipped dirs work end-t
       path.join(repo, "scripts/ui-guards-baseline.txt"),
       "utf8",
     );
-    assert.equal(baselineText, "1\traw-control\tweb/src/pages/A.tsx\n");
+    assert.equal(baselineText, "1\thardcoded-color\tshared/design-system/card.css\n");
 
     // 2. Re-check must pass
     const checkOk = runGuard(["--root", repo], os.tmpdir());
@@ -356,17 +356,17 @@ test("CLI --write-baseline, check pass/fail, --json, and skipped dirs work end-t
     assert.equal(jsonOk.status, 0, jsonOk.stderr);
     const parsedOk = JSON.parse(jsonOk.stdout);
     assert.equal(parsedOk.ok, true);
-    assert.equal(parsedOk.byRule["raw-control"], 1);
+    assert.equal(parsedOk.byRule["hardcoded-color"], 1);
 
     // 4. Add a violation -> must fail with exact final line
     fs.writeFileSync(
-      path.join(repo, "web/src/pages/A.tsx"),
-      "<button>hi</button>\n<input />\n",
+      path.join(repo, "shared/design-system/card.css"),
+      ".card { color: #123456; }\n.b { background: #654321; }\n",
       "utf8",
     );
     const checkFail = runGuard(["--root", repo], os.tmpdir());
     assert.equal(checkFail.status, 1);
-    assert.match(checkFail.stderr, /web\/src\/pages\/A\.tsx:2/);
+    assert.match(checkFail.stderr, /shared\/design-system\/card\.css:2/);
     const lastLine = checkFail.stderr.trimEnd().split(/\r?\n/).at(-1);
     assert.equal(
       lastLine,

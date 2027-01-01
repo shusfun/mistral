@@ -1,2 +1,0 @@
-2	hardcoded-color	web/src/image-overlay-color.ts
-1	raw-control	web/src/pages/TranslatePage.tsx

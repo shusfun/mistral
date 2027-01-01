@@ -36,12 +36,11 @@ var (
 		"rollback",
 	}
 
-	// Shared domain enums exported to berth/ui and extension/web via codegen.
-	RouteStates       = []string{"ok", "cooldown", "half_open", "failed", "disabled"}
-	ChannelKinds      = []string{"llm", "deepl"}
-	ChannelProtocols  = []string{"auto", "openai_chat", "openai_responses", "anthropic", "gemini"}
-	RuntimeBackends   = []string{"auto", "cpu", "cuda", "metal"}
-	FallbackWebRoutes = []string{"translate", "local-models", "glossary"}
+	// Shared domain enums exported to berth/ui and extension via codegen.
+	RouteStates      = []string{"ok", "cooldown", "half_open", "failed", "disabled"}
+	ChannelKinds     = []string{"llm", "deepl"}
+	ChannelProtocols = []string{"auto", "openai_chat", "openai_responses", "anthropic", "gemini"}
+	RuntimeBackends  = []string{"auto", "cpu", "cuda", "metal"}
 )
 
 type sidecarMeta struct {
@@ -49,6 +48,7 @@ type sidecarMeta struct {
 	queryKeys     []string
 	pathIDKey     string
 	sendBody      bool
+	stream        bool
 	timeout       time.Duration
 	specialStatus bool
 	title         string
@@ -76,6 +76,7 @@ type SidecarMethodSpec struct {
 	PathIDKey     string
 	RuntimeRoute  bool
 	SendBody      bool
+	Stream        bool
 	Timeout       time.Duration
 	SpecialStatus bool
 	Title         string
@@ -123,6 +124,7 @@ func SidecarContract() []SidecarMethodSpec {
 			QueryKeys:     append([]string(nil), sc.queryKeys...),
 			PathIDKey:     sc.pathIDKey,
 			SendBody:      sc.sendBody,
+			Stream:        sc.stream,
 			Timeout:       sc.timeout,
 			SpecialStatus: sc.specialStatus,
 			Title:         sc.title,

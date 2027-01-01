@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const DEFAULT_ROOTS = ["web/src", "shared/design-system"];
+export const DEFAULT_ROOTS = ["shared/design-system"];
 export const CJK_ONLY_ROOTS = ["extension/src"];
 export const DEFAULT_BASELINE_REL = "scripts/ui-guards-baseline.txt";
 

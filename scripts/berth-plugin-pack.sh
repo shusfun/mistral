@@ -5,7 +5,6 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 STAGE_DIR="${STAGE_DIR:-$REPO_ROOT/dist/berth-plugin/stage/mistral}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist/berth-plugin/out}"
 GOOS_TARGET="${GOOS_TARGET:-darwin}"
-SKIP_WEB_BUILD="${SKIP_WEB_BUILD:-0}"
 SKIP_NATIVE_UI_BUILD="${SKIP_NATIVE_UI_BUILD:-0}"
 UNSIGNED="${BERTH_PLUGIN_UNSIGNED:-0}"
 
@@ -26,7 +25,6 @@ UPDATE_PUBLIC_KEY_FILE="$REPO_ROOT/berth/update-public-key.txt"
 NATIVE_UI_DIR="$REPO_ROOT/berth/ui"
 NATIVE_UI_ENTRY="$REPO_ROOT/berth/dist/ui/index.mjs"
 NATIVE_UI_STYLE="$REPO_ROOT/berth/dist/ui/style.css"
-STATIC_INDEX="$REPO_ROOT/internal/app/static/index.html"
 test -f "$MANIFEST_PATH"
 test -f "$UPDATE_PUBLIC_KEY_FILE"
 test -f "$NATIVE_UI_DIR/package.json"
@@ -85,19 +83,6 @@ fi
 
 cd "$REPO_ROOT"
 
-if [ "$SKIP_WEB_BUILD" != "1" ]; then
-  if command -v npm >/dev/null 2>&1; then
-    echo "Building bundled web interface..."
-    if [ ! -d "$REPO_ROOT/web/node_modules" ]; then
-      npm --prefix "$REPO_ROOT/web" ci
-    fi
-    npm --prefix "$REPO_ROOT/web" run check
-    npm --prefix "$REPO_ROOT/web" run build
-  else
-    echo "未检测到 npm，跳过 web 构建（需确保 internal/app/static/index.html 已预构建）。" >&2
-  fi
-fi
-
 if [ "$SKIP_NATIVE_UI_BUILD" != "1" ]; then
   if command -v npm >/dev/null 2>&1; then
     echo "Building Berth native UI bundle..."
@@ -117,10 +102,6 @@ if [ ! -s "$NATIVE_UI_ENTRY" ]; then
 fi
 if [ ! -s "$NATIVE_UI_STYLE" ]; then
   echo "缺少或为空的原生 UI 样式产物: $NATIVE_UI_STYLE" >&2
-  exit 1
-fi
-if [ ! -s "$STATIC_INDEX" ]; then
-  echo "缺少或为空的前端静态产物: $STATIC_INDEX" >&2
   exit 1
 fi
 

@@ -61,8 +61,8 @@ export function PdfPageCard({
           {page.paragraphs.length === 0 ? (
             <p class="pdf-note">
               {en
-                ? "No selectable text on this page. Scanned pages can be translated with mistral's screenshot OCR."
-                : "这一页没有可选中的文字，扫描页可以用 mistral 的截图识别翻译。"}
+                ? "No selectable text on this page. Scanned pages can be translated as images in Berth's mistral workbench."
+                : "这一页没有可选中的文字，扫描页可将页面图片粘贴或拖入 Berth 的 mistral 图片翻译。"}
             </p>
           ) : (
             page.paragraphs.map((para) => {

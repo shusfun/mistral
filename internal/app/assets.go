@@ -447,7 +447,6 @@ func (a *App) exportDiagnostics() any {
 		"protected_terms":         append([]string(nil), cfg.ProtectedTerms...),
 		"cache_budget_bytes":      cfg.CacheBudgetBytes,
 		"route_order":             append([]string(nil), cfg.RouteOrder...),
-		"screenshot_hotkey":       cfg.ScreenshotHotkey,
 		"cloud_image_confirmed":   cfg.CloudImageConfirmed,
 		"glossary_curate":         curateCfg,
 	}

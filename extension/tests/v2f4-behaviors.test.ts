@@ -41,7 +41,7 @@ test("D1: showManagerDesktopOrWeb returns plugin_managed_ui when paired and reac
   assert.equal(res.errorCode, "plugin_managed_ui");
 });
 
-test("D1: showManagerDesktopOrWeb opens fallback /manage when unpaired and reachable", async () => {
+test("D1: showManagerDesktopOrWeb opens Berth deep link when unpaired and reachable", async () => {
   const fetchImpl = (async (url: string | URL | Request) => {
     if (String(url).endsWith("/healthz")) return healthOk();
     throw new Error(`unexpected request: ${url}`);
@@ -66,7 +66,7 @@ test("D1: showManagerDesktopOrWeb opens fallback /manage when unpaired and reach
     assert.equal(res.ok, true);
     assert.equal(res.opened, "browser");
     assert.equal(res.reachable, true);
-    assert.equal(openedUrl, "http://127.0.0.1:19888/manage#translate");
+    assert.equal(openedUrl, "berth://plugin/mistral/workbench?source=browser_ext");
   } finally {
     if (prevChrome === undefined) {
       delete (globalThis as any).chrome;

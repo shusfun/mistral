@@ -30,37 +30,20 @@ func extractOriginHost(raw string) string {
 func (a *App) requestLogAuthMeta(r *http.Request) (authKind, clientType string) {
 	expected := a.token()
 	token := ""
-	usedCookie := false
 	if value := r.Header.Get("Authorization"); strings.HasPrefix(value, "Bearer ") {
 		token = strings.TrimPrefix(value, "Bearer ")
-	}
-	if token == "" {
-		if c, e := r.Cookie("mistral_session"); e == nil && c.Value != "" {
-			token = c.Value
-			usedCookie = true
-		}
 	}
 	if expected == "" || token == "" {
 		return "none", "none"
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
-		if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
-			if r.Header.Get("X-Mistral-UI") != "1" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-				origin := r.Header.Get("Origin")
-				if u, ok := parseStrictOrigin(origin); !ok || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, r.Host) {
-					return "none", "none"
-				}
-			}
-		}
-		if r.Header.Get("X-Mistral-UI") == "1" || usedCookie {
+		if r.Header.Get("X-Mistral-UI") == "1" {
 			return "admin", "manager"
 		}
 		return "admin", "api"
 	}
-	if !usedCookie {
-		if g, ok := a.clientGrantFromRequest(r); ok {
-			return "extension", g.ClientType
-		}
+	if g, ok := a.clientGrantFromRequest(r); ok {
+		return "extension", g.ClientType
 	}
 	return "none", "none"
 }
@@ -287,40 +270,18 @@ func (a *App) authIdentityWithError(r *http.Request) (kind string, callerID stri
 		return "", "", auth.ErrInvalidToken
 	}
 	token := ""
-	usedCookie := false
 	if value := r.Header.Get("Authorization"); strings.HasPrefix(value, "Bearer ") {
 		token = strings.TrimPrefix(value, "Bearer ")
-	}
-	if token == "" {
-		if c, e := r.Cookie("mistral_session"); e == nil && c.Value != "" {
-			token = c.Value
-			usedCookie = true
-		}
 	}
 	if token == "" {
 		return "", "", auth.ErrInvalidToken
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
-		if !usedCookie {
-			g, authErr := a.authenticateClientBearer(r, token)
-			if authErr == nil {
-				return "client", "grant:" + g.ID, nil
-			}
-			return "", "", authErr
+		g, authErr := a.authenticateClientBearer(r, token)
+		if authErr == nil {
+			return "client", "grant:" + g.ID, nil
 		}
-		return "", "", auth.ErrInvalidToken
-	}
-	// Protect Cookie-authenticated state-changing requests against cross-port localhost CSRF (M-S13).
-	if usedCookie && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
-		if r.Header.Get("X-Mistral-UI") == "1" || r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			return "admin", "admin", nil
-		}
-		if origin := r.Header.Get("Origin"); origin != "" {
-			if u, ok := parseStrictOrigin(origin); ok && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host) {
-				return "admin", "admin", nil
-			}
-		}
-		return "", "", auth.ErrInvalidToken
+		return "", "", authErr
 	}
 	return "admin", "admin", nil
 }
@@ -369,17 +330,4 @@ func (a *App) auth(f http.HandlerFunc) http.HandlerFunc {
 		}
 		f(w, r)
 	}
-}
-
-func (a *App) setCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "mistral_session", Value: a.token(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-}
-
-func (a *App) session(w http.ResponseWriter, r *http.Request) {
-	if !a.authorized(r) {
-		fail(w, 401, "invalid_token")
-		return
-	}
-	a.setCookie(w)
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }

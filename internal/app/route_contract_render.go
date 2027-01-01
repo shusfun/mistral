@@ -80,6 +80,9 @@ func RenderSidecarRoutesGo() ([]byte, error) {
 		if spec.SendBody {
 			fields = append(fields, "sendBody: true")
 		}
+		if spec.Stream {
+			fields = append(fields, "stream: true")
+		}
 		if expr := timeoutConstExpr(spec.Timeout); expr != "" {
 			fields = append(fields, "timeout: "+expr)
 		}
@@ -251,7 +254,7 @@ func writeStringConstTuple(b *bytes.Buffer, name string, values []string) {
 }
 
 // RenderSharedDomainContractTS renders shared/domain-contract.gen.ts consumed by
-// extension/ and web/.
+// extension/.
 func RenderSharedDomainContractTS(rulesJSON []byte) ([]byte, error) {
 	langs, err := parseTargetLanguages(rulesJSON)
 	if err != nil {
@@ -267,8 +270,6 @@ func RenderSharedDomainContractTS(rulesJSON []byte) ([]byte, error) {
 	b.WriteString("export type ChannelProtocol = (typeof CHANNEL_PROTOCOLS)[number];\n\n")
 	writeStringConstTuple(&b, "RUNTIME_BACKENDS", RuntimeBackends)
 	b.WriteString("export type RuntimeBackend = (typeof RUNTIME_BACKENDS)[number];\n\n")
-	writeStringConstTuple(&b, "FALLBACK_WEB_ROUTES", FallbackWebRoutes)
-	b.WriteString("export type FallbackWebRoute = (typeof FALLBACK_WEB_ROUTES)[number];\n\n")
 	langCodes := make([]string, len(langs))
 	for i, l := range langs {
 		langCodes[i] = l.Code

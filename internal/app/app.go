@@ -74,7 +74,6 @@ type Config struct {
 	ProtectedTerms        []string              `json:"protected_terms,omitempty"`
 	GlossaryCurate        *GlossaryCurateConfig `json:"glossary_curate,omitempty"`
 	CacheBudgetBytes      int64                 `json:"cache_budget_bytes,omitempty"`
-	ScreenshotHotkey      string                `json:"screenshot_hotkey,omitempty"`
 	CloudImageConfirmed   bool                  `json:"-"` // 只在内存里记，每次启动重新询问一次（主人拍板）
 }
 

@@ -32,13 +32,6 @@ export const RUNTIME_BACKENDS = [
 ] as const;
 export type RuntimeBackend = (typeof RUNTIME_BACKENDS)[number];
 
-export const FALLBACK_WEB_ROUTES = [
-  "translate",
-  "local-models",
-  "glossary",
-] as const;
-export type FallbackWebRoute = (typeof FALLBACK_WEB_ROUTES)[number];
-
 export const TARGET_LANGUAGE_CODES = [
   "zh-CN",
   "zh-TW",

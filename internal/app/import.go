@@ -11,10 +11,57 @@ import (
 	"github.com/shusfun/mistral/internal/safefs"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+func (a *App) modelsImportHandler(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdminRequest(r) {
+		fail(w, http.StatusForbidden, "insufficient_scope")
+		return
+	}
+	var body struct {
+		Source string `json:"source"`
+	}
+	if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+		fail(w, status, code)
+		return
+	}
+	source := strings.TrimSpace(body.Source)
+	if source == "" {
+		fail(w, http.StatusBadRequest, "invalid_model_source")
+		return
+	}
+	resolved, _, verr := validateReadableLocalPath(source, true, a.root().dataDir)
+	if verr != nil {
+		switch {
+		case errors.Is(verr, os.ErrNotExist):
+			fail(w, http.StatusNotFound, "model_not_installed")
+		case verr.Error() == "symlink_unsupported":
+			fail(w, http.StatusBadRequest, "model_symlink_unsupported")
+		case verr.Error() == "path_forbidden":
+			fail(w, http.StatusForbidden, "path_forbidden")
+		default:
+			fail(w, http.StatusBadRequest, "invalid_model_source")
+		}
+		return
+	}
+	op, err := a.ImportModel(resolved, r.Header.Get("traceparent"))
+	if err != nil {
+		switch err.Error() {
+		case "model_not_installed":
+			fail(w, http.StatusNotFound, err.Error())
+		case "model_symlink_unsupported", "model_format_unsupported":
+			fail(w, http.StatusBadRequest, err.Error())
+		default:
+			fail(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, op)
+}
 
 func (a *App) ImportModel(source, trace string) (Operation, error) {
 	// Lstat checks symlinks uniformly for both single GGUF files and safetensors directories (M-S18).

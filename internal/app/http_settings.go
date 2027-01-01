@@ -154,7 +154,6 @@ type settingsPatch struct {
 	DefaultTargetLang     *string   `json:"default_target_lang"`
 	ProtectedTerms        *[]string `json:"protected_terms"`
 	CacheBudgetBytes      *int64    `json:"cache_budget_bytes"`
-	ScreenshotHotkey      *string   `json:"screenshot_hotkey"`
 	CloudImageConfirmed   *bool     `json:"cloud_image_confirmed"`
 }
 
@@ -226,9 +225,6 @@ func (a *App) applySettings(v settingsPatch, opts settingsApplyOpts) (int, strin
 	if v.CacheBudgetBytes != nil {
 		a.config.CacheBudgetBytes = *v.CacheBudgetBytes
 		updatedBudget = *v.CacheBudgetBytes
-	}
-	if v.ScreenshotHotkey != nil {
-		a.config.ScreenshotHotkey = strings.TrimSpace(*v.ScreenshotHotkey)
 	}
 	if v.CloudImageConfirmed != nil {
 		a.config.CloudImageConfirmed = *v.CloudImageConfirmed
@@ -321,7 +317,6 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 	fallbackAny := true
 	defaultLang := "zh-CN"
 	defaultBudget := int64(store.DefaultModelBudgetBytes)
-	hotkey := ""
 	cloudConfirmed := false
 	patch := settingsPatch{
 		Theme:                 &theme,
@@ -334,7 +329,6 @@ func (a *App) settingsReset(w http.ResponseWriter, r *http.Request) {
 		CacheFallbackAny:      &fallbackAny,
 		DefaultTargetLang:     &defaultLang,
 		CacheBudgetBytes:      &defaultBudget,
-		ScreenshotHotkey:      &hotkey,
 		CloudImageConfirmed:   &cloudConfirmed,
 	}
 	status, code, c := a.applySettings(patch, settingsApplyOpts{resetWhenStopped: true})

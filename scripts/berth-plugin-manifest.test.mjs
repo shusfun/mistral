@@ -23,12 +23,19 @@ test("berth-plugin.json matches Berth native plugin contract", () => {
   assert.equal(m.entry, "dist/ui/index.mjs");
   assert.equal(m.style_entry, "dist/ui/style.css");
   assert.deepEqual(m.slots, ["workspace.view"]);
+  assert.deepEqual(m.provides, ["workbench"]);
   assert.equal(m.page, undefined, "native plugin must not declare legacy sandbox page");
 
   assert.ok(Array.isArray(m.permissions));
   assert.ok(m.permissions.includes("sidecar:invoke"));
   assert.ok(m.permissions.includes("services:run"));
+  assert.ok(m.permissions.includes("files:pick"));
+  assert.ok(m.permissions.includes("files:stage"));
   assert.ok(!m.permissions.includes("legacy:adopt"), "standalone legacy:adopt permission must be removed");
+  assert.deepEqual(m.files_stage, {
+    max_file_mb: 256,
+    allowed_extensions: [".png", ".jpg", ".jpeg", ".webp", ".jsonl", ".gz", ".jsonl.gz"],
+  });
   assert.deepEqual(m.secrets, [
     "data/secrets.json",
     "data/secrets.json.bak",
@@ -65,6 +72,9 @@ test("berth-plugin.json matches Berth native plugin contract", () => {
   assert.ok(Array.isArray(m.sidecar.methods) && m.sidecar.methods.length > 0);
   assert.ok(Array.isArray(m.sidecar.read_methods) && m.sidecar.read_methods.length > 0);
   assert.ok(!m.sidecar.methods.includes("mistral.open_manage"), "legacy browser-jump method must be removed");
+  assert.ok(m.sidecar.methods.includes("mistral.translate.stream"));
+  assert.ok(m.sidecar.methods.includes("mistral.models.import"));
+  assert.ok(m.sidecar.methods.includes("mistral.packs.import"));
 
   const methodSet = new Set(m.sidecar.methods);
   const readSet = new Set(m.sidecar.read_methods);

@@ -1,5 +1,4 @@
 import {
-  FALLBACK_WEB_ROUTES,
   type ChannelKind,
   type RouteState,
 } from "@shared/domain-contract.gen";
@@ -13,18 +12,8 @@ export const LOOKUP_TIMEOUT_MS = 8_000;
 export const STREAM_CONNECT_TIMEOUT_MS = 15_000;
 export const STREAM_IDLE_TIMEOUT_MS = 60_000;
 
-// Allowed fallback /manage routes remaining in Phase 1 (generated from Go core contract).
-export const ALLOWED_MANAGER_ROUTES = new Set<string>(FALLBACK_WEB_ROUTES);
-
-export function sanitizeManagerRoute(raw?: string | null): string {
-  const cleaned = String(raw || "")
-    .trim()
-    .replace(/^#/, "")
-    .split("?")[0]
-    .split("/")[0]
-    .trim();
-  return ALLOWED_MANAGER_ROUTES.has(cleaned) ? cleaned : "";
-}
+// Berth deep link that routes directly to mistral's native plugin workbench (or falls back to installed/discover).
+export const BERTH_PLUGIN_DEEPLINK = "berth://plugin/mistral/workbench?source=browser_ext";
 
 export interface ManagerHealth {
   reachable: boolean;

@@ -13,6 +13,9 @@
   "slots": [
     "workspace.view"
   ],
+  "provides": [
+    "workbench"
+  ],
   "license": "MIT",
   "homepage": "https://github.com/shusfun/mistral",
   "repo": "shusfun/mistral",
@@ -23,8 +26,22 @@
   ],
   "permissions": [
     "sidecar:invoke",
-    "services:run"
+    "services:run",
+    "files:pick",
+    "files:stage"
   ],
+  "files_stage": {
+    "max_file_mb": 256,
+    "allowed_extensions": [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".webp",
+      ".jsonl",
+      ".gz",
+      ".jsonl.gz"
+    ]
+  },
   "secrets": [
     "data/secrets.json",
     "data/secrets.json.bak",
@@ -100,6 +117,7 @@
       "mistral.diagnostics.get",
       "mistral.storage.temp",
       "mistral.translate",
+      "mistral.translate.stream",
       "mistral.channels.models",
       "mistral.channels.test",
       "mistral.runtime.control",
@@ -114,6 +132,7 @@
       "mistral.deployments.save",
       "mistral.deployments.delete",
       "mistral.deployments.rollback",
+      "mistral.models.import",
       "mistral.models.delete",
       "mistral.models.rollback",
       "mistral.glossary.save",
@@ -124,6 +143,7 @@
       "mistral.glossary.import",
       "mistral.glossary.batches.undo",
       "mistral.glossary.curate.config",
+      "mistral.packs.import",
       "mistral.packs.configure",
       "mistral.packs.rollback",
       "mistral.packs.abort",
@@ -194,7 +214,8 @@
       "mistral.logs.get": {"title":"读取服务日志","consequence":"读取本机翻译管理服务近期日志。","risk":"local_read","confirm_policy":"auto"},
       "mistral.diagnostics.get": {"title":"导出诊断快照","consequence":"收集脱敏诊断信息用于排查故障，不外发数据。","risk":"local_read","confirm_policy":"auto"},
       "mistral.storage.temp": {"title":"读取临时存储占用","consequence":"统计下载缓存与暂存目录占用的磁盘空间。","risk":"local_read","confirm_policy":"auto"},
-      "mistral.translate": {"title":"执行文本翻译","consequence":"经本机模型或用户配置的外部翻译渠道翻译所输入文本。","risk":"egress_read","confirm_policy":"once_per_plugin"},
+      "mistral.translate": {"title":"执行文本与图片翻译","consequence":"经本机模型或用户配置的外部翻译渠道翻译所输入文本或图片。","risk":"egress_read","confirm_policy":"once_per_plugin"},
+      "mistral.translate.stream": {"title":"流式翻译文本","consequence":"逐段流式经本机模型或用户配置的外部翻译渠道翻译所输入文本。","risk":"egress_read","confirm_policy":"once_per_plugin"},
       "mistral.channels.models": {"title":"拉取渠道模型列表","consequence":"向用户配置的外部渠道地址发起模型列表探测请求。","risk":"egress_read","confirm_policy":"once_per_plugin"},
       "mistral.channels.test": {"title":"测试渠道连通性","consequence":"向用户配置的外部渠道发起最小翻译连通性探测。","risk":"egress_read","confirm_policy":"once_per_plugin"},
       "mistral.runtime.control": {"title":"控制本地推理引擎","consequence":"启动、停止、重启、回滚本地推理引擎或切换至 CPU 回退。","risk":"local_action","confirm_policy":"once_per_plugin"},
@@ -209,6 +230,7 @@
       "mistral.deployments.save": {"title":"保存实例部署配置","consequence":"创建或修改本地模型部署实例与调优参数。","risk":"mutation","confirm_policy":"always"},
       "mistral.deployments.delete": {"title":"删除实例部署","consequence":"停止并删除指定的本地模型部署配置。","risk":"mutation","confirm_policy":"always"},
       "mistral.deployments.rollback": {"title":"回滚实例部署","consequence":"将本地模型实例恢复至上一个版本配置。","risk":"mutation","confirm_policy":"always"},
+      "mistral.models.import": {"title":"导入本地模型","consequence":"校验并复制用户选择的本地 GGUF 文件或 safetensors 目录至模型库。","risk":"mutation","confirm_policy":"always"},
       "mistral.models.delete": {"title":"删除本地模型文件","consequence":"从本机磁盘移除已下载的本地模型权重文件。","risk":"mutation","confirm_policy":"always"},
       "mistral.models.rollback": {"title":"回滚默认模型","consequence":"将默认本地模型切换回上一版本。","risk":"mutation","confirm_policy":"always"},
       "mistral.glossary.save": {"title":"保存术语词条","consequence":"新增或修改一条术语翻译或保留原文规则。","risk":"mutation","confirm_policy":"always"},
@@ -219,6 +241,7 @@
       "mistral.glossary.import": {"title":"导入术语词条","consequence":"将解析后的术语条目批量写入本机术语库。","risk":"mutation","confirm_policy":"always"},
       "mistral.glossary.batches.undo": {"title":"撤销术语整理批次","consequence":"回滚指定自动整理批次产生的术语变更。","risk":"mutation","confirm_policy":"always"},
       "mistral.glossary.curate.config": {"title":"保存术语整理策略","consequence":"更新自动术语整理的调度周期、渠道与阈值配置。","risk":"mutation","confirm_policy":"always"},
+      "mistral.packs.import": {"title":"导入词库包","consequence":"从受控暂存路径导入离线术语词库包并写入本机词库。","risk":"mutation","confirm_policy":"always"},
       "mistral.packs.configure": {"title":"配置词库包","consequence":"修改指定词库包的启用状态或优先级。","risk":"mutation","confirm_policy":"always"},
       "mistral.packs.rollback": {"title":"回滚词库包版本","consequence":"将词库包恢复至上一个激活版本。","risk":"mutation","confirm_policy":"always"},
       "mistral.packs.abort": {"title":"中止词库包导入","consequence":"取消正在暂存中的词库包变更。","risk":"mutation","confirm_policy":"always"},

@@ -300,7 +300,6 @@ func TestWI_SettingsResetEndpoint(t *testing.T) {
 	a.config.DefaultTargetLang = "ja"
 	a.config.ProtectedTerms = []string{"KeepMe"}
 	a.config.CacheBudgetBytes = 64 << 20
-	a.config.ScreenshotHotkey = "Ctrl+Alt+T"
 	a.config.CloudImageConfirmed = true
 	a.config.Channels = []Channel{{ID: "ch_keep", Label: "Keep", Kind: "llm", Protocol: "openai_chat", BaseURL: "https://api.example.com", Model: "m1", APIKey: "sk-keep", Enabled: true}}
 	a.config.RouteOrder = []string{"ch_keep", "local"}
@@ -334,7 +333,7 @@ func TestWI_SettingsResetEndpoint(t *testing.T) {
 	if s.Theme != "system" || s.Backend != "auto" || !s.AutoStart || s.IdleMinutes != defaultIdleMinutes ||
 		len(s.Mirrors) != 0 || s.MaxRunningDeployments != 0 || !s.ColdStartFastlane ||
 		!s.CacheFallbackAny || s.DefaultTargetLang != "zh-CN" ||
-		s.CacheBudgetBytes != store.DefaultModelBudgetBytes || s.ScreenshotHotkey != "" {
+		s.CacheBudgetBytes != store.DefaultModelBudgetBytes {
 		t.Fatalf("resettable settings not restored to defaults: %+v", s)
 	}
 	// Excluded fields must be preserved.

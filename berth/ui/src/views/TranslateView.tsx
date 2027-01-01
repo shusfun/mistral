@@ -1,113 +1,288 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ExtBanner,
   ExtButton,
-  ExtDecisionCard,
-  ExtEmptyState,
+  ExtCallout,
+  ExtSegmented,
   ExtSelect,
-  ExtStatusBadge,
+  ExtSwitch,
+  ExtTagPill,
   ExtTextArea,
   type ExtBannerError,
+  type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import {
-  TARGET_LANGUAGES,
-  copyToClipboard,
-  formatBytes,
-  toBannerError,
-  toSuccessBanner,
-} from "../helpers";
+import { TARGET_LANGUAGES, copyToClipboard, toBannerError, toSuccessBanner } from "../helpers";
 import type { TranslateFn } from "../i18n";
-import type { StatusResponse, TranslateResponse } from "../types";
+import {
+  DEFAULT_TRANSLATE_LIMITS,
+  applyStreamEvent,
+  computeSegmentPlan,
+  createSidecarRequestId,
+  evaluateInputLimits,
+  type StreamSegmentItem,
+  type TranslateLimits,
+} from "../translate/stream";
+import type { StatusResponse } from "../types";
+import { TranslateHistoryCard, type TranslateHistoryEntry } from "./TranslateHistoryCard";
+import { TranslateImagePane } from "./TranslateImagePane";
 
 export interface TranslateViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
   readonly status: StatusResponse | null;
+  readonly locale?: string;
+  readonly files?: ExtensionFilesApi;
   readonly onRefresh: () => Promise<void>;
 }
 
-interface HistoryEntry {
-  readonly id: string;
-  readonly source: string;
-  readonly result: string;
-  readonly targetLang: string;
-  readonly model: string;
-}
+type TranslateTabMode = "text" | "image";
+type RoutingMode = "auto" | "local-only" | "cloud-only";
+type ResultDisplayMode = "parallel" | "translated";
 
-export function TranslateView({ api, t, status, onRefresh }: TranslateViewProps): ReactNode {
+export function TranslateView({ api, t, status, locale, files, onRefresh }: TranslateViewProps): ReactNode {
   const defaultTarget = status?.settings?.default_target_lang || "zh-CN";
+  const [mode, setMode] = useState<TranslateTabMode>("text");
   const [sourceLang, setSourceLang] = useState<string>("auto");
   const [targetLang, setTargetLang] = useState<string>(defaultTarget);
+  const [routing, setRouting] = useState<RoutingMode>("auto");
+  const [selectedDeployment, setSelectedDeployment] = useState<string>("");
+  const [preserveLines, setPreserveLines] = useState<boolean>(false);
+  const [displayMode, setDisplayMode] = useState<ResultDisplayMode>("parallel");
+
   const [sourceText, setSourceText] = useState<string>("");
-  const [resultText, setResultText] = useState<string>("");
+  const [segments, setSegments] = useState<StreamSegmentItem[]>([]);
+  const [stageNote, setStageNote] = useState<string>("");
   const [metaText, setMetaText] = useState<string>("");
   const [running, setRunning] = useState<boolean>(false);
-  const [ocrBusy, setOcrBusy] = useState<boolean>(false);
+  const [limits, setLimits] = useState<TranslateLimits>(DEFAULT_TRANSLATE_LIMITS);
   const [banner, setBanner] = useState<ExtBannerError | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const abortRef = useRef<AbortController | null>(null);
+  const [history, setHistory] = useState<TranslateHistoryEntry[]>([]);
+  const [retryDeadlines, setRetryDeadlines] = useState<Record<number, number>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const sourceOptions = [
-    { value: "auto", label: t("translate.autoDetect") },
-    ...TARGET_LANGUAGES,
+  const abortRef = useRef<AbortController | null>(null);
+  const activeReqIdRef = useRef<string | null>(null);
+  const lastConfigKeyRef = useRef<string>("");
+  const segmentsRef = useRef<StreamSegmentItem[]>([]);
+  segmentsRef.current = segments;
+
+  useEffect(() => {
+    void api.capabilities()
+      .then((cap) => {
+        if (!cap.limits) return;
+        setLimits({
+          max_segments: cap.limits.max_segments || DEFAULT_TRANSLATE_LIMITS.max_segments,
+          max_segment_chars: cap.limits.max_segment_chars || DEFAULT_TRANSLATE_LIMITS.max_segment_chars,
+          max_total_chars: cap.limits.max_total_chars || DEFAULT_TRANSLATE_LIMITS.max_total_chars,
+        });
+      })
+      .catch(() => {});
+  }, [api]);
+
+  const hasPendingCooldown = Object.values(retryDeadlines).some((ts) => ts > nowMs);
+  useEffect(() => {
+    if (!hasPendingCooldown) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasPendingCooldown]);
+
+  const inputEval = useMemo(
+    () => evaluateInputLimits(sourceText, preserveLines, limits),
+    [sourceText, preserveLines, limits],
+  );
+
+  const deployments = status?.deployments ?? [];
+  const sourceOptions = [{ value: "auto", label: t("translate.autoDetect") }, ...TARGET_LANGUAGES];
+  const routingOptions: Array<{ value: RoutingMode; label: string }> = [
+    { value: "auto", label: t("translate.routingAuto") },
+    { value: "local-only", label: t("translate.routingLocal") },
+    { value: "cloud-only", label: t("translate.routingCloud") },
   ];
+
+  const handleCancel = useCallback(() => {
+    const reqId = activeReqIdRef.current;
+    activeReqIdRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (reqId) {
+      void api.cancelRequest(reqId).catch(() => {});
+    }
+    setRunning(false);
+    setStageNote("");
+    setSegments((prev) =>
+      prev.map((seg) => (seg.status === "loading" ? { ...seg, status: "pending" } : seg)),
+    );
+  }, [api]);
+
+  useEffect(() => {
+    return () => {
+      const reqId = activeReqIdRef.current;
+      activeReqIdRef.current = null;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (reqId) {
+        void api.cancelRequest(reqId).catch(() => {});
+      }
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (!running) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        handleCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [running, handleCancel]);
+
+  const runStreamSegments = useCallback(
+    async (
+      initialItems: StreamSegmentItem[],
+      toTranslate: Array<{ index: number; source: string; priority: number }>,
+      fullSource: string,
+      recordHistory = true,
+    ) => {
+      if (toTranslate.length === 0) {
+        setSegments(initialItems);
+        return;
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      const requestId = createSidecarRequestId("ms");
+      abortRef.current = controller;
+      activeReqIdRef.current = requestId;
+      setRunning(true);
+      setBanner(null);
+      setStageNote("");
+      setSegments(initialItems);
+
+      let latestSegments = initialItems;
+      let detectedLang = sourceLang;
+
+      try {
+        await api.translateStream(
+          {
+            source_lang: sourceLang === "auto" ? undefined : sourceLang,
+            target_lang: targetLang,
+            domain: "*",
+            routing,
+            model: selectedDeployment || undefined,
+            segments: toTranslate,
+          },
+          {
+            requestId,
+            signal: controller.signal,
+            onEvent: (ev) => {
+              if (activeReqIdRef.current !== requestId) return;
+              if (ev.type === "stage") {
+                const stageText = ev.stage || ev.state || "";
+                const sec = typeof ev.elapsed_ms === "number" ? ` (${(ev.elapsed_ms / 1000).toFixed(1)}s)` : "";
+                setStageNote(t("translate.stageProgress", { stage: stageText + sec }));
+              } else if (ev.type === "segment") {
+                setStageNote("");
+                latestSegments = applyStreamEvent(latestSegments, ev);
+                setSegments(latestSegments);
+                if (ev.detected_source_lang) detectedLang = ev.detected_source_lang;
+                if (ev.error && typeof ev.retry_after_seconds === "number" && ev.retry_after_seconds > 0) {
+                  setRetryDeadlines((prev) => ({
+                    ...prev,
+                    [ev.index]: Date.now() + ev.retry_after_seconds! * 1000,
+                  }));
+                }
+              } else if (ev.type === "done") {
+                if (ev.detected_source_lang) detectedLang = ev.detected_source_lang;
+              }
+            },
+          },
+        );
+        if (activeReqIdRef.current !== requestId) return;
+        const joined = latestSegments
+          .map((seg) => seg.translation ?? (seg.error ? `[${seg.error}]` : ""))
+          .join("\n");
+        const model =
+          latestSegments.find((s) => s.model)?.model ||
+          latestSegments.find((s) => s.channel)?.channel ||
+          t("common.none");
+        setMetaText(
+          t("translate.meta", {
+            model,
+            lang: detectedLang,
+            count: latestSegments.length,
+          }),
+        );
+        if (recordHistory && fullSource.trim() && joined.trim()) {
+          setHistory((prev) => [
+            {
+              id: `${Date.now()}-${prev.length}`,
+              source: fullSource,
+              result: joined,
+              targetLang,
+              model,
+              segments: latestSegments,
+            },
+            ...prev.slice(0, 19),
+          ]);
+        }
+      } catch (err) {
+        if (activeReqIdRef.current === requestId) {
+          setBanner(toBannerError(err, t));
+          setSegments((prev) =>
+            prev.map((seg) => (seg.status === "loading" ? { ...seg, status: "pending" } : seg)),
+          );
+        }
+      } finally {
+        if (activeReqIdRef.current === requestId) {
+          activeReqIdRef.current = null;
+          abortRef.current = null;
+          setRunning(false);
+          setStageNote("");
+        }
+      }
+    },
+    [api, routing, selectedDeployment, sourceLang, t, targetLang],
+  );
 
   const runTranslate = async () => {
     const trimmed = sourceText.trim();
     if (!trimmed) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setRunning(true);
-    setBanner(null);
-    try {
-      const res: TranslateResponse = await api.translate(
-        {
-          text: trimmed,
-          source_lang: sourceLang === "auto" ? undefined : sourceLang,
-          target_lang: targetLang,
-        },
-        { signal: controller.signal },
-      );
-      const joined = (res.segments ?? [])
-        .map((seg) => seg.translation ?? (seg.error ? `[${seg.error}]` : ""))
-        .join("\n");
-      setResultText(joined);
-      const model = res.model_used || res.segments?.[0]?.channel || t("common.none");
-      const detected = res.detected_source_lang || sourceLang;
-      setMetaText(
-        t("translate.meta", {
-          model,
-          lang: detected,
-          count: (res.segments ?? []).length,
+    if (inputEval.exceeded) {
+      setBanner({
+        kind: "business",
+        message: t("translate.limitExceeded", {
+          segments: limits.max_segments,
+          chars: limits.max_total_chars,
         }),
-      );
-      setHistory((prev) => [
-        {
-          id: `${Date.now()}-${prev.length}`,
-          source: trimmed,
-          result: joined,
-          targetLang,
-          model,
-        },
-        ...prev.slice(0, 19),
-      ]);
-    } catch (err) {
-      setBanner(toBannerError(err, t));
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-      setRunning(false);
+      });
+      return;
     }
+    const cfgKey = `${sourceLang}|${targetLang}|${routing}|${selectedDeployment}|${preserveLines}`;
+    const reuse = lastConfigKeyRef.current === cfgKey;
+    lastConfigKeyRef.current = cfgKey;
+    const plan = computeSegmentPlan(inputEval.paragraphs, segmentsRef.current, reuse);
+    await runStreamSegments(plan.items, plan.toTranslate, trimmed);
   };
 
-  const handleCancel = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setRunning(false);
+  const retrySingleSegment = async (segIndex: number) => {
+    const target = segmentsRef.current[segIndex];
+    if (!target || running) return;
+    const next = segmentsRef.current.map((s) =>
+      s.index === segIndex ? { ...s, status: "loading" as const, error: undefined } : s,
+    );
+    await runStreamSegments(next, [{ index: segIndex, source: target.source, priority: 1 }], sourceText.trim(), false);
   };
+
+  const resultText = useMemo(
+    () =>
+      segments
+        .map((seg) => seg.translation ?? (seg.error ? `[${seg.error}]` : ""))
+        .filter((line) => line.length > 0)
+        .join("\n"),
+    [segments],
+  );
 
   const handleCopy = async () => {
     if (!resultText) return;
@@ -116,35 +291,12 @@ export function TranslateView({ api, t, status, onRefresh }: TranslateViewProps)
     }
   };
 
-  const handleOcrInstall = async () => {
-    setOcrBusy(true);
-    setBanner(null);
-    try {
-      await api.ocrInstall();
-      setBanner(toSuccessBanner(t("translate.ocrInstallDone")));
-      await onRefresh();
-    } catch (err) {
-      setBanner(toBannerError(err, t));
-    } finally {
-      setOcrBusy(false);
-    }
+  const handleSwapLang = () => {
+    if (sourceLang === "auto") return;
+    const prevSource = sourceLang;
+    setSourceLang(targetLang);
+    setTargetLang(prevSource);
   };
-
-  const handleOcrDelete = async () => {
-    setOcrBusy(true);
-    setBanner(null);
-    try {
-      await api.ocrDelete();
-      setBanner(toSuccessBanner(t("translate.ocrDeleteDone")));
-      await onRefresh();
-    } catch (err) {
-      setBanner(toBannerError(err, t));
-    } finally {
-      setOcrBusy(false);
-    }
-  };
-
-  const ocr = status?.ocr;
 
   return (
     <div className="ms-stack">
@@ -153,6 +305,18 @@ export function TranslateView({ api, t, status, onRefresh }: TranslateViewProps)
           <h2 className="ms-title">{t("translate.title")}</h2>
           <p className="ms-subtitle">{t("translate.subtitle")}</p>
         </div>
+        <ExtSegmented<TranslateTabMode>
+          ariaLabel={t("translate.title")}
+          value={mode}
+          onChange={(nextMode) => {
+            if (nextMode !== mode && running) handleCancel();
+            setMode(nextMode);
+          }}
+          options={[
+            { value: "text", label: t("translate.modeText") },
+            { value: "image", label: t("translate.modeImage") },
+          ]}
+        />
       </div>
 
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />
@@ -160,13 +324,15 @@ export function TranslateView({ api, t, status, onRefresh }: TranslateViewProps)
       <div className="ms-card">
         <div className="ms-row">
           <div className="ms-field">
-            <ExtSelect
-              label={t("translate.sourceLang")}
-              value={sourceLang}
-              options={sourceOptions}
-              onChange={setSourceLang}
-            />
+            <ExtSelect label={t("translate.sourceLang")} value={sourceLang} options={sourceOptions} onChange={setSourceLang} />
           </div>
+          <ExtButton
+            variant="ghost"
+            disabled={sourceLang === "auto"}
+            onClick={handleSwapLang}
+          >
+            {t("translate.swapLang")}
+          </ExtButton>
           <div className="ms-field">
             <ExtSelect
               label={t("translate.targetLang")}
@@ -175,126 +341,194 @@ export function TranslateView({ api, t, status, onRefresh }: TranslateViewProps)
               onChange={setTargetLang}
             />
           </div>
-        </div>
-
-        <div className="ms-grid-2">
           <div className="ms-field">
-            <span className="ms-field-label">{t("translate.sourcePlaceholder")}</span>
-            <ExtTextArea
-              rows={7}
-              value={sourceText}
-              onChange={(e) => setSourceText(e.target.value)}
-              placeholder={t("translate.sourcePlaceholder")}
-              aria-label={t("translate.sourcePlaceholder")}
+            <ExtSelect<RoutingMode>
+              label={t("translate.routingLabel")}
+              value={routing}
+              options={routingOptions}
+              onChange={setRouting}
             />
           </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("translate.resultLabel")}</span>
-            <ExtTextArea
-              rows={7}
-              value={resultText}
-              readOnly
-              aria-label={t("translate.resultLabel")}
-            />
-          </div>
-        </div>
-
-        <div className="ms-row-between">
-          <div className="ms-row">
-            <ExtButton
-              icon="play"
-              variant="primary"
-              busy={running}
-              disabled={!sourceText.trim()}
-              onClick={() => void runTranslate()}
-            >
-              {running ? t("translate.running") : t("translate.run")}
-            </ExtButton>
-            {running ? (
-              <ExtButton icon="stop" variant="danger" onClick={handleCancel}>
-                {t("common.cancel")}
-              </ExtButton>
-            ) : null}
-            <ExtButton
-              variant="ghost"
-              disabled={!sourceText && !resultText}
-              onClick={() => {
-                setSourceText("");
-                setResultText("");
-                setMetaText("");
-              }}
-            >
-              {t("translate.clear")}
-            </ExtButton>
-          </div>
-          <ExtButton icon="copy" variant="secondary" disabled={!resultText} onClick={() => void handleCopy()}>
-            {t("translate.copyResult")}
-          </ExtButton>
-        </div>
-        {metaText ? <div className="ms-muted">{metaText}</div> : null}
-      </div>
-
-      <div className="ms-card">
-        <div className="ms-row-between">
-          <div className="ms-row">
-            <h3 className="ms-section-title">{t("translate.ocrSection")}</h3>
-            <ExtStatusBadge
-              tone={ocr?.installed ? "ok" : "neutral"}
-              label={
-                ocr?.installed
-                  ? t("translate.ocrInstalled", {
-                      engine: ocr.engine || "OCR",
-                      size: formatBytes(ocr.disk_bytes),
-                    })
-                  : t("translate.ocrMissing", { size: formatBytes(ocr?.download_bytes) })
-              }
-            />
-          </div>
-          <div className="ms-row">
-            {ocr?.installed ? (
-              <ExtButton icon="trash" variant="danger" busy={ocrBusy} onClick={() => void handleOcrDelete()}>
-                {t("translate.ocrDelete")}
-              </ExtButton>
-            ) : (
-              <ExtButton icon="download" variant="secondary" busy={ocrBusy} onClick={() => void handleOcrInstall()}>
-                {t("translate.ocrInstall")}
-              </ExtButton>
-            )}
-          </div>
-        </div>
-        <div className="ms-note">{t("translate.nativeNote")}</div>
-      </div>
-
-      <div className="ms-card">
-        <h3 className="ms-section-title">{t("translate.historyTitle", { count: history.length })}</h3>
-        {history.length === 0 ? (
-          <ExtEmptyState summary={t("translate.historyEmpty")} />
-        ) : (
-          <div className="ms-stack-sm">
-            {history.map((item) => (
-              <ExtDecisionCard
-                key={item.id}
-                density="row"
-                title={item.source.slice(0, 80)}
-                summary={item.result.slice(0, 120)}
-                metric={`${item.targetLang} · ${item.model}`}
-                actions={
-                  <ExtButton
-                    variant="ghost"
-                    onClick={() => {
-                      setSourceText(item.source);
-                      setResultText(item.result);
-                      setTargetLang(item.targetLang);
-                    }}
-                  >
-                    {t("translate.restore")}
-                  </ExtButton>
-                }
+          {deployments.length > 1 && routing !== "cloud-only" ? (
+            <div className="ms-field">
+              <ExtSelect
+                label={t("translate.deploymentLabel")}
+                value={selectedDeployment}
+                options={[
+                  { value: "", label: t("translate.deploymentAuto") },
+                  ...deployments.map((d) => ({ value: d.id, label: d.model_name || d.id })),
+                ]}
+                onChange={setSelectedDeployment}
               />
-            ))}
-          </div>
-        )}
+            </div>
+          ) : null}
+          <ExtSwitch
+            label={t("translate.preserveLines")}
+            checked={preserveLines}
+            onChange={setPreserveLines}
+          />
+        </div>
       </div>
+
+      {mode === "image" ? (
+        <TranslateImagePane
+          api={api}
+          t={t}
+          status={status}
+          locale={locale}
+          files={files}
+          sourceLang={sourceLang}
+          targetLang={targetLang}
+          routing={routing}
+          selectedDeployment={selectedDeployment}
+          preserveLines={preserveLines}
+          onRefresh={onRefresh}
+        />
+      ) : (
+        <div className="ms-stack">
+          {stageNote ? <ExtCallout tone="info">{stageNote}</ExtCallout> : null}
+
+          <div className="ms-card">
+            <div className="ms-grid-2">
+              <div className="ms-field">
+                <span className="ms-field-label">{t("translate.sourcePlaceholder")}</span>
+                <ExtTextArea
+                  rows={8}
+                  value={sourceText}
+                  onChange={(e) => setSourceText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      void runTranslate();
+                    }
+                  }}
+                  placeholder={t("translate.sourcePlaceholder")}
+                  aria-label={t("translate.sourcePlaceholder")}
+                />
+                <span className="ms-muted">
+                  {t("translate.inputStats", {
+                    segments: inputEval.translatableCount,
+                    maxSegments: limits.max_segments,
+                    chars: inputEval.totalChars,
+                    maxChars: limits.max_total_chars,
+                  })}
+                </span>
+              </div>
+
+              <div className="ms-field">
+                <div className="ms-row-between">
+                  <span className="ms-field-label">{t("translate.resultLabel")}</span>
+                  <ExtSegmented<ResultDisplayMode>
+                    ariaLabel={t("translate.resultLabel")}
+                    value={displayMode}
+                    onChange={setDisplayMode}
+                    options={[
+                      { value: "parallel", label: t("translate.viewParallel") },
+                      { value: "translated", label: t("translate.viewTranslatedOnly") },
+                    ]}
+                  />
+                </div>
+                {displayMode === "translated" || segments.length === 0 ? (
+                  <ExtTextArea rows={8} value={resultText} readOnly aria-label={t("translate.resultLabel")} />
+                ) : (
+                  <div className="ms-segment-list">
+                    {segments.map((seg) => {
+                      const deadline = retryDeadlines[seg.index] ?? 0;
+                      const waitSec = deadline > nowMs ? Math.ceil((deadline - nowMs) / 1000) : 0;
+                      return (
+                        <div key={seg.index} className="ms-segment-card">
+                          <div className="ms-row-between">
+                            <span className="ms-muted">{`#${seg.index + 1}`}</span>
+                            <div className="ms-row">
+                              {seg.source_kind ? <ExtTagPill label={seg.source_kind} tone="info" /> : null}
+                              {seg.channel && seg.channel !== seg.source_kind ? (
+                                <ExtTagPill label={seg.channel} tone="muted" />
+                              ) : null}
+                            </div>
+                          </div>
+                          {seg.source_kind === "verbatim" ? (
+                            <pre className="ms-code-block">
+                              <code>{seg.source}</code>
+                            </pre>
+                          ) : (
+                            <div className="ms-stack-sm">
+                              <div className="ms-muted">{seg.source}</div>
+                              {seg.status === "loading" ? (
+                                <span className="ms-muted">{t("translate.running")}</span>
+                              ) : seg.status === "error" ? (
+                                <div className="ms-row-between">
+                                  <span className="ms-error-text">{seg.error || t("status.error")}</span>
+                                  <ExtButton
+                                    variant="secondary"
+                                    disabled={running || waitSec > 0}
+                                    onClick={() => void retrySingleSegment(seg.index)}
+                                  >
+                                    {waitSec > 0
+                                      ? t("translate.retryCooldown", { seconds: waitSec })
+                                      : t("translate.retrySegment")}
+                                  </ExtButton>
+                                </div>
+                              ) : (
+                                <div className="ms-segment-translation">{seg.translation || t("common.none")}</div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="ms-row-between">
+              <div className="ms-row">
+                <ExtButton
+                  icon="play"
+                  variant="primary"
+                  busy={running}
+                  disabled={!sourceText.trim() || inputEval.exceeded}
+                  onClick={() => void runTranslate()}
+                >
+                  {running ? t("translate.running") : t("translate.run")}
+                </ExtButton>
+                {running ? (
+                  <ExtButton icon="stop" variant="danger" onClick={handleCancel}>
+                    {t("translate.cancelShortcut")}
+                  </ExtButton>
+                ) : null}
+                <ExtButton
+                  variant="ghost"
+                  disabled={!sourceText && segments.length === 0}
+                  onClick={() => {
+                    setSourceText("");
+                    setSegments([]);
+                    setMetaText("");
+                    setStageNote("");
+                  }}
+                >
+                  {t("translate.clear")}
+                </ExtButton>
+              </div>
+              <ExtButton icon="copy" variant="secondary" disabled={!resultText} onClick={() => void handleCopy()}>
+                {t("translate.copyResult")}
+              </ExtButton>
+            </div>
+            {metaText ? <div className="ms-muted">{metaText}</div> : null}
+          </div>
+
+          <TranslateHistoryCard
+            t={t}
+            history={history}
+            onClear={() => setHistory([])}
+            onRestore={(item) => {
+              setSourceText(item.source);
+              setSegments([...item.segments]);
+              setTargetLang(item.targetLang);
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

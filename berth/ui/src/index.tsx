@@ -20,7 +20,7 @@ export function activate(ctx: ExtensionContext<ReactNode>): () => void {
   const defaultTabs = buildDefaultSubTabs(ctx.locale);
 
   const WorkbenchEntry = (props: WorkspaceViewProps): ReactNode => (
-    <MistralWorkbench viewProps={props} client={ctx.client} />
+    <MistralWorkbench viewProps={props} client={ctx.client} files={ctx.files} />
   );
 
   return ctx.slots.mount({

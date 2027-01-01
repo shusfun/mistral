@@ -1,7 +1,9 @@
-import type { CapabilityClient, InvokeOptions } from "@berth/ui-sdk";
+import type { CapabilityClient, CapabilitySidecarEvent, InvokeOptions } from "@berth/ui-sdk";
 import type { RuntimeAction, SidecarMethod } from "./contract.gen";
+import { isTranslateStreamEvent, type TranslateStreamEvent } from "./translate/stream";
 import type {
   CacheStatsResponse,
+  CapabilitiesResponse,
   CatalogAsset,
   ChannelTestResult,
   ChannelsResponse,
@@ -12,6 +14,7 @@ import type {
   GlossaryListResponse,
   LiveSnapshot,
   ManagerSettings,
+  OperationItem,
   PackSummary,
   RecommendationResponse,
   RevisionItem,
@@ -70,6 +73,10 @@ export class MistralApiClient {
     return this.invoke<StatsResponse>("mistral.stats", { window });
   }
 
+  capabilities(backend?: string): Promise<CapabilitiesResponse> {
+    return this.invoke<CapabilitiesResponse>("mistral.capabilities", { backend });
+  }
+
   devices(): Promise<DeviceInfoResponse> {
     return this.invoke<DeviceInfoResponse>("mistral.devices");
   }
@@ -79,10 +86,57 @@ export class MistralApiClient {
   }
 
   translate(
-    params: { text: string; source_lang?: string; target_lang: string },
+    params: {
+      text?: string;
+      image_base64?: string;
+      image_path?: string;
+      include_image_preview?: boolean;
+      source_lang?: string;
+      target_lang: string;
+      routing?: string;
+      model?: string;
+      preserve_lines?: boolean;
+      confirm_cloud_image?: boolean;
+      ready_only?: boolean;
+      ocr_derived?: boolean;
+    },
     options?: InvokeOptions,
   ): Promise<TranslateResponse> {
     return this.invoke<TranslateResponse>("mistral.translate", params, options);
+  }
+
+  translateStream(
+    params: {
+      source_lang?: string;
+      target_lang: string;
+      domain?: string;
+      routing?: string;
+      model?: string;
+      segments: Array<{ index: number; source: string; priority?: number }>;
+    },
+    options?: {
+      requestId?: string;
+      signal?: AbortSignal;
+      onEvent?: (event: TranslateStreamEvent) => void;
+    },
+  ): Promise<unknown> {
+    const onSidecarEvent = options?.onEvent
+      ? (ev: CapabilitySidecarEvent) => {
+          if (ev.topic === "translate.stream" && isTranslateStreamEvent(ev.data)) {
+            options.onEvent?.(ev.data);
+          }
+        }
+      : undefined;
+    return this.invoke("mistral.translate.stream", params, {
+      requestId: options?.requestId,
+      signal: options?.signal,
+      onEvent: onSidecarEvent,
+    });
+  }
+
+  cancelRequest(requestId: string): Promise<void> {
+    if (!this.client.cancel) return Promise.resolve();
+    return this.client.cancel(requestId);
   }
 
   runtimeControl(action: RuntimeAction, id?: string): Promise<{ ok?: boolean }> {
@@ -156,6 +210,10 @@ export class MistralApiClient {
     return this.invoke("mistral.deployments.logs", { id });
   }
 
+  modelImport(source: string): Promise<OperationItem> {
+    return this.invoke<OperationItem>("mistral.models.import", { source });
+  }
+
   modelDelete(params: { id?: string; name?: string; version?: string; path?: string }): Promise<{ ok?: boolean }> {
     return this.invoke("mistral.models.delete", params);
   }
@@ -206,6 +264,10 @@ export class MistralApiClient {
 
   packsList(): Promise<{ packs?: PackSummary[] }> {
     return this.invoke("mistral.packs.list");
+  }
+
+  packImport(params: { path: string; source?: string }): Promise<{ manifest?: PackSummary; status?: unknown }> {
+    return this.invoke("mistral.packs.import", params);
   }
 
   packConfigure(params: { id: string; enabled?: boolean; priority?: number }): Promise<{ ok?: boolean }> {

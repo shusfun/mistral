@@ -143,14 +143,14 @@ export function managerStatusLine(
 
 export function pairingCopy(en: boolean) {
   return {
-    title: en ? "Approve in the mistral console" : "去 mistral 管理页点「允许」",
+    title: en ? "Approve in Berth's mistral plugin" : "去 Berth 中的 mistral 插件页点「批准配对」",
     description: en
-      ? "Check that the mistral console shows the same six digits. This page updates by itself."
-      : "确认 mistral 管理页里显示的是同样的 6 位数字，允许后这里会自动更新。",
-    openLabel: en ? "Open mistral console" : "打开 mistral 管理页",
+      ? "Check that Berth's mistral plugin shows the same six digits and approve. If berth:// links are not enabled on Windows, open Berth directly."
+      : "在 Berth 的 mistral 插件页核对这 6 位数字并点击批准，通过后这里会自动更新；若 Windows 尚未启用 berth:// 协议，请手动打开 Berth。",
+    openLabel: en ? "Open in Berth" : "在 Berth 中打开",
     rejectedDetail: en
-      ? "The request was declined in the mistral console. Click 'Pair again' whenever you're ready."
-      : "mistral 管理页拒绝了本次连接请求，如需使用请点击「重新配对」。",
+      ? "The request was declined in Berth's mistral plugin. Click 'Pair again' whenever you're ready."
+      : "Berth 的 mistral 插件页拒绝了本次连接请求，如需使用请点击「重新配对」。",
   };
 }
 

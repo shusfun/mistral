@@ -81,11 +81,11 @@ handshakeMiddleware -> wrapMiddleware -> clientAPIGate -> mux
 
 ## 4. 配对、心跳与翻译接口
 
-- 客户端配对：`POST /api/v1/extension/pair/request` → `POST /api/v1/extension/pair/poll`（用户在 Berth 原生页审批 6 位核对码）。
+- 客户端配对：`POST /api/v1/extension/pair/request` → `GET /api/v1/extension/pair/poll`（用户在 Berth 原生页审批 6 位核对码；扩展未配对时通过 `berth://plugin/mistral/workbench?source=browser_ext` 引导至 Berth）。
 - 能力探测：`POST /api/v1/capabilities`（浏览器扩展必须使用 `POST` 带 `{}`，避免 Chromium 扩展 `GET` 不带 `Origin` 被拒绝；`GET /api/v1/capabilities` 供非扩展客户端调用）。
 - 心跳与路由快照：`POST /api/v1/extension/heartbeat`。
 - 翻译与缓存：`POST /api/v1/translate/lookup`、`POST /api/v1/translate/stream`、`POST /api/v1/translate/priority`、`POST /api/v1/revisions`。
-- 管理界面统一由 Berth 原生页承载，不再提供 `POST /api/v1/manager/show` 或浏览器免登换票接口（`POST /api/v1/session/exchange`）。
+- 管理界面统一由 Berth 原生页承载，不再提供 `GET /manage`、`POST /api/v1/session` Cookie 登录壳、`POST /api/v1/manager/show` 或浏览器免登换票接口（`POST /api/v1/session/exchange`）。
 
 ## 5. 统计口径
 

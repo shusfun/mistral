@@ -136,19 +136,19 @@ test("WJ-E3: managerStatusLine covers offline / updating / paired / unpaired / c
   );
 });
 
-test("WJ-E3: pairing and rejected copy refer to mistral console instead of desktop window", () => {
+test("WJ-E3: pairing and rejected copy refer to Berth mistral plugin instead of desktop window", () => {
   const zh = pairingCopy(false);
   const en = pairingCopy(true);
 
-  assert.match(zh.title, /mistral 管理页/);
-  assert.match(zh.description, /mistral 管理页/);
-  assert.match(zh.openLabel, /mistral 管理页/);
-  assert.match(zh.rejectedDetail, /mistral 管理页/);
+  assert.match(zh.title, /Berth/);
+  assert.match(zh.description, /Berth/);
+  assert.match(zh.openLabel, /Berth/);
+  assert.match(zh.rejectedDetail, /Berth/);
   assert.doesNotMatch(zh.title + zh.description + zh.openLabel + zh.rejectedDetail, /桌面窗口|窗口/);
 
-  assert.match(en.title, /mistral console/);
-  assert.match(en.description, /mistral console/);
-  assert.match(en.openLabel, /mistral console/);
-  assert.match(en.rejectedDetail, /mistral console/);
+  assert.match(en.title, /Berth/);
+  assert.match(en.description, /Berth/);
+  assert.match(en.openLabel, /Berth/);
+  assert.match(en.rejectedDetail, /Berth/);
   assert.doesNotMatch(en.title + en.description + en.openLabel + en.rejectedDetail, /desktop window|\bwindow\b/i);
 });

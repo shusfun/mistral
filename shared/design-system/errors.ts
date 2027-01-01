@@ -985,10 +985,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     zh: "当前操作系统或处理器架构暂不在预编译运行时支持范围内（仅支持 Windows x64 与 macOS）。",
     en: "Current OS/CPU architecture is not supported by prebuilt runtimes (Windows x64 and macOS only).",
   },
-  platform_ocr_unsupported: {
-    zh: "桌面端屏幕框选截图翻译目前仅支持 Windows 平台。",
-    en: "Desktop screen-capture OCR translation is currently supported on Windows only.",
-  },
   official_digest_missing: {
     zh: "上游官方 Release 未提供 SHA-256 校验摘要，出于安全策略已拒绝下载。",
     en: "Upstream release is missing a SHA-256 digest and was refused for safety.",
@@ -1214,8 +1210,8 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
     en: "Invalid translation or altered placeholders. Please edit again.",
   },
   ocr_not_installed: {
-    zh: "尚未下载本地 OCR 识别运行时，请确认下载后再使用图片/截图翻译。",
-    en: "Local OCR runtime is not installed yet. Download it first to translate images or screenshots.",
+    zh: "尚未下载本地 OCR 识别运行时，请确认下载后再使用图片翻译。",
+    en: "Local OCR runtime is not installed yet. Download it first to translate images.",
   },
   ocr_busy: {
     zh: "OCR 运行时正在安装或启动中，请稍候。",
@@ -1228,10 +1224,6 @@ export const ERROR_DICTIONARY: Record<string, ErrorEntry> = {
   ocr_image_too_large: {
     zh: "图片超过 16 MiB 或约 3200 万像素，请缩小后重试。",
     en: "The image exceeds 16 MiB or 32 megapixels. Try a smaller image.",
-  },
-  screenshot_in_progress: {
-    zh: "正在截图，请稍候。",
-    en: "A screen capture is already in progress.",
   },
   ocr_empty_text: {
     zh: "未在所选区域或图片中识别到可翻译的文字。",

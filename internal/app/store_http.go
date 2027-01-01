@@ -282,17 +282,58 @@ func (a *App) packsImportHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "storage_unavailable")
 		return
 	}
-	sourceURL := strings.TrimSpace(r.URL.Query().Get("source"))
 	trace := traceRoot(r.Header.Get("traceparent"))
-	reader := http.MaxBytesReader(w, r.Body, 256<<20)
-	defer reader.Close()
-	m, err := st.ImportPackReader(reader, sourceURL, trace)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	var (
+		m   *store.PackManifest
+		err error
+	)
+	if strings.HasPrefix(ct, "application/json") {
+		if !a.isAdminRequest(r) {
+			fail(w, http.StatusForbidden, "insufficient_scope")
+			return
+		}
+		var body struct {
+			Path   string `json:"path"`
+			Source string `json:"source"`
+		}
+		if status, code := decodeStrict(w, r, 1<<20, &body); status != 0 {
+			fail(w, status, code)
+			return
+		}
+		filePath := strings.TrimSpace(body.Path)
+		if filePath == "" {
+			fail(w, http.StatusBadRequest, "invalid_pack_path")
+			return
+		}
+		f, _, oerr := openValidatedLocalFile(filePath, a.root().dataDir, 256<<20)
+		if oerr != nil {
+			if oerr.Error() == "path_forbidden" {
+				fail(w, http.StatusForbidden, "path_forbidden")
+				return
+			}
+			fail(w, http.StatusBadRequest, "invalid_pack_path")
+			return
+		}
+		defer f.Close()
+		source := strings.TrimSpace(body.Source)
+		if source == "" {
+			source = filepath.Base(filePath)
+		}
+		m, err = st.ImportPackReader(newStrictLimitReader(f, 256<<20), source, trace)
+	} else {
+		sourceURL := strings.TrimSpace(r.URL.Query().Get("source"))
+		reader := http.MaxBytesReader(w, r.Body, 256<<20)
+		defer reader.Close()
+		m, err = st.ImportPackReader(reader, sourceURL, trace)
+	}
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
 	ss := st.Status()
 	a.root().setStoreStatusCache(ss)
+	a.root().notifyEventSubscribers()
 	writeJSON(w, 200, map[string]any{"manifest": m, "status": ss})
 }
 

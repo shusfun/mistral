@@ -48,16 +48,18 @@ type TranslateSegmentResult struct {
 }
 
 type TranslateRequest struct {
-	Text              string `json:"text"`
-	ImageBase64       string `json:"image_base64"`
-	SourceLang        string `json:"source_lang"`
-	TargetLang        string `json:"target_lang"`
-	Routing           string `json:"routing"`
-	Model             string `json:"model"`
-	PreserveLines     bool   `json:"preserve_lines"`
-	ConfirmCloudImage bool   `json:"confirm_cloud_image"`
-	ReadyOnly         bool   `json:"ready_only"`
-	OCRDerived        bool   `json:"ocr_derived"`
+	Text                string `json:"text"`
+	ImageBase64         string `json:"image_base64"`
+	ImagePath           string `json:"image_path,omitempty"`
+	IncludeImagePreview bool   `json:"include_image_preview,omitempty"`
+	SourceLang          string `json:"source_lang"`
+	TargetLang          string `json:"target_lang"`
+	Routing             string `json:"routing"`
+	Model               string `json:"model"`
+	PreserveLines       bool   `json:"preserve_lines"`
+	ConfirmCloudImage   bool   `json:"confirm_cloud_image"`
+	ReadyOnly           bool   `json:"ready_only"`
+	OCRDerived          bool   `json:"ocr_derived"`
 }
 
 type TranslateResponse struct {
@@ -65,6 +67,7 @@ type TranslateResponse struct {
 	OCRText                   string                   `json:"ocr_text,omitempty"`
 	OCRRawText                string                   `json:"ocr_raw_text,omitempty"`
 	OCRMs                     int64                    `json:"ocr_ms,omitempty"`
+	ImageDataURL              string                   `json:"image_data_url,omitempty"`
 	FallbackReason            string                   `json:"fallback_reason,omitempty"`
 	ModelUsed                 string                   `json:"model_used,omitempty"`
 	DetectedSourceLang        string                   `json:"detected_source_lang,omitempty"`

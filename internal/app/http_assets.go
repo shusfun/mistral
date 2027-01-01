@@ -88,7 +88,6 @@ func (a *App) tokenRotate(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	a.root().closeHTTPSSE()
-	a.setCookie(w)
 	writeJSON(w, 200, map[string]string{"token": a.token()})
 }
 

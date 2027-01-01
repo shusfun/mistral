@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -271,7 +270,6 @@ func (o *OCRSupervisor) Status() map[string]any {
 		"disk_bytes":               diskBytes,
 		"engine":                   "RapidOCR v1.4.4 + PP-OCRv4 ONNX (CPU)",
 		"license":                  "Apache-2.0 (RapidOCR & PP-OCRv4) / MIT (ONNX Runtime) / PSF (Python)",
-		"platform_capture":         runtime.GOOS == "windows",
 	}
 }
 

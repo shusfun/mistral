@@ -151,7 +151,7 @@ func TestAuthenticationPersistenceAndSettings(t *testing.T) {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/manage", "/api/v1/status", "/api/v1/diagnostics", "/healthz"} {
+	for _, path := range []string{"/api/v1/status", "/api/v1/diagnostics", "/healthz"} {
 		w := request(t, a, "GET", path, "", true)
 		if w.Code != 200 || strings.Contains(w.Body.String(), a.token()) {
 			t.Fatalf("secret leak or bad response %s: %d", path, w.Code)
@@ -188,9 +188,10 @@ func TestAuthenticationPersistenceAndSettings(t *testing.T) {
 	if b.config.Language != "en-US" || b.config.IdleMinutes != 12 || b.token() != a.token() {
 		t.Fatal("settings not persisted")
 	}
+	prevToken := a.token()
 	w = request(t, a, "POST", "/api/v1/token/rotate", `{}`, true)
-	if w.Code != 200 || !strings.Contains(w.Header().Get("Set-Cookie"), "HttpOnly") {
-		t.Fatal("session rotation")
+	if w.Code != 200 || w.Header().Get("Set-Cookie") != "" || a.token() == prevToken {
+		t.Fatalf("token rotation: code=%d cookie=%q rotated=%v", w.Code, w.Header().Get("Set-Cookie"), a.token() != prevToken)
 	}
 }
 func TestConcurrentOnDemandStreamingAndIdle(t *testing.T) {

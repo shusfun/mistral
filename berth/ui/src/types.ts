@@ -92,12 +92,14 @@ export interface ManagerSettings {
   protected_terms?: string[];
   cache_budget_bytes?: number;
   cache_fallback_any?: boolean;
+  cloud_image_confirmed?: boolean;
 }
 
 export interface DeploymentView {
   id: string;
   default?: boolean;
   model: string;
+  model_name?: string;
   model_version?: string;
   previous_model?: string;
   backend: string;
@@ -118,6 +120,7 @@ export interface OperationItem {
   step: string;
   error?: string;
   detail?: string;
+  asset_kind?: string;
   deployment_id?: string;
   trace_id: string;
   started_at?: string;
@@ -207,10 +210,10 @@ export interface OCRStatus {
   running: boolean;
   state: string;
   download_bytes: number;
+  download_bytes_estimated?: boolean;
   disk_bytes: number;
   engine: string;
   license: string;
-  platform_capture: boolean;
 }
 
 export interface PrimaryRoute {
@@ -340,11 +343,46 @@ export interface RecommendationResponse {
   warnings: string[];
 }
 
+export interface OCRLineGeometry {
+  box: [number, number, number, number];
+  quad?: [
+    [number, number],
+    [number, number],
+    [number, number],
+    [number, number],
+  ];
+  angle?: number;
+}
+
+export interface TranslateSegmentResult {
+  source: string;
+  raw_source?: string;
+  box?: [number, number, number, number];
+  lines?: OCRLineGeometry[];
+  translation?: string;
+  channel?: string;
+  source_kind?: string;
+  error?: string;
+}
+
 export interface TranslateResponse {
-  segments: Array<{ source: string; translation?: string; channel?: string; source_kind?: string; error?: string }>;
+  segments: TranslateSegmentResult[];
+  ocr_text?: string;
+  ocr_raw_text?: string;
+  ocr_ms?: number;
+  image_data_url?: string;
   model_used?: string;
   detected_source_lang?: string;
   fallback_reason?: string;
+  cloud_confirmation_required?: boolean;
+}
+
+export interface CapabilitiesResponse {
+  limits?: {
+    max_segments?: number;
+    max_segment_chars?: number;
+    max_total_chars?: number;
+  };
 }
 
 export type StatsWindow = "1h" | "24h" | "today" | "48h";

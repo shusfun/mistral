@@ -410,19 +410,19 @@ func TestExtensionClientContract(t *testing.T) {
 		}
 	}
 
-	// 5. Stream contract with admin cookie (C5)
-	cookieReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/stream",
+	// 5. Stream contract with admin Bearer token (C5)
+	adminReq := httptest.NewRequest("POST", "http://127.0.0.1:19820/api/v1/translate/stream",
 		strings.NewReader(`{"source_lang":"en","target_lang":"zh-CN","domain":"*","routing":"local-only","segments":[{"index":0,"source":"Hello world","priority":0}]}`))
-	cookieReq.Host = "127.0.0.1:19820"
-	cookieReq.AddCookie(&http.Cookie{Name: "mistral_session", Value: a.token()})
-	cookieReq.Header.Set("X-Mistral-UI", "1")
-	cookieReq.Header.Set("Content-Type", "application/json")
-	cookieW := httptest.NewRecorder()
-	h.ServeHTTP(cookieW, cookieReq)
-	if cookieW.Code != 200 {
-		t.Fatalf("admin cookie stream failed: %d %s", cookieW.Code, cookieW.Body.String())
+	adminReq.Host = "127.0.0.1:19820"
+	adminReq.Header.Set("Authorization", "Bearer "+a.token())
+	adminReq.Header.Set("X-Mistral-UI", "1")
+	adminReq.Header.Set("Content-Type", "application/json")
+	adminW := httptest.NewRecorder()
+	h.ServeHTTP(adminW, adminReq)
+	if adminW.Code != 200 {
+		t.Fatalf("admin bearer stream failed: %d %s", adminW.Code, adminW.Body.String())
 	}
-	evs := readNDJSON(t, cookieW.Body.Bytes())
+	evs := readNDJSON(t, adminW.Body.Bytes())
 	var sawSeg, sawDone bool
 	for _, ev := range evs {
 		if ev["type"] == "segment" {

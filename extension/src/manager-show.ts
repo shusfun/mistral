@@ -1,7 +1,7 @@
 import { DEFAULT_TRANSLATION_LIMITS, normalizeLimits } from "./segments";
 import { mapManagerErrorCode } from "./manager-errors";
 import {
-  sanitizeManagerRoute,
+  BERTH_PLUGIN_DEEPLINK,
   type ManagerCapabilities,
   type ManagerHealth,
   type ShowManagerResult,
@@ -94,10 +94,9 @@ export async function fetchManagerCapabilities(
 export async function showManagerDesktopOrWeb(
   localUrl: string,
   token: string,
-  hashRoute = "",
+  _hashRoute = "",
   fetchImpl: typeof fetch = fetch,
 ): Promise<ShowManagerResult> {
-  const cleanRoute = sanitizeManagerRoute(hashRoute);
   const health = await probeManagerHealth(localUrl, fetchImpl);
   if (!health.reachable) {
     return {
@@ -116,11 +115,10 @@ export async function showManagerDesktopOrWeb(
       errorCode: "plugin_managed_ui",
     };
   }
-  // Unpaired fallback: open /manage directly when reachable.
-  const target = `${localUrl}/manage${cleanRoute ? `#${cleanRoute}` : ""}`;
+  // Unpaired fallback: guide user to Berth's native mistral plugin page for pairing approval.
   if (typeof chrome !== "undefined" && chrome.tabs?.create) {
     try {
-      await chrome.tabs.create({ url: target, active: true });
+      await chrome.tabs.create({ url: BERTH_PLUGIN_DEEPLINK, active: true });
       return { ok: true, opened: "browser", reachable: true };
     } catch {
       return {

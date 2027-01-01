@@ -143,12 +143,14 @@ export function ExtSelect<T extends string>({
 export function ExtTextArea({
   value,
   onChange,
+  onKeyDown,
   placeholder,
   readOnly,
   "aria-label": ariaLabel,
 }: {
   value?: string;
   onChange?: (event: { target: { value: string }; currentTarget: { value: string } }) => void;
+  onKeyDown?: (event: unknown) => void;
   placeholder?: string;
   readOnly?: boolean;
   "aria-label"?: string;
@@ -159,8 +161,70 @@ export function ExtTextArea({
       placeholder={placeholder}
       readOnly={readOnly}
       value={value ?? ""}
+      onKeyDown={onKeyDown}
       onChange={(e) => onChange?.({ target: { value: e.target.value }, currentTarget: { value: e.target.value } })}
     />
+  );
+}
+
+export function ExtSwitch({
+  checked,
+  onChange,
+  label,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}): ReactNode {
+  return (
+    <label>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      {label}
+    </label>
+  );
+}
+
+export function ExtTagPill({ label, tone }: { label: string; tone?: string }): ReactNode {
+  return <span data-tag-tone={tone ?? "neutral"}>{label}</span>;
+}
+
+export function ExtCopyPill({ value, label }: { value: string; label?: string }): ReactNode {
+  return <button type="button" data-copy-value={value}>{label ?? value}</button>;
+}
+
+export function ExtCallout({
+  title,
+  children,
+  actions,
+}: {
+  title?: string;
+  children: ReactNode;
+  actions?: ReactNode;
+}): ReactNode {
+  return (
+    <div data-testid="ext-callout">
+      {title ? <strong>{title}</strong> : null}
+      <div>{children}</div>
+      {actions}
+    </div>
+  );
+}
+
+export function ExtStageProgressBar({
+  total,
+  done,
+  label,
+}: {
+  total: number;
+  done: number;
+  label?: string;
+}): ReactNode {
+  return (
+    <div data-testid="ext-stage-progress" data-done={done} data-total={total}>
+      {label}
+    </div>
   );
 }
 

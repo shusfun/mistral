@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -18,6 +17,7 @@ const (
 	maxTranslationSegments     = 256
 	maxTranslationSegmentChars = 8000
 	maxTranslationTotalChars   = 64000
+	maxImageFileBytes          = 16 << 20
 )
 
 func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,17 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	imageInput := strings.TrimSpace(req.ImageBase64) != ""
+	hasImageBase64 := strings.TrimSpace(req.ImageBase64) != ""
+	hasImagePath := strings.TrimSpace(req.ImagePath) != ""
+	if hasImageBase64 && hasImagePath {
+		fail(w, 400, "invalid_json")
+		return
+	}
+	if hasImagePath && !a.isAdminRequest(r) {
+		fail(w, 403, "insufficient_scope")
+		return
+	}
+	imageInput := hasImageBase64 || hasImagePath
 	imageDerived := imageInput || req.OCRDerived
 	canSendCloud := func() bool {
 		root.mu.Lock()
@@ -215,19 +225,17 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	var ocrText string
 	var ocrRawText string
 	var ocrMs int64
+	var imageDataURL string
 	var builtParagraphs []OCRParagraph
 	rawLineCount := 0
 
 	if imageInput {
-		rawB64 := strings.TrimSpace(req.ImageBase64)
-		if idx := strings.Index(rawB64, ","); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
-			rawB64 = rawB64[idx+1:]
-		}
-		imgBytes, err := base64.StdEncoding.DecodeString(rawB64)
-		if err != nil || len(imgBytes) == 0 {
-			fail(w, 400, "invalid_json")
+		imgBytes, previewURL, status, code := decodeTranslateImageInput(strings.TrimSpace(req.ImageBase64), strings.TrimSpace(req.ImagePath), root.dataDir, req.IncludeImagePreview)
+		if status != 0 {
+			fail(w, status, code)
 			return
 		}
+		imageDataURL = previewURL
 		imgW, imgH := decodeImageDimensions(imgBytes)
 		if !req.ReadyOnly && root.shouldWarmLocal(routing, planTarget) && imgW > 0 && imgH > 0 {
 			prepareLocal()
@@ -297,10 +305,11 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 
 	if len(builtParagraphs) == 0 {
 		writeJSON(w, 200, TranslateResponse{
-			Segments:   []TranslateSegmentResult{},
-			OCRText:    ocrText,
-			OCRRawText: ocrRawText,
-			OCRMs:      ocrMs,
+			Segments:     []TranslateSegmentResult{},
+			OCRText:      ocrText,
+			OCRRawText:   ocrRawText,
+			OCRMs:        ocrMs,
+			ImageDataURL: imageDataURL,
 		})
 		return
 	}
@@ -517,6 +526,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 		OCRText:                   ocrText,
 		OCRRawText:                ocrRawText,
 		OCRMs:                     ocrMs,
+		ImageDataURL:              imageDataURL,
 		FallbackReason:            fallbackReason,
 		ModelUsed:                 modelUsed,
 		DetectedSourceLang:        detectedSourceLang,

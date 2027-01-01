@@ -106,11 +106,6 @@ func (a *App) statsClientFromRequest(r *http.Request) statsClient {
 			return statsClient{Key: "api", Type: "api", ID: "api"}
 		}
 	}
-	if expected != "" {
-		if c, err := r.Cookie("mistral_session"); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(expected)) == 1 {
-			return statsClient{Key: "manager", Type: "manager", ID: "manager"}
-		}
-	}
 	return statsClient{Key: "unknown", Type: "unknown", ID: "unknown"}
 }
 

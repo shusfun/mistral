@@ -25,6 +25,7 @@ type routeSpec struct {
 	pathIDKey    string
 	runtimeRoute bool
 	sendBody     bool
+	stream       bool
 	timeout      time.Duration
 }
 
@@ -32,6 +33,7 @@ type resolvedRequest struct {
 	httpMethod string
 	relURL     string
 	body       []byte
+	stream     bool
 	timeout    time.Duration
 }
 
@@ -135,6 +137,7 @@ func resolveRoute(method string, rawParams json.RawMessage) (resolvedRequest, bo
 		httpMethod: spec.httpMethod,
 		relURL:     relPath,
 		body:       bodyBytes,
+		stream:     spec.stream,
 		timeout:    timeout,
 	}, true, nil
 }

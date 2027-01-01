@@ -2,11 +2,14 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
+	"net/http"
 	"sort"
 	"strings"
 )
@@ -37,6 +40,37 @@ type ocrLineGeom struct {
 	members []ocrLineGeom
 }
 
+func decodeTranslateImageInput(imageBase64, imagePath, dataDir string, includePreview bool) ([]byte, string, int, string) {
+	if imagePath != "" {
+		f, _, oerr := openValidatedLocalFile(imagePath, dataDir, maxImageFileBytes)
+		if oerr != nil {
+			if oerr.Error() == "path_forbidden" {
+				return nil, "", 403, "path_forbidden"
+			}
+			return nil, "", 400, "invalid_image_path"
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(f, maxImageFileBytes+1))
+		_ = f.Close()
+		if rerr != nil || len(raw) == 0 || len(raw) > maxImageFileBytes {
+			return nil, "", 400, "invalid_image_path"
+		}
+		preview := ""
+		if includePreview {
+			preview = encodeImagePreviewDataURL(raw)
+		}
+		return raw, preview, 0, ""
+	}
+	rawB64 := strings.TrimSpace(imageBase64)
+	if idx := strings.Index(rawB64, ","); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
+		rawB64 = rawB64[idx+1:]
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil || len(decoded) == 0 {
+		return nil, "", 400, "invalid_json"
+	}
+	return decoded, "", 0, ""
+}
+
 func decodeImageDimensions(imgBytes []byte) (int, int) {
 	if len(imgBytes) == 0 {
 		return 0, 0
@@ -46,6 +80,29 @@ func decodeImageDimensions(imgBytes []byte) (int, int) {
 		return 0, 0
 	}
 	return cfg.Width, cfg.Height
+}
+
+const maxPreviewRawBytes = 1500 * 1024 // ~2.0 MiB base64, safely below sidecar 3.5 MiB cap
+
+func encodeImagePreviewDataURL(imgBytes []byte) string {
+	if len(imgBytes) == 0 {
+		return ""
+	}
+	mime := http.DetectContentType(imgBytes)
+	if len(imgBytes) <= maxPreviewRawBytes && (mime == "image/png" || mime == "image/jpeg" || mime == "image/webp" || mime == "image/gif") {
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(imgBytes)
+	}
+	img, _, err := image.Decode(bytes.NewReader(imgBytes))
+	if err != nil {
+		return ""
+	}
+	for _, quality := range []int{85, 70, 55} {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err == nil && buf.Len() <= maxPreviewRawBytes {
+			return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+		}
+	}
+	return ""
 }
 
 func isFinitePoint(pt [2]float64) bool {

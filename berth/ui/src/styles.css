@@ -150,3 +150,82 @@
   font-size: 13px;
   color: var(--color-text-muted);
 }
+
+[data-ext="mistral"] .ms-dropzone {
+  background: var(--mat-canvas);
+  border: 1px dashed var(--mat-border-hairline);
+  border-radius: var(--radius-md);
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+[data-ext="mistral"] .ms-dropzone-active {
+  border-color: var(--color-accent);
+  background: var(--mat-surface);
+}
+
+[data-ext="mistral"] .ms-image-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--mat-border-hairline);
+  user-select: none;
+  touch-action: none;
+}
+
+[data-ext="mistral"] .ms-image-preview,
+[data-ext="mistral"] .ms-image-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 481px;
+  height: auto;
+}
+
+[data-ext="mistral"] .ms-image-hidden {
+  display: none;
+}
+
+[data-ext="mistral"] .ms-crop-box {
+  position: absolute;
+  left: var(--crop-left, 0%);
+  top: var(--crop-top, 0%);
+  width: var(--crop-width, 0%);
+  height: var(--crop-height, 0%);
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent-soft, transparent);
+  pointer-events: none;
+}
+
+[data-ext="mistral"] .ms-segment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 361px;
+  overflow-y: auto;
+}
+
+[data-ext="mistral"] .ms-segment-card {
+  background: var(--mat-canvas);
+  border: 1px solid var(--mat-border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+[data-ext="mistral"] .ms-segment-translation {
+  color: var(--color-text);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+[data-ext="mistral"] .ms-error-text {
+  color: var(--color-danger);
+  font-size: 13px;
+}

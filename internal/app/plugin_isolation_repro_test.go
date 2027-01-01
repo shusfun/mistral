@@ -42,8 +42,12 @@ func TestReproPluginModeSingleAdminCredentialAndRemovedEndpoints(t *testing.T) {
 		t.Fatalf("status with plugin admin token = %d, want 200", statusResp.StatusCode)
 	}
 
-	// Removed standalone/browser-jump/legacy endpoints must not exist (401 unauth, 404 auth).
+	// Removed standalone/browser-jump/legacy/web-shell endpoints must not exist (401 unauth, 404 auth).
 	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/manage"},
+		{http.MethodGet, "/manage/"},
+		{http.MethodPost, "/api/v1/session"},
 		{http.MethodPost, "/api/v1/session/code"},
 		{http.MethodPost, "/api/v1/session/exchange"},
 		{http.MethodPost, "/api/v1/manager/show"},

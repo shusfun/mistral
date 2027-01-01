@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 export const FRONTEND_HARD_LIMIT = 600;
 export const FRONTEND_RATCHET_THRESHOLD = 550;
-export const DEFAULT_ROOTS = ["web/src", "extension/src"];
+export const DEFAULT_ROOTS = ["berth/ui/src", "extension/src"];
 export const DEFAULT_BASELINE_REL = "scripts/line-growth-baseline.txt";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "bin", "extdist"]);
