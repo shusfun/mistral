@@ -20,6 +20,7 @@ import {
   splitNonEmptyLines,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { ManagerSettings, StatusResponse } from "../types";
@@ -29,6 +30,7 @@ export interface SettingsViewProps {
   readonly t: TranslateFn;
   readonly status: StatusResponse | null;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): ReactNode {

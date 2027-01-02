@@ -12,7 +12,7 @@ import {
   type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { copyToClipboard, getTargetLanguageOptions, isServiceOfflineError, toBannerError, toSuccessBanner } from "../helpers";
+import { copyToClipboard, getTargetLanguageOptions, isServiceOfflineError, toBannerError, toSuccessBanner, type NotifyToast } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import {
   DEFAULT_TRANSLATE_LIMITS,
@@ -35,6 +35,7 @@ export interface TranslateViewProps {
   readonly files?: ExtensionFilesApi;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 type TranslateTabMode = "text" | "image";

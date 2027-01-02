@@ -17,12 +17,12 @@
     "check": "npm run typecheck && npm run check:ui-sdk"
   },
   "peerDependencies": {
-    "@berth/ui-sdk": "^1.0.0",
+    "@berth/ui-sdk": "^1.1.0",
     "react": ">=19.0.0",
     "react-dom": ">=19.0.0"
   },
   "devDependencies": {
-    "@berth/ui-sdk": "file:../vendor/berth-ui-sdk-1.0.0.tgz",
+    "@berth/ui-sdk": "file:../vendor/berth-ui-sdk-1.1.0.tgz",
     "@testing-library/react": "^16.2.0",
     "@types/node": "^22.13.4",
     "@types/react": "^19.0.10",

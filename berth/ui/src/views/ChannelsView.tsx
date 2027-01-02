@@ -22,6 +22,7 @@ import {
   routeTone,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { ChannelKind, ChannelProtocol, ChannelView, ChannelsResponse } from "../types";
@@ -31,6 +32,7 @@ export interface ChannelsViewProps {
   readonly t: TranslateFn;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 interface ChannelFormState {

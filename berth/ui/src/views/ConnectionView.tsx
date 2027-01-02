@@ -23,6 +23,7 @@ import {
   routeTone,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { ClientEventView, ClientView, SidecarStatusResult } from "../types";
@@ -33,6 +34,7 @@ export interface ConnectionViewProps {
   readonly sidecarStatus: SidecarStatusResult | null;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 type ConnSubTab = "clients" | "api";

@@ -19,6 +19,7 @@ import {
   parsePositiveInt,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { CacheStatsResponse, StatusResponse } from "../types";
@@ -29,6 +30,7 @@ export interface CacheViewProps {
   readonly status: StatusResponse | null;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 export function CacheView({ api, t, status, serviceOffline = false, onRefresh }: CacheViewProps): ReactNode {

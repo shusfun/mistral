@@ -23,6 +23,7 @@ import {
   routeTone,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type {
@@ -43,6 +44,7 @@ export interface LocalModelsViewProps {
   readonly services?: ExtensionServicesApi;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 type LocalSubTab = "instances" | "models" | "runtime";

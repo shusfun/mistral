@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ExtBanner,
+  ExtBannerStack,
   ExtButton,
-  ExtDecisionCard,
   type CapabilityClient,
   type ExtBannerError,
+  type ExtBannerKind,
+  type ExtBannerStackItem,
+  type ExtBannerTone,
+  type ExtToastTone,
   type ExtensionFilesApi,
   type ExtensionServicesApi,
   type WorkspaceViewProps,
   type WorkspaceViewTabSpec,
 } from "@berth/ui-sdk";
 import { MistralApiClient } from "../api";
-import { toBannerError, toSuccessBanner } from "../helpers";
+import { toBannerError, type NotifyToast } from "../helpers";
 import { createTranslator } from "../i18n";
 import type { LiveSnapshot, SidecarStatusResult, StatusResponse, TabId } from "../types";
 import { CacheView } from "./CacheView";
@@ -29,6 +32,20 @@ export interface MistralWorkbenchProps {
   readonly client: CapabilityClient;
   readonly files?: ExtensionFilesApi;
   readonly services?: ExtensionServicesApi;
+  readonly onToast?: NotifyToast;
+}
+
+function bannerKindToTone(kind: ExtBannerKind): ExtBannerTone {
+  switch (kind) {
+    case "success":
+      return "ok";
+    case "info":
+      return "info";
+    case "blocked":
+      return "warn";
+    default:
+      return "danger";
+  }
 }
 
 function isStatusResponsePayload(value: unknown): value is StatusResponse {
@@ -94,10 +111,23 @@ function isTabId(val: string | undefined): val is TabId {
   );
 }
 
-export function MistralWorkbench({ viewProps, client, files, services }: MistralWorkbenchProps): ReactNode {
+export function MistralWorkbench({
+  viewProps,
+  client,
+  files,
+  services,
+  onToast,
+}: MistralWorkbenchProps): ReactNode {
   const api = useMemo(() => new MistralApiClient(client), [client]);
   const t = useMemo(() => createTranslator(viewProps.locale), [viewProps.locale]);
   const activeTab: TabId = isTabId(viewProps.activeSubTab) ? viewProps.activeSubTab : "overview";
+
+  const notify = useCallback(
+    (message: string, tone: ExtToastTone = "ok") => {
+      onToast?.(message, tone);
+    },
+    [onToast],
+  );
 
   const [sidecarStatus, setSidecarStatus] = useState<SidecarStatusResult | null>(null);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
@@ -115,7 +145,7 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
         nextRunning.set(op.id, op.kind);
       } else if (prevRunning.has(op.id)) {
         if (op.state === "success") {
-          setGlobalBanner(toSuccessBanner(t("banner.taskCompleted", { kind: op.kind })));
+          notify(t("banner.taskCompleted", { kind: op.kind }), "ok");
         } else if (op.state === "failed") {
           setGlobalBanner({
             kind: "business",
@@ -132,7 +162,7 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
       extension_dir: prev?.extension_dir || nextStatus.extension?.directory,
       status: nextStatus,
     }));
-  }, [t]);
+  }, [notify, t]);
 
   const refresh = useCallback(async () => {
     try {
@@ -215,10 +245,10 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
     try {
       if (approve) {
         await api.pairApprove(requestId);
-        setGlobalBanner(toSuccessBanner(t("banner.pairingApproved")));
+        notify(t("banner.pairingApproved"), "ok");
       } else {
         await api.pairReject(requestId);
-        setGlobalBanner(toSuccessBanner(t("banner.pairingRejected")));
+        notify(t("banner.pairingRejected"), "info");
       }
       await refresh();
     } catch (err) {
@@ -232,64 +262,81 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
     setGlobalBanner(null);
     try {
       await api.cancelTask(id);
-      setGlobalBanner(toSuccessBanner(t("banner.taskCancelled")));
+      notify(t("banner.taskCancelled"), "info");
       await refresh();
     } catch (err) {
       setGlobalBanner(toBannerError(err, t));
     }
   };
 
+  const topBanners = useMemo<ExtBannerStackItem[]>(() => {
+    const items: ExtBannerStackItem[] = [];
+    if (sidecarStatus && !sidecarStatus.running) {
+      items.push({
+        id: "service-down",
+        tone: "warn",
+        message: t("banner.serviceDown"),
+        priority: 100,
+      });
+    }
+    if (sidecarStatus?.reauth_required) {
+      items.push({
+        id: "reauth-required",
+        tone: "warn",
+        message: t("banner.reauthRequired", { reason: sidecarStatus.reauth_reason || "reauth_required" }),
+        priority: 80,
+      });
+    }
+    if (globalBanner) {
+      items.push({
+        id: "global-banner",
+        tone: bannerKindToTone(globalBanner.kind),
+        message: globalBanner.message,
+        detail: globalBanner.detail,
+        onDismiss: () => setGlobalBanner(null),
+        priority: 60,
+      });
+    }
+    return items;
+  }, [globalBanner, sidecarStatus, t]);
+
   return (
     <div data-ext="mistral" className="ms-stack">
-      <ExtBanner error={globalBanner} onDismiss={() => setGlobalBanner(null)} dismissLabel={t("common.dismiss")} />
+      <ExtBannerStack items={topBanners} maxVisible={1} />
 
-      {sidecarStatus && !sidecarStatus.running ? (
-        <div className="ms-notice-warn" role="alert">
-          <span>{t("banner.serviceDown")}</span>
-        </div>
-      ) : null}
-
-      {sidecarStatus?.reauth_required ? (
-        <div className="ms-notice-warn" role="alert">
-          <span>{t("banner.reauthRequired", { reason: sidecarStatus.reauth_reason || "reauth_required" })}</span>
-        </div>
-      ) : null}
-
-      {pendingPairings.length > 0 ? (
-        <div className="ms-notice-warn" role="alert">
-          <strong>{t("banner.pendingPairingTitle", { count: pendingPairings.length })}</strong>
-          <span className="ms-muted">{t("banner.pendingPairingHint")}</span>
+      {!serviceOffline && pendingPairings.length > 0 ? (
+        <section className="ms-card" aria-label={t("banner.pendingPairingTitle", { count: pendingPairings.length })}>
           <div className="ms-stack-sm">
+            <strong>{t("banner.pendingPairingTitle", { count: pendingPairings.length })}</strong>
+            <span className="ms-muted">{t("banner.pendingPairingHint")}</span>
             {pendingPairings.map((ticket) => (
-              <ExtDecisionCard
-                key={ticket.request_id}
-                density="row"
-                title={ticket.client_label || ticket.client_type || ticket.request_id}
-                summary={<span className="ms-pairing-code">{ticket.code}</span>}
-                actions={
-                  <div className="ms-row">
-                    <ExtButton
-                      icon="check"
-                      variant="primary"
-                      busy={pairBusy === ticket.request_id}
-                      onClick={() => void handlePair(ticket.request_id, true)}
-                    >
-                      {t("banner.pairingApprove")}
-                    </ExtButton>
-                    <ExtButton
-                      icon="close"
-                      variant="danger"
-                      busy={pairBusy === ticket.request_id}
-                      onClick={() => void handlePair(ticket.request_id, false)}
-                    >
-                      {t("banner.pairingReject")}
-                    </ExtButton>
-                  </div>
-                }
-              />
+              <div key={ticket.request_id} className="ms-row-between">
+                <div className="ms-row">
+                  <span>{ticket.client_label || ticket.client_type || ticket.request_id}</span>
+                  <span className="ms-pairing-code">{ticket.code}</span>
+                </div>
+                <div className="ms-row">
+                  <ExtButton
+                    icon="check"
+                    variant="primary"
+                    busy={pairBusy === ticket.request_id}
+                    onClick={() => void handlePair(ticket.request_id, true)}
+                  >
+                    {t("banner.pairingApprove")}
+                  </ExtButton>
+                  <ExtButton
+                    icon="close"
+                    variant="danger"
+                    busy={pairBusy === ticket.request_id}
+                    onClick={() => void handlePair(ticket.request_id, false)}
+                  >
+                    {t("banner.pairingReject")}
+                  </ExtButton>
+                </div>
+              </div>
             ))}
           </div>
-        </div>
+        </section>
       ) : null}
 
       {runningTasks[0] ? (() => {
@@ -312,16 +359,48 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
       })() : null}
 
       {activeTab === "overview" ? (
-        <OverviewView api={api} t={t} sidecarStatus={sidecarStatus} live={live} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <OverviewView
+          api={api}
+          t={t}
+          sidecarStatus={sidecarStatus}
+          live={live}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "translate" ? (
-        <TranslateView api={api} t={t} status={status} locale={viewProps.locale} files={files} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <TranslateView
+          api={api}
+          t={t}
+          status={status}
+          locale={viewProps.locale}
+          files={files}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "channels" ? (
-        <ChannelsView api={api} t={t} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <ChannelsView
+          api={api}
+          t={t}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "local-models" ? (
-        <LocalModelsView api={api} t={t} status={status} files={files} services={services} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <LocalModelsView
+          api={api}
+          t={t}
+          status={status}
+          files={files}
+          services={services}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "glossary" ? (
         <GlossaryView
@@ -331,19 +410,41 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
           defaultTargetLang={status?.settings?.default_target_lang || "zh-CN"}
           serviceOffline={serviceOffline}
           onRefresh={refresh}
+          onToast={onToast}
         />
       ) : null}
       {activeTab === "connection" ? (
-        <ConnectionView api={api} t={t} sidecarStatus={sidecarStatus} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <ConnectionView
+          api={api}
+          t={t}
+          sidecarStatus={sidecarStatus}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "cache" ? (
-        <CacheView api={api} t={t} status={status} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <CacheView
+          api={api}
+          t={t}
+          status={status}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "tasks" ? (
-        <TasksLogsView api={api} t={t} operations={status?.operations ?? []} serviceOffline={serviceOffline} onRefresh={refresh} />
+        <TasksLogsView
+          api={api}
+          t={t}
+          operations={status?.operations ?? []}
+          serviceOffline={serviceOffline}
+          onRefresh={refresh}
+          onToast={onToast}
+        />
       ) : null}
       {activeTab === "settings" ? (
-        <SettingsView api={api} t={t} status={status} onRefresh={refresh} />
+        <SettingsView api={api} t={t} status={status} onRefresh={refresh} onToast={onToast} />
       ) : null}
     </div>
   );

@@ -19,6 +19,7 @@ import {
   routeTone,
   toBannerError,
   toSuccessBanner,
+  type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { OperationItem } from "../types";
@@ -29,6 +30,7 @@ export interface TasksLogsViewProps {
   readonly operations: OperationItem[];
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 type TasksSubTab = "tasks" | "logs";

@@ -112,6 +112,7 @@ describe("Mistral Berth native plugin", () => {
 
     const mount = vi.fn((_c: SlotContribution) => vi.fn());
     const client = createMockClient({});
+    const toast = vi.fn();
     activate({
       instanceId: "inst-1",
       nodeId: "local",
@@ -124,6 +125,7 @@ describe("Mistral Berth native plugin", () => {
       signal: new AbortController().signal,
       client,
       slots: { mount },
+      ui: { toast },
     });
     expect(mount).toHaveBeenCalledTimes(1);
     const mounted = mount.mock.calls[0]?.[0] as WorkspaceViewSpec | undefined;

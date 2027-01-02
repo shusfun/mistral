@@ -6,6 +6,7 @@ import type {
   WorkspaceViewProps,
   WorkspaceViewTabSpec,
 } from "@berth/ui-sdk";
+import type { NotifyToast } from "./helpers";
 import { createTranslator } from "./i18n";
 import { MistralWorkbench, buildSubTabs } from "./views/MistralWorkbench";
 
@@ -18,9 +19,18 @@ export function buildDefaultSubTabs(locale: string | undefined): WorkspaceViewTa
 export function activate(ctx: ExtensionContext<ReactNode>): () => void {
   const t = createTranslator(ctx.locale);
   const defaultTabs = buildDefaultSubTabs(ctx.locale);
+  const onToast: NotifyToast = (message, tone = "ok") => {
+    ctx.ui?.toast(message, tone);
+  };
 
   const WorkbenchEntry = (props: WorkspaceViewProps): ReactNode => (
-    <MistralWorkbench viewProps={props} client={ctx.client} files={ctx.files} services={ctx.services} />
+    <MistralWorkbench
+      viewProps={props}
+      client={ctx.client}
+      files={ctx.files}
+      services={ctx.services}
+      onToast={onToast}
+    />
   );
 
   return ctx.slots.mount({

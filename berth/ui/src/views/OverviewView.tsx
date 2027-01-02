@@ -14,7 +14,7 @@ import {
   type ExtMetricStripItem,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { formatPercent, isServiceOfflineError, routeTone, toBannerError, toSuccessBanner } from "../helpers";
+import { formatPercent, isServiceOfflineError, routeTone, toBannerError, toSuccessBanner, type NotifyToast } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { LiveRecentSegment, LiveSnapshot, SidecarStatusResult, StatsResponse, StatsWindow } from "../types";
 
@@ -25,6 +25,7 @@ export interface OverviewViewProps {
   readonly live: LiveSnapshot | null;
   readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 interface ChannelHealthRow {

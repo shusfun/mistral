@@ -1,4 +1,22 @@
-import type { ExtBadgeTone, ExtBannerError } from "@berth/ui-sdk";
+import type { ExtBadgeTone, ExtBannerError, ExtLogEntryInput, ExtToastTone } from "@berth/ui-sdk";
+
+export type NotifyToast = (message: string, tone?: ExtToastTone) => void;
+
+const LOG_TS_PREFIX_RE =
+  /^(?:\[)?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\])?\s+/;
+const LOG_STDERR_RE = /\b(?:error|err|fail(?:ed|ure)?|fatal|panic|stderr)\b|\[(?:error|err|fail|fatal|panic|stderr)\]/i;
+const LOG_SYSTEM_RE = /\[(?:system|berth|mistral)\]/i;
+
+export function parseLogLines(lines: readonly string[]): ExtLogEntryInput[] {
+  return lines.map((raw, index) => {
+    const match = LOG_TS_PREFIX_RE.exec(raw);
+    const ts = match?.[1];
+    const body = match ? raw.slice(match[0].length) : raw;
+    const text = body.length > 0 ? body : raw;
+    const stream = LOG_STDERR_RE.test(raw) ? "stderr" : LOG_SYSTEM_RE.test(raw) ? "system" : "stdout";
+    return ts !== undefined ? { seq: index + 1, ts, stream, text } : { seq: index + 1, stream, text };
+  });
+}
 import { TARGET_LANGUAGE_CODES } from "./contract.gen";
 import type { TranslateFn } from "./i18n";
 
