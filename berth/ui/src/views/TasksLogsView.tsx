@@ -15,6 +15,7 @@ import {
   copyToClipboard,
   formatBytes,
   formatTimestamp,
+  isServiceOfflineError,
   routeTone,
   toBannerError,
   toSuccessBanner,
@@ -26,12 +27,13 @@ export interface TasksLogsViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
   readonly operations: OperationItem[];
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
 type TasksSubTab = "tasks" | "logs";
 
-export function TasksLogsView({ api, t, operations, onRefresh }: TasksLogsViewProps): ReactNode {
+export function TasksLogsView({ api, t, operations, serviceOffline = false, onRefresh }: TasksLogsViewProps): ReactNode {
   const [subTab, setSubTab] = useState<TasksSubTab>("tasks");
   const [logsText, setLogsText] = useState<string>("");
   const [logQuery, setLogQuery] = useState<string>("");
@@ -45,17 +47,20 @@ export function TasksLogsView({ api, t, operations, onRefresh }: TasksLogsViewPr
       const res = await api.logsGet();
       setLogsText(res.logs ?? "");
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     } finally {
       setBusy(null);
     }
-  }, [api, t]);
+  }, [api, serviceOffline, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     if (subTab === "logs") {
       void loadLogs();
     }
-  }, [subTab, loadLogs]);
+  }, [subTab, loadLogs, serviceOffline]);
 
   const filteredLines = useMemo(() => {
     const q = logQuery.trim().toLowerCase();
@@ -130,18 +135,18 @@ export function TasksLogsView({ api, t, operations, onRefresh }: TasksLogsViewPr
           <div className="ms-table-wrap">
             <ExtDataTable
               columns={[
-                { key: "kind", header: t("tasks.col.kind"), width: "22%", mono: true, render: (op) => op.kind },
-                { key: "state", header: t("tasks.col.state"), width: "16%", render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={op.state} /> },
+                { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 22fr)", mono: true, render: (op) => op.kind },
+                { key: "state", header: t("tasks.col.state"), width: "minmax(0, 16fr)", render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={op.state} /> },
                 {
                   key: "step",
                   header: t("tasks.col.step"),
-                  width: "36%",
+                  width: "minmax(0, 36fr)",
                   render: (op) => {
                     const pct = op.total > 0 ? ` (${Math.round((op.progress / op.total) * 100)}%)` : "";
                     return `${op.step || op.error || t("common.none")}${pct}`;
                   },
                 },
-                { key: "updated", header: t("tasks.col.updated"), width: "26%", render: (op) => formatTimestamp(op.updated_at) },
+                { key: "updated", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", render: (op) => formatTimestamp(op.updated_at) },
               ]}
               rows={operations}
               getRowId={(op) => op.id}

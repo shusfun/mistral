@@ -16,6 +16,7 @@ import {
 import type { MistralApiClient } from "../api";
 import { CHANNEL_KINDS, CHANNEL_PROTOCOLS } from "../contract.gen";
 import {
+  isServiceOfflineError,
   parseOptionalFloat,
   parsePositiveInt,
   routeTone,
@@ -28,6 +29,7 @@ import type { ChannelKind, ChannelProtocol, ChannelView, ChannelsResponse } from
 export interface ChannelsViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
@@ -76,7 +78,7 @@ function formFromChannel(ch: ChannelView): ChannelFormState {
   };
 }
 
-export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNode {
+export function ChannelsView({ api, t, serviceOffline = false, onRefresh }: ChannelsViewProps): ReactNode {
   const [data, setData] = useState<ChannelsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [editor, setEditor] = useState<ChannelFormState | null>(null);
@@ -91,15 +93,18 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
       const res = await api.channelsList();
       setData(res);
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     } finally {
       setLoading(false);
     }
-  }, [api, t]);
+  }, [api, serviceOffline, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     void load();
-  }, [load]);
+  }, [load, serviceOffline]);
 
   const orderedChannels = useMemo(() => {
     const channels = data?.channels ?? [];
@@ -277,29 +282,29 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
     {
       key: "order",
       header: t("channels.col.priority"),
-      width: "8%",
+      width: "minmax(0, 8fr)",
       mono: true,
       render: (c) => String(orderedChannels.findIndex((x) => x.id === c.id) + 1),
     },
-    { key: "label", header: t("channels.col.label"), width: "20%", render: (c) => c.label || c.id },
+    { key: "label", header: t("channels.col.label"), width: "minmax(0, 20fr)", render: (c) => c.label || c.id },
     {
       key: "kind",
       header: t("channels.col.kind"),
-      width: "16%",
+      width: "minmax(0, 16fr)",
       mono: true,
       render: (c) => `${c.kind}/${c.protocol ?? "auto"}`,
     },
-    { key: "model", header: t("channels.col.model"), width: "22%", mono: true, render: (c) => c.model || t("common.none") },
+    { key: "model", header: t("channels.col.model"), width: "minmax(0, 22fr)", mono: true, render: (c) => c.model || t("common.none") },
     {
       key: "key",
       header: t("channels.col.key"),
-      width: "12%",
+      width: "minmax(0, 12fr)",
       render: (c) => <ExtStatusBadge tone={c.has_key ? "ok" : "warn"} label={c.has_key ? t("channels.keySet") : t("channels.keyUnset")} />,
     },
     {
       key: "health",
       header: t("channels.col.health"),
-      width: "22%",
+      width: "minmax(0, 22fr)",
       render: (c) => {
         const state = c.enabled ? (data?.health?.[c.id]?.state ?? "ok") : "disabled";
         return <ExtStatusBadge tone={routeTone(state)} label={state} />;
@@ -365,6 +370,7 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
                 />
               </div>
               <div className="ms-field">
+                <span className="ms-field-label">{t("channels.field.kind")}</span>
                 <ExtSelect<ChannelKind>
                   label={t("channels.field.kind")}
                   value={editor.kind}
@@ -376,12 +382,13 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
                 />
               </div>
               <div className="ms-field">
+                <span className="ms-field-label">{t("channels.field.protocol")}</span>
                 <ExtSelect<ChannelProtocol>
                   label={t("channels.field.protocol")}
                   value={editor.protocol}
                   options={CHANNEL_PROTOCOLS.map((protocol) => ({
                     value: protocol,
-                    label: protocol,
+                    label: protocol === "auto" ? t("lang.auto") : protocol,
                   }))}
                   onChange={(next) => setEditor({ ...editor, protocol: next })}
                 />
@@ -423,6 +430,7 @@ export function ChannelsView({ api, t, onRefresh }: ChannelsViewProps): ReactNod
               </div>
               {probedModels.length > 0 ? (
                 <div className="ms-field">
+                  <span className="ms-field-label">{t("channels.probe")}</span>
                   <ExtSelect
                     label={t("channels.probe")}
                     value={probedModels.includes(editor.model) ? editor.model : (probedModels[0] ?? "")}

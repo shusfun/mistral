@@ -15,6 +15,7 @@ import type { MistralApiClient } from "../api";
 import {
   formatBytes,
   formatPercent,
+  isServiceOfflineError,
   parsePositiveInt,
   toBannerError,
   toSuccessBanner,
@@ -26,10 +27,11 @@ export interface CacheViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
   readonly status: StatusResponse | null;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
-export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactNode {
+export function CacheView({ api, t, status, serviceOffline = false, onRefresh }: CacheViewProps): ReactNode {
   const [stats, setStats] = useState<CacheStatsResponse | null>(null);
   const [budgetMb, setBudgetMb] = useState<string>(
     String(Math.max(1, Math.round((status?.settings?.cache_budget_bytes ?? 512 * 1024 * 1024) / (1024 * 1024)))),
@@ -47,13 +49,16 @@ export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactN
         setBudgetMb(String(Math.max(1, Math.round(res.budget_bytes / (1024 * 1024)))));
       }
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     }
-  }, [api, t]);
+  }, [api, serviceOffline, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     void load();
-  }, [load]);
+  }, [load, serviceOffline]);
 
   const totals = useMemo(() => {
     let entries = 0;
@@ -70,11 +75,23 @@ export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactN
     };
   }, [stats]);
 
+  const configuredBudgetBytes = status?.settings?.cache_budget_bytes ?? 0;
+  const effectiveBudgetBytes =
+    stats && stats.budget_bytes > 0
+      ? stats.budget_bytes
+      : configuredBudgetBytes > 0
+        ? configuredBudgetBytes
+        : null;
+
   const metrics: ExtMetricStripItem[] = [
-    { metricKey: "used", label: t("cache.metric.used"), value: formatBytes(stats?.used_bytes) },
-    { metricKey: "budget", label: t("cache.metric.budget"), value: formatBytes(stats?.budget_bytes) },
-    { metricKey: "entries", label: t("cache.metric.entries"), value: String(totals.entries) },
-    { metricKey: "hit", label: t("cache.metric.hitRate"), value: formatPercent(totals.hitRate) },
+    { metricKey: "used", label: t("cache.metric.used"), value: stats ? formatBytes(stats.used_bytes) : t("common.none") },
+    {
+      metricKey: "budget",
+      label: t("cache.metric.budget"),
+      value: effectiveBudgetBytes !== null ? formatBytes(effectiveBudgetBytes) : t("common.none"),
+    },
+    { metricKey: "entries", label: t("cache.metric.entries"), value: stats ? String(totals.entries) : t("common.none") },
+    { metricKey: "hit", label: t("cache.metric.hitRate"), value: stats ? formatPercent(totals.hitRate) : t("common.none") },
   ];
 
   const savePolicy = async () => {
@@ -133,7 +150,7 @@ export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactN
           <p className="ms-subtitle">{t("cache.subtitle")}</p>
         </div>
         <div className="ms-row">
-          <ExtButton icon="trash" variant="danger" onClick={() => setClearAllOpen(true)}>
+          <ExtButton icon="trash" variant="danger-solid" onClick={() => setClearAllOpen(true)}>
             {t("cache.clearAll")}
           </ExtButton>
           <ExtButton icon="refresh" variant="secondary" onClick={() => void load()}>
@@ -147,7 +164,7 @@ export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactN
 
       <div className="ms-card">
         <h3 className="ms-section-title">{t("cache.policyTitle")}</h3>
-        <div className="ms-row">
+        <div className="ms-form-action-row">
           <div className="ms-field">
             <span className="ms-field-label">{t("cache.budgetMb")}</span>
             <ExtTextArea rows={1} value={budgetMb} onChange={(e) => setBudgetMb(e.target.value)} aria-label={t("cache.budgetMb")} />
@@ -168,10 +185,10 @@ export function CacheView({ api, t, status, onRefresh }: CacheViewProps): ReactN
         <div className="ms-table-wrap">
           <ExtDataTable
             columns={[
-              { key: "scope", header: t("cache.col.scope"), width: "36%", mono: true, render: (s) => s.model_label || s.model || s.scope },
-              { key: "entries", header: t("cache.col.entries"), width: "18%", mono: true, render: (s) => String(s.entries) },
-              { key: "bytes", header: t("cache.col.bytes"), width: "20%", mono: true, render: (s) => formatBytes(s.bytes) },
-              { key: "hits", header: t("cache.col.hits"), width: "26%", mono: true, render: (s) => `${s.hits} / ${s.misses}` },
+              { key: "scope", header: t("cache.col.scope"), width: "minmax(0, 36fr)", mono: true, render: (s) => s.model_label || s.model || s.scope },
+              { key: "entries", header: t("cache.col.entries"), width: "minmax(0, 18fr)", mono: true, render: (s) => String(s.entries) },
+              { key: "bytes", header: t("cache.col.bytes"), width: "minmax(0, 20fr)", mono: true, render: (s) => formatBytes(s.bytes) },
+              { key: "hits", header: t("cache.col.hits"), width: "minmax(0, 26fr)", mono: true, render: (s) => `${s.hits} / ${s.misses}` },
             ]}
             rows={stats?.scopes ?? []}
             getRowId={(s) => s.scope}

@@ -5,6 +5,34 @@ import type { TranslateFn } from "./i18n";
 export const TARGET_LANGUAGES: ReadonlyArray<{ value: string; label: string }> =
   TARGET_LANGUAGE_CODES.map((code) => ({ value: code, label: code }));
 
+export function getLanguageLabel(code: string | undefined, t: TranslateFn): string {
+  switch (code) {
+    case "auto":
+    case "":
+      return t("lang.auto");
+    case "zh-CN":
+      return t("lang.zhCN");
+    case "zh-TW":
+      return t("lang.zhTW");
+    case "en":
+    case "en-US":
+      return t("lang.en");
+    case "ja":
+      return t("lang.ja");
+    case "ko":
+      return t("lang.ko");
+    default:
+      return code || t("common.none");
+  }
+}
+
+export function getTargetLanguageOptions(t: TranslateFn): Array<{ value: string; label: string }> {
+  return TARGET_LANGUAGE_CODES.map((code) => ({
+    value: code,
+    label: getLanguageLabel(code, t),
+  }));
+}
+
 export function formatBytes(bytes: number | undefined | null): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
     return "0 B";
@@ -21,13 +49,13 @@ export function formatBytes(bytes: number | undefined | null): string {
 
 export function formatPercent(ratio: number | null | undefined): string {
   if (typeof ratio !== "number" || !Number.isFinite(ratio)) {
-    return "-";
+    return "—";
   }
   return `${Math.round(ratio * 100)}%`;
 }
 
 export function formatTimestamp(ts: string | number | undefined | null): string {
-  if (!ts) return "-";
+  if (!ts) return "—";
   const d = typeof ts === "number" ? new Date(ts < 1e12 ? ts * 1000 : ts) : new Date(ts);
   if (Number.isNaN(d.getTime())) return String(ts);
   return d.toLocaleString();
@@ -127,6 +155,19 @@ export function routeTone(state: string | undefined): ExtBadgeTone {
     default:
       return "neutral";
   }
+}
+
+export function isServiceOfflineError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  const data = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : null;
+  const reason =
+    (typeof rec.reason === "string" && rec.reason) ||
+    (data && typeof data.reason === "string" && data.reason) ||
+    (data && typeof data.error === "string" && data.error) ||
+    (typeof rec.message === "string" && rec.message) ||
+    "";
+  return reason === "service_not_running" || reason === "service_unreachable";
 }
 
 export function extractErrorMessage(err: unknown, t: TranslateFn): string {

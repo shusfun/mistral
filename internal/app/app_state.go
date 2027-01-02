@@ -196,10 +196,31 @@ func (a *App) save() error {
 	}
 	a.persist.Lock()
 	defer a.persist.Unlock()
+	if a.persistClosed {
+		return nil
+	}
+	return a.saveLocked()
+}
+
+func (a *App) saveLocked() error {
 	if err := a.saveSecretsLocked(); err != nil {
 		return err
 	}
 	return a.saveStateLocked(true)
+}
+
+func (a *App) closePersist() error {
+	if a.parent != nil {
+		return nil
+	}
+	a.persist.Lock()
+	defer a.persist.Unlock()
+	if a.persistClosed {
+		return nil
+	}
+	err := a.saveLocked()
+	a.persistClosed = true
+	return err
 }
 
 func (a *App) saveStateLocked(backupPrev bool) error {

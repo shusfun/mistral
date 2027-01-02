@@ -138,6 +138,7 @@ type App struct {
 	deployments             map[string]*App
 	mu                      sync.Mutex
 	persist                 sync.Mutex
+	persistClosed           bool
 	lifecycle               sync.Mutex
 	taskStart               sync.Mutex
 	resourceQueue           chan struct{}
@@ -356,6 +357,9 @@ func (a *App) persistConfigChange(prepare func(cfg *Config) (changed bool, commi
 	}
 	root.persist.Lock()
 	defer root.persist.Unlock()
+	if root.persistClosed {
+		return false, nil
+	}
 
 	root.mu.Lock()
 	cfgCopy := cloneConfig(root.config)

@@ -1,0 +1,18 @@
+ARG GO_IMAGE=golang:1.26-bookworm
+FROM ${GO_IMAGE}
+
+ENV GOTOOLCHAIN=local \
+    GOMEMLIMIT=8GiB \
+    GOCACHE=/go-cache/build \
+    GOMODCACHE=/go-cache/mod \
+    GOPATH=/go-cache/gopath \
+    PATH=/go-cache/gopath/bin:/usr/local/go/bin:${PATH}
+
+RUN go version \
+    && gcc --version | head -n 1 \
+    && git --version \
+    && python3 --version \
+    && mkdir -p /go-cache/build /go-cache/mod /go-cache/gopath /workspace \
+    && git config --system --add safe.directory '*'
+
+WORKDIR /workspace

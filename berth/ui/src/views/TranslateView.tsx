@@ -12,7 +12,7 @@ import {
   type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { TARGET_LANGUAGES, copyToClipboard, toBannerError, toSuccessBanner } from "../helpers";
+import { copyToClipboard, getTargetLanguageOptions, isServiceOfflineError, toBannerError, toSuccessBanner } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import {
   DEFAULT_TRANSLATE_LIMITS,
@@ -33,6 +33,7 @@ export interface TranslateViewProps {
   readonly status: StatusResponse | null;
   readonly locale?: string;
   readonly files?: ExtensionFilesApi;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
@@ -40,7 +41,7 @@ type TranslateTabMode = "text" | "image";
 type RoutingMode = "auto" | "local-only" | "cloud-only";
 type ResultDisplayMode = "parallel" | "translated";
 
-export function TranslateView({ api, t, status, locale, files, onRefresh }: TranslateViewProps): ReactNode {
+export function TranslateView({ api, t, status, locale, files, serviceOffline = false, onRefresh }: TranslateViewProps): ReactNode {
   const defaultTarget = status?.settings?.default_target_lang || "zh-CN";
   const [mode, setMode] = useState<TranslateTabMode>("text");
   const [sourceLang, setSourceLang] = useState<string>("auto");
@@ -68,17 +69,25 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
   segmentsRef.current = segments;
 
   useEffect(() => {
+    if (serviceOffline) return;
+    let cancelled = false;
     void api.capabilities()
       .then((cap) => {
-        if (!cap.limits) return;
+        if (cancelled || !cap.limits) return;
         setLimits({
           max_segments: cap.limits.max_segments || DEFAULT_TRANSLATE_LIMITS.max_segments,
           max_segment_chars: cap.limits.max_segment_chars || DEFAULT_TRANSLATE_LIMITS.max_segment_chars,
           max_total_chars: cap.limits.max_total_chars || DEFAULT_TRANSLATE_LIMITS.max_total_chars,
         });
       })
-      .catch(() => {});
-  }, [api]);
+      .catch((err) => {
+        if (cancelled || isServiceOfflineError(err)) return;
+        // capabilities is best-effort; retain DEFAULT_TRANSLATE_LIMITS silently on failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, serviceOffline]);
 
   const hasPendingCooldown = Object.values(retryDeadlines).some((ts) => ts > nowMs);
   useEffect(() => {
@@ -93,7 +102,11 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
   );
 
   const deployments = status?.deployments ?? [];
-  const sourceOptions = [{ value: "auto", label: t("translate.autoDetect") }, ...TARGET_LANGUAGES];
+  const targetOptions = useMemo(() => getTargetLanguageOptions(t), [t]);
+  const sourceOptions = useMemo(
+    () => [{ value: "auto", label: t("translate.autoDetect") }, ...targetOptions],
+    [t, targetOptions],
+  );
   const routingOptions: Array<{ value: RoutingMode; label: string }> = [
     { value: "auto", label: t("translate.routingAuto") },
     { value: "local-only", label: t("translate.routingLocal") },
@@ -322,26 +335,29 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />
 
       <div className="ms-card">
-        <div className="ms-row">
+        <div className="ms-form-action-row">
           <div className="ms-field">
+            <span className="ms-field-label">{t("translate.sourceLang")}</span>
             <ExtSelect label={t("translate.sourceLang")} value={sourceLang} options={sourceOptions} onChange={setSourceLang} />
           </div>
           <ExtButton
-            variant="ghost"
+            variant="secondary"
             disabled={sourceLang === "auto"}
             onClick={handleSwapLang}
           >
             {t("translate.swapLang")}
           </ExtButton>
           <div className="ms-field">
+            <span className="ms-field-label">{t("translate.targetLang")}</span>
             <ExtSelect
               label={t("translate.targetLang")}
               value={targetLang}
-              options={[...TARGET_LANGUAGES]}
+              options={targetOptions}
               onChange={setTargetLang}
             />
           </div>
           <div className="ms-field">
+            <span className="ms-field-label">{t("translate.routingLabel")}</span>
             <ExtSelect<RoutingMode>
               label={t("translate.routingLabel")}
               value={routing}
@@ -351,6 +367,7 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
           </div>
           {deployments.length > 1 && routing !== "cloud-only" ? (
             <div className="ms-field">
+              <span className="ms-field-label">{t("translate.deploymentLabel")}</span>
               <ExtSelect
                 label={t("translate.deploymentLabel")}
                 value={selectedDeployment}
@@ -362,11 +379,14 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
               />
             </div>
           ) : null}
-          <ExtSwitch
-            label={t("translate.preserveLines")}
-            checked={preserveLines}
-            onChange={setPreserveLines}
-          />
+          <div className="ms-field-inline">
+            <ExtSwitch
+              label={t("translate.preserveLines")}
+              checked={preserveLines}
+              onChange={setPreserveLines}
+            />
+            <span className="ms-field-label">{t("translate.preserveLines")}</span>
+          </div>
         </div>
       </div>
 
@@ -391,7 +411,9 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
           <div className="ms-card">
             <div className="ms-grid-2">
               <div className="ms-field">
-                <span className="ms-field-label">{t("translate.sourcePlaceholder")}</span>
+                <div className="ms-pane-head">
+                  <span className="ms-field-label">{t("translate.sourceLabel")}</span>
+                </div>
                 <ExtTextArea
                   rows={8}
                   value={sourceText}
@@ -403,20 +425,20 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
                     }
                   }}
                   placeholder={t("translate.sourcePlaceholder")}
-                  aria-label={t("translate.sourcePlaceholder")}
+                  aria-label={t("translate.sourceLabel")}
                 />
                 <span className="ms-muted">
                   {t("translate.inputStats", {
-                    segments: inputEval.translatableCount,
-                    maxSegments: limits.max_segments,
-                    chars: inputEval.totalChars,
-                    maxChars: limits.max_total_chars,
+                    segments: inputEval.translatableCount.toLocaleString(),
+                    maxSegments: limits.max_segments.toLocaleString(),
+                    chars: inputEval.totalChars.toLocaleString(),
+                    maxChars: limits.max_total_chars.toLocaleString(),
                   })}
                 </span>
               </div>
 
               <div className="ms-field">
-                <div className="ms-row-between">
+                <div className="ms-pane-head">
                   <span className="ms-field-label">{t("translate.resultLabel")}</span>
                   <ExtSegmented<ResultDisplayMode>
                     ariaLabel={t("translate.resultLabel")}
@@ -498,7 +520,7 @@ export function TranslateView({ api, t, status, locale, files, onRefresh }: Tran
                   </ExtButton>
                 ) : null}
                 <ExtButton
-                  variant="ghost"
+                  variant="secondary"
                   disabled={!sourceText && segments.length === 0}
                   onClick={() => {
                     setSourceText("");

@@ -70,10 +70,14 @@ export function LocalModelsDepForm({
         </div>
         <div className="ms-row">
           <div className="ms-field">
+            <span className="ms-field-label">{t("local.field.backend")}</span>
             <ExtSelect
               label={t("local.field.backend")}
               value={form.backend}
-              options={RUNTIME_BACKENDS.map((backend) => ({ value: backend, label: backend }))}
+              options={RUNTIME_BACKENDS.map((backend) => ({
+                value: backend,
+                label: t(`local.backend.${backend}`),
+              }))}
               onChange={(next) => onChange({ ...form, backend: next })}
             />
           </div>

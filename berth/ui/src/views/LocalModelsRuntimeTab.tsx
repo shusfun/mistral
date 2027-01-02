@@ -39,7 +39,7 @@ export function LocalModelsRuntimeTab({
             label={t("local.deviceAccel")}
             value={
               devices
-                ? `CUDA: ${devices.cuda ? t("common.yes") : t("common.no")} · Metal: ${devices.metal ? t("common.yes") : t("common.no")}`
+                ? `CUDA：${devices.cuda ? t("common.yes") : t("common.no")} · Metal：${devices.metal ? t("common.yes") : t("common.no")}`
                 : t("common.none")
             }
           />

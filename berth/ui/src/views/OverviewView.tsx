@@ -4,7 +4,6 @@ import {
   ExtButton,
   ExtDataTable,
   ExtDisclosure,
-  ExtEmptyState,
   ExtInspectorSection,
   ExtKeyValueRow,
   ExtMetricStrip,
@@ -15,7 +14,7 @@ import {
   type ExtMetricStripItem,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { formatPercent, routeTone, toBannerError, toSuccessBanner } from "../helpers";
+import { formatPercent, isServiceOfflineError, routeTone, toBannerError, toSuccessBanner } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { LiveRecentSegment, LiveSnapshot, SidecarStatusResult, StatsResponse, StatsWindow } from "../types";
 
@@ -24,6 +23,7 @@ export interface OverviewViewProps {
   readonly t: TranslateFn;
   readonly sidecarStatus: SidecarStatusResult | null;
   readonly live: LiveSnapshot | null;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
@@ -36,7 +36,7 @@ interface ChannelHealthRow {
   readonly error: string;
 }
 
-export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: OverviewViewProps): ReactNode {
+export function OverviewView({ api, t, sidecarStatus, live, serviceOffline = false, onRefresh }: OverviewViewProps): ReactNode {
   const [windowKey, setWindowKey] = useState<StatsWindow>("today");
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -47,9 +47,11 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
       const res = await api.stats(win);
       setStats(res);
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     }
-  }, [api, t]);
+  }, [api, serviceOffline, t]);
 
   useEffect(() => {
     if (sidecarStatus?.running) {
@@ -58,6 +60,8 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
   }, [sidecarStatus?.running, windowKey, loadStats]);
 
   const status = sidecarStatus?.status;
+  const engineState = status?.status?.state;
+  const engineRunning = engineState === "running" || engineState === "ready";
   const cacheLookups = live?.store_cache?.lookups ?? status?.translation_store?.lookups ?? 0;
   const cacheHits = live?.store_cache?.hits ?? status?.translation_store?.hits ?? 0;
   const hitRatio = cacheLookups > 0 ? cacheHits / cacheLookups : null;
@@ -68,7 +72,7 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
       metricKey: "service",
       label: t("overview.metric.service"),
       value: sidecarStatus?.running ? t("status.running") : t("status.stopped"),
-      tone: sidecarStatus?.running ? "ok" : "danger",
+      tone: sidecarStatus?.running ? "ok" : "neutral",
     },
     {
       metricKey: "route",
@@ -119,28 +123,28 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
   }, [live, status, t]);
 
   const channelColumns: ExtDataTableColumn<ChannelHealthRow>[] = useMemo(() => [
-    { key: "label", header: t("channels.col.label"), width: "26%", render: (r) => r.label },
-    { key: "model", header: t("channels.col.model"), width: "26%", mono: true, render: (r) => r.model },
+    { key: "label", header: t("channels.col.label"), width: "minmax(0, 24fr)", render: (r) => r.label },
+    { key: "model", header: t("channels.col.model"), width: "minmax(0, 26fr)", mono: true, render: (r) => r.model },
     {
       key: "state",
       header: t("channels.col.health"),
-      width: "18%",
+      width: "minmax(0, 16fr)",
       render: (r) => <ExtStatusBadge tone={routeTone(r.state)} label={r.state} />,
     },
-    { key: "latency", header: t("overview.col.latency"), width: "14%", mono: true, render: (r) => r.latency },
-    { key: "error", header: t("common.status"), width: "16%", render: (r) => r.error || t("common.none") },
+    { key: "latency", header: t("overview.col.latency"), width: "minmax(0, 14fr)", mono: true, render: (r) => r.latency },
+    { key: "error", header: t("overview.col.detail"), width: "minmax(0, 20fr)", render: (r) => r.error || t("common.none") },
   ], [t]);
 
   const recentColumns: ExtDataTableColumn<LiveRecentSegment>[] = useMemo(() => [
-    { key: "client", header: t("overview.col.client"), width: "20%", render: (r) => r.client_label || r.client_type },
-    { key: "route", header: t("overview.col.route"), width: "18%", render: (r) => r.route_id },
-    { key: "model", header: t("overview.col.model"), width: "24%", mono: true, render: (r) => r.model || t("common.none") },
-    { key: "kind", header: t("overview.col.sourceKind"), width: "16%", render: (r) => r.source_kind },
-    { key: "ms", header: t("overview.col.latency"), width: "12%", mono: true, render: (r) => `${r.duration_ms} ms` },
+    { key: "client", header: t("overview.col.client"), width: "minmax(0, 20fr)", render: (r) => r.client_label || r.client_type },
+    { key: "route", header: t("overview.col.route"), width: "minmax(0, 18fr)", render: (r) => r.route_id },
+    { key: "model", header: t("overview.col.model"), width: "minmax(0, 24fr)", mono: true, render: (r) => r.model || t("common.none") },
+    { key: "kind", header: t("overview.col.sourceKind"), width: "minmax(0, 14fr)", render: (r) => r.source_kind },
+    { key: "ms", header: t("overview.col.latency"), width: "minmax(0, 12fr)", mono: true, render: (r) => `${r.duration_ms} ms` },
     {
       key: "err",
       header: t("common.status"),
-      width: "10%",
+      width: "minmax(0, 12fr)",
       render: (r) => <ExtStatusBadge tone={r.error ? "danger" : "ok"} label={r.error ? t("status.error") : t("status.healthy")} />,
     },
   ], [t]);
@@ -164,7 +168,7 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
   const recentRows = (live?.recent_segments ?? []).slice(0, 20);
 
   return (
-    <div className="ms-stack">
+    <div className="ms-stack-sm">
       <div className="ms-header">
         <div>
           <h2 className="ms-title">{t("overview.title")}</h2>
@@ -178,7 +182,7 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />
       <ExtMetricStrip items={metrics} ariaLabel={t("overview.title")} />
 
-      <div className="ms-card">
+      <div className="ms-card ms-card-compact">
         <div className="ms-row-between">
           <div className="ms-row">
             <h3 className="ms-section-title">{t("overview.runtimeSection")}</h3>
@@ -188,16 +192,16 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
             />
           </div>
           <div className="ms-row">
-            <ExtButton icon="play" variant="secondary" busy={busyAction === "start"} onClick={() => void runRuntime("start")}>
+            <ExtButton icon="play" variant="secondary" disabled={serviceOffline || engineRunning} busy={busyAction === "start"} onClick={() => void runRuntime("start")}>
               {t("overview.runtimeStart")}
             </ExtButton>
-            <ExtButton icon="stop" variant="secondary" busy={busyAction === "stop"} onClick={() => void runRuntime("stop")}>
+            <ExtButton icon="stop" variant="secondary" disabled={serviceOffline || !engineRunning} busy={busyAction === "stop"} onClick={() => void runRuntime("stop")}>
               {t("overview.runtimeStop")}
             </ExtButton>
-            <ExtButton icon="refresh" variant="secondary" busy={busyAction === "restart"} onClick={() => void runRuntime("restart")}>
+            <ExtButton icon="refresh" variant="secondary" disabled={serviceOffline} busy={busyAction === "restart"} onClick={() => void runRuntime("restart")}>
               {t("overview.runtimeRestart")}
             </ExtButton>
-            <ExtButton variant="ghost" busy={busyAction === "fallback-cpu"} onClick={() => void runRuntime("fallback-cpu")}>
+            <ExtButton variant="secondary" disabled={serviceOffline} busy={busyAction === "fallback-cpu"} onClick={() => void runRuntime("fallback-cpu")}>
               {t("overview.runtimeFallbackCpu")}
             </ExtButton>
           </div>
@@ -207,7 +211,7 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
         ) : null}
       </div>
 
-      <div className="ms-card">
+      <div className="ms-card ms-card-compact">
         <h3 className="ms-section-title">{t("overview.channelsSection")}</h3>
         <div className="ms-table-wrap">
           <ExtDataTable
@@ -215,12 +219,12 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
             rows={channelRows}
             getRowId={(r) => r.id}
             compact
-            empty={<ExtEmptyState summary={t("common.empty")} />}
+            empty={<div className="ms-table-empty">{t("common.empty")}</div>}
           />
         </div>
       </div>
 
-      <div className="ms-card">
+      <div className="ms-card ms-card-compact">
         <div className="ms-row-between">
           <h3 className="ms-section-title">{t("overview.statsSection")}</h3>
           <ExtSegmented<StatsWindow>
@@ -238,21 +242,21 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
         <div className="ms-table-wrap">
           <ExtDataTable
             columns={[
-              { key: "client", header: t("overview.col.client"), width: "26%", render: (c) => c.display_name || c.client_key },
-              { key: "seg", header: t("overview.col.segments"), width: "16%", mono: true, render: (c) => String(c.total_segments) },
-              { key: "ok", header: t("overview.col.successRate"), width: "18%", mono: true, render: (c) => formatPercent(c.success_rate) },
-              { key: "hit", header: t("overview.metric.cacheHit"), width: "18%", mono: true, render: (c) => formatPercent(c.cache_hit_rate) },
-              { key: "p50", header: t("overview.col.latency"), width: "22%", mono: true, render: (c) => `${c.p50_ms} ms` },
+              { key: "client", header: t("overview.col.client"), width: "minmax(0, 26fr)", render: (c) => c.display_name || c.client_key },
+              { key: "seg", header: t("overview.col.segments"), width: "minmax(0, 16fr)", mono: true, render: (c) => String(c.total_segments) },
+              { key: "ok", header: t("overview.col.successRate"), width: "minmax(0, 18fr)", mono: true, render: (c) => formatPercent(c.success_rate) },
+              { key: "hit", header: t("overview.metric.cacheHit"), width: "minmax(0, 18fr)", mono: true, render: (c) => formatPercent(c.cache_hit_rate) },
+              { key: "p50", header: t("overview.col.latency"), width: "minmax(0, 22fr)", mono: true, render: (c) => `${c.p50_ms} ms` },
             ]}
             rows={stats?.clients ?? []}
             getRowId={(c) => c.client_key}
             compact
-            empty={<ExtEmptyState summary={t("common.empty")} />}
+            empty={<div className="ms-table-empty">{t("common.empty")}</div>}
           />
         </div>
       </div>
 
-      <div className="ms-card">
+      <div className="ms-card ms-card-compact">
         <h3 className="ms-section-title">{t("overview.recentSection")}</h3>
         <div className="ms-table-wrap">
           <ExtDataTable
@@ -260,7 +264,7 @@ export function OverviewView({ api, t, sidecarStatus, live, onRefresh }: Overvie
             rows={recentRows}
             getRowId={(r, ) => `${r.ts}-${r.route_id}-${r.duration_ms}-${r.client_type}`}
             compact
-            empty={<ExtEmptyState summary={t("common.empty")} />}
+            empty={<div className="ms-table-empty">{t("common.empty")}</div>}
           />
         </div>
       </div>

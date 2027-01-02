@@ -12,8 +12,9 @@ import {
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
-  TARGET_LANGUAGES,
   formatBytes,
+  getLanguageLabel,
+  getTargetLanguageOptions,
   parseNonNegativeInt,
   parsePositiveInt,
   splitNonEmptyLines,
@@ -149,21 +150,23 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
           <h3 className="ms-section-title">{t("settings.group.general")}</h3>
           <div className="ms-row">
             <div className="ms-field">
+              <span className="ms-field-label">{t("settings.defaultTargetLang")}</span>
               <ExtSelect
                 label={t("settings.defaultTargetLang")}
                 value={defaultTargetLang}
-                options={[...TARGET_LANGUAGES]}
+                options={getTargetLanguageOptions(t)}
                 onChange={setDefaultTargetLang}
               />
             </div>
             <div className="ms-field">
+              <span className="ms-field-label">{t("settings.uiLanguage")}</span>
               <ExtSelect<ManagerSettings["language"]>
                 label={t("settings.uiLanguage")}
                 value={uiLang}
                 options={[
-                  { value: "", label: "auto" },
-                  { value: "zh-CN", label: "zh-CN" },
-                  { value: "en-US", label: "en-US" },
+                  { value: "", label: getLanguageLabel("", t) },
+                  { value: "zh-CN", label: getLanguageLabel("zh-CN", t) },
+                  { value: "en-US", label: getLanguageLabel("en-US", t) },
                 ]}
                 onChange={setUiLang}
               />
@@ -221,7 +224,7 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
             <ExtButton variant="secondary" busy={busy === "usage"} onClick={() => void clearUsage()}>
               {t("settings.clearUsage")}
             </ExtButton>
-            <ExtButton variant="danger" onClick={() => setResetOpen(true)}>
+            <ExtButton variant="danger-solid" onClick={() => setResetOpen(true)}>
               {t("settings.resetBtn")}
             </ExtButton>
           </div>

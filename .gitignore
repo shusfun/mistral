@@ -16,3 +16,5 @@
 *.key
 .DS_Store
 cmd/mistral/rsrc_windows_*.syso
+__pycache__/
+*.pyc

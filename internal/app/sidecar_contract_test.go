@@ -122,3 +122,26 @@ func TestGeneratedSidecarContractNoDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenGetRequiresAlwaysConfirm(t *testing.T) {
+	var found *SidecarMethodSpec
+	for _, spec := range SidecarContract() {
+		if spec.Method == "mistral.token.get" {
+			s := spec
+			found = &s
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("mistral.token.get missing from SidecarContract")
+	}
+	if found.Risk == RiskLocalRead {
+		t.Errorf("mistral.token.get must not be classified as %q", RiskLocalRead)
+	}
+	if found.Risk != RiskLocalAction {
+		t.Errorf("mistral.token.get risk = %q, want %q", found.Risk, RiskLocalAction)
+	}
+	if found.ConfirmPolicy != PolicyAlways {
+		t.Errorf("mistral.token.get confirm_policy = %q, want %q", found.ConfirmPolicy, PolicyAlways)
+	}
+}

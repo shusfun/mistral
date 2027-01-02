@@ -87,9 +87,9 @@ export function GlossaryRevisionsSection({
         <div className="ms-table-wrap">
           <ExtDataTable
             columns={[
-              { key: "src", header: t("glossary.revSource"), width: "36%", render: (r) => r.source },
-              { key: "tr", header: t("glossary.revTranslation"), width: "38%", render: (r) => r.translation },
-              { key: "dom", header: t("glossary.revDomain"), width: "26%", mono: true, render: (r) => r.domain || t("common.none") },
+              { key: "src", header: t("glossary.revSource"), width: "minmax(0, 36fr)", render: (r) => r.source },
+              { key: "tr", header: t("glossary.revTranslation"), width: "minmax(0, 38fr)", render: (r) => r.translation },
+              { key: "dom", header: t("glossary.revDomain"), width: "minmax(0, 26fr)", mono: true, render: (r) => r.domain || t("common.none") },
             ]}
             rows={[...revisions]}
             getRowId={(r) => r.key}

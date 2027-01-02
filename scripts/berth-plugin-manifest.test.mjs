@@ -81,6 +81,10 @@ test("berth-plugin.json matches Berth native plugin contract", () => {
   assert.equal(methodSet.size, m.sidecar.methods.length, "sidecar.methods must not have duplicates");
   assert.equal(readSet.size, m.sidecar.read_methods.length, "sidecar.read_methods must not have duplicates");
 
+  assert.ok(!readSet.has("mistral.token.get"), "mistral.token.get must not be auto-approved in read_methods");
+  assert.equal(m.sidecar.method_meta["mistral.token.get"]?.risk, "local_action");
+  assert.equal(m.sidecar.method_meta["mistral.token.get"]?.confirm_policy, "always");
+
   for (const rm of readSet) {
     assert.ok(methodSet.has(rm), `read_method ${rm} must be listed in methods`);
   }

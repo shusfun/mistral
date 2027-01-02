@@ -491,4 +491,129 @@ describe("Mistral Berth native plugin", () => {
       expect(files.releaseStaged).toHaveBeenCalledWith("stg_abc123");
     });
   });
+
+  it("shows only the single top-level offline banner and avoids contradictory cache metrics when service is stopped", async () => {
+    const client = createMockClient({
+      "mistral.status": () => ({ running: false }),
+    });
+
+    const { rerender } = render(
+      <MistralWorkbench
+        client={client}
+        viewProps={{
+          instanceId: "inst-1",
+          nodeId: "local",
+          capability: "mistral",
+          generation: 1,
+          viewId: "workbench",
+          theme: "light",
+          locale: "zh-CN",
+          renderMode: "standard",
+          activeSubTab: "channels",
+        }}
+      />,
+    );
+
+    const offlineAlerts = await screen.findAllByRole("alert");
+    expect(offlineAlerts).toHaveLength(1);
+    expect(offlineAlerts[0]?.textContent).toContain("Mistral 后台服务未运行或暂不可达");
+    expect(offlineAlerts[0]?.textContent).not.toContain("infer");
+
+    rerender(
+      <MistralWorkbench
+        client={client}
+        viewProps={{
+          instanceId: "inst-1",
+          nodeId: "local",
+          capability: "mistral",
+          generation: 1,
+          viewId: "workbench",
+          theme: "light",
+          locale: "zh-CN",
+          renderMode: "standard",
+          activeSubTab: "glossary",
+        }}
+      />,
+    );
+
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText(/Mistral 后台服务未运行，请等待/)).toBeNull();
+
+    rerender(
+      <MistralWorkbench
+        client={client}
+        viewProps={{
+          instanceId: "inst-1",
+          nodeId: "local",
+          capability: "mistral",
+          generation: 1,
+          viewId: "workbench",
+          theme: "light",
+          locale: "zh-CN",
+          renderMode: "standard",
+          activeSubTab: "cache",
+        }}
+      />,
+    );
+
+    const strip = screen.getByTestId("metric-strip");
+    expect(strip.textContent).not.toContain("0 B");
+    expect(strip.textContent).toContain("—");
+  });
+
+  it("renders friendly language labels, visible select labels, and redacted copyable example", async () => {
+    const client = createMockClient({
+      "mistral.status": () => baseStatus(),
+      "mistral.live": () => emptyLive,
+      "mistral.clients.list": () => ({ clients: [] }),
+      "mistral.clients.events": () => ({ events: [] }),
+      "mistral.clients.policy.get": () => ({ idle_days: 90 }),
+    });
+
+    const { rerender } = render(
+      <MistralWorkbench
+        client={client}
+        viewProps={{
+          instanceId: "inst-1",
+          nodeId: "local",
+          capability: "mistral",
+          generation: 1,
+          viewId: "workbench",
+          theme: "dark",
+          locale: "zh-CN",
+          renderMode: "standard",
+          activeSubTab: "settings",
+        }}
+      />,
+    );
+
+    const targetLabels = await screen.findAllByText("默认目标语言");
+    expect(targetLabels.some((el) => el.classList.contains("ms-field-label"))).toBe(true);
+    const uiLabels = screen.getAllByText("界面语言");
+    expect(uiLabels.some((el) => el.classList.contains("ms-field-label"))).toBe(true);
+    expect(screen.getAllByText("简体中文")).toHaveLength(2);
+    expect(screen.getByText("自动（跟随宿主）")).toBeTruthy();
+
+    rerender(
+      <MistralWorkbench
+        client={client}
+        viewProps={{
+          instanceId: "inst-1",
+          nodeId: "local",
+          capability: "mistral",
+          generation: 1,
+          viewId: "workbench",
+          theme: "dark",
+          locale: "zh-CN",
+          renderMode: "standard",
+          activeSubTab: "connection",
+        }}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("本机 API 令牌"));
+    expect(await screen.findByText("复制示例")).toBeTruthy();
+    expect(screen.getByText(/Authorization: Bearer <TOKEN>/)).toBeTruthy();
+    expect(client.invoke.mock.calls.some((call) => call[0] === "mistral.token.get")).toBe(false);
+  });
 });

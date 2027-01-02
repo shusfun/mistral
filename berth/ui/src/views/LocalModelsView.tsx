@@ -17,6 +17,7 @@ import {
 import type { MistralApiClient } from "../api";
 import {
   formatBytes,
+  isServiceOfflineError,
   parseNonNegativeInt,
   parsePositiveInt,
   routeTone,
@@ -40,12 +41,13 @@ export interface LocalModelsViewProps {
   readonly status: StatusResponse | null;
   readonly files?: ExtensionFilesApi;
   readonly services?: ExtensionServicesApi;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
 type LocalSubTab = "instances" | "models" | "runtime";
 
-export function LocalModelsView({ api, t, status, files, services, onRefresh }: LocalModelsViewProps): ReactNode {
+export function LocalModelsView({ api, t, status, files, services, serviceOffline = false, onRefresh }: LocalModelsViewProps): ReactNode {
   const [subTab, setSubTab] = useState<LocalSubTab>("instances");
   const [models, setModels] = useState<CatalogAsset[]>([]);
   const [catalog, setCatalog] = useState<CatalogAsset[]>([]);
@@ -71,13 +73,16 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
       setCatalog(cRes.assets ?? cRes.models ?? []);
       setDevices(dRes);
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     }
-  }, [api, status?.deployments, t]);
+  }, [api, serviceOffline, status?.deployments, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, serviceOffline]);
 
   const runRuntime = async (action: "start" | "stop" | "restart" | "fallback-cpu" | "rollback", id?: string) => {
     setBusy(`${action}:${id ?? "default"}`);
@@ -291,6 +296,11 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
               { value: "runtime", label: t("local.tab.runtime") },
             ]}
           />
+          {subTab === "instances" ? (
+            <ExtButton icon="plus" variant="primary" onClick={() => setDepForm(emptyDeploymentForm())}>
+              {t("local.newDeployment")}
+            </ExtButton>
+          ) : null}
           <ExtButton icon="refresh" variant="secondary" onClick={() => void loadAll()}>
             {t("common.refresh")}
           </ExtButton>
@@ -301,12 +311,6 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
 
       {subTab === "instances" ? (
         <div className="ms-stack">
-          <div className="ms-row">
-            <ExtButton icon="plus" variant="primary" onClick={() => setDepForm(emptyDeploymentForm())}>
-              {t("local.newDeployment")}
-            </ExtButton>
-          </div>
-
           {depForm ? (
             <LocalModelsDepForm
               t={t}
@@ -322,17 +326,17 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "id", header: t("local.field.id"), width: "16%", mono: true, render: (d) => d.id },
-                  { key: "model", header: t("local.field.model"), width: "26%", mono: true, render: (d) => d.model },
-                  { key: "backend", header: t("local.field.backend"), width: "14%", mono: true, render: (d) => d.backend },
+                  { key: "id", header: t("local.field.id"), width: "minmax(0, 16fr)", mono: true, render: (d) => d.id },
+                  { key: "model", header: t("local.field.model"), width: "minmax(0, 26fr)", mono: true, render: (d) => d.model },
+                  { key: "backend", header: t("local.field.backend"), width: "minmax(0, 14fr)", mono: true, render: (d) => d.backend },
                   {
                     key: "state",
                     header: t("common.status"),
-                    width: "16%",
+                    width: "minmax(0, 16fr)",
                     render: (d) => <ExtStatusBadge tone={routeTone(d.status?.state)} label={d.status?.state || t("status.stopped")} />,
                   },
-                  { key: "port", header: "Port", width: "12%", mono: true, render: (d) => (d.port ? String(d.port) : t("common.none")) },
-                  { key: "idle", header: t("local.field.idleMinutes"), width: "16%", mono: true, render: (d) => String(d.idle_minutes) },
+                  { key: "port", header: t("local.col.port"), width: "minmax(0, 12fr)", mono: true, render: (d) => (d.port ? String(d.port) : t("common.none")) },
+                  { key: "idle", header: t("local.field.idleMinutes"), width: "minmax(0, 16fr)", mono: true, render: (d) => String(d.idle_minutes) },
                 ]}
                 rows={deployments}
                 getRowId={(d) => d.id}
@@ -444,10 +448,10 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "id", header: t("common.name"), width: "36%", mono: true, render: (a) => a.name || a.id },
-                  { key: "kind", header: "Kind", width: "16%", render: (a) => a.kind },
-                  { key: "ver", header: "Version", width: "24%", mono: true, render: (a) => a.version || t("common.none") },
-                  { key: "size", header: "Size", width: "24%", mono: true, render: (a) => formatBytes(a.size) },
+                  { key: "id", header: t("common.name"), width: "minmax(0, 36fr)", mono: true, render: (a) => a.name || a.id },
+                  { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 16fr)", render: (a) => a.kind },
+                  { key: "ver", header: t("overview.version"), width: "minmax(0, 24fr)", mono: true, render: (a) => a.version || t("common.none") },
+                  { key: "size", header: t("cache.col.bytes"), width: "minmax(0, 24fr)", mono: true, render: (a) => formatBytes(a.size) },
                 ]}
                 rows={models}
                 getRowId={(a) => `${a.kind}-${a.id}-${a.version}`}
@@ -464,10 +468,10 @@ export function LocalModelsView({ api, t, status, files, services, onRefresh }: 
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "id", header: t("common.name"), width: "36%", mono: true, render: (a) => a.name || a.id },
-                  { key: "kind", header: "Kind", width: "16%", render: (a) => a.kind },
-                  { key: "ver", header: "Version", width: "24%", mono: true, render: (a) => a.version || t("common.none") },
-                  { key: "size", header: "Size", width: "24%", mono: true, render: (a) => formatBytes(a.size) },
+                  { key: "id", header: t("common.name"), width: "minmax(0, 36fr)", mono: true, render: (a) => a.name || a.id },
+                  { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 16fr)", render: (a) => a.kind },
+                  { key: "ver", header: t("overview.version"), width: "minmax(0, 24fr)", mono: true, render: (a) => a.version || t("common.none") },
+                  { key: "size", header: t("cache.col.bytes"), width: "minmax(0, 24fr)", mono: true, render: (a) => formatBytes(a.size) },
                 ]}
                 rows={catalog}
                 getRowId={(a) => `${a.kind}-${a.id}-${a.version}`}

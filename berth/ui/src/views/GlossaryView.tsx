@@ -18,9 +18,10 @@ import {
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
-  TARGET_LANGUAGES,
   copyToClipboard,
   formatTimestamp,
+  getTargetLanguageOptions,
+  isServiceOfflineError,
   parseGlossaryImportText,
   parsePositiveInt,
   routeTone,
@@ -44,13 +45,14 @@ export interface GlossaryViewProps {
   readonly t: TranslateFn;
   readonly files?: ExtensionFilesApi;
   readonly defaultTargetLang: string;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
 type GlossarySubTab = "terms" | "curate" | "packs" | "revisions";
 type TermFilter = "all" | "pending" | "keep_original" | "manual" | "auto" | "seed";
 
-export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: GlossaryViewProps): ReactNode {
+export function GlossaryView({ api, t, files, defaultTargetLang, serviceOffline = false, onRefresh }: GlossaryViewProps): ReactNode {
   const [subTab, setSubTab] = useState<GlossarySubTab>("terms");
   const [targetLang, setTargetLang] = useState<string>(defaultTargetLang || "zh-CN");
   const [glossary, setGlossary] = useState<GlossaryListResponse | null>(null);
@@ -83,13 +85,16 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
       setPacks(pRes.packs ?? []);
       setRevisions(rRes.items ?? rRes.revisions ?? []);
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     }
-  }, [api, targetLang, t]);
+  }, [api, serviceOffline, targetLang, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     void load();
-  }, [load]);
+  }, [load, serviceOffline]);
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -227,12 +232,15 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
           <p className="ms-subtitle">{t("glossary.subtitle")}</p>
         </div>
         <div className="ms-row">
-          <ExtSelect
-            label={t("translate.targetLang")}
-            value={targetLang}
-            options={[...TARGET_LANGUAGES]}
-            onChange={setTargetLang}
-          />
+          <div className="ms-field-inline">
+            <span className="ms-field-label">{t("translate.targetLang")}</span>
+            <ExtSelect
+              label={t("translate.targetLang")}
+              value={targetLang}
+              options={getTargetLanguageOptions(t)}
+              onChange={setTargetLang}
+            />
+          </div>
           <ExtSegmented<GlossarySubTab>
             ariaLabel={t("glossary.title")}
             value={subTab}
@@ -244,6 +252,9 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
               { value: "revisions", label: t("glossary.tab.revisions"), count: revisions.length },
             ]}
           />
+          <ExtButton icon="refresh" variant="secondary" onClick={() => void load()}>
+            {t("common.refresh")}
+          </ExtButton>
         </div>
       </div>
 
@@ -273,7 +284,7 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
                 {t("glossary.addTerm")}
               </ExtButton>
               <ExtButton variant="secondary" onClick={() => setImportOpen((v) => !v)}>{t("glossary.importBtn")}</ExtButton>
-              <ExtButton icon="copy" variant="ghost" onClick={() => void exportTermsJson()}>{t("glossary.exportBtn")}</ExtButton>
+              <ExtButton icon="copy" variant="secondary" onClick={() => void exportTermsJson()}>{t("glossary.exportBtn")}</ExtButton>
             </div>
           </div>
 
@@ -328,10 +339,10 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
             <div className="ms-table-wrap">
               <ExtDataTable<GlossaryEntryView>
                 columns={[
-                  { key: "en", header: t("glossary.field.en"), width: "28%", mono: true, render: (e) => e.en },
-                  { key: "tr", header: t("glossary.field.translation"), width: "30%", render: (e) => e.keep_original ? e.en : e.translation },
-                  { key: "src", header: t("overview.col.sourceKind"), width: "16%", render: (e) => e.source },
-                  { key: "st", header: t("common.status"), width: "26%", render: (e) => <ExtStatusBadge tone={routeTone(e.status)} label={e.status} /> },
+                  { key: "en", header: t("glossary.field.en"), width: "minmax(0, 28fr)", mono: true, render: (e) => e.en },
+                  { key: "tr", header: t("glossary.field.translation"), width: "minmax(0, 30fr)", render: (e) => e.keep_original ? e.en : e.translation },
+                  { key: "src", header: t("overview.col.sourceKind"), width: "minmax(0, 16fr)", render: (e) => e.source },
+                  { key: "st", header: t("common.status"), width: "minmax(0, 26fr)", render: (e) => <ExtStatusBadge tone={routeTone(e.status)} label={e.status} /> },
                 ]}
                 rows={filteredEntries}
                 getRowId={(e) => String(e.id)}
@@ -377,13 +388,14 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
             />
             <div className="ms-row">
               <div className="ms-field">
+                <span className="ms-field-label">{t("glossary.curateFrequency")}</span>
                 <ExtSelect
                   label={t("glossary.curateFrequency")}
                   value={curateDraft.frequency}
                   options={[
-                    { value: "daily", label: "daily" },
-                    { value: "interval", label: "interval" },
-                    { value: "manual", label: "manual" },
+                    { value: "daily", label: t("glossary.freq.daily") },
+                    { value: "interval", label: t("glossary.freq.interval") },
+                    { value: "manual", label: t("glossary.freq.manual") },
                   ]}
                   onChange={(next) => setCurateDraft({ ...curateDraft, frequency: next as GlossaryCurateConfigView["frequency"] })}
                 />
@@ -413,13 +425,14 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
                 />
               </div>
               <div className="ms-field">
+                <span className="ms-field-label">{t("glossary.curateAutoAdopt")}</span>
                 <ExtSelect
                   label={t("glossary.curateAutoAdopt")}
                   value={curateDraft.auto_adopt_mode}
                   options={[
-                    { value: "auto", label: "auto" },
-                    { value: "high_confidence", label: "high_confidence" },
-                    { value: "all_pending", label: "all_pending" },
+                    { value: "auto", label: t("glossary.adopt.auto") },
+                    { value: "high_confidence", label: t("glossary.adopt.highConfidence") },
+                    { value: "all_pending", label: t("glossary.adopt.allPending") },
                   ]}
                   onChange={(next) => setCurateDraft({ ...curateDraft, auto_adopt_mode: next as GlossaryCurateConfigView["auto_adopt_mode"] })}
                 />
@@ -449,10 +462,10 @@ export function GlossaryView({ api, t, files, defaultTargetLang, onRefresh }: Gl
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "id", header: "ID", width: "20%", mono: true, render: (b) => b.id },
-                  { key: "status", header: t("common.status"), width: "18%", render: (b) => <ExtStatusBadge tone={routeTone(b.status)} label={b.status} /> },
-                  { key: "counts", header: "Stats", width: "30%", mono: true, render: (b) => `+${b.added_count} / ~${b.updated_count} / ?${b.pending_count}` },
-                  { key: "at", header: t("tasks.col.updated"), width: "32%", render: (b) => formatTimestamp(b.created_at) },
+                  { key: "id", header: t("glossary.col.batchId"), width: "minmax(0, 20fr)", mono: true, render: (b) => b.id },
+                  { key: "status", header: t("common.status"), width: "minmax(0, 18fr)", render: (b) => <ExtStatusBadge tone={routeTone(b.status)} label={b.status} /> },
+                  { key: "counts", header: t("glossary.col.batchStats"), width: "minmax(0, 30fr)", mono: true, render: (b) => `+${b.added_count} / ~${b.updated_count} / ?${b.pending_count}` },
+                  { key: "at", header: t("tasks.col.updated"), width: "minmax(0, 32fr)", render: (b) => formatTimestamp(b.created_at) },
                 ]}
                 rows={glossary?.batches ?? []}
                 getRowId={(b) => b.id}

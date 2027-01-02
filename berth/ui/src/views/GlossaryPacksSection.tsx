@@ -9,7 +9,7 @@ import {
   type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { formatBytes, toBannerError, toSuccessBanner } from "../helpers";
+import { formatBytes, getLanguageLabel, toBannerError, toSuccessBanner } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { PackSummary } from "../types";
 
@@ -155,14 +155,19 @@ export function GlossaryPacksSection({
         <div className="ms-table-wrap">
           <ExtDataTable
             columns={[
-              { key: "id", header: t("common.name"), width: "28%", mono: true, render: (p) => p.id },
-              { key: "lang", header: t("translate.targetLang"), width: "18%", render: (p) => `${p.source_lang} -> ${p.target_lang}` },
-              { key: "entries", header: t("cache.col.entries"), width: "16%", mono: true, render: (p) => String(p.entries) },
-              { key: "size", header: t("cache.col.bytes"), width: "18%", mono: true, render: (p) => formatBytes(p.raw_bytes) },
+              { key: "id", header: t("common.name"), width: "minmax(0, 28fr)", mono: true, render: (p) => p.id },
+              {
+                key: "lang",
+                header: t("translate.targetLang"),
+                width: "minmax(0, 18fr)",
+                render: (p) => `${getLanguageLabel(p.source_lang, t)} → ${getLanguageLabel(p.target_lang, t)}`,
+              },
+              { key: "entries", header: t("cache.col.entries"), width: "minmax(0, 16fr)", mono: true, render: (p) => String(p.entries) },
+              { key: "size", header: t("cache.col.bytes"), width: "minmax(0, 18fr)", mono: true, render: (p) => formatBytes(p.raw_bytes) },
               {
                 key: "en",
                 header: t("common.status"),
-                width: "20%",
+                width: "minmax(0, 20fr)",
                 render: (p) => <ExtStatusBadge tone={p.enabled ? "ok" : "neutral"} label={p.enabled ? t("common.enabled") : t("common.disabled")} />,
               },
             ]}

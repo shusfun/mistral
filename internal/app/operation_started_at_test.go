@@ -3,8 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"testing"
 	"time"
+
+	"github.com/shusfun/mistral/internal/safefs"
 )
 
 func TestOperationRecordsStartedAt(t *testing.T) {
@@ -49,5 +53,42 @@ func TestOperationLegacyRecordHasNoStartedAt(t *testing.T) {
 	_ = json.Unmarshal(raw, &back)
 	if _, ok := back["started_at"]; ok {
 		t.Fatalf("legacy record must not emit started_at: %s", raw)
+	}
+}
+
+func TestCloseStopsPersistAndDoesNotDeadlockOnBlockedOperation(t *testing.T) {
+	a := fixtureApp(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	a.operation("import", "", func(context.Context, string) error {
+		close(entered)
+		<-release
+		return nil
+	})
+	<-entered
+	a.Close()
+	defer close(release)
+
+	// Delete persisted files after Close so any write-after-close is observable.
+	_ = safefs.Remove(a.statePath)
+	_ = safefs.Remove(a.secretsPath)
+	if err := a.save(); err != nil {
+		t.Fatalf("save after Close returned error: %v", err)
+	}
+	changed, err := a.persistConfigChange(func(cfg *Config) (bool, func(*Config), error) {
+		cfg.Theme = "dark"
+		return true, func(live *Config) { live.Theme = "dark" }, nil
+	})
+	if err != nil {
+		t.Fatalf("persistConfigChange after Close returned error: %v", err)
+	}
+	if changed {
+		t.Fatal("persistConfigChange after Close must report changed=false")
+	}
+	if _, err := os.Stat(a.statePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state.json was written after Close: err=%v", err)
+	}
+	if _, err := os.Stat(a.secretsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("secrets.json was written after Close: err=%v", err)
 	}
 }

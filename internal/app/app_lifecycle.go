@@ -180,7 +180,7 @@ func (a *App) Close() {
 		if authSt != nil {
 			_ = authSt.Close()
 		}
-		_ = a.save()
+		_ = a.closePersist()
 		if lock != nil {
 			lock.Release()
 		}

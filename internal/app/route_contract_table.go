@@ -112,8 +112,8 @@ func coreRouteDefinitions() []coreRouteDef {
 			return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"token": a.token()}) }
 		}, sidecar: &sidecarMeta{
 			method: "mistral.token.get",
-			title: "读取本机访问令牌", consequence: "读取本机回环接口使用的管理员访问令牌供用户复制。",
-			risk: RiskLocalRead, confirmPolicy: PolicyAuto,
+			title: "读取本机管理员访问令牌", consequence: "读取本机回环接口使用的管理员访问令牌供用户复制；持有该令牌可调用全部管理接口，须每次确认。",
+			risk: RiskLocalAction, confirmPolicy: PolicyAlways,
 		}},
 		{httpMethod: http.MethodGet, muxPath: "/api/v1/cache/stats", handler: func(a *App) http.HandlerFunc { return a.cacheStatsHandler }, sidecar: &sidecarMeta{
 			method: "mistral.cache.stats",

@@ -16,7 +16,9 @@ import {
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
+  copyToClipboard,
   formatTimestamp,
+  isServiceOfflineError,
   parseNonNegativeInt,
   routeTone,
   toBannerError,
@@ -29,13 +31,14 @@ export interface ConnectionViewProps {
   readonly api: MistralApiClient;
   readonly t: TranslateFn;
   readonly sidecarStatus: SidecarStatusResult | null;
+  readonly serviceOffline?: boolean;
   readonly onRefresh: () => Promise<void>;
 }
 
 type ConnSubTab = "clients" | "api";
 type ClientFilter = "active" | "ended" | "all";
 
-export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionViewProps): ReactNode {
+export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, onRefresh }: ConnectionViewProps): ReactNode {
   const [subTab, setSubTab] = useState<ConnSubTab>("clients");
   const [filter, setFilter] = useState<ClientFilter>("active");
   const [clients, setClients] = useState<ClientView[]>([]);
@@ -44,6 +47,7 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
   const [editing, setEditing] = useState<{ id: string; name: string; policy: string } | null>(null);
   const [token, setToken] = useState<string>("");
   const [tokenRevealed, setTokenRevealed] = useState<boolean>(false);
+  const [revealOpen, setRevealOpen] = useState<boolean>(false);
   const [rotateOpen, setRotateOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<ExtBannerError | null>(null);
@@ -59,15 +63,18 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
       setEvents(eRes.events ?? []);
       setIdleDays(String(pRes.idle_days ?? 90));
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      if (!(serviceOffline && isServiceOfflineError(err))) {
+        setBanner(toBannerError(err, t));
+      }
     }
-  }, [api, filter, t]);
+  }, [api, filter, serviceOffline, t]);
 
   useEffect(() => {
+    if (serviceOffline) return;
     if (subTab === "clients") {
       void loadClients();
     }
-  }, [subTab, loadClients]);
+  }, [subTab, loadClients, serviceOffline]);
 
   const loadToken = useCallback(async () => {
     setBusy("token");
@@ -75,12 +82,19 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
       const res = await api.tokenGet();
       setToken(res.token ?? "");
       setTokenRevealed(true);
+      setRevealOpen(false);
     } catch (err) {
+      setRevealOpen(false);
       setBanner(toBannerError(err, t));
     } finally {
       setBusy(null);
     }
   }, [api, t]);
+
+  const hideToken = useCallback(() => {
+    setToken("");
+    setTokenRevealed(false);
+  }, []);
 
   const savePolicy = async () => {
     const days = parseNonNegativeInt(idleDays);
@@ -161,7 +175,13 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
   const extDir = sidecarStatus?.extension_dir || sidecarStatus?.status?.extension?.directory || "";
   const inferUrl = sidecarStatus?.url || sidecarStatus?.status?.endpoint || "http://127.0.0.1:19820";
   const maskedToken = token ? `${token.slice(0, 8)}...${token.slice(-4)}` : "********";
-  const curlExample = `curl -H "Authorization: Bearer ${tokenRevealed && token ? token : "<TOKEN>"}" ${inferUrl}/api/v1/status`;
+  const curlExample = `curl -H "Authorization: Bearer <TOKEN>" ${inferUrl}/api/v1/status`;
+
+  const handleCopyExample = async () => {
+    if (await copyToClipboard(curlExample)) {
+      setBanner(toSuccessBanner(t("common.copied")));
+    }
+  };
 
   return (
     <div className="ms-stack">
@@ -229,14 +249,15 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
                     />
                   </div>
                   <div className="ms-field">
+                    <span className="ms-field-label">{t("connection.clientExpiry")}</span>
                     <ExtSelect
                       label={t("connection.clientExpiry")}
                       value={editing.policy}
                       options={[
-                        { value: "idle:30d", label: "idle:30d" },
-                        { value: "idle:90d", label: "idle:90d" },
-                        { value: "idle:180d", label: "idle:180d" },
-                        { value: "never", label: "never" },
+                        { value: "idle:30d", label: t("connection.expiry.idle30") },
+                        { value: "idle:90d", label: t("connection.expiry.idle90") },
+                        { value: "idle:180d", label: t("connection.expiry.idle180") },
+                        { value: "never", label: t("connection.expiry.never") },
                       ]}
                       onChange={(next) => setEditing({ ...editing, policy: next })}
                     />
@@ -258,11 +279,11 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "name", header: t("common.name"), width: "24%", render: (c) => c.display_name || c.label || c.client_id },
-                  { key: "type", header: "Type", width: "18%", mono: true, render: (c) => c.client_type },
-                  { key: "status", header: t("common.status"), width: "16%", render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={c.status} /> },
-                  { key: "policy", header: t("connection.clientExpiry"), width: "16%", mono: true, render: (c) => c.expires_policy || t("common.none") },
-                  { key: "last", header: t("tasks.col.updated"), width: "26%", render: (c) => formatTimestamp(c.last_used_at) },
+                  { key: "name", header: t("common.name"), width: "minmax(0, 24fr)", render: (c) => c.display_name || c.label || c.client_id },
+                  { key: "type", header: t("tasks.col.kind"), width: "minmax(0, 18fr)", mono: true, render: (c) => c.client_type },
+                  { key: "status", header: t("common.status"), width: "minmax(0, 16fr)", render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={c.status} /> },
+                  { key: "policy", header: t("connection.clientExpiry"), width: "minmax(0, 16fr)", mono: true, render: (c) => c.expires_policy || t("common.none") },
+                  { key: "last", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", render: (c) => formatTimestamp(c.last_used_at) },
                 ]}
                 rows={clients}
                 getRowId={(c) => c.id}
@@ -287,7 +308,7 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
           </div>
 
           <div className="ms-card">
-            <div className="ms-row">
+            <div className="ms-form-action-row">
               <div className="ms-field">
                 <span className="ms-field-label">{t("connection.policyDays")}</span>
                 <ExtTextArea rows={1} value={idleDays} onChange={(e) => setIdleDays(e.target.value)} aria-label={t("connection.policyDays")} />
@@ -303,10 +324,10 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
             <div className="ms-table-wrap">
               <ExtDataTable
                 columns={[
-                  { key: "at", header: t("tasks.col.updated"), width: "28%", render: (e) => formatTimestamp(e.at) },
-                  { key: "kind", header: t("tasks.col.kind"), width: "20%", mono: true, render: (e) => e.kind },
-                  { key: "grant", header: "Grant", width: "24%", mono: true, render: (e) => e.grant_id },
-                  { key: "detail", header: t("common.status"), width: "28%", render: (e) => e.detail || t("common.none") },
+                  { key: "at", header: t("tasks.col.updated"), width: "minmax(0, 28fr)", render: (e) => formatTimestamp(e.at) },
+                  { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 20fr)", mono: true, render: (e) => e.kind },
+                  { key: "grant", header: t("connection.col.grant"), width: "minmax(0, 24fr)", mono: true, render: (e) => e.grant_id },
+                  { key: "detail", header: t("common.status"), width: "minmax(0, 28fr)", render: (e) => e.detail || t("common.none") },
                 ]}
                 rows={events}
                 getRowId={(e) => `${e.at}-${e.grant_id}-${e.kind}`}
@@ -330,31 +351,47 @@ export function ConnectionView({ api, t, sidecarStatus, onRefresh }: ConnectionV
                 label={t("connection.tokenLabel")}
                 value={tokenRevealed && token ? token : maskedToken}
                 mono
-                copyValue={token || undefined}
+                copyValue={tokenRevealed && token ? token : undefined}
               />
             </ExtInspectorSection>
             <div className="ms-row">
               {tokenRevealed ? (
-                <ExtButton variant="secondary" onClick={() => setTokenRevealed(false)}>
+                <ExtButton variant="secondary" onClick={hideToken}>
                   {t("connection.tokenHide")}
                 </ExtButton>
               ) : (
-                <ExtButton icon="key" variant="secondary" busy={busy === "token"} onClick={() => void loadToken()}>
+                <ExtButton icon="key" variant="secondary" busy={busy === "token"} onClick={() => setRevealOpen(true)}>
                   {t("connection.tokenReveal")}
                 </ExtButton>
               )}
-              <ExtButton icon="refresh" variant="danger" onClick={() => setRotateOpen(true)}>
+              <ExtButton icon="refresh" variant="danger-solid" onClick={() => setRotateOpen(true)}>
                 {t("connection.tokenRotate")}
               </ExtButton>
             </div>
           </div>
 
           <div className="ms-card">
-            <h3 className="ms-section-title">{t("connection.examplesTitle")}</h3>
+            <div className="ms-row-between">
+              <h3 className="ms-section-title">{t("connection.examplesTitle")}</h3>
+              <ExtButton icon="copy" variant="secondary" onClick={() => void handleCopyExample()}>
+                {t("connection.copyExample")}
+              </ExtButton>
+            </div>
             <pre className="ms-code-block">{curlExample}</pre>
           </div>
         </div>
       )}
+
+      <ExtConfirmDialog
+        open={revealOpen}
+        title={t("connection.tokenRevealTitle")}
+        consequence={t("connection.tokenRevealBody")}
+        confirmLabel={t("connection.tokenRevealConfirm")}
+        cancelLabel={t("common.cancel")}
+        busy={busy === "token"}
+        onConfirm={() => void loadToken()}
+        onCancel={() => setRevealOpen(false)}
+      />
 
       <ExtConfirmDialog
         open={rotateOpen}

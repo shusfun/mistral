@@ -12,12 +12,12 @@ type Info struct {
 	ParentExe   string
 }
 
-// Lookup returns an empty Info on non-Windows platforms.
+// Lookup looks up the local loopback peer process on non-Windows platforms.
 func Lookup(serverPort, clientPort uint16) Info {
-	return Info{}
+	return lookupPeer(serverPort, clientPort)
 }
 
-// LookupExe returns zero values on non-Windows platforms.
+// LookupExe returns the peer PID and executable path on non-Windows platforms.
 func LookupExe(serverPort, clientPort uint16) (uint32, string) {
-	return 0, ""
+	return lookupPeerExe(serverPort, clientPort)
 }

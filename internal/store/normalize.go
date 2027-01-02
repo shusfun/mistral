@@ -129,7 +129,7 @@ func writeJSONString(dst []byte, s string) []byte {
 			if start < i {
 				dst = append(dst, s[start:i]...)
 			}
-			dst = append(dst, 0xef, 0xbf, 0xbd)
+			dst = append(dst, '\\', 'u', 'f', 'f', 'f', 'd')
 			i += size
 			start = i
 			continue

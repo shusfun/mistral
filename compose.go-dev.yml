@@ -1,0 +1,27 @@
+services:
+  go-dev:
+    image: mistral-go-dev:1.26-bookworm
+    build:
+      context: .
+      dockerfile: Dockerfile.go-dev
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - mistral_go_cache:/go-cache
+    environment:
+      GOTOOLCHAIN: local
+      GOMEMLIMIT: ${GOMEMLIMIT:-8GiB}
+      GOCACHE: /go-cache/build
+      GOMODCACHE: /go-cache/mod
+      GOPATH: /go-cache/gopath
+      GOPROXY: ${GOPROXY:-}
+      GOSUMDB: ${GOSUMDB:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
+    mem_limit: ${MISTRAL_DOCKER_MEM_LIMIT:-10g}
+    cpus: ${MISTRAL_DOCKER_CPUS:-4}
+
+volumes:
+  mistral_go_cache:
+    name: mistral_go_cache

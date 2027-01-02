@@ -189,6 +189,7 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
   }, [refresh]);
 
   const status = sidecarStatus?.status ?? null;
+  const serviceOffline = !sidecarStatus?.running;
   const pendingPairings = status?.extension?.pending_pairings ?? [];
   const pendingGlossary = status?.glossary?.pending ?? 0;
   const runningTasks = (status?.operations ?? []).filter((op) => op.state === "running");
@@ -311,16 +312,16 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
       })() : null}
 
       {activeTab === "overview" ? (
-        <OverviewView api={api} t={t} sidecarStatus={sidecarStatus} live={live} onRefresh={refresh} />
+        <OverviewView api={api} t={t} sidecarStatus={sidecarStatus} live={live} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "translate" ? (
-        <TranslateView api={api} t={t} status={status} locale={viewProps.locale} files={files} onRefresh={refresh} />
+        <TranslateView api={api} t={t} status={status} locale={viewProps.locale} files={files} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "channels" ? (
-        <ChannelsView api={api} t={t} onRefresh={refresh} />
+        <ChannelsView api={api} t={t} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "local-models" ? (
-        <LocalModelsView api={api} t={t} status={status} files={files} services={services} onRefresh={refresh} />
+        <LocalModelsView api={api} t={t} status={status} files={files} services={services} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "glossary" ? (
         <GlossaryView
@@ -328,17 +329,18 @@ export function MistralWorkbench({ viewProps, client, files, services }: Mistral
           t={t}
           files={files}
           defaultTargetLang={status?.settings?.default_target_lang || "zh-CN"}
+          serviceOffline={serviceOffline}
           onRefresh={refresh}
         />
       ) : null}
       {activeTab === "connection" ? (
-        <ConnectionView api={api} t={t} sidecarStatus={sidecarStatus} onRefresh={refresh} />
+        <ConnectionView api={api} t={t} sidecarStatus={sidecarStatus} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "cache" ? (
-        <CacheView api={api} t={t} status={status} onRefresh={refresh} />
+        <CacheView api={api} t={t} status={status} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "tasks" ? (
-        <TasksLogsView api={api} t={t} operations={status?.operations ?? []} onRefresh={refresh} />
+        <TasksLogsView api={api} t={t} operations={status?.operations ?? []} serviceOffline={serviceOffline} onRefresh={refresh} />
       ) : null}
       {activeTab === "settings" ? (
         <SettingsView api={api} t={t} status={status} onRefresh={refresh} />

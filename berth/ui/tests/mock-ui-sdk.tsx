@@ -90,11 +90,24 @@ export function ExtInspectorSection({ title, children }: { title: string; childr
   );
 }
 
-export function ExtKeyValueRow({ label, value }: { label: string; value: ReactNode }): ReactNode {
+export function ExtKeyValueRow({
+  label,
+  value,
+  copyValue,
+}: {
+  label: string;
+  value: ReactNode;
+  copyValue?: string;
+}): ReactNode {
   return (
     <div>
       <span>{label}</span>
       <span>{value}</span>
+      {copyValue ? (
+        <button type="button" data-copy-value={copyValue} aria-label={label}>
+          Copy
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -296,13 +309,17 @@ export function ExtQuoteCard({ title, actions, children }: { title: ReactNode; a
 export function ExtConfirmDialog({
   open,
   title,
+  consequence,
   confirmLabel,
+  cancelLabel,
   onConfirm,
   onCancel,
 }: {
   open: boolean;
   title: string;
+  consequence?: ReactNode;
   confirmLabel: string;
+  cancelLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }): ReactNode {
@@ -310,8 +327,9 @@ export function ExtConfirmDialog({
   return (
     <div role="dialog">
       <h4>{title}</h4>
+      {consequence ? <p>{consequence}</p> : null}
       <button type="button" onClick={onConfirm}>{confirmLabel}</button>
-      <button type="button" onClick={onCancel}>Cancel</button>
+      <button type="button" onClick={onCancel}>{cancelLabel ?? "Cancel"}</button>
     </div>
   );
 }
