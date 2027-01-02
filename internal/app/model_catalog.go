@@ -23,7 +23,7 @@ func (a *App) catalogModels(ctx context.Context, repo string, refresh bool) ([]c
 	if !catalog.ValidRepository(repo) {
 		return nil, errors.New("invalid_repository")
 	}
-	dest := filepath.Join(a.dataDir, "catalog", catalog.ModelID(repo, "catalog")+".json")
+	dest := filepath.Join(a.storageDirs().Hot, "catalog", catalog.ModelID(repo, "catalog")+".json")
 	if !refresh {
 		if info, e := os.Stat(dest); e == nil && time.Since(info.ModTime()) < 24*time.Hour {
 			var assets []catalog.Asset
@@ -52,10 +52,11 @@ func (a *App) installModel(ctx context.Context, op string, asset catalog.Asset) 
 	if len(asset.Files) == 0 {
 		return errors.New("model_files_missing")
 	}
-	if e := checkDiskSpace(a.dataDir, asset.Size*2); e != nil {
+	modelsDir := a.storageDirs().Models
+	if e := checkDiskSpace(modelsDir, asset.Size*2); e != nil {
 		return e
 	}
-	root := filepath.Join(a.dataDir, "models", asset.ID, asset.Version)
+	root := filepath.Join(modelsDir, "models", asset.ID, asset.Version)
 	stage := root + ".staging"
 	if e := os.MkdirAll(stage, 0700); e != nil {
 		return e

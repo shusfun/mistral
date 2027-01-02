@@ -137,9 +137,9 @@ func (a *App) existingTranslationStore() (*store.Store, bool) {
 		root.mu.Unlock()
 		return st, true
 	}
-	dir := root.dataDir
+	hotDir := root.storageDirs().Hot
 	root.mu.Unlock()
-	info, err := os.Stat(filepath.Join(dir, "translation.sqlite3"))
+	info, err := os.Stat(filepath.Join(hotDir, "translation.sqlite3"))
 	if err != nil || info.IsDir() {
 		return nil, false
 	}
@@ -236,6 +236,7 @@ func (a *App) operation(kind, trace string, run func(context.Context, string) er
 		delete(a.cancels, op.ID)
 		a.mu.Unlock()
 		cancel()
+		a.root().notifyEventSubscribers()
 		_ = a.save()
 	}()
 	return op

@@ -139,7 +139,7 @@ type OCRSupervisor struct {
 func newOCRSupervisor(a *App) *OCRSupervisor {
 	s := &OCRSupervisor{
 		app: a,
-		dir: filepath.Join(a.dataDir, "ocr"),
+		dir: filepath.Join(a.storageDirs().Runtime, "ocr"),
 	}
 	go s.idleReaper()
 	return s

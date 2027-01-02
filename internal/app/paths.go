@@ -110,20 +110,42 @@ func remapByKnownSegment(raw, dataDir string) (string, bool) {
 	return "", false
 }
 
-func resolveStoredPath(raw, dataDir string) (resolved string, changed bool) {
+func tierDirForRel(rel string, dirs StorageDirs) string {
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	switch {
+	case strings.HasPrefix(norm, "engines/") || norm == "engines" || strings.HasPrefix(norm, "ocr/") || norm == "ocr":
+		if dirs.Runtime != "" {
+			return dirs.Runtime
+		}
+	case strings.HasPrefix(norm, "models/") || norm == "models" || strings.HasPrefix(norm, "hf-cache/") || norm == "hf-cache" || strings.HasPrefix(norm, "downloads/") || norm == "downloads":
+		if dirs.Models != "" {
+			return dirs.Models
+		}
+	}
+	return dirs.Hot
+}
+
+func resolveStoredPathDirs(raw string, dirs StorageDirs) (resolved string, changed bool) {
 	if raw == "" {
 		return "", false
 	}
 	if isAbsAnyOS(raw) {
-		if rel, ok := withinDirRel(raw, dataDir); ok {
-			return filepath.Clean(raw), raw != rel
+		for _, root := range dirs.unique() {
+			if rel, ok := withinDirRel(raw, root); ok {
+				return filepath.Clean(raw), raw != rel
+			}
 		}
 		// Never remap if the original path still exists (or fails for non-ENOENT reasons).
 		if _, err := os.Stat(raw); !errors.Is(err, os.ErrNotExist) {
 			return raw, false
 		}
-		if remapped, ok := remapByKnownSegment(raw, dataDir); ok {
-			return remapped, true
+		for _, root := range []string{dirs.Runtime, dirs.Models, dirs.Hot} {
+			if root == "" {
+				continue
+			}
+			if remapped, ok := remapByKnownSegment(raw, root); ok {
+				return remapped, true
+			}
 		}
 		return raw, false
 	}
@@ -131,14 +153,30 @@ func resolveStoredPath(raw, dataDir string) (resolved string, changed bool) {
 	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
 		return raw, false
 	}
-	cand := filepath.Join(dataDir, cleanRel)
-	if _, ok := withinDirRel(cand, dataDir); !ok {
+	primary := tierDirForRel(raw, dirs)
+	cand := filepath.Join(primary, cleanRel)
+	if _, ok := withinDirRel(cand, primary); !ok {
 		return raw, false
+	}
+	if _, err := os.Stat(cand); err == nil {
+		return cand, false
+	}
+	for _, fallback := range dirs.unique() {
+		if fallback == primary {
+			continue
+		}
+		fc := filepath.Join(fallback, cleanRel)
+		if _, ok := withinDirRel(fc, fallback); !ok {
+			continue
+		}
+		if _, err := os.Stat(fc); err == nil {
+			return fc, false
+		}
 	}
 	return cand, false
 }
 
-func toStoredPath(p, dataDir string) string {
+func toStoredPathDirs(p string, dirs StorageDirs) string {
 	if p == "" {
 		return ""
 	}
@@ -152,33 +190,51 @@ func toStoredPath(p, dataDir string) string {
 		}
 		return cleanRel
 	}
-	if rel, ok := withinDirRel(p, dataDir); ok {
-		return rel
+	for _, root := range dirs.unique() {
+		if rel, ok := withinDirRel(p, root); ok {
+			return rel
+		}
 	}
 	return p
 }
 
-func resolvePersistedPaths(ps *persistedState, dataDir string) bool {
+func resolveStoredPath(raw, dataDir string) (resolved string, changed bool) {
+	return resolveStoredPathDirs(raw, StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir})
+}
+
+func toStoredPath(p, dataDir string) string {
+	return toStoredPathDirs(p, StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir})
+}
+
+func resolvePersistedPathsDirs(ps *persistedState, dirs StorageDirs) bool {
 	changed := false
 	var c bool
-	if ps.Config.Engine, c = resolveStoredPath(ps.Config.Engine, dataDir); c {
+	if ps.Config.Engine, c = resolveStoredPathDirs(ps.Config.Engine, dirs); c {
 		changed = true
 	}
-	if ps.Config.PreviousEngine, c = resolveStoredPath(ps.Config.PreviousEngine, dataDir); c {
+	if ps.Config.PreviousEngine, c = resolveStoredPathDirs(ps.Config.PreviousEngine, dirs); c {
 		changed = true
 	}
 	for i := range ps.Installed {
-		if ps.Installed[i].Path, c = resolveStoredPath(ps.Installed[i].Path, dataDir); c {
+		if ps.Installed[i].Path, c = resolveStoredPathDirs(ps.Installed[i].Path, dirs); c {
 			changed = true
 		}
 	}
 	return changed
 }
 
-func relativizePersistedPaths(ps *persistedState, dataDir string) {
-	ps.Config.Engine = toStoredPath(ps.Config.Engine, dataDir)
-	ps.Config.PreviousEngine = toStoredPath(ps.Config.PreviousEngine, dataDir)
+func relativizePersistedPathsDirs(ps *persistedState, dirs StorageDirs) {
+	ps.Config.Engine = toStoredPathDirs(ps.Config.Engine, dirs)
+	ps.Config.PreviousEngine = toStoredPathDirs(ps.Config.PreviousEngine, dirs)
 	for i := range ps.Installed {
-		ps.Installed[i].Path = toStoredPath(ps.Installed[i].Path, dataDir)
+		ps.Installed[i].Path = toStoredPathDirs(ps.Installed[i].Path, dirs)
 	}
+}
+
+func resolvePersistedPaths(ps *persistedState, dataDir string) bool {
+	return resolvePersistedPathsDirs(ps, StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir})
+}
+
+func relativizePersistedPaths(ps *persistedState, dataDir string) {
+	relativizePersistedPathsDirs(ps, StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir})
 }

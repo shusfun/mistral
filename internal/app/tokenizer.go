@@ -169,7 +169,7 @@ func (a *App) resolveHYMTTokenizerArgs(ctx context.Context, model, modelPath str
 	if !strings.HasPrefix(model, "HY-MT") {
 		return nil, "", true
 	}
-	if local := findLocalHYMTTokenizer(modelPath, a.dataDir); local != "" {
+	if local := findLocalHYMTTokenizer(modelPath, a.storageDirs().Models); local != "" {
 		return []string{"-t", local}, "", true
 	}
 

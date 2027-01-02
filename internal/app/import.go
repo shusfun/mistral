@@ -34,7 +34,7 @@ func (a *App) modelsImportHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid_model_source")
 		return
 	}
-	resolved, _, verr := validateReadableLocalPath(source, true, a.root().dataDir)
+	resolved, _, verr := validateReadableLocalPathDirs(source, true, a.sensitiveStorageDirs()...)
 	if verr != nil {
 		switch {
 		case errors.Is(verr, os.ErrNotExist):
@@ -158,7 +158,8 @@ func (a *App) ImportModel(source, trace string) (Operation, error) {
 		if !hasWeight {
 			return errors.New("model_weights_missing")
 		}
-		if e := checkDiskSpace(a.dataDir, asset.Size); e != nil {
+		modelsDir := a.storageDirs().Models
+		if e := checkDiskSpace(modelsDir, asset.Size); e != nil {
 			return e
 		}
 		b, _ := json.Marshal(manifest)
@@ -166,7 +167,7 @@ func (a *App) ImportModel(source, trace string) (Operation, error) {
 		asset.Version = hex.EncodeToString(sum[:])
 		asset.SHA256 = asset.Version
 		asset.Files = manifest
-		dest := filepath.Join(a.dataDir, "models", asset.ID, asset.Version)
+		dest := filepath.Join(modelsDir, "models", asset.ID, asset.Version)
 		stage := dest + ".importing"
 		_ = safefs.RemoveAll(stage)
 		if e = os.MkdirAll(stage, 0700); e != nil {

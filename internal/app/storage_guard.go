@@ -59,10 +59,11 @@ func AcquireDataDirLock(dir string) (*DataDirLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(resolved, 0700); err != nil {
+	hotDir := ResolveHotDir(resolved)
+	if err := os.MkdirAll(hotDir, 0700); err != nil {
 		return nil, err
 	}
-	rel, err := lockFileExclusive(filepath.Join(resolved, "instance.lock"))
+	rel, err := lockFileExclusive(filepath.Join(hotDir, "instance.lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -112,10 +113,43 @@ func dirSize(path string) int64 {
 	return sum
 }
 
-// cleanupStartupStaging removes abandoned .importing and .staging directories while keeping resumable .part files (M-S05).
-func cleanupStartupStaging(dataDir string) {
-	for _, sub := range []string{"models", "engines", "ocr"} {
-		root := filepath.Join(dataDir, sub)
+func tempStorageRoots(dirs StorageDirs, includeDownloads bool) []string {
+	type entry struct {
+		base string
+		sub  string
+	}
+	entries := []entry{
+		{dirs.Models, "models"},
+		{dirs.Runtime, "engines"},
+		{dirs.Runtime, "ocr"},
+	}
+	if includeDownloads {
+		entries = append([]entry{{dirs.Models, "downloads"}}, entries...)
+	}
+	seen := make(map[string]bool, len(entries))
+	roots := make([]string, 0, len(entries))
+	for _, it := range entries {
+		base := cleanStoragePath(it.base)
+		if base == "" {
+			continue
+		}
+		full := filepath.Join(base, it.sub)
+		key := full
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(full)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		roots = append(roots, full)
+	}
+	return roots
+}
+
+// cleanupStartupStagingDirs removes abandoned .importing and .staging directories while keeping resumable .part files (M-S05).
+func cleanupStartupStagingDirs(dirs StorageDirs) {
+	for _, root := range tempStorageRoots(dirs, false) {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
 				return nil
@@ -130,10 +164,13 @@ func cleanupStartupStaging(dataDir string) {
 	}
 }
 
-func scanTempStorage(dataDir string) TempStorageSummary {
+func cleanupStartupStaging(dataDir string) {
+	cleanupStartupStagingDirs(StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir})
+}
+
+func scanTempStorageDirs(dirs StorageDirs) TempStorageSummary {
 	var out TempStorageSummary
-	for _, sub := range []string{"downloads", "models", "engines", "ocr"} {
-		root := filepath.Join(dataDir, sub)
+	for _, root := range tempStorageRoots(dirs, true) {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
 				return nil
@@ -157,10 +194,13 @@ func scanTempStorage(dataDir string) TempStorageSummary {
 	return out
 }
 
-func cleanupTempStorage(dataDir string, includePartials bool) int64 {
+func scanTempStorage(dataDir string) TempStorageSummary {
+	return scanTempStorageDirs(ResolveStorageDirs(dataDir))
+}
+
+func cleanupTempStorageDirs(dirs StorageDirs, includePartials bool) int64 {
 	var freed int64
-	for _, sub := range []string{"downloads", "models", "engines", "ocr"} {
-		root := filepath.Join(dataDir, sub)
+	for _, root := range tempStorageRoots(dirs, true) {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, e error) error {
 			if e != nil || p == root {
 				return nil
@@ -187,8 +227,12 @@ func cleanupTempStorage(dataDir string, includePartials bool) int64 {
 	return freed
 }
 
+func cleanupTempStorage(dataDir string, includePartials bool) int64 {
+	return cleanupTempStorageDirs(StorageDirs{Hot: dataDir, Runtime: dataDir, Models: dataDir}, includePartials)
+}
+
 func (a *App) storageTemp(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, scanTempStorage(a.dataDir))
+	writeJSON(w, 200, scanTempStorageDirs(a.storageDirs()))
 }
 
 func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
@@ -209,8 +253,9 @@ func (a *App) storageCleanup(w http.ResponseWriter, r *http.Request) {
 	if req.IncludePartials != nil {
 		inc = *req.IncludePartials
 	}
-	freed := cleanupTempStorage(a.dataDir, inc)
-	temp := scanTempStorage(a.dataDir)
+	dirs := a.storageDirs()
+	freed := cleanupTempStorageDirs(dirs, inc)
+	temp := scanTempStorageDirs(dirs)
 	a.root().setTempStorageCache(temp)
 	writeJSON(w, 200, map[string]any{
 		"ok":          true,

@@ -41,7 +41,7 @@ func loadPersistedFile(path string) (persistedState, error) {
 	return out, nil
 }
 
-func (a *App) loadInitialState(dir string) (initialLoadResult, error) {
+func (a *App) loadInitialState(dirs StorageDirs) (initialLoadResult, error) {
 	var res initialLoadResult
 
 	// 1. Read state.json (fallback to state.json.bak if corrupt/empty).
@@ -52,9 +52,9 @@ func (a *App) loadInitialState(dir string) (initialLoadResult, error) {
 			res.stateHash = sum
 			res.hasStateHash = true
 		}
-		if resolvePersistedPaths(&d, dir) {
+		if resolvePersistedPathsDirs(&d, dirs) {
 			res.pathsChanged = true
-			slog.Info("state.paths_remapped", "data_dir", dir)
+			slog.Info("state.paths_remapped", "data_dir", dirs.Hot)
 		}
 		a.config = d.Config
 		a.installed = d.Installed
@@ -66,9 +66,9 @@ func (a *App) loadInitialState(dir string) (initialLoadResult, error) {
 		if bakErr != nil {
 			return res, fmt.Errorf("state_corrupt: %w", loadErr)
 		}
-		if resolvePersistedPaths(&bak, dir) {
+		if resolvePersistedPathsDirs(&bak, dirs) {
 			res.pathsChanged = true
-			slog.Info("state.paths_remapped", "data_dir", dir)
+			slog.Info("state.paths_remapped", "data_dir", dirs.Hot)
 		}
 		slog.Warn("state.recovered_from_backup", "path", a.statePath, "cause", loadErr)
 		a.config = bak.Config
@@ -182,7 +182,7 @@ func (a *App) stateDigest(cfg Config, installed []Installed, ops []Operation) ([
 		Installed:  installedCopy,
 		Operations: opsCopy,
 	}
-	relativizePersistedPaths(&payload, a.dataDir)
+	relativizePersistedPathsDirs(&payload, a.storageDirs())
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return [32]byte{}, err
@@ -260,7 +260,7 @@ func (a *App) saveStateForLocked(cfgCopy Config, installedCopy []Installed, opsC
 		Installed:  installedCopy,
 		Operations: opsCopy,
 	}
-	relativizePersistedPaths(&payload, a.dataDir)
+	relativizePersistedPathsDirs(&payload, a.storageDirs())
 	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err

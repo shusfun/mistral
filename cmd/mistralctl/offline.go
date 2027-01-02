@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/shusfun/mistral/internal/app"
 	"github.com/shusfun/mistral/internal/auth"
 )
 
@@ -28,8 +29,9 @@ func acquireOfflineLock(dataDir string, d deps) (func(), error) {
 }
 
 func withOfflineStore(dataDir string, d deps, createIfMissing bool, fn func(s *auth.Store) error) (bool, error) {
-	dbPath := filepath.Join(dataDir, authDBFileName)
-	lockPath := filepath.Join(dataDir, instanceLockName)
+	hotDir := app.ResolveHotDir(dataDir)
+	dbPath := filepath.Join(hotDir, authDBFileName)
+	lockPath := filepath.Join(hotDir, instanceLockName)
 	dbExists := fileExists(dbPath)
 	lockExists := fileExists(lockPath)
 
@@ -48,7 +50,7 @@ func withOfflineStore(dataDir string, d deps, createIfMissing bool, fn func(s *a
 		return false, nil
 	}
 
-	store, err := auth.Open(dataDir, auth.Options{})
+	store, err := auth.Open(hotDir, auth.Options{})
 	if err != nil {
 		return false, errWithCode(exitRuntime, "打开 auth.db 失败: %v", err)
 	}

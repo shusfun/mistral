@@ -139,8 +139,14 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	if strings.ContainsAny(asset.ID, `/\:`) || strings.ContainsAny(asset.Version, `/\:`) {
 		return errors.New("invalid_asset")
 	}
-	if err := checkDiskSpace(a.dataDir, asset.Size*2); err != nil {
+	dirs := a.storageDirs()
+	if err := checkDiskSpace(dirs.Models, asset.Size*2); err != nil {
 		return err
+	}
+	if asset.Kind == "engine" && dirs.Runtime != dirs.Models {
+		if err := checkDiskSpace(dirs.Runtime, asset.Size*2); err != nil {
+			return err
+		}
 	}
 	a.mu.Lock()
 	mirrors := append([]string(nil), a.config.Mirrors...)
@@ -169,7 +175,7 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 			return err
 		}
 	}
-	dest := filepath.Join(a.dataDir, "downloads", asset.Version+"-"+asset.ID)
+	dest := filepath.Join(dirs.Models, "downloads", asset.Version+"-"+asset.ID)
 	downloadDest := dest
 	if requireSig {
 		downloadDest = dest + ".unverified"
@@ -211,7 +217,7 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 	}
 	path := dest
 	if asset.Kind == "engine" {
-		dir := filepath.Join(a.dataDir, "engines", asset.Version, asset.Backend)
+		dir := filepath.Join(dirs.Runtime, "engines", asset.Version, asset.Backend)
 		staging := dir + ".staging"
 		if err = safefs.RemoveAll(staging); err != nil {
 			return err
@@ -254,7 +260,7 @@ func (a *App) installResource(ctx context.Context, id string, asset catalog.Asse
 			return err
 		}
 	} else {
-		dir := filepath.Join(a.dataDir, "models", asset.Version)
+		dir := filepath.Join(dirs.Models, "models", asset.Version)
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
@@ -405,7 +411,6 @@ func (a *App) exportDiagnostics() any {
 	root := a.root()
 	now := time.Now()
 	a.mu.Lock()
-	dataDir := a.dataDir
 	state := a.state
 	cfg := a.config
 	ops := append([]Operation(nil), a.operations...)
@@ -464,7 +469,7 @@ func (a *App) exportDiagnostics() any {
 		statsSnap = st.query(now, "today", chLabels, root.clientGrantLabels())
 	}
 	clients := root.extensionStatusSnapshotFor(false)
-	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
+	logs := readLogTailRedacted(filepath.Join(root.storageDirs().Hot, "manager.log"), 64<<10, secrets)
 	return map[string]any{
 		"version":      Version,
 		"platform":     runtime.GOOS + "/" + runtime.GOARCH,

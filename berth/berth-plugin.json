@@ -48,6 +48,31 @@
     "data/secrets.json.*.tmp",
     "data/secrets.json.unreadable-*"
   ],
+  "storage_slots": [
+    {
+      "name": "hot",
+      "tier": "hot",
+      "env": "MISTRAL_HOT_DIR",
+      "contains_secrets": true,
+      "description": "放置 auth.db、translation.sqlite3、secrets.json、state.json、catalog/、manager.log 等高频热数据与凭据。"
+    },
+    {
+      "name": "runtime",
+      "tier": "warm",
+      "env": "MISTRAL_RUNTIME_DIR",
+      "est_size_mb": 1600,
+      "adoptable": true,
+      "description": "放置 engines/、ocr/ 等推理运行资产。"
+    },
+    {
+      "name": "models",
+      "tier": "cold_bulk",
+      "env": "MISTRAL_MODELS_DIR",
+      "est_size_mb": 4096,
+      "adoptable": true,
+      "description": "放置 models/、hf-cache/、downloads/ 等大体积模型权重与下载缓存。"
+    }
+  ],
   "disclosures": {
     "network_egress": [
       {
@@ -122,6 +147,7 @@
       "mistral.channels.test",
       "mistral.runtime.control",
       "mistral.tasks.cancel",
+      "berth.prepare_migrate",
       "mistral.glossary.curate.run",
       "mistral.deployments.prepare",
       "mistral.deployments.ui_ticket",
@@ -220,6 +246,7 @@
       "mistral.channels.test": {"title":"测试渠道连通性","consequence":"向用户配置的外部渠道发起最小翻译连通性探测。","risk":"egress_read","confirm_policy":"once_per_plugin"},
       "mistral.runtime.control": {"title":"控制本地推理引擎","consequence":"启动、停止、重启、回滚本地推理引擎或切换至 CPU 回退。","risk":"local_action","confirm_policy":"once_per_plugin"},
       "mistral.tasks.cancel": {"title":"取消后台任务","consequence":"中止当前正在进行的下载、部署或整理任务。","risk":"local_action","confirm_policy":"once_per_plugin"},
+      "berth.prepare_migrate": {"title":"准备存储热迁移","consequence":"中止进行中的下载或安装任务，并对 SQLite 数据库执行 WAL checkpoint (TRUNCATE) 以配合宿主增量同步。","risk":"local_action","confirm_policy":"once_per_plugin"},
       "mistral.glossary.curate.run": {"title":"立即整理术语","consequence":"调用已配置的大模型渠道分析缓存译文并生成候选术语。","risk":"egress_read","confirm_policy":"once_per_plugin"},
       "mistral.deployments.prepare": {"title":"准备并下载部署资产","consequence":"按配置下载或校验本地模型与引擎资产并准备实例。","risk":"local_action","confirm_policy":"once_per_plugin"},
       "mistral.deployments.ui_ticket": {"title":"签发引擎 /ui 一次性访问票据","consequence":"为运行中的本地模型实例生成短时一次性票据，供系统浏览器安全打开引擎 /ui。","risk":"local_action","confirm_policy":"once_per_plugin"},

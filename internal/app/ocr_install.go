@@ -125,8 +125,14 @@ func (a *App) resolveOCRAsset(ctx context.Context) (catalog.Asset, error) {
 func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	root := a.root()
 	sup := root.ensureOCRSupervisor()
-	if err := checkDiskSpace(root.dataDir, ocrRequiredDiskBytes); err != nil {
+	dirs := root.storageDirs()
+	if err := checkDiskSpace(dirs.Runtime, ocrRequiredDiskBytes); err != nil {
 		return err
+	}
+	if dirs.Models != dirs.Runtime {
+		if err := checkDiskSpace(dirs.Models, ocrEstimatedArchiveBytes); err != nil {
+			return err
+		}
 	}
 	root.changeOp(opID, func(o *Operation) {
 		o.AssetKind = "ocr"
@@ -155,8 +161,8 @@ func (a *App) installOCRBundle(ctx context.Context, opID string) error {
 	for _, m := range mirrors {
 		urls = append(urls, strings.TrimRight(m, "/")+"/"+asset.URL)
 	}
-	destArchive := filepath.Join(root.dataDir, "downloads", asset.Version+"-"+asset.ID)
-	unverifiedArchive := filepath.Join(root.dataDir, "downloads", ".unverified-"+asset.Version+"-"+asset.ID)
+	destArchive := filepath.Join(dirs.Models, "downloads", asset.Version+"-"+asset.ID)
+	unverifiedArchive := filepath.Join(dirs.Models, "downloads", ".unverified-"+asset.Version+"-"+asset.ID)
 	_ = safefs.Remove(unverifiedArchive)
 	defer func() {
 		_ = safefs.Remove(unverifiedArchive)

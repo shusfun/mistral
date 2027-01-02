@@ -49,7 +49,7 @@ func (w *rotatingLog) Close() error {
 	return nil
 }
 func (a *App) EnableLogging() io.Closer {
-	writer := &rotatingLog{path: filepath.Join(a.dataDir, "manager.log")}
+	writer := &rotatingLog{path: filepath.Join(a.storageDirs().Hot, "manager.log")}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(io.MultiWriter(writer, os.Stderr), nil)))
 	return writer
 }

@@ -63,7 +63,7 @@ func (a *App) newDeployment(d Deployment) *App {
 	c.AutoStart = d.AutoStart
 	c.IdleMinutes = d.IdleMinutes
 	c.Tuning = d.Tuning
-	return &App{parent: a, deploymentID: d.ID, addr: a.addr, dataDir: a.dataDir, config: c, installed: append([]Installed(nil), a.installed...), state: State{State: "stopped", UpdatedAt: time.Now().UTC()}, runtimeLog: newRingLogBuffer(defaultRingLogCapacity), closed: a.closed, client: a.client, catalog: a.catalog, cancels: map[string]context.CancelFunc{}}
+	return &App{parent: a, deploymentID: d.ID, addr: a.addr, dataDir: a.dataDir, storage: a.storage, config: c, installed: append([]Installed(nil), a.installed...), state: State{State: "stopped", UpdatedAt: time.Now().UTC()}, runtimeLog: newRingLogBuffer(defaultRingLogCapacity), closed: a.closed, client: a.client, catalog: a.catalog, cancels: map[string]context.CancelFunc{}}
 }
 func (a *App) children() []*App {
 	a.mu.Lock()

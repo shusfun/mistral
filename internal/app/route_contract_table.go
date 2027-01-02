@@ -167,6 +167,11 @@ func coreRouteDefinitions() []coreRouteDef {
 			title: "取消后台任务", consequence: "中止当前正在进行的下载、部署或整理任务。",
 			risk: RiskLocalAction, confirmPolicy: PolicyOncePerPlugin,
 		}},
+		{httpMethod: http.MethodPost, muxPath: "/api/v1/berth/prepare-migrate", handler: func(a *App) http.HandlerFunc { return a.prepareMigrateHandler }, sidecar: &sidecarMeta{
+			method: "berth.prepare_migrate", sendBody: true, timeout: RuntimeSidecarTimeout,
+			title: "准备存储热迁移", consequence: "中止进行中的下载或安装任务，并对 SQLite 数据库执行 WAL checkpoint (TRUNCATE) 以配合宿主增量同步。",
+			risk: RiskLocalAction, confirmPolicy: PolicyOncePerPlugin,
+		}},
 		{httpMethod: http.MethodPost, muxPath: "/api/v1/glossary/curate/run", handler: func(a *App) http.HandlerFunc { return a.glossaryCurateRunHandler }, sidecar: &sidecarMeta{
 			method: "mistral.glossary.curate.run", sendBody: true, timeout: LongSidecarTimeout,
 			title: "立即整理术语", consequence: "调用已配置的大模型渠道分析缓存译文并生成候选术语。",

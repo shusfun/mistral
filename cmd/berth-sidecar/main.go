@@ -499,35 +499,37 @@ func (s *sidecar) handleLine(line []byte, out io.Writer) (bool, error) {
 			s.wg.Done()
 		}()
 
-		switch req.Method {
-		case "mistral.status":
-			res := s.handleStatus(ctx)
-			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
-		default:
-			resolved, found, err := resolveRoute(req.Method, req.Params)
-			if !found {
-				_ = s.writeError(out, req.ID, codeMethodNotFound, "method not found", nil)
-				return
-			}
-			if err != nil {
-				_ = s.writeError(out, req.ID, codeInvalidParams, err.Error(), map[string]any{"reason": "invalid_params"})
-				return
-			}
-			var (
-				res    any
-				rpcErr *rpcErrorBody
-			)
-			if resolved.stream {
-				res, rpcErr = s.forwardStreamRoute(ctx, out, reqKey, resolved)
-			} else {
-				res, rpcErr = s.forwardRoute(ctx, resolved)
-			}
+		if res, rpcErr, handled := s.dispatchBuiltinMethod(ctx, req.Method, req.Params); handled {
 			if rpcErr != nil {
 				_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
 				return
 			}
 			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
+			return
 		}
+		resolved, found, err := resolveRoute(req.Method, req.Params)
+		if !found {
+			_ = s.writeError(out, req.ID, codeMethodNotFound, "method not found", nil)
+			return
+		}
+		if err != nil {
+			_ = s.writeError(out, req.ID, codeInvalidParams, err.Error(), map[string]any{"reason": "invalid_params"})
+			return
+		}
+		var (
+			res    any
+			rpcErr *rpcErrorBody
+		)
+		if resolved.stream {
+			res, rpcErr = s.forwardStreamRoute(ctx, out, reqKey, resolved)
+		} else {
+			res, rpcErr = s.forwardRoute(ctx, resolved)
+		}
+		if rpcErr != nil {
+			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
+			return
+		}
+		_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
 	}()
 	return false, nil
 }

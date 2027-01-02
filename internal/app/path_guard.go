@@ -73,7 +73,7 @@ func isWithinDir(target, blocked string) bool {
 	return strings.HasPrefix(tClean, bClean)
 }
 
-func isSensitiveLocalPath(candidate, dataDir string, allowDir bool) bool {
+func isSensitiveLocalPathDirs(candidate string, blockedDirs []string, allowDir bool) bool {
 	checkBlocked := func(blocked string) bool {
 		if isWithinDir(candidate, blocked) {
 			return true
@@ -83,11 +83,14 @@ func isSensitiveLocalPath(candidate, dataDir string, allowDir bool) bool {
 		}
 		return false
 	}
-	if dataDir != "" {
-		if checkBlocked(dataDir) {
+	for _, dir := range blockedDirs {
+		if dir == "" {
+			continue
+		}
+		if checkBlocked(dir) {
 			return true
 		}
-		if resolvedData, err := filepath.EvalSymlinks(dataDir); err == nil && checkBlocked(resolvedData) {
+		if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil && checkBlocked(resolvedDir) {
 			return true
 		}
 	}
@@ -107,10 +110,8 @@ func isSensitiveLocalPath(candidate, dataDir string, allowDir bool) bool {
 	return false
 }
 
-// validateReadableLocalPath enforces ADR 0152 readable-path semantics on core HTTP local-path inputs:
-// absolute path, no traversal/UNC/device/ADS/reserved names, not filesystem root, no leaf symlink,
-// and neither raw nor symlink-resolved path overlapping ~/.ssh, ~/.gemini/tmp, or mistral dataDir.
-func validateReadableLocalPath(rawPath string, allowDir bool, dataDir string) (string, os.FileInfo, error) {
+// validateReadableLocalPathDirs enforces ADR 0152 readable-path semantics against all storage roots.
+func validateReadableLocalPathDirs(rawPath string, allowDir bool, blockedDirs ...string) (string, os.FileInfo, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || !filepath.IsAbs(trimmed) || pathHasForbiddenComponent(trimmed) {
 		return "", nil, errors.New("invalid_local_path")
@@ -119,7 +120,7 @@ func validateReadableLocalPath(rawPath string, allowDir bool, dataDir string) (s
 	if filepath.Dir(clean) == clean {
 		return "", nil, errors.New("invalid_local_path")
 	}
-	if isSensitiveLocalPath(clean, dataDir, allowDir) {
+	if isSensitiveLocalPathDirs(clean, blockedDirs, allowDir) {
 		return "", nil, errors.New("path_forbidden")
 	}
 	linfo, err := os.Lstat(clean)
@@ -143,15 +144,22 @@ func validateReadableLocalPath(rawPath string, allowDir bool, dataDir string) (s
 	if err != nil {
 		return "", nil, errors.New("invalid_local_path")
 	}
-	if filepath.Dir(resolved) == resolved || isSensitiveLocalPath(resolved, dataDir, allowDir) {
+	if filepath.Dir(resolved) == resolved || isSensitiveLocalPathDirs(resolved, blockedDirs, allowDir) {
 		return "", nil, errors.New("path_forbidden")
 	}
 	return resolved, linfo, nil
 }
 
-// openValidatedLocalFile opens a validated regular local file and re-checks f.Stat() to defend against TOCTOU.
-func openValidatedLocalFile(rawPath, dataDir string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	resolved, _, err := validateReadableLocalPath(rawPath, false, dataDir)
+// validateReadableLocalPath enforces ADR 0152 readable-path semantics on core HTTP local-path inputs:
+// absolute path, no traversal/UNC/device/ADS/reserved names, not filesystem root, no leaf symlink,
+// and neither raw nor symlink-resolved path overlapping ~/.ssh, ~/.gemini/tmp, or mistral dataDir.
+func validateReadableLocalPath(rawPath string, allowDir bool, dataDir string) (string, os.FileInfo, error) {
+	return validateReadableLocalPathDirs(rawPath, allowDir, dataDir)
+}
+
+// openValidatedLocalFileDirs opens a validated regular local file and re-checks f.Stat() to defend against TOCTOU.
+func openValidatedLocalFileDirs(rawPath string, maxBytes int64, blockedDirs ...string) (*os.File, os.FileInfo, error) {
+	resolved, _, err := validateReadableLocalPathDirs(rawPath, false, blockedDirs...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -165,6 +173,11 @@ func openValidatedLocalFile(rawPath, dataDir string, maxBytes int64) (*os.File, 
 		return nil, nil, errors.New("invalid_local_path")
 	}
 	return f, fi, nil
+}
+
+// openValidatedLocalFile opens a validated regular local file and re-checks f.Stat() to defend against TOCTOU.
+func openValidatedLocalFile(rawPath, dataDir string, maxBytes int64) (*os.File, os.FileInfo, error) {
+	return openValidatedLocalFileDirs(rawPath, maxBytes, dataDir)
 }
 
 type strictLimitReader struct {

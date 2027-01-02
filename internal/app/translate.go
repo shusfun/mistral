@@ -230,7 +230,7 @@ func (a *App) translateDesktop(w http.ResponseWriter, r *http.Request) {
 	rawLineCount := 0
 
 	if imageInput {
-		imgBytes, previewURL, status, code := decodeTranslateImageInput(strings.TrimSpace(req.ImageBase64), strings.TrimSpace(req.ImagePath), root.dataDir, req.IncludeImagePreview)
+		imgBytes, previewURL, status, code := decodeTranslateImageInputDirs(strings.TrimSpace(req.ImageBase64), strings.TrimSpace(req.ImagePath), root.sensitiveStorageDirs(), req.IncludeImagePreview)
 		if status != 0 {
 			fail(w, status, code)
 			return

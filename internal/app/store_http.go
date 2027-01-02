@@ -86,10 +86,10 @@ func (a *App) ensureTranslationStore() *store.Store {
 		return st
 	}
 	budget := root.config.CacheBudgetBytes
-	dir := root.dataDir
+	hotDir := root.storageDirs().Hot
 	root.mu.Unlock()
 
-	st, err := store.Open(filepath.Join(dir, "translation.sqlite3"), ValidTranslatedSegment)
+	st, err := store.Open(filepath.Join(hotDir, "translation.sqlite3"), ValidTranslatedSegment)
 	if err != nil {
 		return nil
 	}
@@ -306,7 +306,7 @@ func (a *App) packsImportHandler(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "invalid_pack_path")
 			return
 		}
-		f, _, oerr := openValidatedLocalFile(filePath, a.root().dataDir, 256<<20)
+		f, _, oerr := openValidatedLocalFileDirs(filePath, 256<<20, a.sensitiveStorageDirs()...)
 		if oerr != nil {
 			if oerr.Error() == "path_forbidden" {
 				fail(w, http.StatusForbidden, "path_forbidden")

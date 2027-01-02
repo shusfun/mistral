@@ -406,10 +406,9 @@ func (a *App) events(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) managerLogs(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
-	dataDir := a.dataDir
 	secrets := a.secretValuesLocked()
 	a.mu.Unlock()
-	logs := readLogTailRedacted(filepath.Join(dataDir, "manager.log"), 64<<10, secrets)
+	logs := readLogTailRedacted(filepath.Join(a.storageDirs().Hot, "manager.log"), 64<<10, secrets)
 	writeJSON(w, 200, map[string]string{"logs": logs})
 }
 

@@ -143,7 +143,8 @@ type App struct {
 	taskStart               sync.Mutex
 	resourceQueue           chan struct{}
 	addr, dataDir, statePath string
-	secretsPath             string
+	secretsPath              string
+	storage                  StorageDirs
 	config                  Config
 	state                   State
 	installed               []Installed
@@ -232,14 +233,16 @@ func New(addr, dir string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	storage := ResolveStorageDirs(dir)
+	if err = os.MkdirAll(storage.Hot, 0700); err != nil {
 		return nil, err
 	}
 	a := &App{
 		addr:         addr,
 		dataDir:      dir,
-		statePath:    filepath.Join(dir, "state.json"),
-		secretsPath:  filepath.Join(dir, secretsFileName),
+		storage:      storage,
+		statePath:    filepath.Join(storage.Hot, "state.json"),
+		secretsPath:  filepath.Join(storage.Hot, secretsFileName),
 		cancels:      map[string]context.CancelFunc{},
 		deployments:  map[string]*App{},
 		uiTickets:    map[string]uiTicketEntry{},
@@ -265,7 +268,7 @@ func New(addr, dir string) (*App, error) {
 	}
 	a.breakers = a.newBoundBreakerRegistry()
 
-	loaded, err := a.loadInitialState(dir)
+	loaded, err := a.loadInitialState(storage)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +276,7 @@ func New(addr, dir string) (*App, error) {
 	if authStoreOptionsForTest != nil {
 		authStoreOptionsForTest(&authOpts)
 	}
-	authStore, err := auth.Open(dir, authOpts)
+	authStore, err := auth.Open(storage.Hot, authOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +302,7 @@ func New(addr, dir string) (*App, error) {
 			needsSave = true
 		}
 	}
-	cleanupStartupStaging(dir)
+	cleanupStartupStagingDirs(storage)
 
 	currentSecHash, secHashErr := secretsDigest(secretsFromConfig(a.config))
 	secretsNeedsSave := !loaded.hasSecretsFile || loaded.secretsRecoveredFromBackup ||

@@ -70,7 +70,6 @@ func (a *App) statsFlushLoop() {
 func (a *App) flushStatsOnClose(st *store.Store) {
 	a.mu.Lock()
 	collector := a.stats
-	dir := a.dataDir
 	a.mu.Unlock()
 	if collector == nil || !collector.isDirty() {
 		return
@@ -79,7 +78,7 @@ func (a *App) flushStatsOnClose(st *store.Store) {
 		_ = collector.flush(st, time.Now())
 		return
 	}
-	tmpStore, err := store.Open(filepath.Join(dir, "translation.sqlite3"), ValidTranslatedSegment)
+	tmpStore, err := store.Open(filepath.Join(a.storageDirs().Hot, "translation.sqlite3"), ValidTranslatedSegment)
 	if err != nil {
 		return
 	}

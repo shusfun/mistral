@@ -45,7 +45,7 @@ func loadSecretsFile(path string) (persistedSecrets, error) {
 }
 
 func loadSecretsTokenForConnect(dir string) (string, error) {
-	secretsPath := filepath.Join(dir, secretsFileName)
+	secretsPath := filepath.Join(ResolveHotDir(dir), secretsFileName)
 	loaded, err := loadSecretsFile(secretsPath)
 	if err != nil {
 		loaded, err = loadSecretsFile(secretsPath + ".bak")

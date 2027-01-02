@@ -41,6 +41,7 @@ var rpcRoutes = map[string]routeSpec{
 	"mistral.channels.test":          {httpMethod: http.MethodPost, path: "/api/v1/channels/test", sendBody: true, timeout: probeRouteTimeout},
 	"mistral.runtime.control":        {httpMethod: http.MethodPost, path: "/api/v1/runtime/%s", runtimeRoute: true, sendBody: true, timeout: runtimeRouteTimeout},
 	"mistral.tasks.cancel":           {httpMethod: http.MethodPost, path: "/api/v1/tasks/cancel", sendBody: true},
+	"berth.prepare_migrate":          {httpMethod: http.MethodPost, path: "/api/v1/berth/prepare-migrate", sendBody: true, timeout: runtimeRouteTimeout},
 	"mistral.glossary.curate.run":    {httpMethod: http.MethodPost, path: "/api/v1/glossary/curate/run", sendBody: true, timeout: longRouteTimeout},
 	"mistral.deployments.prepare":    {httpMethod: http.MethodPost, path: "/api/v1/deployments/prepare", sendBody: true, timeout: probeRouteTimeout},
 	"mistral.deployments.ui_ticket":  {httpMethod: http.MethodPost, path: "/api/v1/deployments/ui-ticket", sendBody: true},

@@ -40,9 +40,9 @@ type ocrLineGeom struct {
 	members []ocrLineGeom
 }
 
-func decodeTranslateImageInput(imageBase64, imagePath, dataDir string, includePreview bool) ([]byte, string, int, string) {
+func decodeTranslateImageInputDirs(imageBase64, imagePath string, blockedDirs []string, includePreview bool) ([]byte, string, int, string) {
 	if imagePath != "" {
-		f, _, oerr := openValidatedLocalFile(imagePath, dataDir, maxImageFileBytes)
+		f, _, oerr := openValidatedLocalFileDirs(imagePath, maxImageFileBytes, blockedDirs...)
 		if oerr != nil {
 			if oerr.Error() == "path_forbidden" {
 				return nil, "", 403, "path_forbidden"

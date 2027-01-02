@@ -145,7 +145,8 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		if tuning.Sequences == 0 {
 			tuning.Sequences = 4
 		}
-		args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--hf-cache", filepath.Join(a.dataDir, "hf-cache"), "--max-seqs", strconv.Itoa(tuning.Sequences), "--disable-access-log"}
+		modelsDir := a.storageDirs().Models
+		args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--hf-cache", filepath.Join(modelsDir, "hf-cache"), "--max-seqs", strconv.Itoa(tuning.Sequences), "--disable-access-log"}
 		if in.Format == "safetensors" {
 			overrides, _ := json.Marshal(map[string]int{"max_position_embeddings": tuning.Context})
 			args = append(args, "--format", "plain", "-m", modelPath, "--hf-overrides", string(overrides))
@@ -189,7 +190,7 @@ func (a *App) waitForEngine(ctx context.Context, trace string) error {
 		cmd := exec.Command(path, args...)
 		setProcess(cmd)
 		cmd.Dir = filepath.Dir(path)
-		cmd.Env = engineEnvironmentWithOffline(backend, a.dataDir, tokOffline)
+		cmd.Env = engineEnvironmentWithOffline(backend, modelsDir, tokOffline)
 		rlog.Append(fmt.Sprintf("\n--- start generation (%s %s) ---\n", backend, model))
 		p = &engineProcess{
 			cmd:        cmd,
