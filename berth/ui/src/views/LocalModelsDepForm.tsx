@@ -87,6 +87,7 @@ export function LocalModelsDepForm({
         <ExtFormRow label={t("local.field.model")} htmlFor="ms-dep-model">
           <ExtFormPair
             secondaryLabel={t("local.field.version")}
+            secondaryWidth="minmax(0, 1fr)"
             secondaryHtmlFor="ms-dep-version"
             secondary={
               <ExtTextField
@@ -114,6 +115,7 @@ export function LocalModelsDepForm({
         <ExtFormRow label={t("local.field.backend")}>
           <ExtFormPair
             secondaryLabel={t("local.field.idleMinutes")}
+            secondaryWidth="minmax(0, 1fr)"
             secondaryHtmlFor="ms-dep-idle"
             secondary={
               <ExtTextField
@@ -143,6 +145,7 @@ export function LocalModelsDepForm({
         <ExtFormRow label={t("local.field.context")} htmlFor="ms-dep-context">
           <ExtFormPair
             secondaryLabel={t("local.field.gpuLayers")}
+            secondaryWidth="minmax(0, 1fr)"
             secondaryHtmlFor="ms-dep-gpu-layers"
             secondary={
               <ExtTextField

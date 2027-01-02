@@ -23,6 +23,7 @@ import {
   isServiceOfflineError,
   parseLogLines,
   routeTone,
+  statusLabel,
   toBannerError,
   type NotifyToast,
 } from "../helpers";
@@ -93,7 +94,7 @@ export function TasksLogsView({
       header: t("tasks.col.state"),
       width: "minmax(0, 16fr)",
       sortValue: (op) => op.state,
-      render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={op.state} />,
+      render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={statusLabel(op.state, t)} />,
     },
     {
       key: "step",

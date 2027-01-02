@@ -1,12 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   ExtBanner,
   ExtButton,
   ExtCallout,
   ExtConfirmDialog,
-  ExtFormPair,
   ExtFormRow,
-  ExtKeyValueRow,
   ExtSearchField,
   ExtSelect,
   ExtSettingRow,
@@ -45,6 +43,9 @@ export function SettingsView({
   onToast,
 }: SettingsViewProps): ReactNode {
   const settings = status?.settings;
+  const idPrefix = useId();
+  const idleMinutesId = `${idPrefix}-idle-minutes`;
+  const maxDeploymentsId = `${idPrefix}-max-deployments`;
   const [search, setSearch] = useState<string>("");
   const [defaultTargetLang, setDefaultTargetLang] = useState<string>(settings?.default_target_lang || "zh-CN");
   const [uiLang, setUiLang] = useState<ManagerSettings["language"]>(settings?.language || "");
@@ -160,7 +161,7 @@ export function SettingsView({
             label={t("settings.searchPlaceholder")}
             placeholder={t("settings.searchPlaceholder")}
           />
-          <ExtButton variant="primary" busy={busy === "save"} onClick={() => void saveAll()}>
+          <ExtButton size="sm" variant="primary" busy={busy === "save"} onClick={() => void saveAll()}>
             {t("common.save")}
           </ExtButton>
         </div>
@@ -171,53 +172,38 @@ export function SettingsView({
       {matches(`${t("settings.group.general")} ${t("settings.defaultTargetLang")} ${t("settings.uiLanguage")} language target`) ? (
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.general")}</h3>
-          <ExtFormRow label={<span className="ms-field-label">{t("settings.defaultTargetLang")}</span>}>
-            <ExtFormPair
-              secondaryLabel={<span className="ms-field-label">{t("settings.uiLanguage")}</span>}
-              secondary={
-                <ExtSelect<ManagerSettings["language"]>
-                  label={t("settings.uiLanguage")}
-                  value={uiLang}
-                  options={[
-                    { value: "", label: getLanguageLabel("", t) },
-                    { value: "zh-CN", label: getLanguageLabel("zh-CN", t) },
-                    { value: "en-US", label: getLanguageLabel("en-US", t) },
-                  ]}
-                  onChange={setUiLang}
-                />
-              }
-            >
+          <div className="ms-grid-2">
+            <ExtFormRow layout="stack" label={<span className="ms-field-label">{t("settings.defaultTargetLang")}</span>}>
               <ExtSelect
                 label={t("settings.defaultTargetLang")}
                 value={defaultTargetLang}
                 options={getTargetLanguageOptions(t)}
                 onChange={setDefaultTargetLang}
               />
-            </ExtFormPair>
-          </ExtFormRow>
+            </ExtFormRow>
+            <ExtFormRow layout="stack" label={<span className="ms-field-label">{t("settings.uiLanguage")}</span>}>
+              <ExtSelect<ManagerSettings["language"]>
+                label={t("settings.uiLanguage")}
+                value={uiLang}
+                options={[
+                  { value: "", label: getLanguageLabel("", t) },
+                  { value: "zh-CN", label: getLanguageLabel("zh-CN", t) },
+                  { value: "en-US", label: getLanguageLabel("en-US", t) },
+                ]}
+                onChange={setUiLang}
+              />
+            </ExtFormRow>
+          </div>
         </div>
       ) : null}
 
       {matches(`${t("settings.group.runtime")} ${t("settings.idleMinutes")} ${t("settings.maxDeployments")} ${t("settings.autoStart")} runtime idle`) ? (
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.runtime")}</h3>
-          <ExtFormRow label={t("settings.idleMinutes")}>
-            <ExtFormPair
-              secondaryLabel={t("settings.maxDeployments")}
-              secondary={
-                <ExtTextField
-                  type="number"
-                  min={1}
-                  inputMode="numeric"
-                  mono
-                  value={maxDeployments}
-                  aria-invalid={parsedMaxDeployments === null}
-                  onChange={(e) => setMaxDeployments(e.target.value)}
-                  aria-label={t("settings.maxDeployments")}
-                />
-              }
-            >
+          <div className="ms-grid-2">
+            <ExtFormRow layout="stack" label={t("settings.idleMinutes")} htmlFor={idleMinutesId}>
               <ExtTextField
+                id={idleMinutesId}
                 type="number"
                 min={0}
                 inputMode="numeric"
@@ -227,8 +213,21 @@ export function SettingsView({
                 onChange={(e) => setIdleMinutes(e.target.value)}
                 aria-label={t("settings.idleMinutes")}
               />
-            </ExtFormPair>
-          </ExtFormRow>
+            </ExtFormRow>
+            <ExtFormRow layout="stack" label={t("settings.maxDeployments")} htmlFor={maxDeploymentsId}>
+              <ExtTextField
+                id={maxDeploymentsId}
+                type="number"
+                min={1}
+                inputMode="numeric"
+                mono
+                value={maxDeployments}
+                aria-invalid={parsedMaxDeployments === null}
+                onChange={(e) => setMaxDeployments(e.target.value)}
+                aria-label={t("settings.maxDeployments")}
+              />
+            </ExtFormRow>
+          </div>
           <ExtSettingRow title={t("settings.autoStart")} hint={t("settings.autoStartHint")}>
             <ExtSwitch
               checked={autoStart}
@@ -266,15 +265,18 @@ export function SettingsView({
       {matches(`${t("settings.group.storage")} ${t("settings.cleanupTemp")} ${t("settings.clearUsage")} ${t("settings.resetBtn")} storage temp reset`) ? (
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.storage")}</h3>
-          <ExtKeyValueRow label={t("settings.tempStorage")} value={formatBytes(tempBytes)} mono />
+          <div className="ms-kv-inline">
+            <span className="ms-kv-inline-label">{t("settings.tempStorage")}</span>
+            <span className="ms-mono">{formatBytes(tempBytes)}</span>
+          </div>
           <div className="ms-row">
-            <ExtButton icon="trash" variant="secondary" busy={busy === "cleanup"} onClick={() => void cleanupTemp()}>
+            <ExtButton icon="trash" size="sm" variant="secondary" busy={busy === "cleanup"} onClick={() => void cleanupTemp()}>
               {t("settings.cleanupTemp")}
             </ExtButton>
-            <ExtButton variant="secondary" busy={busy === "usage"} onClick={() => void clearUsage()}>
+            <ExtButton icon="database" size="sm" variant="secondary" busy={busy === "usage"} onClick={() => void clearUsage()}>
               {t("settings.clearUsage")}
             </ExtButton>
-            <ExtButton variant="danger-solid" onClick={() => setResetOpen(true)}>
+            <ExtButton icon="restore" size="sm" variant="secondary" onClick={() => setResetOpen(true)}>
               {t("settings.resetBtn")}
             </ExtButton>
           </div>

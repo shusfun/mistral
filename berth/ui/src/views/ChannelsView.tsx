@@ -9,8 +9,9 @@ import {
   ExtIconButton,
   ExtSkeletonPanel,
   ExtStatusBadge,
+  ExtSwitch,
   ExtToolbar,
-  ExtToolbarSpacer,
+  ExtToolbarDivider,
   extMenuAnchor,
   type ExtAnchoredMenuItem,
   type ExtBannerError,
@@ -26,6 +27,7 @@ import {
   parseOptionalFloat,
   parsePositiveInt,
   routeTone,
+  statusLabel,
   toBannerError,
   type NotifyToast,
 } from "../helpers";
@@ -375,7 +377,7 @@ export function ChannelsView({ api, t, serviceOffline = false, onRefresh, onToas
       sortValue: (c) => (c.enabled ? (data?.health?.[c.id]?.state ?? "ok") : "disabled"),
       render: (c) => {
         const state = c.enabled ? (data?.health?.[c.id]?.state ?? "ok") : "disabled";
-        return <ExtStatusBadge tone={routeTone(state)} label={state} />;
+        return <ExtStatusBadge tone={routeTone(state)} label={statusLabel(state, t)} />;
       },
     },
   ], [data?.health, priorityMap, t]);
@@ -388,6 +390,17 @@ export function ChannelsView({ api, t, serviceOffline = false, onRefresh, onToas
             <h2 className="ms-title">{t("channels.title")}</h2>
             <p className="ms-subtitle">{t("channels.subtitle")}</p>
           </div>
+          <ExtButton
+            icon="refresh"
+            variant="secondary"
+            size="sm"
+            busy={loading}
+            disabled={serviceOffline}
+            disabledReason={t("banner.serviceDown")}
+            onClick={() => void load()}
+          >
+            {t("common.refresh")}
+          </ExtButton>
         </div>
         <ExtToolbar ariaLabel={t("channels.title")}>
           <ExtButton
@@ -400,28 +413,17 @@ export function ChannelsView({ api, t, serviceOffline = false, onRefresh, onToas
           >
             {t("channels.add")}
           </ExtButton>
-          <ExtButton
-            variant="secondary"
-            size="sm"
-            busy={busyId === "fastlane"}
-            disabled={serviceOffline || !data || (busyId !== null && busyId !== "fastlane")}
-            disabledReason={serviceOffline ? t("banner.serviceDown") : t("common.loading")}
-            onClick={() => void toggleFastlane()}
-          >
-            {data?.cold_start_fastlane ? t("channels.fastlaneOn") : t("channels.fastlaneOff")}
-          </ExtButton>
-          <ExtToolbarSpacer />
-          <ExtButton
-            icon="refresh"
-            variant="ghost"
-            size="sm"
-            busy={loading}
-            disabled={serviceOffline}
-            disabledReason={t("banner.serviceDown")}
-            onClick={() => void load()}
-          >
-            {t("common.refresh")}
-          </ExtButton>
+          <ExtToolbarDivider />
+          <div className="ms-field-inline">
+            <span className="ms-field-label">{t("channels.fastlane")}</span>
+            <ExtSwitch
+              checked={Boolean(data?.cold_start_fastlane)}
+              disabled={serviceOffline || !data || (busyId !== null && busyId !== "fastlane")}
+              disabledReason={serviceOffline ? t("banner.serviceDown") : t("common.loading")}
+              label={t("channels.fastlane")}
+              onChange={() => void toggleFastlane()}
+            />
+          </div>
         </ExtToolbar>
       </div>
 

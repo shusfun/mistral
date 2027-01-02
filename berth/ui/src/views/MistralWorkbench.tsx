@@ -93,7 +93,7 @@ export function buildSubTabs(
       badge: counts && counts.runningTasks > 0 ? counts.runningTasks : undefined,
       tone: counts && counts.runningTasks > 0 ? "info" : undefined,
     },
-    { id: "settings", label: t("tab.settings"), icon: "storage", group: t("group.system") },
+    { id: "settings", label: t("tab.settings"), icon: "gear", group: t("group.system") },
   ];
 }
 
@@ -301,7 +301,7 @@ export function MistralWorkbench({
   }, [globalBanner, sidecarStatus, t]);
 
   return (
-    <div data-ext="mistral" className="ms-stack">
+    <div data-ext="mistral" className="ms-stack ms-workbench">
       <ExtBannerStack items={topBanners} maxVisible={1} />
 
       {!serviceOffline && pendingPairings.length > 0 ? (

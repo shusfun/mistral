@@ -19,6 +19,7 @@ import {
 import type { MistralApiClient } from "../api";
 import {
   formatBytes,
+  formatPercent,
   isServiceOfflineError,
   parsePositiveInt,
   toBannerError,
@@ -165,8 +166,7 @@ export function CacheView({
     {
       metricKey: "hit",
       label: t("cache.metric.hitRate"),
-      value: stats && hitPct !== undefined ? String(hitPct) : t("common.none"),
-      unit: stats && hitPct !== undefined ? "%" : undefined,
+      value: stats && totals.hitRate !== null ? formatPercent(totals.hitRate) : t("common.none"),
       progressPct: hitPct,
       sub: stats ? `${totals.hits} / ${totals.misses}` : undefined,
       tone: hitTone,
@@ -275,10 +275,10 @@ export function CacheView({
           <p className="ms-subtitle">{t("cache.subtitle")}</p>
         </div>
         <div className="ms-row">
-          <ExtButton icon="trash" variant="danger-solid" onClick={() => setClearAllOpen(true)}>
+          <ExtButton icon="trash" size="sm" variant="danger-solid" onClick={() => setClearAllOpen(true)}>
             {t("cache.clearAll")}
           </ExtButton>
-          <ExtButton icon="refresh" variant="secondary" onClick={() => void load()}>
+          <ExtButton icon="refresh" size="sm" variant="secondary" onClick={() => void load()}>
             {t("common.refresh")}
           </ExtButton>
         </div>

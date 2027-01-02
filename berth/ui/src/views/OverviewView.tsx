@@ -24,6 +24,7 @@ import {
   formatPercent,
   isServiceOfflineError,
   routeTone,
+  statusLabel,
   toBannerError,
   type NotifyToast,
 } from "../helpers";
@@ -119,7 +120,7 @@ export function OverviewView({
   const hitPct = hitRatio !== null ? Math.round(hitRatio * 100) : null;
   const onlineClients = (status?.extension?.grants ?? []).filter((g) => g.online).length;
 
-  const metrics: ExtMetricStripItem[] = useMemo(() => [
+  const primaryMetrics: ExtMetricStripItem[] = useMemo(() => [
     {
       metricKey: "service",
       label: t("overview.metric.service"),
@@ -138,16 +139,18 @@ export function OverviewView({
     {
       metricKey: "cache",
       label: t("overview.metric.cacheHit"),
-      value: hitPct !== null ? String(hitPct) : formatPercent(null),
-      unit: hitPct !== null ? "%" : undefined,
+      value: formatPercent(hitRatio),
       progressPct: hitPct ?? undefined,
       tone: hitRatio !== null && hitRatio >= 0.4 ? "ok" : "neutral",
       state: hitPct !== null ? "ready" : "pending",
     },
+  ], [sidecarStatus?.running, live, status, hitRatio, hitPct, t]);
+
+  const secondaryMetrics: ExtMetricStripItem[] = useMemo(() => [
     {
       metricKey: "clients",
       label: t("overview.metric.clients"),
-      value: serviceOffline ? t("common.none") : String(onlineClients),
+      value: serviceOffline ? t("common.none") : onlineClients.toLocaleString(),
       unit: serviceOffline ? undefined : t("overview.metric.clientsUnit"),
       tone: onlineClients > 0 ? "ok" : "neutral",
       state: serviceOffline ? "pending" : "ready",
@@ -155,7 +158,7 @@ export function OverviewView({
     {
       metricKey: "segments",
       label: t("overview.metric.segments"),
-      value: serviceOffline ? t("common.none") : String(stats?.total_segments ?? live?.window_1m?.segments ?? 0),
+      value: serviceOffline ? t("common.none") : (stats?.total_segments ?? live?.window_1m?.segments ?? 0).toLocaleString(),
       unit: serviceOffline ? undefined : t("overview.metric.segmentsUnit"),
       tone: "neutral",
       state: serviceOffline ? "pending" : "ready",
@@ -163,12 +166,12 @@ export function OverviewView({
     {
       metricKey: "pending",
       label: t("overview.metric.pendingTerms"),
-      value: serviceOffline ? t("common.none") : String(status?.glossary?.pending ?? 0),
+      value: serviceOffline ? t("common.none") : (status?.glossary?.pending ?? 0).toLocaleString(),
       unit: serviceOffline ? undefined : t("overview.metric.pendingUnit"),
       tone: (status?.glossary?.pending ?? 0) > 0 ? "warn" : "neutral",
       state: serviceOffline ? "pending" : "ready",
     },
-  ], [sidecarStatus?.running, live, status, hitRatio, hitPct, onlineClients, stats, serviceOffline, t]);
+  ], [live, status, onlineClients, stats, serviceOffline, t]);
 
   const channelRows: ChannelHealthRow[] = useMemo(() => {
     const healthMap = live?.route_health ?? status?.route_health ?? {};
@@ -195,7 +198,7 @@ export function OverviewView({
       header: t("channels.col.health"),
       width: "minmax(0, 16fr)",
       sortValue: (r) => r.state,
-      render: (r) => <ExtStatusBadge tone={routeTone(r.state)} label={r.state} />,
+      render: (r) => <ExtStatusBadge tone={routeTone(r.state)} label={statusLabel(r.state, t)} />,
     },
     {
       key: "latency",
@@ -210,7 +213,7 @@ export function OverviewView({
 
   const statsColumns: ExtDataTableColumn<StatsClientRow>[] = useMemo(() => [
     { key: "client", header: t("overview.col.client"), width: "minmax(0, 26fr)", sortValue: (c) => c.display_name || c.client_key, render: (c) => c.display_name || c.client_key },
-    { key: "seg", header: t("overview.col.segments"), width: "minmax(0, 16fr)", mono: true, sortValue: (c) => c.total_segments, render: (c) => String(c.total_segments) },
+    { key: "seg", header: t("overview.col.segments"), width: "minmax(0, 16fr)", mono: true, sortValue: (c) => c.total_segments, render: (c) => c.total_segments.toLocaleString() },
     { key: "ok", header: t("overview.col.successRate"), width: "minmax(0, 18fr)", mono: true, sortValue: (c) => c.success_rate ?? -1, render: (c) => formatPercent(c.success_rate) },
     { key: "hit", header: t("overview.metric.cacheHit"), width: "minmax(0, 18fr)", mono: true, sortValue: (c) => c.cache_hit_rate ?? -1, render: (c) => formatPercent(c.cache_hit_rate) },
     { key: "p50", header: t("overview.col.latency"), width: "minmax(0, 22fr)", mono: true, sortValue: (c) => c.p50_ms, render: (c) => `${c.p50_ms} ms` },
@@ -292,7 +295,10 @@ export function OverviewView({
       </div>
 
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />
-      <ExtMetricStrip items={metrics} ariaLabel={t("overview.title")} />
+      <div className="ms-stack-sm">
+        <ExtMetricStrip items={primaryMetrics} ariaLabel={t("overview.title")} />
+        <ExtMetricStrip items={secondaryMetrics} ariaLabel={t("overview.statsSection")} />
+      </div>
 
       <div className="ms-card ms-card-compact">
         <div className="ms-row-between">
@@ -300,7 +306,7 @@ export function OverviewView({
             <h3 className="ms-section-title">{t("overview.runtimeSection")}</h3>
             <ExtStatusBadge
               tone={routeTone(status?.status?.state)}
-              label={status?.status?.state || t("status.stopped")}
+              label={statusLabel(status?.status?.state, t)}
             />
           </div>
           <div className="ms-row">
@@ -350,7 +356,10 @@ export function OverviewView({
           </div>
         </div>
         {status?.status?.model ? (
-          <ExtKeyValueRow label={t("overview.col.model")} value={status.status.model} mono />
+          <div className="ms-kv-inline">
+            <span className="ms-kv-inline-label">{t("overview.col.model")}</span>
+            <span className="ms-mono">{status.status.model}</span>
+          </div>
         ) : null}
       </div>
 
@@ -425,42 +434,44 @@ export function OverviewView({
         </div>
       </div>
 
-      <ExtDisclosure title={t("overview.devDetails")} defaultOpen={false}>
-        <ExtInspectorSection title={t("overview.devDetails")}>
-          <ExtKeyValueRow
-            label={t("overview.inferUrl")}
-            value={
-              inferUrl ? (
-                <ExtCopyPill
-                  value={inferUrl}
-                  tone="neutral"
-                  onActivate={() => {
-                    void copyToClipboard(inferUrl).then((ok) => {
-                      if (ok) onToast?.(t("common.copied"), "ok");
-                    });
-                  }}
-                />
-              ) : (
-                t("common.none")
-              )
-            }
-          />
-          <ExtKeyValueRow
-            label={t("overview.extensionDir")}
-            value={extDir ? <ExtPathChip path={extDir} tone="text" size="caption" /> : t("common.none")}
-          />
-          <ExtKeyValueRow label={t("overview.version")} value={status?.version || t("common.none")} mono />
-          <ExtKeyValueRow
-            label={t("overview.platform")}
-            value={`${status?.platform || t("common.none")} / ${status?.selected_backend || t("common.none")}`}
-            mono
-          />
-          <ExtKeyValueRow
-            label={t("overview.backendReason")}
-            value={status?.backend_decision?.reason || t("common.none")}
-          />
-        </ExtInspectorSection>
-      </ExtDisclosure>
+      <div className="ms-card ms-card-compact">
+        <ExtDisclosure title={t("overview.devDetails")} defaultOpen={false}>
+          <ExtInspectorSection title={t("overview.devDetails")}>
+            <ExtKeyValueRow
+              label={t("overview.inferUrl")}
+              value={
+                inferUrl ? (
+                  <ExtCopyPill
+                    value={inferUrl}
+                    tone="neutral"
+                    onActivate={() => {
+                      void copyToClipboard(inferUrl).then((ok) => {
+                        if (ok) onToast?.(t("common.copied"), "ok");
+                      });
+                    }}
+                  />
+                ) : (
+                  t("common.none")
+                )
+              }
+            />
+            <ExtKeyValueRow
+              label={t("overview.extensionDir")}
+              value={extDir ? <ExtPathChip path={extDir} tone="text" size="caption" /> : t("common.none")}
+            />
+            <ExtKeyValueRow label={t("overview.version")} value={status?.version || t("common.none")} mono />
+            <ExtKeyValueRow
+              label={t("overview.platform")}
+              value={`${status?.platform || t("common.none")} / ${status?.selected_backend || t("common.none")}`}
+              mono
+            />
+            <ExtKeyValueRow
+              label={t("overview.backendReason")}
+              value={status?.backend_decision?.reason || t("common.none")}
+            />
+          </ExtInspectorSection>
+        </ExtDisclosure>
+      </div>
     </div>
   );
 }

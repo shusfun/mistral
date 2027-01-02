@@ -18,7 +18,7 @@ import {
   type ExtDataTableSort,
   type ExtMenuAnchorPoint,
 } from "@berth/ui-sdk";
-import { parsePositiveInt, routeTone } from "../helpers";
+import { parsePositiveInt, routeTone, statusLabel } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { GlossaryBatchView, GlossaryCurateConfigView } from "../types";
 
@@ -321,7 +321,7 @@ export function GlossaryCurateSection({
                 header: t("common.status"),
                 width: "minmax(0, 18fr)",
                 sortValue: (b) => b.status,
-                render: (b) => <ExtStatusBadge tone={routeTone(b.status)} label={b.status} />,
+                render: (b) => <ExtStatusBadge tone={routeTone(b.status)} label={statusLabel(b.status, t)} />,
               },
               {
                 key: "counts",

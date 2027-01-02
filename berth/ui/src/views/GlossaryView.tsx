@@ -30,6 +30,7 @@ import {
   parseGlossaryImportText,
   routeTone,
   splitNonEmptyLines,
+  statusLabel,
   toBannerError,
   type NotifyToast,
 } from "../helpers";
@@ -359,7 +360,7 @@ export function GlossaryView({
               { value: "revisions", label: t("glossary.tab.revisions"), count: revisions.length },
             ]}
           />
-          <ExtButton icon="refresh" variant="secondary" onClick={() => void load()}>
+          <ExtButton icon="refresh" size="sm" variant="secondary" onClick={() => void load()}>
             {t("common.refresh")}
           </ExtButton>
         </div>
@@ -419,7 +420,7 @@ export function GlossaryView({
                   { key: "en", header: t("glossary.field.en"), width: "minmax(0, 28fr)", mono: true, sortValue: (e) => e.en, render: (e) => e.en },
                   { key: "tr", header: t("glossary.field.translation"), width: "minmax(0, 30fr)", sortValue: (e) => (e.keep_original ? e.en : e.translation), render: (e) => (e.keep_original ? e.en : e.translation) },
                   { key: "src", header: t("overview.col.sourceKind"), width: "minmax(0, 16fr)", sortValue: (e) => e.source, render: (e) => e.source },
-                  { key: "st", header: t("common.status"), width: "minmax(0, 26fr)", sortValue: (e) => e.status, render: (e) => <ExtStatusBadge tone={routeTone(e.status)} label={e.status} /> },
+                  { key: "st", header: t("common.status"), width: "minmax(0, 26fr)", sortValue: (e) => e.status, render: (e) => <ExtStatusBadge tone={routeTone(e.status)} label={statusLabel(e.status, t)} /> },
                 ]}
                 rows={filteredEntries}
                 getRowId={(e) => String(e.id)}

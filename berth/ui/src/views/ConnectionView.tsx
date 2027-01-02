@@ -31,6 +31,7 @@ import {
   isServiceOfflineError,
   parseNonNegativeInt,
   routeTone,
+  statusLabel,
   toBannerError,
   type NotifyToast,
 } from "../helpers";
@@ -246,7 +247,7 @@ export function ConnectionView({
   const clientColumns = useMemo<ExtDataTableColumn<ClientView>[]>(() => [
     { key: "name", header: t("common.name"), width: "minmax(0, 24fr)", sortValue: (c) => c.display_name || c.label || c.client_id, render: (c) => c.display_name || c.label || c.client_id },
     { key: "type", header: t("tasks.col.kind"), width: "minmax(0, 18fr)", mono: true, sortValue: (c) => c.client_type, render: (c) => c.client_type },
-    { key: "status", header: t("common.status"), width: "minmax(0, 16fr)", sortValue: (c) => c.status, render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={c.status} /> },
+    { key: "status", header: t("common.status"), width: "minmax(0, 16fr)", sortValue: (c) => c.status, render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={statusLabel(c.status, t)} /> },
     { key: "policy", header: t("connection.clientExpiry"), width: "minmax(0, 16fr)", mono: true, sortValue: (c) => c.expires_policy || "", render: (c) => c.expires_policy || t("common.none") },
     { key: "last", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", sortValue: (c) => parseTimestampMs(c.last_used_at), render: (c) => <ExtRelativeTime iso={c.last_used_at ?? undefined} /> },
   ], [t]);
@@ -277,15 +278,25 @@ export function ConnectionView({
           <h2 className="ms-title">{t("connection.title")}</h2>
           <p className="ms-subtitle">{t("connection.subtitle")}</p>
         </div>
-        <ExtSegmented<ConnSubTab>
-          ariaLabel={t("connection.title")}
-          value={subTab}
-          onChange={setSubTab}
-          options={[
-            { value: "clients", label: t("connection.tab.clients"), count: clients.length },
-            { value: "api", label: t("connection.tab.api") },
-          ]}
-        />
+        <div className="ms-row">
+          <ExtSegmented<ConnSubTab>
+            ariaLabel={t("connection.title")}
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              { value: "clients", label: t("connection.tab.clients"), count: clients.length },
+              { value: "api", label: t("connection.tab.api") },
+            ]}
+          />
+          <ExtButton
+            icon="refresh"
+            size="sm"
+            variant="secondary"
+            onClick={() => void (subTab === "clients" ? loadClients() : onRefresh())}
+          >
+            {t("common.refresh")}
+          </ExtButton>
+        </div>
       </div>
 
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />
@@ -313,9 +324,6 @@ export function ConnectionView({
             <ExtToolbarSpacer />
             <ExtButton variant="secondary" busy={busy === "prune"} onClick={() => void pruneClients()}>
               {t("connection.prune")}
-            </ExtButton>
-            <ExtButton icon="refresh" variant="secondary" onClick={() => void loadClients()}>
-              {t("common.refresh")}
             </ExtButton>
           </ExtToolbar>
 

@@ -10,7 +10,7 @@ import {
 import type { MistralApiClient } from "../api";
 import {
   formatBytes, isServiceOfflineError, parseNonNegativeInt, parsePositiveInt,
-  routeTone, toBannerError, type NotifyToast,
+  routeTone, statusLabel, toBannerError, type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type {
@@ -330,10 +330,10 @@ export function LocalModelsView({
     {
       key: "state", header: t("common.status"), width: "minmax(0, 16fr)",
       sortValue: (d) => d.status?.state || "stopped",
-      render: (d) => <ExtStatusBadge tone={routeTone(d.status?.state)} label={d.status?.state || t("status.stopped")} />,
+      render: (d) => <ExtStatusBadge tone={routeTone(d.status?.state)} label={statusLabel(d.status?.state, t)} />,
     },
-    { key: "port", header: t("local.col.port"), width: "minmax(0, 12fr)", mono: true, sortValue: (d) => d.port ?? -1, render: (d) => (d.port ? String(d.port) : t("common.none")) },
-    { key: "idle", header: t("local.field.idleMinutes"), width: "minmax(0, 16fr)", mono: true, sortValue: (d) => d.idle_minutes, render: (d) => String(d.idle_minutes) },
+    { key: "port", header: t("local.col.port"), width: "minmax(0, 12fr)", align: "right", mono: true, sortValue: (d) => d.port ?? -1, render: (d) => (d.port ? String(d.port) : t("common.none")) },
+    { key: "idle", header: t("local.field.idleMinutes"), width: "minmax(0, 16fr)", align: "right", mono: true, sortValue: (d) => d.idle_minutes, render: (d) => String(d.idle_minutes) },
   ], [t]);
 
   const assetColumns = useMemo<ExtDataTableColumn<CatalogAsset>[]>(() => [
@@ -383,6 +383,7 @@ export function LocalModelsView({
           <h2 className="ms-title">{t("local.title")}</h2>
           <p className="ms-subtitle">{t("local.subtitle")}</p>
         </div>
+        <ExtButton icon="refresh" size="sm" variant="secondary" busy={loading} onClick={() => void loadAll()}>{t("common.refresh")}</ExtButton>
       </div>
 
       <ExtToolbar ariaLabel={t("local.title")}>
@@ -398,9 +399,8 @@ export function LocalModelsView({
         />
         <ExtToolbarSpacer />
         {subTab === "instances" ? (
-          <ExtButton icon="plus" variant="primary" onClick={openNewDeployment}>{t("local.newDeployment")}</ExtButton>
+          <ExtButton icon="plus" size="sm" variant="primary" onClick={openNewDeployment}>{t("local.newDeployment")}</ExtButton>
         ) : null}
-        <ExtButton icon="refresh" variant="secondary" busy={loading} onClick={() => void loadAll()}>{t("common.refresh")}</ExtButton>
       </ExtToolbar>
 
       <ExtBanner error={banner} onDismiss={() => setBanner(null)} dismissLabel={t("common.dismiss")} />

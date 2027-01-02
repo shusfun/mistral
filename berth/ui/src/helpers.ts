@@ -152,26 +152,83 @@ export function parseGlossaryImportText(
 }
 
 export function routeTone(state: string | undefined): ExtBadgeTone {
-  switch (state) {
+  switch ((state ?? "").trim().toLowerCase()) {
     case "ok":
+    case "healthy":
     case "running":
     case "ready":
     case "active":
     case "success":
     case "done":
       return "ok";
+    case "degraded":
+    case "warming":
     case "cooldown":
     case "half_open":
     case "starting":
     case "pending":
     case "pending_restart":
       return "warn";
+    case "unhealthy":
     case "failed":
     case "error":
     case "revoked":
       return "danger";
+    case "disabled":
+    case "stopped":
+    case "idle":
     default:
       return "neutral";
+  }
+}
+
+export function statusLabel(state: string | undefined, t: TranslateFn): string {
+  const raw = (state ?? "").trim();
+  switch (raw.toLowerCase()) {
+    case "ok":
+    case "healthy":
+      return t("status.healthy");
+    case "running":
+      return t("status.running");
+    case "ready":
+      return t("status.ready");
+    case "active":
+      return t("status.active");
+    case "success":
+      return t("status.success");
+    case "done":
+      return t("status.done");
+    case "degraded":
+      return t("status.degraded");
+    case "warming":
+      return t("status.warming");
+    case "cooldown":
+      return t("status.cooldown");
+    case "half_open":
+      return t("status.halfOpen");
+    case "starting":
+      return t("status.starting");
+    case "pending":
+      return t("status.pending");
+    case "pending_restart":
+      return t("status.pendingRestart");
+    case "unhealthy":
+      return t("status.unhealthy");
+    case "failed":
+      return t("status.failed");
+    case "error":
+      return t("status.error");
+    case "revoked":
+      return t("status.revoked");
+    case "disabled":
+      return t("common.disabled");
+    case "idle":
+      return t("status.idle");
+    case "stopped":
+    case "":
+      return t("status.stopped");
+    default:
+      return raw;
   }
 }
 

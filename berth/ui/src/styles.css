@@ -5,7 +5,6 @@
     --mistral-field-basis: 221px;
     --mistral-image-max-h: 481px;
     --mistral-segment-list-max-h: 361px;
-    --kv-label-w: var(--form-label-max-w);
 
     display: flex;
     flex-direction: column;
@@ -13,11 +12,14 @@
     color: var(--color-text);
     min-width: 0;
     box-sizing: border-box;
+  }
+
+  [data-ext="mistral"].ms-workbench {
     padding: var(--canvas-block-pad) var(--canvas-gutter) var(--space-7);
   }
 
   @container workspace (max-width: 921px) {
-    [data-ext="mistral"] {
+    [data-ext="mistral"].ms-workbench {
       padding: var(--space-4) var(--space-5) var(--space-6);
     }
   }
@@ -78,10 +80,28 @@
   [data-ext="mistral"] .ms-header {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
     min-width: 0;
+  }
+
+  [data-ext="mistral"] .ms-header .ms-row {
+    align-items: center;
+  }
+
+  [data-ext="mistral"] .ms-kv-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  [data-ext="mistral"] .ms-kv-inline-label {
+    color: var(--color-muted);
+    font-size: var(--font-body);
+    white-space: nowrap;
   }
 
   [data-ext="mistral"] .ms-title {
