@@ -439,9 +439,26 @@ export function ExtLogView({ lines, ariaLabel, empty, className }: ExtLogViewPro
   if (entries.length === 0 && empty) return <div className={className}>{empty}</div>;
   return (
     <pre aria-label={ariaLabel} className={className}>
-      {entries
-        .map((line) => (typeof line === "string" ? line : `${line.ts !== undefined ? `${String(line.ts)} ` : ""}${line.text}`))
-        .join("\n")}
+      {entries.map((line, idx) =>
+        typeof line === "string" ? (
+          <span key={idx} data-testid="log-line">
+            {line}
+            {idx < entries.length - 1 ? "\n" : ""}
+          </span>
+        ) : (
+          <span
+            key={line.seq ?? idx}
+            data-testid="log-line"
+            data-seq={line.seq}
+            data-stream={line.stream}
+            data-ts={line.ts !== undefined ? String(line.ts) : undefined}
+          >
+            {line.ts !== undefined ? `${String(line.ts)} ` : ""}
+            {line.text}
+            {idx < entries.length - 1 ? "\n" : ""}
+          </span>
+        ),
+      )}
     </pre>
   );
 }
