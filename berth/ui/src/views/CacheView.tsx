@@ -4,21 +4,24 @@ import {
   ExtButton,
   ExtConfirmDialog,
   ExtDataTable,
-  ExtDecisionCard,
   ExtEmptyState,
+  ExtFormRow,
   ExtMetricStrip,
-  ExtTextArea,
+  ExtSettingRow,
+  ExtSkeletonPanel,
+  ExtSwitch,
+  ExtTextField,
   type ExtBannerError,
+  type ExtDataTableColumn,
+  type ExtDataTableSort,
   type ExtMetricStripItem,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
   formatBytes,
-  formatPercent,
   isServiceOfflineError,
   parsePositiveInt,
   toBannerError,
-  toSuccessBanner,
   type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
@@ -33,12 +36,42 @@ export interface CacheViewProps {
   readonly onToast?: NotifyToast;
 }
 
-export function CacheView({ api, t, status, serviceOffline = false, onRefresh }: CacheViewProps): ReactNode {
+type CacheScopeRow = CacheStatsResponse["scopes"][number];
+
+function sortScopes(
+  rows: readonly CacheScopeRow[],
+  columns: readonly ExtDataTableColumn<CacheScopeRow>[],
+  sort: ExtDataTableSort,
+): CacheScopeRow[] {
+  const col = columns.find((item) => item.key === sort.key);
+  const getter = col?.sortValue;
+  if (!getter) return [...rows];
+  const factor = sort.dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = getter(a);
+    const vb = getter(b);
+    if (typeof va === "number" && typeof vb === "number") {
+      return (va - vb) * factor;
+    }
+    return String(va).localeCompare(String(vb)) * factor;
+  });
+}
+
+export function CacheView({
+  api,
+  t,
+  status,
+  serviceOffline = false,
+  onRefresh,
+  onToast,
+}: CacheViewProps): ReactNode {
   const [stats, setStats] = useState<CacheStatsResponse | null>(null);
+  const [initialLoading, setInitialLoading] = useState<boolean>(!serviceOffline);
   const [budgetMb, setBudgetMb] = useState<string>(
     String(Math.max(1, Math.round((status?.settings?.cache_budget_bytes ?? 512 * 1024 * 1024) / (1024 * 1024)))),
   );
   const [fallbackAny, setFallbackAny] = useState<boolean>(Boolean(status?.settings?.cache_fallback_any));
+  const [scopeSort, setScopeSort] = useState<ExtDataTableSort>({ key: "bytes", dir: "desc" });
   const [clearAllOpen, setClearAllOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<ExtBannerError | null>(null);
@@ -54,11 +87,16 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
       if (!(serviceOffline && isServiceOfflineError(err))) {
         setBanner(toBannerError(err, t));
       }
+    } finally {
+      setInitialLoading(false);
     }
   }, [api, serviceOffline, t]);
 
   useEffect(() => {
-    if (serviceOffline) return;
+    if (serviceOffline) {
+      setInitialLoading(false);
+      return;
+    }
     void load();
   }, [load, serviceOffline]);
 
@@ -73,6 +111,8 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
     }
     return {
       entries,
+      hits,
+      misses,
       hitRate: hits + misses > 0 ? hits / (hits + misses) : null,
     };
   }, [stats]);
@@ -85,28 +125,109 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
         ? configuredBudgetBytes
         : null;
 
+  const usedPct =
+    stats !== null && effectiveBudgetBytes !== null && effectiveBudgetBytes > 0
+      ? Math.min(100, Math.max(0, Math.round((stats.used_bytes / effectiveBudgetBytes) * 100)))
+      : undefined;
+
+  const usedTone: ExtMetricStripItem["tone"] =
+    usedPct === undefined ? "neutral" : usedPct >= 95 ? "danger" : usedPct >= 80 ? "warn" : "ok";
+
+  const hitPct =
+    totals.hitRate !== null
+      ? Math.min(100, Math.max(0, Math.round(totals.hitRate * 100)))
+      : undefined;
+
+  const hitTone: ExtMetricStripItem["tone"] =
+    hitPct === undefined ? "neutral" : hitPct >= 60 ? "ok" : hitPct >= 25 ? "warn" : "neutral";
+
   const metrics: ExtMetricStripItem[] = [
-    { metricKey: "used", label: t("cache.metric.used"), value: stats ? formatBytes(stats.used_bytes) : t("common.none") },
+    {
+      metricKey: "used",
+      label: t("cache.metric.used"),
+      value: stats ? formatBytes(stats.used_bytes) : t("common.none"),
+      progressPct: usedPct,
+      sub: usedPct !== undefined ? `${usedPct}%` : undefined,
+      tone: usedTone,
+    },
     {
       metricKey: "budget",
       label: t("cache.metric.budget"),
       value: effectiveBudgetBytes !== null ? formatBytes(effectiveBudgetBytes) : t("common.none"),
+      tone: "neutral",
     },
-    { metricKey: "entries", label: t("cache.metric.entries"), value: stats ? String(totals.entries) : t("common.none") },
-    { metricKey: "hit", label: t("cache.metric.hitRate"), value: stats ? formatPercent(totals.hitRate) : t("common.none") },
+    {
+      metricKey: "entries",
+      label: t("cache.metric.entries"),
+      value: stats ? String(totals.entries) : t("common.none"),
+      tone: "neutral",
+    },
+    {
+      metricKey: "hit",
+      label: t("cache.metric.hitRate"),
+      value: stats && hitPct !== undefined ? String(hitPct) : t("common.none"),
+      unit: stats && hitPct !== undefined ? "%" : undefined,
+      progressPct: hitPct,
+      sub: stats ? `${totals.hits} / ${totals.misses}` : undefined,
+      tone: hitTone,
+    },
   ];
 
+  const scopeColumns = useMemo<ExtDataTableColumn<CacheScopeRow>[]>(
+    () => [
+      {
+        key: "scope",
+        header: t("cache.col.scope"),
+        width: "minmax(0, 36fr)",
+        mono: true,
+        sortValue: (s) => s.model_label || s.model || s.scope,
+        render: (s) => s.model_label || s.model || s.scope,
+      },
+      {
+        key: "entries",
+        header: t("cache.col.entries"),
+        width: "minmax(0, 18fr)",
+        mono: true,
+        sortValue: (s) => s.entries,
+        render: (s) => String(s.entries),
+      },
+      {
+        key: "bytes",
+        header: t("cache.col.bytes"),
+        width: "minmax(0, 20fr)",
+        mono: true,
+        sortValue: (s) => s.bytes,
+        render: (s) => formatBytes(s.bytes),
+      },
+      {
+        key: "hits",
+        header: t("cache.col.hits"),
+        width: "minmax(0, 26fr)",
+        mono: true,
+        sortValue: (s) => s.hits,
+        render: (s) => `${s.hits} / ${s.misses}`,
+      },
+    ],
+    [t],
+  );
+
+  const sortedScopes = useMemo(
+    () => sortScopes(stats?.scopes ?? [], scopeColumns, scopeSort),
+    [stats, scopeColumns, scopeSort],
+  );
+
+  const parsedBudgetMb = parsePositiveInt(budgetMb);
+
   const savePolicy = async () => {
-    const mb = parsePositiveInt(budgetMb);
-    if (mb === null) return;
+    if (parsedBudgetMb === null) return;
     setBusy("policy");
     setBanner(null);
     try {
       await api.settingsSave({
-        cache_budget_bytes: mb * 1024 * 1024,
+        cache_budget_bytes: parsedBudgetMb * 1024 * 1024,
         cache_fallback_any: fallbackAny,
       });
-      setBanner(toSuccessBanner(t("common.saved")));
+      onToast?.(t("common.saved"), "ok");
       await load();
       await onRefresh();
     } catch (err) {
@@ -118,9 +239,10 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
 
   const clearScope = async (scope: string) => {
     setBusy(`clear:${scope}`);
+    setBanner(null);
     try {
       await api.cacheClear({ scope });
-      setBanner(toSuccessBanner(t("cache.cleared")));
+      onToast?.(t("cache.cleared"), "ok");
       await load();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -131,10 +253,11 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
 
   const confirmClearAll = async () => {
     setBusy("clear-all");
+    setBanner(null);
     try {
       await api.cacheClear({ all: true });
       setClearAllOpen(false);
-      setBanner(toSuccessBanner(t("cache.cleared")));
+      onToast?.(t("cache.cleared"), "ok");
       await load();
       await onRefresh();
     } catch (err) {
@@ -168,41 +291,66 @@ export function CacheView({ api, t, status, serviceOffline = false, onRefresh }:
         <h3 className="ms-section-title">{t("cache.policyTitle")}</h3>
         <div className="ms-form-action-row">
           <div className="ms-field">
-            <span className="ms-field-label">{t("cache.budgetMb")}</span>
-            <ExtTextArea rows={1} value={budgetMb} onChange={(e) => setBudgetMb(e.target.value)} aria-label={t("cache.budgetMb")} />
+            <ExtFormRow label={t("cache.budgetMb")}>
+              <ExtTextField
+                type="number"
+                min={1}
+                inputMode="numeric"
+                mono
+                value={budgetMb}
+                aria-invalid={parsedBudgetMb === null}
+                onChange={(e) => setBudgetMb(e.target.value)}
+                aria-label={t("cache.budgetMb")}
+              />
+            </ExtFormRow>
           </div>
-          <ExtButton variant="primary" busy={busy === "policy"} onClick={() => void savePolicy()}>
+          <ExtButton
+            variant="primary"
+            busy={busy === "policy"}
+            disabled={parsedBudgetMb === null}
+            onClick={() => void savePolicy()}
+          >
             {t("common.save")}
           </ExtButton>
         </div>
-        <ExtDecisionCard
-          density="row"
-          title={t("cache.fallbackAny")}
-          checked={fallbackAny}
-          onCheckedChange={setFallbackAny}
-        />
+        <ExtSettingRow title={t("cache.fallbackAny")} hint={t("cache.fallbackAnyHint")}>
+          <ExtSwitch
+            checked={fallbackAny}
+            onChange={setFallbackAny}
+            label={t("cache.fallbackAny")}
+          />
+        </ExtSettingRow>
       </div>
 
-      <div className="ms-card">
-        <div className="ms-table-wrap">
-          <ExtDataTable
-            columns={[
-              { key: "scope", header: t("cache.col.scope"), width: "minmax(0, 36fr)", mono: true, render: (s) => s.model_label || s.model || s.scope },
-              { key: "entries", header: t("cache.col.entries"), width: "minmax(0, 18fr)", mono: true, render: (s) => String(s.entries) },
-              { key: "bytes", header: t("cache.col.bytes"), width: "minmax(0, 20fr)", mono: true, render: (s) => formatBytes(s.bytes) },
-              { key: "hits", header: t("cache.col.hits"), width: "minmax(0, 26fr)", mono: true, render: (s) => `${s.hits} / ${s.misses}` },
-            ]}
-            rows={stats?.scopes ?? []}
-            getRowId={(s) => s.scope}
-            empty={<ExtEmptyState summary={t("common.empty")} />}
-            rowActions={(s) => (
-              <ExtButton variant="danger" busy={busy === `clear:${s.scope}`} onClick={() => void clearScope(s.scope)}>
-                {t("cache.clearScope")}
-              </ExtButton>
-            )}
-          />
+      {initialLoading && !serviceOffline && stats === null ? (
+        <ExtSkeletonPanel variant="table" rows={3} />
+      ) : (
+        <div className="ms-card">
+          <div className="ms-table-wrap">
+            <ExtDataTable
+              columns={scopeColumns}
+              rows={sortedScopes}
+              getRowId={(s) => s.scope}
+              sort={scopeSort}
+              onSortChange={setScopeSort}
+              hideHeaderWhenEmpty
+              rowActionsReveal="hover"
+              empty={<ExtEmptyState summary={t("common.empty")} />}
+              rowActions={(s) => (
+                <ExtButton
+                  size="sm"
+                  icon="trash"
+                  variant="danger"
+                  busy={busy === `clear:${s.scope}`}
+                  onClick={() => void clearScope(s.scope)}
+                >
+                  {t("cache.clearScope")}
+                </ExtButton>
+              )}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       <ExtConfirmDialog
         open={clearAllOpen}

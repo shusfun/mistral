@@ -40,11 +40,19 @@ export function TranslateOcrCard({
         </div>
         <div className="ms-row">
           {ocr?.installed ? (
-            <ExtButton icon="trash" variant="danger" busy={ocrBusy} onClick={onDelete}>
+            <ExtButton size="sm" icon="trash" variant="danger" busy={ocrBusy} onClick={onDelete}>
               {t("translate.ocrDelete")}
             </ExtButton>
           ) : (
-            <ExtButton icon="download" variant="secondary" busy={ocrBusy} onClick={onInstall}>
+            <ExtButton
+              size="sm"
+              icon="download"
+              variant="secondary"
+              busy={ocrBusy}
+              disabled={Boolean(ocrOp)}
+              disabledReason={ocrOp ? ocrOp.step || t("common.loading") : undefined}
+              onClick={onInstall}
+            >
               {t("translate.ocrInstall")}
             </ExtButton>
           )}

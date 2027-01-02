@@ -5,20 +5,25 @@ import {
   ExtDataTable,
   ExtEmptyState,
   ExtLogView,
+  ExtRelativeTime,
   ExtSearchField,
   ExtSegmented,
+  ExtSkeletonPanel,
   ExtStatusBadge,
+  ExtToolbar,
+  ExtToolbarSpacer,
   type ExtBannerError,
+  type ExtDataTableColumn,
+  type ExtDataTableSort,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
   copyToClipboard,
   formatBytes,
-  formatTimestamp,
   isServiceOfflineError,
+  parseLogLines,
   routeTone,
   toBannerError,
-  toSuccessBanner,
   type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
@@ -35,13 +40,21 @@ export interface TasksLogsViewProps {
 
 type TasksSubTab = "tasks" | "logs";
 
-export function TasksLogsView({ api, t, operations, serviceOffline = false, onRefresh }: TasksLogsViewProps): ReactNode {
+export function TasksLogsView({
+  api,
+  t,
+  operations,
+  serviceOffline = false,
+  onRefresh,
+  onToast,
+}: TasksLogsViewProps): ReactNode {
   const [subTab, setSubTab] = useState<TasksSubTab>("tasks");
   const [logsText, setLogsText] = useState<string>("");
   const [logQuery, setLogQuery] = useState<string>("");
   const [diagJson, setDiagJson] = useState<string>("");
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<ExtBannerError | null>(null);
+  const [taskSort, setTaskSort] = useState<ExtDataTableSort | undefined>();
 
   const loadLogs = useCallback(async () => {
     setBusy("logs");
@@ -64,19 +77,65 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
     }
   }, [subTab, loadLogs, serviceOffline]);
 
-  const filteredLines = useMemo(() => {
+  const logEntries = useMemo(() => {
     const q = logQuery.trim().toLowerCase();
-    return logsText
+    const lines = logsText
       .split(/\r?\n/)
       .filter(Boolean)
       .filter((line) => !q || line.toLowerCase().includes(q));
+    return parseLogLines(lines);
   }, [logsText, logQuery]);
+
+  const taskColumns: ExtDataTableColumn<OperationItem>[] = useMemo(() => [
+    { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 22fr)", mono: true, sortValue: (op) => op.kind, render: (op) => op.kind },
+    {
+      key: "state",
+      header: t("tasks.col.state"),
+      width: "minmax(0, 16fr)",
+      sortValue: (op) => op.state,
+      render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={op.state} />,
+    },
+    {
+      key: "step",
+      header: t("tasks.col.step"),
+      width: "minmax(0, 36fr)",
+      sortValue: (op) => (op.total > 0 ? op.progress / op.total : 0),
+      render: (op) => {
+        const pct = op.total > 0 ? ` (${Math.round((op.progress / op.total) * 100)}%)` : "";
+        return `${op.step || op.error || t("common.none")}${pct}`;
+      },
+    },
+    {
+      key: "updated",
+      header: t("tasks.col.updated"),
+      width: "minmax(0, 26fr)",
+      sortValue: (op) => op.updated_at || "",
+      render: (op) => <ExtRelativeTime iso={op.updated_at || undefined} />,
+    },
+  ], [t]);
+
+  const sortedOperations = useMemo(() => {
+    if (!taskSort) return operations;
+    const col = taskColumns.find((c) => c.key === taskSort.key);
+    if (!col?.sortValue) return operations;
+    const getValue = col.sortValue;
+    const factor = taskSort.dir === "asc" ? 1 : -1;
+    return [...operations].sort((a, b) => {
+      const va = getValue(a);
+      const vb = getValue(b);
+      if (typeof va === "number" && typeof vb === "number") {
+        return (va - vb) * factor;
+      }
+      return String(va).localeCompare(String(vb)) * factor;
+    });
+  }, [operations, taskColumns, taskSort]);
 
   const cancelTask = async (id: string) => {
     setBusy(`cancel:${id}`);
+    setBanner(null);
     try {
       await api.cancelTask(id);
-      setBanner(toSuccessBanner(t("banner.taskCancelled")));
+      onToast?.(t("banner.taskCancelled"), "info");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -92,7 +151,7 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
       const res = await api.diagnosticsGet();
       const json = typeof res === "string" ? res : JSON.stringify(res, null, 2);
       setDiagJson(json);
-      setBanner(toSuccessBanner(t("tasks.diagLoaded", { bytes: formatBytes(json.length) })));
+      onToast?.(t("tasks.diagLoaded", { bytes: formatBytes(json.length) }), "ok");
     } catch (err) {
       setBanner(toBannerError(err, t));
     } finally {
@@ -103,7 +162,7 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
   const copyDiag = async () => {
     if (!diagJson) return;
     if (await copyToClipboard(diagJson)) {
-      setBanner(toSuccessBanner(t("common.copied")));
+      onToast?.(t("common.copied"), "ok");
     }
   };
 
@@ -124,7 +183,13 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
               { value: "logs", label: t("tasks.tab.logs") },
             ]}
           />
-          <ExtButton icon="refresh" variant="secondary" onClick={() => void (subTab === "logs" ? loadLogs() : onRefresh())}>
+          <ExtButton
+            size="sm"
+            icon="refresh"
+            variant="secondary"
+            busy={subTab === "logs" && busy === "logs"}
+            onClick={() => void (subTab === "logs" ? loadLogs() : onRefresh())}
+          >
             {t("common.refresh")}
           </ExtButton>
         </div>
@@ -136,26 +201,22 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
         <div className="ms-card">
           <div className="ms-table-wrap">
             <ExtDataTable
-              columns={[
-                { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 22fr)", mono: true, render: (op) => op.kind },
-                { key: "state", header: t("tasks.col.state"), width: "minmax(0, 16fr)", render: (op) => <ExtStatusBadge tone={routeTone(op.state)} label={op.state} /> },
-                {
-                  key: "step",
-                  header: t("tasks.col.step"),
-                  width: "minmax(0, 36fr)",
-                  render: (op) => {
-                    const pct = op.total > 0 ? ` (${Math.round((op.progress / op.total) * 100)}%)` : "";
-                    return `${op.step || op.error || t("common.none")}${pct}`;
-                  },
-                },
-                { key: "updated", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", render: (op) => formatTimestamp(op.updated_at) },
-              ]}
-              rows={operations}
+              columns={taskColumns}
+              rows={sortedOperations}
               getRowId={(op) => op.id}
+              sort={taskSort}
+              onSortChange={setTaskSort}
+              hideHeaderWhenEmpty
               empty={<ExtEmptyState summary={t("common.empty")} />}
               rowActions={(op) =>
                 op.state === "running" ? (
-                  <ExtButton variant="danger" busy={busy === `cancel:${op.id}`} onClick={() => void cancelTask(op.id)}>
+                  <ExtButton
+                    size="sm"
+                    icon="stop"
+                    variant="danger"
+                    busy={busy === `cancel:${op.id}`}
+                    onClick={() => void cancelTask(op.id)}
+                  >
                     {t("banner.cancelTask")}
                   </ExtButton>
                 ) : null
@@ -165,28 +226,39 @@ export function TasksLogsView({ api, t, operations, serviceOffline = false, onRe
         </div>
       ) : (
         <div className="ms-stack">
-          <div className="ms-row-between">
+          <ExtToolbar ariaLabel={t("tasks.tab.logs")}>
             <ExtSearchField value={logQuery} onChange={setLogQuery} label={t("tasks.logsFilter")} placeholder={t("tasks.logsFilter")} />
-            <div className="ms-row">
-              <ExtButton variant="secondary" busy={busy === "diag"} onClick={() => void loadDiagnostics()}>
-                {t("tasks.diagLoad")}
+            <ExtToolbarSpacer />
+            <ExtButton
+              size="sm"
+              variant="secondary"
+              busy={busy === "diag"}
+              disabled={serviceOffline}
+              disabledReason={serviceOffline ? t("err.serviceNotRunning") : undefined}
+              onClick={() => void loadDiagnostics()}
+            >
+              {t("tasks.diagLoad")}
+            </ExtButton>
+            {diagJson ? (
+              <ExtButton size="sm" icon="copy" variant="primary" onClick={() => void copyDiag()}>
+                {t("tasks.diagCopy")}
               </ExtButton>
-              {diagJson ? (
-                <ExtButton icon="copy" variant="primary" onClick={() => void copyDiag()}>
-                  {t("tasks.diagCopy")}
-                </ExtButton>
-              ) : null}
-            </div>
-          </div>
+            ) : null}
+          </ExtToolbar>
 
           <div className="ms-card">
-            <ExtLogView
-              lines={filteredLines}
-              mode="compact"
-              showToolbar
-              defaultFollow
-              empty={<ExtEmptyState summary={t("common.empty")} />}
-            />
+            {busy === "logs" && !logsText ? (
+              <ExtSkeletonPanel variant="terminal" rows={6} />
+            ) : (
+              <ExtLogView
+                lines={logEntries}
+                mode="compact"
+                showToolbar
+                defaultFollow
+                ariaLabel={t("tasks.tab.logs")}
+                empty={<ExtEmptyState summary={t("common.empty")} />}
+              />
+            )}
           </div>
         </div>
       )}

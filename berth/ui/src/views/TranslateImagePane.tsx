@@ -13,11 +13,13 @@ import {
   ExtButton,
   ExtCallout,
   ExtStageProgressBar,
+  ExtToolbar,
+  ExtToolbarSpacer,
   type ExtBannerError,
   type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { copyToClipboard, toBannerError, toSuccessBanner } from "../helpers";
+import { copyToClipboard, toBannerError, type NotifyToast } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import { exportTranslatedImagePng, renderTranslatedImageToCanvas } from "../image-overlay/canvas-render";
 import {
@@ -46,6 +48,7 @@ export interface TranslateImagePaneProps {
   readonly selectedDeployment: string;
   readonly preserveLines: boolean;
   readonly onRefresh: () => Promise<void>;
+  readonly onToast?: NotifyToast;
 }
 
 export function TranslateImagePane({
@@ -60,6 +63,7 @@ export function TranslateImagePane({
   selectedDeployment,
   preserveLines,
   onRefresh,
+  onToast,
 }: TranslateImagePaneProps): ReactNode {
   const [imageSrc, setImageSrc] = useState<string>("");
   const [imageName, setImageName] = useState<string>("");
@@ -371,7 +375,7 @@ export function TranslateImagePane({
     setExporting(true);
     try {
       await exportTranslatedImagePng(imageSrc, overlays, `mistral-translated-${Date.now()}.png`, locale);
-      setBanner(toSuccessBanner(t("translate.imageExportDone")));
+      onToast?.(t("translate.imageExportDone"), "ok");
     } catch (err) {
       setBanner(toBannerError(err, t));
     } finally {
@@ -384,7 +388,7 @@ export function TranslateImagePane({
     setBanner(null);
     try {
       await api.ocrInstall();
-      setBanner(toSuccessBanner(t("translate.ocrInstallDone")));
+      onToast?.(t("translate.ocrInstallDone"), "ok");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -398,7 +402,7 @@ export function TranslateImagePane({
     setBanner(null);
     try {
       await api.ocrDelete();
-      setBanner(toSuccessBanner(t("translate.ocrDeleteDone")));
+      onToast?.(t("translate.ocrDeleteDone"), "info");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -429,7 +433,7 @@ export function TranslateImagePane({
           tone="warn"
           title={t("translate.cloudConfirmTitle")}
           actions={
-            <ExtButton variant="primary" busy={busy} onClick={() => void runTranslateImage({ confirmCloud: true })}>
+            <ExtButton size="sm" variant="primary" busy={busy} onClick={() => void runTranslateImage({ confirmCloud: true })}>
               {t("translate.cloudConfirmBtn")}
             </ExtButton>
           }
@@ -448,45 +452,55 @@ export function TranslateImagePane({
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
         >
-          <div className="ms-row-between">
+          <ExtToolbar ariaLabel={t("translate.modeImage")}>
             <span className="ms-muted">{imageName || t("translate.imageDropHint")}</span>
-            <div className="ms-row">
-              <ExtButton icon="folder" variant="secondary" disabled={busy || !files?.pick} onClick={() => void handlePickImage()}>
-                {t("translate.imagePickBtn")}
+            <ExtToolbarSpacer />
+            <ExtButton
+              size="sm"
+              icon="folder"
+              variant="secondary"
+              disabled={busy || !files?.pick}
+              disabledReason={!files?.pick ? t("translate.hostFilesUnavailable") : undefined}
+              onClick={() => void handlePickImage()}
+            >
+              {t("translate.imagePickBtn")}
+            </ExtButton>
+            {imageSrc || pickedPath ? (
+              <ExtButton
+                size="md"
+                icon="play"
+                variant="primary"
+                busy={busy}
+                disabled={!ocr?.installed}
+                disabledReason={!ocr?.installed ? t("translate.ocrRequiredHint") : undefined}
+                onClick={() => void runTranslateImage()}
+              >
+                {t("translate.imageRunBtn")}
               </ExtButton>
-              {imageSrc || pickedPath ? (
-                <ExtButton
-                  icon="play"
-                  variant="primary"
-                  busy={busy}
-                  onClick={() => void runTranslateImage()}
-                >
-                  {t("translate.imageRunBtn")}
-                </ExtButton>
-              ) : null}
-              {crop ? (
-                <ExtButton variant="ghost" onClick={() => setCrop(null)}>
-                  {t("translate.imageResetCrop")}
-                </ExtButton>
-              ) : null}
-              {imageSrc || pickedPath ? (
-                <ExtButton
-                  variant="ghost"
-                  onClick={() => {
-                    revokeObjectUrl();
-                    setImageSrc("");
-                    setImageName("");
-                    setPickedPath("");
-                    setCrop(null);
-                    setSegments([]);
-                    setOcrText("");
-                  }}
-                >
-                  {t("translate.clear")}
-                </ExtButton>
-              ) : null}
-            </div>
-          </div>
+            ) : null}
+            {crop ? (
+              <ExtButton size="sm" variant="ghost" onClick={() => setCrop(null)}>
+                {t("translate.imageResetCrop")}
+              </ExtButton>
+            ) : null}
+            {imageSrc || pickedPath ? (
+              <ExtButton
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  revokeObjectUrl();
+                  setImageSrc("");
+                  setImageName("");
+                  setPickedPath("");
+                  setCrop(null);
+                  setSegments([]);
+                  setOcrText("");
+                }}
+              >
+                {t("translate.clear")}
+              </ExtButton>
+            ) : null}
+          </ExtToolbar>
           {stageProgress ? (
             <ExtStageProgressBar
               total={Math.max(1, stageProgress.total)}
@@ -522,7 +536,7 @@ export function TranslateImagePane({
           onRetranslate={() => void runTranslateImage({ editedOnly: true })}
           onCopyTranslated={() => {
             void copyToClipboard(translatedText).then((ok) => {
-              if (ok) setBanner(toSuccessBanner(t("common.copied")));
+              if (ok) onToast?.(t("common.copied"), "ok");
             });
           }}
         />

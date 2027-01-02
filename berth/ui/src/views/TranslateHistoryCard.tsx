@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ExtButton, ExtDecisionCard, ExtEmptyState } from "@berth/ui-sdk";
+import { ExtButton, ExtEmptyState, ExtTagPill } from "@berth/ui-sdk";
 import type { TranslateFn } from "../i18n";
 import type { StreamSegmentItem } from "../translate/stream";
 
@@ -30,7 +30,7 @@ export function TranslateHistoryCard({
       <div className="ms-row-between">
         <h3 className="ms-section-title">{t("translate.historyTitle", { count: history.length })}</h3>
         {history.length > 0 ? (
-          <ExtButton variant="ghost" onClick={onClear}>
+          <ExtButton size="sm" variant="ghost" onClick={onClear}>
             {t("translate.clearHistory")}
           </ExtButton>
         ) : null}
@@ -40,18 +40,19 @@ export function TranslateHistoryCard({
       ) : (
         <div className="ms-stack-sm">
           {history.map((item) => (
-            <ExtDecisionCard
-              key={item.id}
-              density="row"
-              title={item.source.slice(0, 80)}
-              summary={item.result.slice(0, 120)}
-              metric={`${item.targetLang} · ${item.model}`}
-              actions={
-                <ExtButton variant="ghost" onClick={() => onRestore(item)}>
+            <div key={item.id} className="ms-segment-card">
+              <div className="ms-row-between">
+                <div className="ms-row">
+                  <ExtTagPill label={item.targetLang} tone="info" />
+                  <ExtTagPill label={item.model} tone="muted" />
+                </div>
+                <ExtButton size="sm" variant="ghost" onClick={() => onRestore(item)}>
                   {t("translate.restore")}
                 </ExtButton>
-              }
-            />
+              </div>
+              <div className="ms-muted">{item.source.slice(0, 80)}</div>
+              <div className="ms-segment-translation">{item.result.slice(0, 120)}</div>
+            </div>
           ))}
         </div>
       )}

@@ -1,32 +1,42 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ExtAnchoredMenu,
   ExtBanner,
   ExtButton,
   ExtConfirmDialog,
+  ExtCopyPill,
   ExtDataTable,
   ExtEmptyState,
+  ExtFormRow,
+  ExtIconButton,
   ExtInspectorSection,
   ExtKeyValueRow,
-  ExtQuoteCard,
+  ExtPathChip,
+  ExtRelativeTime,
   ExtSegmented,
-  ExtSelect,
+  ExtSkeletonPanel,
   ExtStatusBadge,
-  ExtTextArea,
+  ExtTextField,
+  ExtToolbar,
+  ExtToolbarSpacer,
+  extMenuAnchor,
   type ExtBannerError,
+  type ExtDataTableColumn,
+  type ExtDataTableSort,
+  type ExtMenuAnchorPoint,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
 import {
   copyToClipboard,
-  formatTimestamp,
   isServiceOfflineError,
   parseNonNegativeInt,
   routeTone,
   toBannerError,
-  toSuccessBanner,
   type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { ClientEventView, ClientView, SidecarStatusResult } from "../types";
+import { ConnectionClientDialog, type ClientEditDraft } from "./ConnectionClientDialog";
 
 export interface ConnectionViewProps {
   readonly api: MistralApiClient;
@@ -40,19 +50,54 @@ export interface ConnectionViewProps {
 type ConnSubTab = "clients" | "api";
 type ClientFilter = "active" | "ended" | "all";
 
-export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, onRefresh }: ConnectionViewProps): ReactNode {
+interface ClientMenuState {
+  readonly client: ClientView;
+  readonly anchor: ExtMenuAnchorPoint;
+}
+
+function parseTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sortRows<T>(rows: readonly T[], columns: readonly ExtDataTableColumn<T>[], sort: ExtDataTableSort): T[] {
+  const getter = columns.find((item) => item.key === sort.key)?.sortValue;
+  if (!getter) return [...rows];
+  const factor = sort.dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = getter(a);
+    const vb = getter(b);
+    return typeof va === "number" && typeof vb === "number" ? (va - vb) * factor : String(va).localeCompare(String(vb)) * factor;
+  });
+}
+
+export function ConnectionView({
+  api,
+  t,
+  sidecarStatus,
+  serviceOffline = false,
+  onRefresh,
+  onToast,
+}: ConnectionViewProps): ReactNode {
   const [subTab, setSubTab] = useState<ConnSubTab>("clients");
   const [filter, setFilter] = useState<ClientFilter>("active");
   const [clients, setClients] = useState<ClientView[]>([]);
   const [events, setEvents] = useState<ClientEventView[]>([]);
+  const [initialLoading, setInitialLoading] = useState<boolean>(!serviceOffline);
   const [idleDays, setIdleDays] = useState<string>("90");
-  const [editing, setEditing] = useState<{ id: string; name: string; policy: string } | null>(null);
+  const [editing, setEditing] = useState<ClientEditDraft | null>(null);
+  const [editError, setEditError] = useState<ExtBannerError | null>(null);
+  const [menuState, setMenuState] = useState<ClientMenuState | null>(null);
+  const [clientSort, setClientSort] = useState<ExtDataTableSort>({ key: "last", dir: "desc" });
+  const [eventSort, setEventSort] = useState<ExtDataTableSort>({ key: "at", dir: "desc" });
   const [token, setToken] = useState<string>("");
   const [tokenRevealed, setTokenRevealed] = useState<boolean>(false);
   const [revealOpen, setRevealOpen] = useState<boolean>(false);
   const [rotateOpen, setRotateOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<ExtBannerError | null>(null);
+  const menuAnchorRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
 
   const loadClients = useCallback(async () => {
     try {
@@ -68,11 +113,16 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
       if (!(serviceOffline && isServiceOfflineError(err))) {
         setBanner(toBannerError(err, t));
       }
+    } finally {
+      setInitialLoading(false);
     }
   }, [api, filter, serviceOffline, t]);
 
   useEffect(() => {
-    if (serviceOffline) return;
+    if (serviceOffline) {
+      setInitialLoading(false);
+      return;
+    }
     if (subTab === "clients") {
       void loadClients();
     }
@@ -80,6 +130,7 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
 
   const loadToken = useCallback(async () => {
     setBusy("token");
+    setBanner(null);
     try {
       const res = await api.tokenGet();
       setToken(res.token ?? "");
@@ -98,13 +149,15 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
     setTokenRevealed(false);
   }, []);
 
+  const parsedIdleDays = parseNonNegativeInt(idleDays);
+
   const savePolicy = async () => {
-    const days = parseNonNegativeInt(idleDays);
-    if (days === null) return;
+    if (parsedIdleDays === null) return;
     setBusy("policy");
+    setBanner(null);
     try {
-      await api.clientsPolicySet(days);
-      setBanner(toSuccessBanner(t("common.saved")));
+      await api.clientsPolicySet(parsedIdleDays);
+      onToast?.(t("common.saved"), "ok");
       await loadClients();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -115,9 +168,10 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
 
   const pruneClients = async () => {
     setBusy("prune");
+    setBanner(null);
     try {
       const res = await api.clientsPrune();
-      setBanner(toSuccessBanner(t("connection.pruned", { count: res.pruned ?? 0 })));
+      onToast?.(t("connection.pruned", { count: res.pruned ?? 0 }), "ok");
       await loadClients();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -129,17 +183,19 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
   const saveClientEdit = async () => {
     if (!editing) return;
     setBusy("edit-client");
+    setEditError(null);
+    setBanner(null);
     try {
       await api.clientUpdate(editing.id, {
         display_name: editing.name.trim() || undefined,
         expires_policy: editing.policy,
       });
       setEditing(null);
-      setBanner(toSuccessBanner(t("common.saved")));
+      onToast?.(t("common.saved"), "ok");
       await loadClients();
       await onRefresh();
     } catch (err) {
-      setBanner(toBannerError(err, t));
+      setEditError(toBannerError(err, t));
     } finally {
       setBusy(null);
     }
@@ -147,9 +203,10 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
 
   const revokeClient = async (id: string) => {
     setBusy(`revoke:${id}`);
+    setBanner(null);
     try {
       await api.clientDelete(id);
-      setBanner(toSuccessBanner(t("common.saved")));
+      onToast?.(t("common.saved"), "ok");
       await loadClients();
       await onRefresh();
     } catch (err) {
@@ -161,12 +218,13 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
 
   const rotateToken = async () => {
     setBusy("rotate");
+    setBanner(null);
     try {
       const res = await api.tokenRotate();
       setToken(res.token ?? "");
       setTokenRevealed(true);
       setRotateOpen(false);
-      setBanner(toSuccessBanner(t("connection.tokenRotated")));
+      onToast?.(t("connection.tokenRotated"), "ok");
     } catch (err) {
       setBanner(toBannerError(err, t));
     } finally {
@@ -181,8 +239,35 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
 
   const handleCopyExample = async () => {
     if (await copyToClipboard(curlExample)) {
-      setBanner(toSuccessBanner(t("common.copied")));
+      onToast?.(t("common.copied"), "info");
     }
+  };
+
+  const clientColumns = useMemo<ExtDataTableColumn<ClientView>[]>(() => [
+    { key: "name", header: t("common.name"), width: "minmax(0, 24fr)", sortValue: (c) => c.display_name || c.label || c.client_id, render: (c) => c.display_name || c.label || c.client_id },
+    { key: "type", header: t("tasks.col.kind"), width: "minmax(0, 18fr)", mono: true, sortValue: (c) => c.client_type, render: (c) => c.client_type },
+    { key: "status", header: t("common.status"), width: "minmax(0, 16fr)", sortValue: (c) => c.status, render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={c.status} /> },
+    { key: "policy", header: t("connection.clientExpiry"), width: "minmax(0, 16fr)", mono: true, sortValue: (c) => c.expires_policy || "", render: (c) => c.expires_policy || t("common.none") },
+    { key: "last", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", sortValue: (c) => parseTimestampMs(c.last_used_at), render: (c) => <ExtRelativeTime iso={c.last_used_at ?? undefined} /> },
+  ], [t]);
+
+  const eventColumns = useMemo<ExtDataTableColumn<ClientEventView>[]>(() => [
+    { key: "at", header: t("tasks.col.updated"), width: "minmax(0, 28fr)", sortValue: (e) => parseTimestampMs(e.at), render: (e) => <ExtRelativeTime iso={e.at || undefined} /> },
+    { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 20fr)", mono: true, sortValue: (e) => e.kind, render: (e) => e.kind },
+    { key: "grant", header: t("connection.col.grant"), width: "minmax(0, 24fr)", mono: true, sortValue: (e) => e.grant_id, render: (e) => e.grant_id },
+    { key: "detail", header: t("common.status"), width: "minmax(0, 28fr)", sortValue: (e) => e.detail || "", render: (e) => e.detail || t("common.none") },
+  ], [t]);
+
+  const sortedClients = useMemo(() => sortRows(clients, clientColumns, clientSort), [clients, clientColumns, clientSort]);
+  const sortedEvents = useMemo(() => sortRows(events, eventColumns, eventSort), [events, eventColumns, eventSort]);
+
+  const openClientEdit = (client: ClientView) => {
+    setEditError(null);
+    setEditing({
+      id: client.id,
+      name: client.display_name || client.label || "",
+      policy: client.expires_policy || "idle:90d",
+    });
   };
 
   return (
@@ -210,13 +295,11 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
           <div className="ms-card">
             <ExtKeyValueRow
               label={t("connection.extensionDir")}
-              value={extDir || t("common.none")}
-              mono
-              copyValue={extDir || undefined}
+              value={extDir ? <ExtPathChip path={extDir} fill tone="text" size="body" /> : t("common.none")}
             />
           </div>
 
-          <div className="ms-row-between">
+          <ExtToolbar ariaLabel={t("connection.tab.clients")}>
             <ExtSegmented<ClientFilter>
               ariaLabel={t("connection.tab.clients")}
               value={filter}
@@ -227,117 +310,117 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
                 { value: "all", label: t("connection.filter.all") },
               ]}
             />
-            <div className="ms-row">
-              <ExtButton variant="secondary" busy={busy === "prune"} onClick={() => void pruneClients()}>
-                {t("connection.prune")}
-              </ExtButton>
-              <ExtButton icon="refresh" variant="secondary" onClick={() => void loadClients()}>
-                {t("common.refresh")}
-              </ExtButton>
-            </div>
-          </div>
+            <ExtToolbarSpacer />
+            <ExtButton variant="secondary" busy={busy === "prune"} onClick={() => void pruneClients()}>
+              {t("connection.prune")}
+            </ExtButton>
+            <ExtButton icon="refresh" variant="secondary" onClick={() => void loadClients()}>
+              {t("common.refresh")}
+            </ExtButton>
+          </ExtToolbar>
 
-          {editing ? (
-            <ExtQuoteCard title={t("connection.clientDetail")}>
-              <div className="ms-stack">
-                <div className="ms-row">
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("connection.clientRename")}</span>
-                    <ExtTextArea
-                      rows={1}
-                      value={editing.name}
-                      onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                      aria-label={t("connection.clientRename")}
-                    />
-                  </div>
-                  <div className="ms-field">
-                    <span className="ms-field-label">{t("connection.clientExpiry")}</span>
-                    <ExtSelect
-                      label={t("connection.clientExpiry")}
-                      value={editing.policy}
-                      options={[
-                        { value: "idle:30d", label: t("connection.expiry.idle30") },
-                        { value: "idle:90d", label: t("connection.expiry.idle90") },
-                        { value: "idle:180d", label: t("connection.expiry.idle180") },
-                        { value: "never", label: t("connection.expiry.never") },
-                      ]}
-                      onChange={(next) => setEditing({ ...editing, policy: next })}
-                    />
-                  </div>
+          {initialLoading && !serviceOffline && clients.length === 0 && events.length === 0 ? (
+            <ExtSkeletonPanel variant="table" rows={4} />
+          ) : (
+            <>
+              <div className="ms-card">
+                <div className="ms-table-wrap">
+                  <ExtDataTable
+                    columns={clientColumns}
+                    rows={sortedClients}
+                    getRowId={(c) => c.id}
+                    sort={clientSort}
+                    onSortChange={setClientSort}
+                    hideHeaderWhenEmpty
+                    rowActionLayout="iconPair"
+                    rowActionsReveal="hover"
+                    empty={<ExtEmptyState summary={t("common.empty")} />}
+                    rowActions={(c) => (
+                      <>
+                        <ExtIconButton
+                          icon="edit"
+                          label={t("common.edit")}
+                          onClick={(event) => {
+                            event?.stopPropagation?.();
+                            openClientEdit(c);
+                          }}
+                        />
+                        {c.status === "active" ? (
+                          <span
+                            ref={(el) => {
+                              if (el) {
+                                menuAnchorRefs.current.set(c.id, el);
+                              } else {
+                                menuAnchorRefs.current.delete(c.id);
+                              }
+                            }}
+                          >
+                            <ExtIconButton
+                              icon="more"
+                              label={t("common.moreActions")}
+                              hasPopup="menu"
+                              expanded={menuState?.client.id === c.id}
+                              busy={busy === `revoke:${c.id}`}
+                              onClick={(event) => {
+                                event?.stopPropagation?.();
+                                const el = menuAnchorRefs.current.get(c.id);
+                                if (el) {
+                                  setMenuState({ client: c, anchor: extMenuAnchor({ currentTarget: el }, "end") });
+                                }
+                              }}
+                            />
+                          </span>
+                        ) : null}
+                      </>
+                    )}
+                  />
                 </div>
-                <div className="ms-row">
-                  <ExtButton variant="primary" busy={busy === "edit-client"} onClick={() => void saveClientEdit()}>
-                    {t("common.save")}
-                  </ExtButton>
-                  <ExtButton variant="ghost" onClick={() => setEditing(null)}>
-                    {t("common.cancel")}
+              </div>
+
+              <div className="ms-card">
+                <div className="ms-form-action-row">
+                  <div className="ms-field">
+                    <ExtFormRow label={t("connection.policyDays")}>
+                      <ExtTextField
+                        type="number"
+                        min={0}
+                        inputMode="numeric"
+                        mono
+                        value={idleDays}
+                        aria-invalid={parsedIdleDays === null}
+                        onChange={(e) => setIdleDays(e.target.value)}
+                        aria-label={t("connection.policyDays")}
+                      />
+                    </ExtFormRow>
+                  </div>
+                  <ExtButton
+                    variant="secondary"
+                    busy={busy === "policy"}
+                    disabled={parsedIdleDays === null}
+                    onClick={() => void savePolicy()}
+                  >
+                    {t("connection.policySave")}
                   </ExtButton>
                 </div>
               </div>
-            </ExtQuoteCard>
-          ) : null}
 
-          <div className="ms-card">
-            <div className="ms-table-wrap">
-              <ExtDataTable
-                columns={[
-                  { key: "name", header: t("common.name"), width: "minmax(0, 24fr)", render: (c) => c.display_name || c.label || c.client_id },
-                  { key: "type", header: t("tasks.col.kind"), width: "minmax(0, 18fr)", mono: true, render: (c) => c.client_type },
-                  { key: "status", header: t("common.status"), width: "minmax(0, 16fr)", render: (c) => <ExtStatusBadge tone={routeTone(c.status)} label={c.status} /> },
-                  { key: "policy", header: t("connection.clientExpiry"), width: "minmax(0, 16fr)", mono: true, render: (c) => c.expires_policy || t("common.none") },
-                  { key: "last", header: t("tasks.col.updated"), width: "minmax(0, 26fr)", render: (c) => formatTimestamp(c.last_used_at) },
-                ]}
-                rows={clients}
-                getRowId={(c) => c.id}
-                empty={<ExtEmptyState summary={t("common.empty")} />}
-                rowActions={(c) => (
-                  <div className="ms-row">
-                    <ExtButton
-                      variant="ghost"
-                      onClick={() => setEditing({ id: c.id, name: c.display_name || c.label || "", policy: c.expires_policy || "idle:90d" })}
-                    >
-                      {t("common.edit")}
-                    </ExtButton>
-                    {c.status === "active" ? (
-                      <ExtButton variant="danger" busy={busy === `revoke:${c.id}`} onClick={() => void revokeClient(c.id)}>
-                        {t("connection.clientRevoke")}
-                      </ExtButton>
-                    ) : null}
-                  </div>
-                )}
-              />
-            </div>
-          </div>
-
-          <div className="ms-card">
-            <div className="ms-form-action-row">
-              <div className="ms-field">
-                <span className="ms-field-label">{t("connection.policyDays")}</span>
-                <ExtTextArea rows={1} value={idleDays} onChange={(e) => setIdleDays(e.target.value)} aria-label={t("connection.policyDays")} />
+              <div className="ms-card">
+                <h3 className="ms-section-title">{t("connection.eventsTitle")}</h3>
+                <div className="ms-table-wrap">
+                  <ExtDataTable
+                    columns={eventColumns}
+                    rows={sortedEvents}
+                    getRowId={(e) => `${e.at}-${e.grant_id}-${e.kind}`}
+                    sort={eventSort}
+                    onSortChange={setEventSort}
+                    hideHeaderWhenEmpty
+                    compact
+                    empty={<ExtEmptyState summary={t("common.empty")} />}
+                  />
+                </div>
               </div>
-              <ExtButton variant="secondary" busy={busy === "policy"} onClick={() => void savePolicy()}>
-                {t("connection.policySave")}
-              </ExtButton>
-            </div>
-          </div>
-
-          <div className="ms-card">
-            <h3 className="ms-section-title">{t("connection.eventsTitle")}</h3>
-            <div className="ms-table-wrap">
-              <ExtDataTable
-                columns={[
-                  { key: "at", header: t("tasks.col.updated"), width: "minmax(0, 28fr)", render: (e) => formatTimestamp(e.at) },
-                  { key: "kind", header: t("tasks.col.kind"), width: "minmax(0, 20fr)", mono: true, render: (e) => e.kind },
-                  { key: "grant", header: t("connection.col.grant"), width: "minmax(0, 24fr)", mono: true, render: (e) => e.grant_id },
-                  { key: "detail", header: t("common.status"), width: "minmax(0, 28fr)", render: (e) => e.detail || t("common.none") },
-                ]}
-                rows={events}
-                getRowId={(e) => `${e.at}-${e.grant_id}-${e.kind}`}
-                compact
-                empty={<ExtEmptyState summary={t("common.empty")} />}
-              />
-            </div>
-          </div>
+            </>
+          )}
         </div>
       ) : (
         <div className="ms-stack">
@@ -351,9 +434,8 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
               />
               <ExtKeyValueRow
                 label={t("connection.tokenLabel")}
-                value={tokenRevealed && token ? token : maskedToken}
+                value={tokenRevealed && token ? <ExtCopyPill value={token} tone="warn" /> : maskedToken}
                 mono
-                copyValue={tokenRevealed && token ? token : undefined}
               />
             </ExtInspectorSection>
             <div className="ms-row">
@@ -383,6 +465,37 @@ export function ConnectionView({ api, t, sidecarStatus, serviceOffline = false, 
           </div>
         </div>
       )}
+
+      {menuState ? (
+        <ExtAnchoredMenu
+          anchor={menuState.anchor}
+          onClose={() => setMenuState(null)}
+          label={t("common.moreActions")}
+          size="compact"
+          items={[
+            {
+              label: t("connection.clientRevoke"),
+              icon: "trash",
+              danger: true,
+              disabled: busy === `revoke:${menuState.client.id}`,
+              action: () => void revokeClient(menuState.client.id),
+            },
+          ]}
+        />
+      ) : null}
+
+      <ConnectionClientDialog
+        draft={editing}
+        t={t}
+        submitting={busy === "edit-client"}
+        error={editError}
+        onChange={setEditing}
+        onClose={() => {
+          setEditing(null);
+          setEditError(null);
+        }}
+        onSubmit={() => void saveClientEdit()}
+      />
 
       <ExtConfirmDialog
         open={revealOpen}

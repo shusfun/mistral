@@ -226,10 +226,6 @@ export function toBannerError(err: unknown, t: TranslateFn): ExtBannerError {
   return { kind: "business", message };
 }
 
-export function toSuccessBanner(message: string): ExtBannerError {
-  return { kind: "success", message };
-}
-
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text || typeof navigator === "undefined" || !navigator.clipboard) {
     return false;

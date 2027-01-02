@@ -2,12 +2,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   ExtBanner,
   ExtButton,
+  ExtCallout,
   ExtConfirmDialog,
-  ExtDecisionCard,
+  ExtFormPair,
+  ExtFormRow,
   ExtKeyValueRow,
   ExtSearchField,
   ExtSelect,
+  ExtSettingRow,
+  ExtSwitch,
   ExtTextArea,
+  ExtTextField,
   type ExtBannerError,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
@@ -19,7 +24,6 @@ import {
   parsePositiveInt,
   splitNonEmptyLines,
   toBannerError,
-  toSuccessBanner,
   type NotifyToast,
 } from "../helpers";
 import type { TranslateFn } from "../i18n";
@@ -33,7 +37,13 @@ export interface SettingsViewProps {
   readonly onToast?: NotifyToast;
 }
 
-export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): ReactNode {
+export function SettingsView({
+  api,
+  t,
+  status,
+  onRefresh,
+  onToast,
+}: SettingsViewProps): ReactNode {
   const settings = status?.settings;
   const [search, setSearch] = useState<string>("");
   const [defaultTargetLang, setDefaultTargetLang] = useState<string>(settings?.default_target_lang || "zh-CN");
@@ -64,12 +74,15 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
     return keywords.toLowerCase().includes(q);
   };
 
+  const parsedIdleMinutes = parseNonNegativeInt(idleMinutes);
+  const parsedMaxDeployments = parsePositiveInt(maxDeployments);
+
   const saveAll = async () => {
     setBusy("save");
     setBanner(null);
     try {
-      const idle = parseNonNegativeInt(idleMinutes) ?? 10;
-      const maxDep = parsePositiveInt(maxDeployments) ?? 1;
+      const idle = parsedIdleMinutes ?? 10;
+      const maxDep = parsedMaxDeployments ?? 1;
       await api.settingsSave({
         default_target_lang: defaultTargetLang,
         language: uiLang,
@@ -79,7 +92,7 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
         mirrors: splitNonEmptyLines(mirrorsText),
         allowed_extensions: splitNonEmptyLines(allowedExtText),
       });
-      setBanner(toSuccessBanner(t("common.saved")));
+      onToast?.(t("common.saved"), "ok");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -90,9 +103,10 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
 
   const cleanupTemp = async () => {
     setBusy("cleanup");
+    setBanner(null);
     try {
       await api.storageCleanup();
-      setBanner(toSuccessBanner(t("settings.cleanupTempDone")));
+      onToast?.(t("settings.cleanupTempDone"), "ok");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -103,9 +117,10 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
 
   const clearUsage = async () => {
     setBusy("usage");
+    setBanner(null);
     try {
       await api.usageClear();
-      setBanner(toSuccessBanner(t("settings.clearUsageDone")));
+      onToast?.(t("settings.clearUsageDone"), "ok");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -116,10 +131,11 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
 
   const confirmReset = async () => {
     setBusy("reset");
+    setBanner(null);
     try {
       await api.settingsReset();
       setResetOpen(false);
-      setBanner(toSuccessBanner(t("settings.resetDone")));
+      onToast?.(t("settings.resetDone"), "ok");
       await onRefresh();
     } catch (err) {
       setBanner(toBannerError(err, t));
@@ -138,7 +154,12 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
           <p className="ms-subtitle">{t("settings.subtitle")}</p>
         </div>
         <div className="ms-row">
-          <ExtSearchField value={search} onChange={setSearch} label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")} />
+          <ExtSearchField
+            value={search}
+            onChange={setSearch}
+            label={t("settings.searchPlaceholder")}
+            placeholder={t("settings.searchPlaceholder")}
+          />
           <ExtButton variant="primary" busy={busy === "save"} onClick={() => void saveAll()}>
             {t("common.save")}
           </ExtButton>
@@ -150,52 +171,71 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
       {matches(`${t("settings.group.general")} ${t("settings.defaultTargetLang")} ${t("settings.uiLanguage")} language target`) ? (
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.general")}</h3>
-          <div className="ms-row">
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.defaultTargetLang")}</span>
+          <ExtFormRow label={<span className="ms-field-label">{t("settings.defaultTargetLang")}</span>}>
+            <ExtFormPair
+              secondaryLabel={<span className="ms-field-label">{t("settings.uiLanguage")}</span>}
+              secondary={
+                <ExtSelect<ManagerSettings["language"]>
+                  label={t("settings.uiLanguage")}
+                  value={uiLang}
+                  options={[
+                    { value: "", label: getLanguageLabel("", t) },
+                    { value: "zh-CN", label: getLanguageLabel("zh-CN", t) },
+                    { value: "en-US", label: getLanguageLabel("en-US", t) },
+                  ]}
+                  onChange={setUiLang}
+                />
+              }
+            >
               <ExtSelect
                 label={t("settings.defaultTargetLang")}
                 value={defaultTargetLang}
                 options={getTargetLanguageOptions(t)}
                 onChange={setDefaultTargetLang}
               />
-            </div>
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.uiLanguage")}</span>
-              <ExtSelect<ManagerSettings["language"]>
-                label={t("settings.uiLanguage")}
-                value={uiLang}
-                options={[
-                  { value: "", label: getLanguageLabel("", t) },
-                  { value: "zh-CN", label: getLanguageLabel("zh-CN", t) },
-                  { value: "en-US", label: getLanguageLabel("en-US", t) },
-                ]}
-                onChange={setUiLang}
-              />
-            </div>
-          </div>
+            </ExtFormPair>
+          </ExtFormRow>
         </div>
       ) : null}
 
       {matches(`${t("settings.group.runtime")} ${t("settings.idleMinutes")} ${t("settings.maxDeployments")} ${t("settings.autoStart")} runtime idle`) ? (
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.runtime")}</h3>
-          <div className="ms-row">
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.idleMinutes")}</span>
-              <ExtTextArea rows={1} value={idleMinutes} onChange={(e) => setIdleMinutes(e.target.value)} aria-label={t("settings.idleMinutes")} />
-            </div>
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.maxDeployments")}</span>
-              <ExtTextArea rows={1} value={maxDeployments} onChange={(e) => setMaxDeployments(e.target.value)} aria-label={t("settings.maxDeployments")} />
-            </div>
-          </div>
-          <ExtDecisionCard
-            density="row"
-            title={t("settings.autoStart")}
-            checked={autoStart}
-            onCheckedChange={setAutoStart}
-          />
+          <ExtFormRow label={t("settings.idleMinutes")}>
+            <ExtFormPair
+              secondaryLabel={t("settings.maxDeployments")}
+              secondary={
+                <ExtTextField
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  mono
+                  value={maxDeployments}
+                  aria-invalid={parsedMaxDeployments === null}
+                  onChange={(e) => setMaxDeployments(e.target.value)}
+                  aria-label={t("settings.maxDeployments")}
+                />
+              }
+            >
+              <ExtTextField
+                type="number"
+                min={0}
+                inputMode="numeric"
+                mono
+                value={idleMinutes}
+                aria-invalid={parsedIdleMinutes === null}
+                onChange={(e) => setIdleMinutes(e.target.value)}
+                aria-label={t("settings.idleMinutes")}
+              />
+            </ExtFormPair>
+          </ExtFormRow>
+          <ExtSettingRow title={t("settings.autoStart")} hint={t("settings.autoStartHint")}>
+            <ExtSwitch
+              checked={autoStart}
+              onChange={setAutoStart}
+              label={t("settings.autoStart")}
+            />
+          </ExtSettingRow>
         </div>
       ) : null}
 
@@ -203,14 +243,22 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
         <div className="ms-card">
           <h3 className="ms-section-title">{t("settings.group.network")}</h3>
           <div className="ms-grid-2">
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.mirrors")}</span>
-              <ExtTextArea rows={4} value={mirrorsText} onChange={(e) => setMirrorsText(e.target.value)} aria-label={t("settings.mirrors")} />
-            </div>
-            <div className="ms-field">
-              <span className="ms-field-label">{t("settings.allowedExtensions")}</span>
-              <ExtTextArea rows={4} value={allowedExtText} onChange={(e) => setAllowedExtText(e.target.value)} aria-label={t("settings.allowedExtensions")} />
-            </div>
+            <ExtFormRow layout="stack" label={t("settings.mirrors")}>
+              <ExtTextArea
+                rows={4}
+                value={mirrorsText}
+                onChange={(e) => setMirrorsText(e.target.value)}
+                aria-label={t("settings.mirrors")}
+              />
+            </ExtFormRow>
+            <ExtFormRow layout="stack" label={t("settings.allowedExtensions")}>
+              <ExtTextArea
+                rows={4}
+                value={allowedExtText}
+                onChange={(e) => setAllowedExtText(e.target.value)}
+                aria-label={t("settings.allowedExtensions")}
+              />
+            </ExtFormRow>
           </div>
         </div>
       ) : null}
@@ -235,7 +283,7 @@ export function SettingsView({ api, t, status, onRefresh }: SettingsViewProps): 
 
       <div className="ms-card">
         <h3 className="ms-section-title">{t("settings.group.managed")}</h3>
-        <div className="ms-note">{t("settings.managedNote")}</div>
+        <ExtCallout tone="neutral">{t("settings.managedNote")}</ExtCallout>
       </div>
 
       <ExtConfirmDialog

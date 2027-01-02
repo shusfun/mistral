@@ -1,5 +1,14 @@
 import type { ReactNode } from "react";
-import { ExtButton, ExtDecisionCard, ExtQuoteCard, ExtSelect, ExtTextArea } from "@berth/ui-sdk";
+import {
+  ExtFormDialog,
+  ExtFormPair,
+  ExtFormRow,
+  ExtSelect,
+  ExtSettingRow,
+  ExtSwitch,
+  ExtTextField,
+  type ExtBannerError,
+} from "@berth/ui-sdk";
 import { RUNTIME_BACKENDS } from "../contract.gen";
 import type { TranslateFn } from "../i18n";
 
@@ -29,8 +38,11 @@ export function emptyDeploymentForm(): DeploymentForm {
 
 export interface LocalModelsDepFormProps {
   readonly t: TranslateFn;
+  readonly open: boolean;
+  readonly editingId?: string;
   readonly form: DeploymentForm;
   readonly busy: boolean;
+  readonly error?: ExtBannerError | null;
   readonly onChange: (next: DeploymentForm) => void;
   readonly onSave: () => void;
   readonly onClose: () => void;
@@ -38,39 +50,84 @@ export interface LocalModelsDepFormProps {
 
 export function LocalModelsDepForm({
   t,
+  open,
+  editingId,
   form,
   busy,
+  error,
   onChange,
   onSave,
   onClose,
 }: LocalModelsDepFormProps): ReactNode {
   return (
-    <ExtQuoteCard
-      title={form.id ? t("local.editDeployment", { id: form.id }) : t("local.newDeployment")}
-      actions={
-        <ExtButton icon="close" variant="ghost" onClick={onClose}>
-          {t("common.close")}
-        </ExtButton>
-      }
+    <ExtFormDialog
+      title={editingId ? t("local.editDeployment", { id: editingId }) : t("local.newDeployment")}
+      open={open}
+      onClose={onClose}
+      onSubmit={onSave}
+      submitLabel={t("common.save")}
+      submitVariant="primary"
+      submitting={busy}
+      canSubmit={form.model.trim().length > 0}
+      error={error}
+      width="md"
     >
-      <div className="ms-stack">
-        <div className="ms-row">
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.id")}</span>
-            <ExtTextArea rows={1} value={form.id} onChange={(e) => onChange({ ...form, id: e.target.value })} aria-label={t("local.field.id")} />
-          </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.model")}</span>
-            <ExtTextArea rows={1} value={form.model} onChange={(e) => onChange({ ...form, model: e.target.value })} aria-label={t("local.field.model")} />
-          </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.version")}</span>
-            <ExtTextArea rows={1} value={form.modelVersion} onChange={(e) => onChange({ ...form, modelVersion: e.target.value })} aria-label={t("local.field.version")} />
-          </div>
-        </div>
-        <div className="ms-row">
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.backend")}</span>
+      <div className="ms-stack-sm">
+        <ExtFormRow label={t("local.field.id")} htmlFor="ms-dep-id">
+          <ExtTextField
+            id="ms-dep-id"
+            type="text"
+            mono
+            value={form.id}
+            onChange={(e) => onChange({ ...form, id: e.target.value })}
+            aria-label={t("local.field.id")}
+          />
+        </ExtFormRow>
+
+        <ExtFormRow label={t("local.field.model")} htmlFor="ms-dep-model">
+          <ExtFormPair
+            secondaryLabel={t("local.field.version")}
+            secondaryHtmlFor="ms-dep-version"
+            secondary={
+              <ExtTextField
+                id="ms-dep-version"
+                type="text"
+                mono
+                value={form.modelVersion}
+                onChange={(e) => onChange({ ...form, modelVersion: e.target.value })}
+                aria-label={t("local.field.version")}
+              />
+            }
+          >
+            <ExtTextField
+              id="ms-dep-model"
+              type="text"
+              mono
+              required
+              value={form.model}
+              onChange={(e) => onChange({ ...form, model: e.target.value })}
+              aria-label={t("local.field.model")}
+            />
+          </ExtFormPair>
+        </ExtFormRow>
+
+        <ExtFormRow label={t("local.field.backend")}>
+          <ExtFormPair
+            secondaryLabel={t("local.field.idleMinutes")}
+            secondaryHtmlFor="ms-dep-idle"
+            secondary={
+              <ExtTextField
+                id="ms-dep-idle"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                mono
+                value={form.idleMinutes}
+                onChange={(e) => onChange({ ...form, idleMinutes: e.target.value })}
+                aria-label={t("local.field.idleMinutes")}
+              />
+            }
+          >
             <ExtSelect
               label={t("local.field.backend")}
               value={form.backend}
@@ -80,35 +137,47 @@ export function LocalModelsDepForm({
               }))}
               onChange={(next) => onChange({ ...form, backend: next })}
             />
-          </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.idleMinutes")}</span>
-            <ExtTextArea rows={1} value={form.idleMinutes} onChange={(e) => onChange({ ...form, idleMinutes: e.target.value })} aria-label={t("local.field.idleMinutes")} />
-          </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.context")}</span>
-            <ExtTextArea rows={1} value={form.context} onChange={(e) => onChange({ ...form, context: e.target.value })} aria-label={t("local.field.context")} />
-          </div>
-          <div className="ms-field">
-            <span className="ms-field-label">{t("local.field.gpuLayers")}</span>
-            <ExtTextArea rows={1} value={form.gpuLayers} onChange={(e) => onChange({ ...form, gpuLayers: e.target.value })} aria-label={t("local.field.gpuLayers")} />
-          </div>
-        </div>
-        <ExtDecisionCard
-          density="row"
-          title={t("local.field.autoStart")}
-          checked={form.autoStart}
-          onCheckedChange={(checked) => onChange({ ...form, autoStart: checked })}
-        />
-        <div className="ms-row">
-          <ExtButton variant="primary" busy={busy} onClick={onSave}>
-            {t("common.save")}
-          </ExtButton>
-          <ExtButton variant="ghost" onClick={onClose}>
-            {t("common.cancel")}
-          </ExtButton>
-        </div>
+          </ExtFormPair>
+        </ExtFormRow>
+
+        <ExtFormRow label={t("local.field.context")} htmlFor="ms-dep-context">
+          <ExtFormPair
+            secondaryLabel={t("local.field.gpuLayers")}
+            secondaryHtmlFor="ms-dep-gpu-layers"
+            secondary={
+              <ExtTextField
+                id="ms-dep-gpu-layers"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                mono
+                value={form.gpuLayers}
+                onChange={(e) => onChange({ ...form, gpuLayers: e.target.value })}
+                aria-label={t("local.field.gpuLayers")}
+              />
+            }
+          >
+            <ExtTextField
+              id="ms-dep-context"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              mono
+              value={form.context}
+              onChange={(e) => onChange({ ...form, context: e.target.value })}
+              aria-label={t("local.field.context")}
+            />
+          </ExtFormPair>
+        </ExtFormRow>
+
+        <ExtSettingRow title={t("local.field.autoStart")} hint={t("local.autoStartHint")}>
+          <ExtSwitch
+            checked={form.autoStart}
+            onChange={(checked) => onChange({ ...form, autoStart: checked })}
+            label={t("local.field.autoStart")}
+          />
+        </ExtSettingRow>
       </div>
-    </ExtQuoteCard>
+    </ExtFormDialog>
   );
 }

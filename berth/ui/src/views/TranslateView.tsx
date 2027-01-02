@@ -8,11 +8,13 @@ import {
   ExtSwitch,
   ExtTagPill,
   ExtTextArea,
+  ExtToolbar,
+  ExtToolbarSpacer,
   type ExtBannerError,
   type ExtensionFilesApi,
 } from "@berth/ui-sdk";
 import type { MistralApiClient } from "../api";
-import { copyToClipboard, getTargetLanguageOptions, isServiceOfflineError, toBannerError, toSuccessBanner, type NotifyToast } from "../helpers";
+import { copyToClipboard, getTargetLanguageOptions, isServiceOfflineError, toBannerError, type NotifyToast } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import {
   DEFAULT_TRANSLATE_LIMITS,
@@ -42,7 +44,7 @@ type TranslateTabMode = "text" | "image";
 type RoutingMode = "auto" | "local-only" | "cloud-only";
 type ResultDisplayMode = "parallel" | "translated";
 
-export function TranslateView({ api, t, status, locale, files, serviceOffline = false, onRefresh }: TranslateViewProps): ReactNode {
+export function TranslateView({ api, t, status, locale, files, serviceOffline = false, onRefresh, onToast }: TranslateViewProps): ReactNode {
   const defaultTarget = status?.settings?.default_target_lang || "zh-CN";
   const [mode, setMode] = useState<TranslateTabMode>("text");
   const [sourceLang, setSourceLang] = useState<string>("auto");
@@ -301,7 +303,7 @@ export function TranslateView({ api, t, status, locale, files, serviceOffline = 
   const handleCopy = async () => {
     if (!resultText) return;
     if (await copyToClipboard(resultText)) {
-      setBanner(toSuccessBanner(t("common.copied")));
+      onToast?.(t("common.copied"), "ok");
     }
   };
 
@@ -342,8 +344,10 @@ export function TranslateView({ api, t, status, locale, files, serviceOffline = 
             <ExtSelect label={t("translate.sourceLang")} value={sourceLang} options={sourceOptions} onChange={setSourceLang} />
           </div>
           <ExtButton
+            size="sm"
             variant="secondary"
             disabled={sourceLang === "auto"}
+            disabledReason={sourceLang === "auto" ? t("translate.autoDetect") : undefined}
             onClick={handleSwapLang}
           >
             {t("translate.swapLang")}
@@ -404,6 +408,7 @@ export function TranslateView({ api, t, status, locale, files, serviceOffline = 
           selectedDeployment={selectedDeployment}
           preserveLines={preserveLines}
           onRefresh={onRefresh}
+          onToast={onToast}
         />
       ) : (
         <div className="ms-stack">
@@ -482,8 +487,16 @@ export function TranslateView({ api, t, status, locale, files, serviceOffline = 
                                 <div className="ms-row-between">
                                   <span className="ms-error-text">{seg.error || t("status.error")}</span>
                                   <ExtButton
+                                    size="sm"
                                     variant="secondary"
                                     disabled={running || waitSec > 0}
+                                    disabledReason={
+                                      waitSec > 0
+                                        ? t("translate.retryCooldown", { seconds: waitSec })
+                                        : running
+                                          ? t("translate.running")
+                                          : undefined
+                                    }
                                     onClick={() => void retrySingleSegment(seg.index)}
                                   >
                                     {waitSec > 0
@@ -504,39 +517,45 @@ export function TranslateView({ api, t, status, locale, files, serviceOffline = 
               </div>
             </div>
 
-            <div className="ms-row-between">
-              <div className="ms-row">
-                <ExtButton
-                  icon="play"
-                  variant="primary"
-                  busy={running}
-                  disabled={!sourceText.trim() || inputEval.exceeded}
-                  onClick={() => void runTranslate()}
-                >
-                  {running ? t("translate.running") : t("translate.run")}
+            <ExtToolbar ariaLabel={t("translate.title")}>
+              <ExtButton
+                size="md"
+                icon="play"
+                variant="primary"
+                busy={running}
+                disabled={!sourceText.trim() || inputEval.exceeded}
+                disabledReason={
+                  inputEval.exceeded
+                    ? t("translate.limitExceeded", { segments: limits.max_segments, chars: limits.max_total_chars })
+                    : undefined
+                }
+                onClick={() => void runTranslate()}
+              >
+                {running ? t("translate.running") : t("translate.run")}
+              </ExtButton>
+              {running ? (
+                <ExtButton size="md" icon="stop" variant="danger" onClick={handleCancel}>
+                  {t("translate.cancelShortcut")}
                 </ExtButton>
-                {running ? (
-                  <ExtButton icon="stop" variant="danger" onClick={handleCancel}>
-                    {t("translate.cancelShortcut")}
-                  </ExtButton>
-                ) : null}
-                <ExtButton
-                  variant="secondary"
-                  disabled={!sourceText && segments.length === 0}
-                  onClick={() => {
-                    setSourceText("");
-                    setSegments([]);
-                    setMetaText("");
-                    setStageNote("");
-                  }}
-                >
-                  {t("translate.clear")}
-                </ExtButton>
-              </div>
-              <ExtButton icon="copy" variant="secondary" disabled={!resultText} onClick={() => void handleCopy()}>
+              ) : null}
+              <ExtButton
+                size="sm"
+                variant="secondary"
+                disabled={!sourceText && segments.length === 0}
+                onClick={() => {
+                  setSourceText("");
+                  setSegments([]);
+                  setMetaText("");
+                  setStageNote("");
+                }}
+              >
+                {t("translate.clear")}
+              </ExtButton>
+              <ExtToolbarSpacer />
+              <ExtButton size="sm" icon="copy" variant="secondary" disabled={!resultText} onClick={() => void handleCopy()}>
                 {t("translate.copyResult")}
               </ExtButton>
-            </div>
+            </ExtToolbar>
             {metaText ? <div className="ms-muted">{metaText}</div> : null}
           </div>
 

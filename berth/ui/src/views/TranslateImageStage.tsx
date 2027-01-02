@@ -1,5 +1,5 @@
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
-import { ExtButton, ExtSegmented, ExtTextArea } from "@berth/ui-sdk";
+import { ExtButton, ExtSegmented, ExtTextArea, ExtToolbar, ExtToolbarSpacer } from "@berth/ui-sdk";
 import type { TranslateFn } from "../i18n";
 import type { CropRect, NormalizedRect } from "../translate/image-helpers";
 
@@ -60,7 +60,7 @@ export function TranslateImageStage({
     <>
       {imageSrc ? (
         <div className="ms-stack-sm">
-          <div className="ms-row-between">
+          <ExtToolbar ariaLabel={t("translate.imageViewLabel")}>
             <ExtSegmented<"original" | "translated">
               ariaLabel={t("translate.imageViewLabel")}
               value={viewMode}
@@ -70,19 +70,19 @@ export function TranslateImageStage({
                 { value: "translated", label: t("translate.imageViewTranslated"), count: overlayCount },
               ]}
             />
-            <div className="ms-row">
-              {ocrMs > 0 ? <span className="ms-muted">{t("translate.imageOcrMs", { ms: ocrMs })}</span> : null}
-              <ExtButton
-                icon="download"
-                variant="secondary"
-                busy={exporting}
-                disabled={overlayCount === 0}
-                onClick={onExportPng}
-              >
-                {t("translate.imageExportBtn")}
-              </ExtButton>
-            </div>
-          </div>
+            <ExtToolbarSpacer />
+            {ocrMs > 0 ? <span className="ms-muted">{t("translate.imageOcrMs", { ms: ocrMs })}</span> : null}
+            <ExtButton
+              size="sm"
+              icon="download"
+              variant="secondary"
+              busy={exporting}
+              disabled={overlayCount === 0}
+              onClick={onExportPng}
+            >
+              {t("translate.imageExportBtn")}
+            </ExtButton>
+          </ExtToolbar>
           <div
             ref={stageRef}
             className="ms-image-stage"
@@ -146,8 +146,9 @@ export function TranslateImageStage({
               />
             </div>
           </div>
-          <div className="ms-row-between">
+          <ExtToolbar ariaLabel={t("translate.imageOcrText")}>
             <ExtButton
+              size="sm"
               icon="refresh"
               variant="secondary"
               busy={busy}
@@ -156,7 +157,9 @@ export function TranslateImageStage({
             >
               {t("translate.imageRetranslateBtn")}
             </ExtButton>
+            <ExtToolbarSpacer />
             <ExtButton
+              size="sm"
               icon="copy"
               variant="secondary"
               disabled={!translatedText}
@@ -164,7 +167,7 @@ export function TranslateImageStage({
             >
               {t("translate.copyResult")}
             </ExtButton>
-          </div>
+          </ExtToolbar>
         </div>
       ) : null}
     </>

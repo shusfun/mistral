@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ExtButton, ExtInspectorSection, ExtKeyValueRow } from "@berth/ui-sdk";
+import { ExtButton, ExtCallout, ExtInspectorSection, ExtKeyValueRow } from "@berth/ui-sdk";
 import { formatBytes } from "../helpers";
 import type { TranslateFn } from "../i18n";
 import type { DeviceInfoResponse, RecommendationResponse } from "../types";
@@ -60,12 +60,12 @@ export function LocalModelsRuntimeTab({
           </ExtButton>
         </div>
         {recommend ? (
-          <div className="ms-note">
+          <ExtCallout tone="info" icon="info">
             {t("local.recommendResult", {
               backend: recommend.backend,
               size: formatBytes(recommend.estimated_bytes),
             })}
-          </div>
+          </ExtCallout>
         ) : null}
       </div>
     </div>
